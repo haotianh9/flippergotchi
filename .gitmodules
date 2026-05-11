@@ -16,3 +16,6 @@
 [submodule "esp32_firmware/vendor/FZEasyMarauderFlash"]
 	path = esp32_firmware/vendor/FZEasyMarauderFlash
 	url = https://github.com/SkeletonMan03/FZEasyMarauderFlash.git
+[submodule "vendor/FZEasyMarauderFlash"]
+	path = vendor/FZEasyMarauderFlash
+	url = https://github.com/SkeletonMan03/FZEasyMarauderFlash.git
