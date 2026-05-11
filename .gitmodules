@@ -1,0 +1,15 @@
+[submodule "vendor/flipperzero-firmware"]
+	path = vendor/flipperzero-firmware
+	url = https://github.com/flipperdevices/flipperzero-firmware.git
+[submodule "vendor/unleashed-firmware"]
+	path = vendor/unleashed-firmware
+	url = https://github.com/DarkFlippers/unleashed-firmware.git
+[submodule "vendor/ESP32Marauder"]
+	path = vendor/ESP32Marauder
+	url = https://github.com/justcallmekoko/ESP32Marauder.git
+[submodule "vendor/flipperzero-wifi-marauder"]
+	path = vendor/flipperzero-wifi-marauder
+	url = https://github.com/0xchocolate/flipperzero-wifi-marauder.git
+[submodule "vendor/blackmagic-esp32-s2"]
+	path = vendor/blackmagic-esp32-s2
+	url = https://github.com/flipperdevices/blackmagic-esp32-s2.git
