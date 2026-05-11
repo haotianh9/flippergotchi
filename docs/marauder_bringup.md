@@ -1,30 +1,30 @@
 ﻿# Marauder Bring-Up Log
 
-## First test
+## Status
 
-Date:
+- Flipper firmware: Official
+- Flipper-side app: ESP32 WiFi Marauder
+- ESP32 board: Flipper Wi-Fi Dev Board / ESP32-S2
+- ESP32 firmware: ESP32 Marauder
 
-Flipper firmware:
-Official
+## Result
 
-Flipper-side app:
-ESP32 WiFi Marauder
+- [x] Flipper app launches
+- [x] ESP32 responds
+- [x] Device info works
+- [x] Passive AP scan works
 
-ESP32 board:
-Official Flipper Wi-Fi Dev Board / ESP32-S2
+## Meaning
 
-ESP32 firmware:
-Marauder
+The basic chain is confirmed:
 
-## Results
+Flipper app
+  -> GPIO/UART
+  -> ESP32 Marauder firmware
+  -> Wi-Fi scan
+  -> UART response
+  -> Flipper display
 
-Device Info:
-- [ ] works
-- [ ] fails
+## Next step
 
-AP Scan:
-- [ ] works
-- [ ] fails
-
-Notes:
-
+Trace the Flipper-side Marauder UART command path, then build our own minimal FlipperGotchi app.
