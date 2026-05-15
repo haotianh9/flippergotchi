@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""Analyze FlipperGotchi raw logs and JSONL telemetry.
+
+The input can be a pulled Flipper app-data directory, a telemetry JSONL file,
+or a raw log file. The script intentionally uses only the Python standard
+library so it can run in the uFBT toolchain Python or a normal local Python.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import statistics
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+AP_LINE_RE = re.compile(
+    r"^\s*>?\s*(?P<rssi>-?\d+)\s+Ch:\s*(?P<channel>\d+)\s+"
+    r"(?P<bssid>(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\s+ESSID:\s*(?P<ssid>.*)$"
+)
+DATA_LINE_RE = re.compile(
+    r"^\s*>?\s*\d+:\s+"
+    r"(?P<src_role>ap|sta):\s+(?P<src>(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\s+->\s+"
+    r"(?P<dst_role>ap|sta):\s+(?P<dst>(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})",
+    re.IGNORECASE,
+)
+CHANNEL_CMD_RE = re.compile(r"#channel\s+-s\s+(?P<channel>\d+)")
+HEX_TRAILER_RE = re.compile(r"\s+(?:[0-9a-fA-F]{2}\s+){1,4}$")
+
+
+@dataclass
+class Observation:
+    source: str
+    mode: str
+    module: str
+    strategy: str
+    channel: int
+    reported_channel: int | None
+    rssi: int
+    bssid: str
+    ssid: str
+    tick: int | None = None
+    cycle: int | None = None
+    active_channel: int | None = None
+    dwell_ms: int | None = None
+
+
+@dataclass
+class RawMetrics:
+    commands: Counter[str] = field(default_factory=Counter)
+    data_frames: int = 0
+    ap_data_frames: Counter[str] = field(default_factory=Counter)
+    selected_channels: Counter[int] = field(default_factory=Counter)
+
+
+def discover_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
+    telemetry_files: set[Path] = set()
+    raw_files: set[Path] = set()
+
+    for path in paths:
+        if path.is_dir():
+            telemetry_files.update(path.rglob("*.jsonl"))
+            raw_files.update(path.rglob("*.log"))
+        elif path.suffix.lower() == ".jsonl":
+            telemetry_files.add(path)
+        elif path.suffix.lower() == ".log":
+            raw_files.add(path)
+
+    return sorted(telemetry_files), sorted(raw_files)
+
+
+def clean_ssid(value: str) -> str:
+    return HEX_TRAILER_RE.sub("", value.strip())
+
+
+def parse_jsonl_file(path: Path) -> tuple[list[Observation], int]:
+    observations: list[Observation] = []
+    malformed = 0
+
+    with path.open("r", encoding="utf-8", errors="replace") as file:
+        for line in file:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                malformed += 1
+                continue
+
+            if event.get("type") and event.get("type") != "event":
+                continue
+
+            bssid = str(event.get("bssid", "")).lower()
+            reported_channel = int(
+                event.get("reported_channel") or event.get("channel") or 0
+            )
+            channel = int(event.get("channel") or event.get("active_channel") or 0)
+            rssi = int(event.get("rssi") or 0)
+            if channel <= 0 or not bssid:
+                malformed += 1
+                continue
+
+            observations.append(
+                Observation(
+                    source=str(path),
+                    mode=str(event.get("stage") or event.get("mode") or "telemetry"),
+                    module=str(event.get("module") or ""),
+                    strategy=str(event.get("strategy") or ""),
+                    channel=channel,
+                    reported_channel=reported_channel or None,
+                    rssi=rssi,
+                    bssid=bssid,
+                    ssid=str(event.get("ssid") or ""),
+                    tick=int(event["tick"]) if "tick" in event else None,
+                    cycle=int(event["cycle"]) if "cycle" in event else None,
+                    active_channel=int(event["active_channel"])
+                    if "active_channel" in event
+                    else None,
+                    dwell_ms=int(event["dwell_ms"]) if "dwell_ms" in event else None,
+                )
+            )
+
+    return observations, malformed
+
+
+def parse_raw_file(path: Path) -> tuple[list[Observation], RawMetrics]:
+    observations: list[Observation] = []
+    metrics = RawMetrics()
+    mode = "raw"
+
+    with path.open("r", encoding="utf-8", errors="replace") as file:
+        for line in file:
+            stripped = line.strip()
+            if not stripped:
+                continue
+
+            if "#scanall" in stripped:
+                mode = "scanall"
+                metrics.commands["scanall"] += 1
+            elif "#sniffbeacon" in stripped:
+                mode = "sniffbeacon"
+                metrics.commands["sniffbeacon"] += 1
+            elif "#stopscan" in stripped:
+                metrics.commands["stopscan"] += 1
+            elif match := CHANNEL_CMD_RE.search(stripped):
+                channel = int(match.group("channel"))
+                metrics.commands["channel"] += 1
+                metrics.selected_channels[channel] += 1
+
+            if match := AP_LINE_RE.match(stripped):
+                observations.append(
+                    Observation(
+                        source=str(path),
+                        mode=f"raw_{mode}",
+                        module="raw",
+                        strategy="raw",
+                        channel=int(match.group("channel")),
+                        reported_channel=int(match.group("channel")),
+                        rssi=int(match.group("rssi")),
+                        bssid=match.group("bssid").lower(),
+                        ssid=clean_ssid(match.group("ssid")),
+                    )
+                )
+                continue
+
+            if match := DATA_LINE_RE.match(stripped):
+                metrics.data_frames += 1
+                if match.group("src_role").lower() == "ap":
+                    metrics.ap_data_frames[match.group("src").lower()] += 1
+                if match.group("dst_role").lower() == "ap":
+                    metrics.ap_data_frames[match.group("dst").lower()] += 1
+
+    return observations, metrics
+
+
+def mean(values: list[float]) -> float:
+    return statistics.mean(values) if values else 0.0
+
+
+def pstdev(values: list[float]) -> float:
+    return statistics.pstdev(values) if len(values) > 1 else 0.0
+
+
+def dwell_seconds(events: list[Observation]) -> float:
+    windows: set[tuple[int | None, int, str, int]] = set()
+    for event in events:
+        if event.dwell_ms:
+            active_channel = event.active_channel or event.channel
+            windows.add((event.cycle, active_channel, event.mode, event.dwell_ms))
+
+    if windows:
+        return sum(window[3] for window in windows) / 1000.0
+
+    ticks = [event.tick for event in events if event.tick is not None]
+    if len(ticks) >= 2:
+        return max(0.001, (max(ticks) - min(ticks)) / 1000.0)
+
+    return 0.0
+
+
+def score_channel(
+    beacon_rate: float,
+    new_ap_rate: float,
+    unique_aps: int,
+    rssi_stddev: float,
+    data_frames: int,
+) -> float:
+    return round(
+        beacon_rate * 0.25
+        + new_ap_rate * 8.0
+        + unique_aps * 0.35
+        + min(data_frames, 50) * 0.03
+        - min(rssi_stddev, 25.0) * 0.03,
+        2,
+    )
+
+
+def build_summary(
+    telemetry: list[Observation],
+    raw_observations: list[Observation],
+    raw_metrics: RawMetrics,
+    malformed_jsonl: int,
+    telemetry_files: list[Path],
+    raw_files: list[Path],
+) -> dict[str, Any]:
+    timed = [event for event in telemetry if event.tick is not None]
+    all_observations = telemetry + raw_observations
+    max_tick = max((event.tick for event in timed if event.tick is not None), default=None)
+    channel_mismatches = sum(
+        1
+        for event in telemetry
+        if event.active_channel
+        and event.reported_channel
+        and event.active_channel != event.reported_channel
+    )
+    modules = Counter(event.module or "legacy" for event in telemetry)
+
+    first_seen_tick: dict[str, int] = {}
+    for event in sorted(timed, key=lambda item: item.tick or 0):
+        first_seen_tick.setdefault(event.bssid, event.tick or 0)
+
+    first_seen_channel: dict[str, int] = {}
+    for event in all_observations:
+        first_seen_channel.setdefault(event.bssid, event.channel)
+
+    telemetry_by_channel: dict[int, list[Observation]] = defaultdict(list)
+    raw_by_channel: dict[int, list[Observation]] = defaultdict(list)
+    for event in telemetry:
+        telemetry_by_channel[event.channel].append(event)
+    for event in raw_observations:
+        raw_by_channel[event.channel].append(event)
+
+    channel_ids = sorted(set(telemetry_by_channel) | set(raw_by_channel))
+    channels: list[dict[str, Any]] = []
+    for channel in channel_ids:
+        channel_events = telemetry_by_channel.get(channel, [])
+        raw_events = raw_by_channel.get(channel, [])
+        combined = channel_events + raw_events
+        rssi_values = [event.rssi for event in combined]
+        telemetry_rssi = [event.rssi for event in channel_events]
+        dwell_s = dwell_seconds(channel_events)
+        beacon_count = sum(1 for event in channel_events if "beacon" in event.mode)
+        unique_bssids = {event.bssid for event in combined}
+        telemetry_bssids = {event.bssid for event in channel_events}
+        new_aps = sum(1 for bssid in telemetry_bssids if first_seen_channel.get(bssid) == channel)
+        beacon_rate = beacon_count / dwell_s if dwell_s > 0 else 0.0
+        new_ap_rate = new_aps / dwell_s if dwell_s > 0 else 0.0
+        rssi_stddev = pstdev([float(value) for value in telemetry_rssi or rssi_values])
+        data_frames = sum(raw_metrics.ap_data_frames.get(bssid, 0) for bssid in unique_bssids)
+
+        ticks = sorted({event.tick for event in channel_events if event.tick is not None})
+        span_s = (ticks[-1] - ticks[0]) / 1000.0 if len(ticks) > 1 else 0.0
+
+        channels.append(
+            {
+                "channel": channel,
+                "score": score_channel(
+                    beacon_rate, new_ap_rate, len(unique_bssids), rssi_stddev, data_frames
+                ),
+                "telemetry_events": len(channel_events),
+                "raw_ap_observations": len(raw_events),
+                "unique_aps": len(unique_bssids),
+                "new_aps": new_aps,
+                "beacons": beacon_count,
+                "probes": 0,
+                "data_frames": data_frames,
+                "dwell_s": round(dwell_s, 3),
+                "event_span_s": round(span_s, 3),
+                "beacons_per_s": round(beacon_rate, 3),
+                "new_aps_per_s": round(new_ap_rate, 3),
+                "rssi_mean": round(mean([float(value) for value in rssi_values]), 2),
+                "rssi_stddev": round(rssi_stddev, 2),
+            }
+        )
+
+    channels.sort(key=lambda item: (-item["score"], item["channel"]))
+
+    ap_groups: dict[str, list[Observation]] = defaultdict(list)
+    for event in all_observations:
+        ap_groups[event.bssid].append(event)
+
+    aps: list[dict[str, Any]] = []
+    for bssid, events in ap_groups.items():
+        ticks = [event.tick for event in events if event.tick is not None]
+        rssi_values = [event.rssi for event in events]
+        channels_seen = sorted({event.channel for event in events})
+        last_tick = max(ticks) if ticks else None
+        aps.append(
+            {
+                "bssid": bssid,
+                "ssid": next((event.ssid for event in events if event.ssid), ""),
+                "channels": channels_seen,
+                "observations": len(events),
+                "telemetry_observations": sum(1 for event in events if event.tick is not None),
+                "data_frames": raw_metrics.ap_data_frames.get(bssid, 0),
+                "rssi_mean": round(mean([float(value) for value in rssi_values]), 2),
+                "rssi_stddev": round(pstdev([float(value) for value in rssi_values]), 2),
+                "rssi_min": min(rssi_values) if rssi_values else None,
+                "rssi_max": max(rssi_values) if rssi_values else None,
+                "first_tick": min(ticks) if ticks else None,
+                "last_tick": last_tick,
+                "age_s": round((max_tick - last_tick) / 1000.0, 3)
+                if max_tick is not None and last_tick is not None
+                else None,
+            }
+        )
+
+    aps.sort(key=lambda item: (-item["observations"], item["bssid"]))
+
+    windows = build_windows(telemetry, first_seen_tick)
+
+    return {
+        "input": {
+            "telemetry_files": [str(path) for path in telemetry_files],
+            "raw_files": [str(path) for path in raw_files],
+            "malformed_jsonl_lines": malformed_jsonl,
+        },
+        "totals": {
+            "telemetry_events": len(telemetry),
+            "raw_ap_observations": len(raw_observations),
+            "unique_aps": len(ap_groups),
+            "raw_data_frames": raw_metrics.data_frames,
+            "channel_mismatches": channel_mismatches,
+            "modules": dict(modules),
+            "commands": dict(raw_metrics.commands),
+            "selected_channels": dict(raw_metrics.selected_channels),
+            "tick_start": min((event.tick for event in timed), default=None),
+            "tick_end": max_tick,
+        },
+        "channels": channels,
+        "top_aps_by_observations": aps[:20],
+        "windows": windows,
+        "recommendation": recommend_next_channel(channels),
+    }
+
+
+def build_windows(
+    telemetry: list[Observation], first_seen_tick: dict[str, int]
+) -> list[dict[str, Any]]:
+    grouped: dict[tuple[int | None, str, int], list[Observation]] = defaultdict(list)
+    for event in telemetry:
+        active_channel = event.active_channel or event.channel
+        grouped[(event.cycle, event.mode, active_channel)].append(event)
+
+    windows: list[dict[str, Any]] = []
+    for (cycle, mode, channel), events in sorted(
+        grouped.items(), key=lambda item: min(event.tick or 0 for event in item[1])
+    ):
+        rssi_values = [event.rssi for event in events]
+        dwell_s = dwell_seconds(events)
+        event_ticks = [event.tick for event in events if event.tick is not None]
+        first_tick = min(event_ticks) if event_ticks else None
+        new_aps = {
+            event.bssid
+            for event in events
+            if first_tick is not None and first_seen_tick.get(event.bssid) == event.tick
+        }
+        beacons = sum(1 for event in events if "beacon" in event.mode)
+        unique_aps = {event.bssid for event in events}
+        beacon_rate = beacons / dwell_s if dwell_s > 0 else 0.0
+        new_ap_rate = len(new_aps) / dwell_s if dwell_s > 0 else 0.0
+        rssi_stddev = pstdev([float(value) for value in rssi_values])
+
+        windows.append(
+            {
+                "t": first_tick,
+                "cycle": cycle,
+                "mode": "sniff" if "beacon" in mode else mode,
+                "ch": channel,
+                "dwell_s": round(dwell_s, 3),
+                "aps_seen": len(unique_aps),
+                "new_aps": len(new_aps),
+                "beacons": beacons,
+                "probes": 0,
+                "data_frames": 0,
+                "rssi_mean": round(mean([float(value) for value in rssi_values]), 2),
+                "rssi_stddev": round(rssi_stddev, 2),
+                "score": score_channel(
+                    beacon_rate, new_ap_rate, len(unique_aps), rssi_stddev, 0
+                ),
+            }
+        )
+
+    return windows
+
+
+def recommend_next_channel(channels: list[dict[str, Any]]) -> dict[str, Any]:
+    if not channels:
+        return {"next_channel": 1, "reason": "no observations yet", "dwell_s": 6}
+
+    sniffed = [channel for channel in channels if channel["telemetry_events"] > 0]
+    coarse_only = [channel for channel in channels if channel["telemetry_events"] == 0]
+    if coarse_only:
+        best = max(
+            coarse_only,
+            key=lambda item: (item["raw_ap_observations"], item["unique_aps"], -item["channel"]),
+        )
+        return {
+            "next_channel": best["channel"],
+            "dwell_s": 6 if best["unique_aps"] < 5 else 10,
+            "reason": "coarse scan saw APs but sniffer has not sampled this channel",
+        }
+
+    least_sampled = min(sniffed, key=lambda item: (item["dwell_s"], -item["score"]))
+    best_scored = max(sniffed, key=lambda item: item["score"])
+    if least_sampled["dwell_s"] < best_scored["dwell_s"] * 0.5:
+        return {
+            "next_channel": least_sampled["channel"],
+            "dwell_s": 6,
+            "reason": "exploration: channel has much less sniff dwell than the current best",
+        }
+
+    return {
+        "next_channel": best_scored["channel"],
+        "dwell_s": 15 if best_scored["beacons_per_s"] >= 8 else 10,
+        "reason": "exploitation: highest useful-information score",
+    }
+
+
+def print_markdown(summary: dict[str, Any], top: int) -> str:
+    lines: list[str] = []
+    totals = summary["totals"]
+    recommendation = summary["recommendation"]
+
+    lines.append("# FlipperGotchi Capture Analysis")
+    lines.append("")
+    lines.append("## Totals")
+    lines.append("")
+    lines.append(f"- Telemetry events: {totals['telemetry_events']}")
+    lines.append(f"- Raw AP observations: {totals['raw_ap_observations']}")
+    lines.append(f"- Unique APs/BSSIDs: {totals['unique_aps']}")
+    lines.append(f"- Raw AP/client frame lines: {totals['raw_data_frames']}")
+    lines.append(f"- Channel mismatches: {totals.get('channel_mismatches', 0)}")
+    lines.append(f"- Modules: {totals.get('modules', {})}")
+    lines.append(f"- Commands seen: {totals['commands']}")
+    lines.append("")
+    lines.append("## Channel Scores")
+    lines.append("")
+    lines.append(
+        "| ch | score | APs | new | beacons | raw APs | data | dwell s | beacons/s | RSSI mean | RSSI sd |"
+    )
+    lines.append("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for channel in summary["channels"]:
+        lines.append(
+            "| {channel} | {score} | {unique_aps} | {new_aps} | {beacons} | "
+            "{raw_ap_observations} | {data_frames} | {dwell_s} | {beacons_per_s} | "
+            "{rssi_mean} | {rssi_stddev} |".format(**channel)
+        )
+
+    lines.append("")
+    lines.append("## Recommendation")
+    lines.append("")
+    lines.append(
+        f"- Next channel: {recommendation['next_channel']} for about {recommendation['dwell_s']}s"
+    )
+    lines.append(f"- Reason: {recommendation['reason']}")
+    lines.append("")
+    lines.append("## Session Windows")
+    lines.append("")
+    for window in summary["windows"][:top]:
+        lines.append(
+            "- "
+            + json.dumps(
+                {
+                    "t": window["t"],
+                    "mode": window["mode"],
+                    "ch": window["ch"],
+                    "dwell_s": window["dwell_s"],
+                    "aps_seen": window["aps_seen"],
+                    "new_aps": window["new_aps"],
+                    "beacons": window["beacons"],
+                    "probes": window["probes"],
+                    "data_frames": window["data_frames"],
+                    "rssi_mean": window["rssi_mean"],
+                    "score": window["score"],
+                },
+                separators=(",", ":"),
+            )
+        )
+
+    lines.append("")
+    lines.append("## Top APs")
+    lines.append("")
+    lines.append("| observations | ch | RSSI mean | RSSI sd | age s | BSSID | SSID |")
+    lines.append("|---:|---:|---:|---:|---:|---|---|")
+    for ap in summary["top_aps_by_observations"][:top]:
+        channels = ",".join(str(channel) for channel in ap["channels"])
+        lines.append(
+            f"| {ap['observations']} | {channels} | {ap['rssi_mean']} | "
+            f"{ap['rssi_stddev']} | {ap['age_s']} | {ap['bssid']} | {ap['ssid']} |"
+        )
+
+    return "\n".join(lines) + "\n"
+
+
+def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as file:
+        for record in records:
+            file.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", nargs="+", type=Path, help="Pulled app-data dir or log files")
+    parser.add_argument("--json-out", type=Path, help="Write machine-readable summary JSON")
+    parser.add_argument("--md-out", type=Path, help="Write Markdown report")
+    parser.add_argument("--windows-out", type=Path, help="Write aggregate window JSONL")
+    parser.add_argument("--top", type=int, default=12, help="Number of AP/window rows to print")
+    args = parser.parse_args()
+
+    telemetry_files, raw_files = discover_files(args.paths)
+
+    telemetry: list[Observation] = []
+    malformed_jsonl = 0
+    for path in telemetry_files:
+        parsed, malformed = parse_jsonl_file(path)
+        telemetry.extend(parsed)
+        malformed_jsonl += malformed
+
+    telemetry_stems = {path.stem for path in telemetry_files}
+    raw_observations: list[Observation] = []
+    raw_metrics = RawMetrics()
+    for path in raw_files:
+        parsed, metrics = parse_raw_file(path)
+        raw_observations.extend(
+            event for event in parsed if Path(event.source).stem not in telemetry_stems
+        )
+        raw_metrics.commands.update(metrics.commands)
+        raw_metrics.data_frames += metrics.data_frames
+        raw_metrics.ap_data_frames.update(metrics.ap_data_frames)
+        raw_metrics.selected_channels.update(metrics.selected_channels)
+
+    summary = build_summary(
+        telemetry,
+        raw_observations,
+        raw_metrics,
+        malformed_jsonl,
+        telemetry_files,
+        raw_files,
+    )
+    markdown = print_markdown(summary, args.top)
+    print(markdown)
+
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+    if args.md_out:
+        args.md_out.parent.mkdir(parents=True, exist_ok=True)
+        args.md_out.write_text(markdown, encoding="utf-8")
+
+    if args.windows_out:
+        write_jsonl(args.windows_out, summary["windows"])
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

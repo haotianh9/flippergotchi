@@ -1,0 +1,148 @@
+#include "uart_link.h"
+
+#include <furi_hal_serial.h>
+#include <furi_hal_serial_control.h>
+
+#define FLIPPERGOTCHI_UART_STREAM_SIZE (2048)
+#define FLIPPERGOTCHI_UART_RX_CHUNK (256)
+
+typedef enum {
+    FlipperGotchiUartWorkerEventStop = (1 << 0),
+    FlipperGotchiUartWorkerEventRx = (1 << 1),
+} FlipperGotchiUartWorkerEvent;
+
+#define FLIPPERGOTCHI_UART_WORKER_EVENTS \
+    (FlipperGotchiUartWorkerEventStop | FlipperGotchiUartWorkerEventRx)
+
+struct FlipperGotchiUartLink {
+    FuriThread* worker_thread;
+    FuriStreamBuffer* rx_stream;
+    FuriHalSerialHandle* serial_handle;
+    uint8_t rx_buf[FLIPPERGOTCHI_UART_RX_CHUNK];
+    FlipperGotchiUartRxCallback rx_callback;
+    void* rx_context;
+};
+
+static void flippergotchi_uart_link_on_irq(
+    FuriHalSerialHandle* handle,
+    FuriHalSerialRxEvent event,
+    void* context) {
+    FlipperGotchiUartLink* uart = context;
+
+    if(event & FuriHalSerialRxEventData) {
+        while(furi_hal_serial_async_rx_available(handle)) {
+            uint8_t data = furi_hal_serial_async_rx(handle);
+            furi_stream_buffer_send(uart->rx_stream, &data, 1, 0);
+        }
+
+        furi_thread_flags_set(
+            furi_thread_get_id(uart->worker_thread), FlipperGotchiUartWorkerEventRx);
+    }
+}
+
+static int32_t flippergotchi_uart_link_worker(void* context) {
+    FlipperGotchiUartLink* uart = context;
+
+    while(true) {
+        uint32_t events = furi_thread_flags_wait(
+            FLIPPERGOTCHI_UART_WORKER_EVENTS, FuriFlagWaitAny, FuriWaitForever);
+        furi_check((events & FuriFlagError) == 0);
+
+        if(events & FlipperGotchiUartWorkerEventStop) break;
+
+        if(events & FlipperGotchiUartWorkerEventRx) {
+            size_t len = 0;
+            do {
+                len = furi_stream_buffer_receive(
+                    uart->rx_stream, uart->rx_buf, sizeof(uart->rx_buf), 0);
+                if(len > 0 && uart->rx_callback) {
+                    uart->rx_callback(uart->rx_buf, len, uart->rx_context);
+                }
+            } while(len > 0);
+        }
+    }
+
+    return 0;
+}
+
+FlipperGotchiUartLink*
+    flippergotchi_uart_link_alloc(FuriHalSerialId serial_id, uint32_t baudrate) {
+    FlipperGotchiUartLink* uart = malloc(sizeof(FlipperGotchiUartLink));
+    if(!uart) return NULL;
+
+    uart->rx_callback = NULL;
+    uart->rx_context = NULL;
+    uart->serial_handle = NULL;
+    uart->rx_stream = furi_stream_buffer_alloc(FLIPPERGOTCHI_UART_STREAM_SIZE, 1);
+    uart->worker_thread = furi_thread_alloc();
+
+    if(!uart->rx_stream || !uart->worker_thread) {
+        flippergotchi_uart_link_free(uart);
+        return NULL;
+    }
+
+    furi_thread_set_name(uart->worker_thread, "FgUartRx");
+    furi_thread_set_stack_size(uart->worker_thread, 6144);
+    furi_thread_set_context(uart->worker_thread, uart);
+    furi_thread_set_callback(uart->worker_thread, flippergotchi_uart_link_worker);
+    furi_thread_start(uart->worker_thread);
+
+    uart->serial_handle = furi_hal_serial_control_acquire(serial_id);
+    if(!uart->serial_handle) {
+        flippergotchi_uart_link_free(uart);
+        return NULL;
+    }
+
+    furi_hal_serial_init(uart->serial_handle, baudrate);
+    furi_hal_serial_async_rx_start(
+        uart->serial_handle, flippergotchi_uart_link_on_irq, uart, false);
+
+    return uart;
+}
+
+void flippergotchi_uart_link_free(FlipperGotchiUartLink* uart) {
+    if(!uart) return;
+
+    if(uart->serial_handle) {
+        furi_hal_serial_async_rx_stop(uart->serial_handle);
+        furi_hal_serial_deinit(uart->serial_handle);
+        furi_hal_serial_control_release(uart->serial_handle);
+    }
+
+    if(uart->worker_thread) {
+        furi_thread_flags_set(
+            furi_thread_get_id(uart->worker_thread), FlipperGotchiUartWorkerEventStop);
+        furi_thread_join(uart->worker_thread);
+        furi_thread_free(uart->worker_thread);
+    }
+
+    if(uart->rx_stream) {
+        furi_stream_buffer_free(uart->rx_stream);
+    }
+
+    free(uart);
+}
+
+void flippergotchi_uart_link_set_rx_callback(
+    FlipperGotchiUartLink* uart,
+    FlipperGotchiUartRxCallback callback,
+    void* context) {
+    furi_assert(uart);
+    uart->rx_callback = callback;
+    uart->rx_context = context;
+}
+
+bool flippergotchi_uart_link_tx(FlipperGotchiUartLink* uart, const uint8_t* data, size_t len) {
+    if(!uart || !uart->serial_handle || !data || len == 0) return false;
+
+    furi_hal_serial_tx(uart->serial_handle, data, len);
+    furi_hal_serial_tx_wait_complete(uart->serial_handle);
+    return true;
+}
+
+bool flippergotchi_uart_link_tx_line(FlipperGotchiUartLink* uart, const char* line) {
+    if(!line) return false;
+
+    if(!flippergotchi_uart_link_tx(uart, (const uint8_t*)line, strlen(line))) return false;
+    return flippergotchi_uart_link_tx(uart, (const uint8_t*)"\n", 1);
+}

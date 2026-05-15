@@ -2,16 +2,15 @@
 
 App(
     appid="flippergotchi",  # Must be unique
-    name="App flippergotchi",  # Displayed in menus
+    name="FlipperGotchi",  # Displayed in menus
     apptype=FlipperAppType.EXTERNAL,
     entry_point="flippergotchi_app",
-    stack_size=2 * 1024,
-    fap_category="Examples",
-    # Optional values
-    # fap_version="0.1",
+    requires=["gui"],
+    stack_size=8 * 1024,
+    fap_category="GPIO",
+    fap_version="0.5",
+    sources=["flippergotchi.c", "services/*.c"],
     fap_icon="flippergotchi.png",  # 10x10 1-bit PNG
-    # fap_description="A simple app",
-    # fap_author="J. Doe",
-    # fap_weburl="https://github.com/user/flippergotchi",
+    fap_description="Modular UART learning app for passive and active Marauder workflows",
     fap_icon_assets="images",  # Image assets to compile for this application
 )
