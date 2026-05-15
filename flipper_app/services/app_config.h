@@ -1,0 +1,94 @@
+#pragma once
+
+/*
+ * FlipperGotchi v0.5 compile-time UART orchestration config.
+ *
+ * This file configures only the Flipper-side UART command sender/receiver layer.
+ * It does not change ESP32 Marauder internals; it only changes which text commands
+ * the Flipper app sends, how long it waits, and which optional modules are considered
+ * runnable from the UI.
+ */
+
+#ifndef FLIPPERGOTCHI_STOP_COMMAND
+#define FLIPPERGOTCHI_STOP_COMMAND "stopscan"
+#endif
+
+#ifndef FLIPPERGOTCHI_CHANNEL_SETTLE_MS
+#define FLIPPERGOTCHI_CHANNEL_SETTLE_MS (300)
+#endif
+
+#ifndef FLIPPERGOTCHI_AUTO_SCAN_COMMAND
+#define FLIPPERGOTCHI_AUTO_SCAN_COMMAND "scanall"
+#endif
+
+#ifndef FLIPPERGOTCHI_AUTO_SCAN_DWELL_MS
+#define FLIPPERGOTCHI_AUTO_SCAN_DWELL_MS (15000)
+#endif
+
+#ifndef FLIPPERGOTCHI_AUTO_SNIFF_COMMAND
+#define FLIPPERGOTCHI_AUTO_SNIFF_COMMAND "sniffbeacon"
+#endif
+
+#ifndef FLIPPERGOTCHI_AUTO_SNIFF_DWELL_MS
+#define FLIPPERGOTCHI_AUTO_SNIFF_DWELL_MS (5000)
+#endif
+
+#ifndef FLIPPERGOTCHI_AUTO_SHORT_SNIFF_DWELL_MS
+#define FLIPPERGOTCHI_AUTO_SHORT_SNIFF_DWELL_MS (3000)
+#endif
+
+#ifndef FLIPPERGOTCHI_AP_SCAN_COMMAND
+#define FLIPPERGOTCHI_AP_SCAN_COMMAND "scanall"
+#endif
+
+#ifndef FLIPPERGOTCHI_AP_SCAN_DWELL_MS
+#define FLIPPERGOTCHI_AP_SCAN_DWELL_MS (15000)
+#endif
+
+#ifndef FLIPPERGOTCHI_BEACON_SNIFFER_COMMAND
+#define FLIPPERGOTCHI_BEACON_SNIFFER_COMMAND "sniffbeacon"
+#endif
+
+#ifndef FLIPPERGOTCHI_BEACON_SNIFFER_DWELL_MS
+#define FLIPPERGOTCHI_BEACON_SNIFFER_DWELL_MS (5000)
+#endif
+
+/*
+ * Leave blank to keep these as organizational placeholders until you decide which
+ * Marauder UART commands you want each module to send.
+ */
+#ifndef FLIPPERGOTCHI_PACKET_SNIFFER_COMMAND
+#define FLIPPERGOTCHI_PACKET_SNIFFER_COMMAND ""
+#endif
+
+#ifndef FLIPPERGOTCHI_PACKET_SNIFFER_DWELL_MS
+#define FLIPPERGOTCHI_PACKET_SNIFFER_DWELL_MS (5000)
+#endif
+
+#ifndef FLIPPERGOTCHI_TRACKED_AP_COMMAND
+#define FLIPPERGOTCHI_TRACKED_AP_COMMAND "scanall"
+#endif
+
+#ifndef FLIPPERGOTCHI_TRACKED_AP_DWELL_MS
+#define FLIPPERGOTCHI_TRACKED_AP_DWELL_MS (15000)
+#endif
+
+#ifndef FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND
+#define FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND "scanall"
+#endif
+
+#ifndef FLIPPERGOTCHI_ACTIVE_VALIDATION_DWELL_MS
+#define FLIPPERGOTCHI_ACTIVE_VALIDATION_DWELL_MS (15000)
+#endif
+
+#ifndef FLIPPERGOTCHI_CONNECTION_DIAGNOSTIC_COMMAND
+#define FLIPPERGOTCHI_CONNECTION_DIAGNOSTIC_COMMAND ""
+#endif
+
+#ifndef FLIPPERGOTCHI_CONNECTION_DIAGNOSTIC_DWELL_MS
+#define FLIPPERGOTCHI_CONNECTION_DIAGNOSTIC_DWELL_MS (5000)
+#endif
+
+#ifndef FLIPPERGOTCHI_CANONICAL_REPORT_BASENAME
+#define FLIPPERGOTCHI_CANONICAL_REPORT_BASENAME "flippergotchi_report"
+#endif

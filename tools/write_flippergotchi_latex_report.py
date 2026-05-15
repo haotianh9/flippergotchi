@@ -10,6 +10,12 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+CANONICAL_REPORT_BASENAME = "flippergotchi_report"
+LEGACY_REPORT_STEMS = (
+    "flippergotchi_long_run_report",
+    "flippergotchi_architecture_telemetry_report",
+)
+
 
 CODE_STRUCTURE_ROWS = [
     ("README.md", "Project goals and passive/authorized-lab scope."),
@@ -107,6 +113,14 @@ def load_device_windows(app_dir: Path) -> list[dict[str, Any]]:
             row.setdefault("source", str(path))
             rows.append(row)
     return rows
+
+
+def cleanup_legacy_reports(output_path: Path) -> None:
+    for stem in LEGACY_REPORT_STEMS:
+        for suffix in (".tex", ".pdf", ".aux", ".log", ".out"):
+            candidate = output_path.parent / f"{stem}{suffix}"
+            if candidate.exists() and candidate != output_path:
+                candidate.unlink()
 
 
 def tex_escape(value: Any) -> str:
@@ -292,7 +306,7 @@ def write_project_structure(lines: list[str]) -> None:
             "|           |-- long_run_summary.json",
             "|           |-- long_run_report.md",
             "|           |-- wireshark/",
-            "|           `-- flippergotchi_architecture_telemetry_report.*",
+            "|           `-- flippergotchi_report.*",
             "`-- vendor/",
             "    |-- ESP32Marauder/",
             "    |-- flipperzero-firmware/",
@@ -632,6 +646,7 @@ def build_report(
         r"\item Module/session records: \path{flippergotchi/modules/module_N.jsonl}.",
         r"\item Offline long-run summary: \path{long_run_summary.json}.",
         r"\item Offline long-run Markdown report: \path{long_run_report.md}.",
+        rf"\item Canonical LaTeX report: \path{{{CANONICAL_REPORT_BASENAME}.tex}} and \path{{{CANONICAL_REPORT_BASENAME}.pdf}}.",
         r"\item Wireshark pseudo-PCAP export: \path{wireshark/}.",
         r"\end{itemize}",
         "",
@@ -753,7 +768,12 @@ def main() -> int:
     parser.add_argument("pull_root", type=Path)
     parser.add_argument("--full-summary", type=Path, required=True)
     parser.add_argument("--long-summary", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "--keep-legacy",
+        action="store_true",
+        help="Keep old flippergotchi_long_run_report.* and flippergotchi_architecture_telemetry_report.* files",
+    )
     args = parser.parse_args()
 
     pull_root = args.pull_root.resolve()
@@ -761,11 +781,14 @@ def main() -> int:
     full_summary = load_json(args.full_summary)
     long_summary = load_json(args.long_summary)
     device_windows = load_device_windows(app_dir)
+    out_path = args.out or (pull_root / f"{CANONICAL_REPORT_BASENAME}.tex")
 
     report = build_report(pull_root, full_summary, long_summary, device_windows)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(report, encoding="utf-8")
-    print(f"Wrote {args.out}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(report, encoding="utf-8")
+    if not args.keep_legacy:
+        cleanup_legacy_reports(out_path)
+    print(f"Wrote {out_path}")
     return 0
 
 

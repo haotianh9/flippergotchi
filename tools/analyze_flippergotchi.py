@@ -64,8 +64,23 @@ def discover_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
 
     for path in paths:
         if path.is_dir():
-            telemetry_files.update(path.rglob("*.jsonl"))
-            raw_files.update(path.rglob("*.log"))
+            telemetry_root = path / "flippergotchi" / "telemetry"
+            raw_root = path / "flippergotchi" / "logs"
+            if telemetry_root.exists():
+                telemetry_files.update(telemetry_root.glob("*.jsonl"))
+            else:
+                telemetry_files.update(path.rglob("*.jsonl"))
+
+            if raw_root.exists():
+                raw_files.update(raw_root.glob("*.log"))
+            elif path.name == "logs":
+                raw_files.update(path.glob("*.log"))
+            else:
+                raw_files.update(
+                    candidate
+                    for candidate in path.rglob("*.log")
+                    if candidate.parent.name == "logs"
+                )
         elif path.suffix.lower() == ".jsonl":
             telemetry_files.add(path)
         elif path.suffix.lower() == ".log":

@@ -1,16 +1,27 @@
 #include "marauder_automation.h"
+#include "app_config.h"
 
 static const FlipperGotchiAutomationStage flippergotchi_default_sequence[] = {
-    {.command = "scanall", .dwell_ms = 15000, .capture_output = true},
-    {.command = "stopscan", .dwell_ms = 1000, .capture_output = true},
-    {.command = "sniffbeacon", .dwell_ms = 5000, .capture_output = true},
-    {.command = "stopscan", .dwell_ms = 500, .capture_output = true},
-    {.command = "sniffbeacon", .dwell_ms = 5000, .capture_output = true},
-    {.command = "stopscan", .dwell_ms = 500, .capture_output = true},
-    {.command = "sniffbeacon", .dwell_ms = 5000, .capture_output = true},
-    {.command = "stopscan", .dwell_ms = 500, .capture_output = true},
-    {.command = "sniffbeacon", .dwell_ms = 3000, .capture_output = true},
-    {.command = "stopscan", .dwell_ms = 500, .capture_output = true},
+    {.command = FLIPPERGOTCHI_AUTO_SCAN_COMMAND,
+     .dwell_ms = FLIPPERGOTCHI_AUTO_SCAN_DWELL_MS,
+     .capture_output = true},
+    {.command = FLIPPERGOTCHI_STOP_COMMAND, .dwell_ms = 1000, .capture_output = true},
+    {.command = FLIPPERGOTCHI_AUTO_SNIFF_COMMAND,
+     .dwell_ms = FLIPPERGOTCHI_AUTO_SNIFF_DWELL_MS,
+     .capture_output = true},
+    {.command = FLIPPERGOTCHI_STOP_COMMAND, .dwell_ms = 500, .capture_output = true},
+    {.command = FLIPPERGOTCHI_AUTO_SNIFF_COMMAND,
+     .dwell_ms = FLIPPERGOTCHI_AUTO_SNIFF_DWELL_MS,
+     .capture_output = true},
+    {.command = FLIPPERGOTCHI_STOP_COMMAND, .dwell_ms = 500, .capture_output = true},
+    {.command = FLIPPERGOTCHI_AUTO_SNIFF_COMMAND,
+     .dwell_ms = FLIPPERGOTCHI_AUTO_SNIFF_DWELL_MS,
+     .capture_output = true},
+    {.command = FLIPPERGOTCHI_STOP_COMMAND, .dwell_ms = 500, .capture_output = true},
+    {.command = FLIPPERGOTCHI_AUTO_SNIFF_COMMAND,
+     .dwell_ms = FLIPPERGOTCHI_AUTO_SHORT_SNIFF_DWELL_MS,
+     .capture_output = true},
+    {.command = FLIPPERGOTCHI_STOP_COMMAND, .dwell_ms = 500, .capture_output = true},
 };
 
 bool flippergotchi_automation_is_enabled(void) {
@@ -18,7 +29,7 @@ bool flippergotchi_automation_is_enabled(void) {
 }
 
 uint32_t flippergotchi_automation_channel_settle_ms(void) {
-    return 300;
+    return FLIPPERGOTCHI_CHANNEL_SETTLE_MS;
 }
 
 const FlipperGotchiAutomationStage*
@@ -31,5 +42,5 @@ const FlipperGotchiAutomationStage*
 }
 
 const char* flippergotchi_automation_default_sniff_command(void) {
-    return "sniffbeacon";
+    return FLIPPERGOTCHI_AUTO_SNIFF_COMMAND;
 }

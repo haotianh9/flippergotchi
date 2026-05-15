@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "services/active_trials.h"
+#include "services/app_config.h"
 #include "services/channel_scheduler.h"
 #include "services/marauder_automation.h"
 #include "services/module_catalog.h"
@@ -23,7 +24,6 @@
 #define TAG "FlipperGotchi"
 
 #define FLIPPERGOTCHI_UART_BAUD (115200)
-#define FLIPPERGOTCHI_STOP_COMMAND "stopscan"
 #define FLIPPERGOTCHI_RAW_PREFIX "session"
 #define FLIPPERGOTCHI_TELEMETRY_PREFIX "session"
 #define FLIPPERGOTCHI_WINDOWS_PREFIX "windows"
