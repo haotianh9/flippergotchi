@@ -22,14 +22,13 @@ to configure Flipper-side UART orchestration:
 - module command strings
 - module dwell times
 - canonical report basename
-
-Edit [active_trials.h](flipper_app/services/active_trials.h)
-only if you want to enable the separate owned-network `Active Deauth Trial` module:
-
 - `FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED`
 - `FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID`
 - `FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL`
 - `FLIPPERGOTCHI_ACTIVE_TRIAL_MS`
+
+That means yes: the whitelist-style owned-network settings are entered on the computer in
+`app_config.h`, then compiled into the Flipper app.
 
 If `FLIPPERGOTCHI_PACKET_SNIFFER_COMMAND` or
 `FLIPPERGOTCHI_CONNECTION_DIAGNOSTIC_COMMAND` is left as `""`, those modules stay in the UI as
@@ -54,6 +53,39 @@ python tools\analyze_flippergotchi.py experiments\flipper_sd\pull_2026-05-14_084
 
 The analyzer only treats `flippergotchi/logs/*.log` as raw UART logs, so LaTeX build logs no
 longer pollute the analysis.
+
+## Pull And Clean Device Logs
+
+Pull logs from the Flipper into a new timestamped experiment folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\pull_flippergotchi_logs.ps1
+```
+
+Pull logs and immediately run analyzer output generation:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\pull_flippergotchi_logs.ps1 -Analyze
+```
+
+Pull logs, analyze, and generate the canonical LaTeX report:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\pull_flippergotchi_logs.ps1 -Analyze -Report
+```
+
+Clean logs from the Flipper after copying them:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\clean_flippergotchi_logs.ps1 -ListFirst
+```
+
+Recommended workflow:
+
+1. Run the app on Flipper and collect a session.
+2. Pull logs with `pull_flippergotchi_logs.ps1`.
+3. Inspect the copied files and analysis output on the computer.
+4. Clean `/ext/apps_data/flippergotchi` on the device with `clean_flippergotchi_logs.ps1`.
 
 ## Generate The One Canonical LaTeX Report
 

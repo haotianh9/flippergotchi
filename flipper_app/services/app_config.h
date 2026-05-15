@@ -92,3 +92,23 @@
 #ifndef FLIPPERGOTCHI_CANONICAL_REPORT_BASENAME
 #define FLIPPERGOTCHI_CANONICAL_REPORT_BASENAME "flippergotchi_report"
 #endif
+
+/*
+ * Owned-network active-trial gating. These values are still only used by the
+ * separate Active Deauth Trial module, not by the automatic loop.
+ */
+#ifndef FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED
+#define FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED (0)
+#endif
+
+#ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID
+#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID ""
+#endif
+
+#ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL
+#define FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL (0)
+#endif
+
+#ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_MS
+#define FLIPPERGOTCHI_ACTIVE_TRIAL_MS (1000)
+#endif

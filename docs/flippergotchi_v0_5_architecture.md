@@ -5,7 +5,7 @@ implement Wi-Fi packet handling itself; it sends bounded text commands to ESP32 
 UART, receives Marauder text output, parses the lines it understands, and writes raw plus
 structured logs for offline learning.
 
-Compile-time UART command and timing configuration lives in
+Compile-time UART command, timing, and owned-network allowlist configuration lives in
 `flipper_app/services/app_config.h`.
 
 ## Runtime Structure

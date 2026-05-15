@@ -3,9 +3,8 @@
 These runs exercise Flipper-side UART orchestration and logging. The ESP32/Marauder firmware is
 treated as the command receiver and text-output source.
 
-Before running modules, set UART command strings and dwell timings in
-`flipper_app/services/app_config.h`. Owned-network active trial gating stays in
-`flipper_app/services/active_trials.h`.
+Before running modules, set UART command strings, dwell timings, and owned-network allowlist
+values in `flipper_app/services/app_config.h`.
 
 ## 1. AP Scan Baseline
 
