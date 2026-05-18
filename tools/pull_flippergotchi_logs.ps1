@@ -2,7 +2,8 @@ param(
     [string]$Port = "auto",
     [string]$DestinationRoot = ".\experiments\flipper_sd",
     [switch]$Analyze,
-    [switch]$Report
+    [switch]$Report,
+    [switch]$CleanReportIntermediates
 )
 
 $ErrorActionPreference = "Stop"
@@ -63,6 +64,14 @@ if($Report) {
         & $pdflatex.Source -interaction=nonstopmode -halt-on-error -output-directory .\docs .\docs\flippergotchi_report.tex | Out-Null
         if($LASTEXITCODE -ne 0) {
             throw "Report .tex was generated, but pdflatex failed on pass 2."
+        }
+    }
+
+    if($CleanReportIntermediates) {
+        powershell -ExecutionPolicy Bypass -File .\tools\clean_flippergotchi_report.ps1
+
+        if($LASTEXITCODE -ne 0) {
+            throw "Report generation worked, but intermediate cleanup failed."
         }
     }
 }

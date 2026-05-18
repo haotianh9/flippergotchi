@@ -39,6 +39,7 @@ CODE_STRUCTURE_ROWS = [
     ("tools/inspect_wireshark.py", "Wireshark-export inspector using pyshark/tshark when available and a standard-library PCAP fallback otherwise."),
     ("tools/verify_wireshark_setup.py", "Local checker for Wireshark GUI, tshark, pyshark, and readable telemetry PCAP output."),
     ("tools/write_flippergotchi_latex_report.py", "This report generator; reads summary JSON and on-device windows, then writes the LaTeX source."),
+    ("tools/clean_flippergotchi_report.ps1", "Windows helper that removes LaTeX intermediate files for the canonical report in docs/ on demand, while keeping the .tex and optional PDF."),
     ("tools/pull_flippergotchi_logs.ps1", "Windows helper that copies /ext/apps_data/flippergotchi from the device into a timestamped local experiment folder, with optional analyzer/report steps."),
     ("tools/clean_flippergotchi_logs.ps1", "Windows helper that removes /ext/apps_data/flippergotchi from the device after logs have been copied."),
     ("experiments/flipper_sd/pull_2026-05-14_0847/", "Current pulled SD-card dataset and derived outputs: app-data logs, JSONL telemetry, summaries, and Wireshark exports."),

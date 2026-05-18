@@ -85,6 +85,9 @@ powershell -ExecutionPolicy Bypass -File .\tools\pull_flippergotchi_logs.ps1 -An
 
 If `pdflatex` is available, the pull script also compiles `docs/flippergotchi_report.pdf`.
 
+Add `-CleanReportIntermediates` if you want the `.aux`, `.bbl`, `.synctex.gz`, and similar LaTeX
+intermediate files removed after report generation.
+
 Clean logs from the Flipper after copying them:
 
 ```powershell
@@ -111,6 +114,18 @@ This writes:
 
 - `docs/flippergotchi_report.tex`
 - `docs/flippergotchi_report.pdf` when `pdflatex` is available
+
+Remove report intermediates on demand:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\clean_flippergotchi_report.ps1
+```
+
+Preview which intermediate files would be removed:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\clean_flippergotchi_report.ps1 -ListOnly
+```
 
 By default, the report tool also removes the older duplicate LaTeX families:
 
