@@ -1,0 +1,402 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\setlist{nosep}
+\title{FlipperGotchi Modular UART Architecture and Telemetry Report}
+\author{FlipperGotchi learning build}
+\date{2026-05-14}
+\begin{document}
+\maketitle
+
+\section{Project Organization}
+The FlipperGotchi project has three layers: the Flipper external app, local Python analysis/export tools, and vendored firmware references. The owned project code is fully enumerated below; the large third-party vendor trees are included as dependency roots because expanding every upstream firmware file would drown out the FlipperGotchi architecture.
+
+\begin{verbatim}
+flippergotchi/
+|-- README.md
+|-- docs/
+|   |-- flippergotchi_v0_5_architecture.md
+|   `-- flippergotchi_v0_5_experiments.md
+|-- flipper_app/
+|   |-- application.fam
+|   |-- flippergotchi.c
+|   |-- flippergotchi.png
+|   `-- services/
+|       |-- app_config.h
+|       |-- active_trials.c / active_trials.h
+|       |-- channel_scheduler.c / channel_scheduler.h
+|       |-- marauder_automation.c / marauder_automation.h
+|       |-- module_catalog.c / module_catalog.h
+|       |-- storage_log.c / storage_log.h
+|       |-- telemetry_parser.c / telemetry_parser.h
+|       `-- uart_link.c / uart_link.h
+|-- tools/
+|   |-- analyze_flippergotchi.py
+|   |-- export_wireshark.py
+|   |-- inspect_wireshark.py
+|   |-- pull_flippergotchi_logs.ps1
+|   |-- clean_flippergotchi_logs.ps1
+|   |-- verify_wireshark_setup.py
+|   `-- write_flippergotchi_latex_report.py
+|-- experiments/
+|   `-- flipper_sd/
+|       `-- pull_2026-05-14_0847/
+|           |-- flippergotchi/
+|           |   |-- logs/
+|           |   |-- telemetry/
+|           |   `-- windows/
+|           |-- long_run_summary.json
+|           |-- long_run_report.md
+|           `-- wireshark/
+|-- docs/
+|   `-- flippergotchi_report.*
+`-- vendor/
+    |-- ESP32Marauder/
+    |-- flipperzero-firmware/
+    `-- unleashed-firmware/
+\end{verbatim}
+
+\begingroup
+\small
+\begin{longtable}{@{}p{0.34\linewidth}@{\hspace{0.02\linewidth}}p{0.61\linewidth}@{}}
+\caption{Repository code/data structure and responsibilities.}\label{tab:code-structure}\\
+\toprule
+Path & Role \\
+\midrule
+\endfirsthead
+\toprule
+Path & Role \\
+\midrule
+\endhead
+\path{README.md} & Project goals and passive/authorized-lab scope. \\
+\path{docs/flippergotchi_v0_5_architecture.md} & v0.5 modular app architecture, services, data structures, scheduler design, log schemas, and active-module boundaries. \\
+\path{docs/flippergotchi_v0_5_experiments.md} & Short modular learning-run guide for AP scan, sniffing, scheduler benchmark, tracking, validation, and owned-network active trials. \\
+\path{flipper_app/application.fam} & Flipper external-app manifest used by the firmware build. \\
+\path{flipper_app/flippergotchi.c} & Main Flipper application: modular UI, lifecycle, OTG setup, UART callback, worker dispatch, JSONL writers, dwell-window accounting, and stop/start behavior. \\
+\path{flipper_app/flippergotchi.png} & Application icon asset. \\
+\path{flipper_app/services/app_config.h} & Computer-side compile-time UART orchestration config: command strings, dwell timings, report basename, and owned-network active-trial allowlist values. \\
+\path{flipper_app/services/module_catalog.c/.h} & First-class passive and active module catalog: names, strategies, UART commands, scheduler/window behavior, and allowlist flags. \\
+\path{flipper_app/services/active_trials.c/.h} & Owned-AP active deauth-trial guard: compile-time BSSID/channel allowlist, timing cap, bounded UART command, and JSONL logging. \\
+\path{flipper_app/services/uart_link.c/.h} & USART acquisition, interrupt receive path, stream buffer, RX worker thread, transmit helpers, and callback registration. \\
+\path{flipper_app/services/storage_log.c/.h} & SD-card app-data folder creation, unique log-name allocation, write/sync/close helpers, and path/byte accounting. \\
+\path{flipper_app/services/telemetry_parser.c/.h} & Marauder text parser for sniffbeacon rows, scan AP-list rows, and compact CSI summary rows, normalized into a compact telemetry record. \\
+\path{flipper_app/services/marauder_automation.c/.h} & Default passive command sequence: scanall, stopscan, repeated sniffbeacon windows, and channel-settle timing. \\
+\path{flipper_app/services/channel_scheduler.c/.h} & Dynamic channel scheduler: scan-derived candidates, visits, dwell time, score breakdown, smoothed score, and next-channel choice reason. \\
+\path{tools/analyze_flippergotchi.py} & Offline analyzer for raw logs and telemetry JSONL; produces channel scores, AP summaries, aggregate windows, recommendations, Markdown, and JSON. \\
+\path{tools/export_wireshark.py} & Exporter that wraps telemetry, windows, channel summaries, and AP summaries as Ethernet/IPv4/UDP pseudo-PCAP packets with matching TSV indexes. \\
+\path{tools/inspect_wireshark.py} & Wireshark-export inspector using pyshark/tshark when available and a standard-library PCAP fallback otherwise. \\
+\path{tools/verify_wireshark_setup.py} & Local checker for Wireshark GUI, tshark, pyshark, and readable telemetry PCAP output. \\
+\path{tools/write_flippergotchi_latex_report.py} & This report generator; reads summary JSON and on-device windows, then writes the LaTeX source. \\
+\path{tools/pull_flippergotchi_logs.ps1} & Windows helper that copies /ext/apps\_data/flippergotchi from the device into a timestamped local experiment folder, with optional analyzer/report steps. \\
+\path{tools/clean_flippergotchi_logs.ps1} & Windows helper that removes /ext/apps\_data/flippergotchi from the device after logs have been copied. \\
+\path{experiments/flipper_sd/pull_2026-05-14_0847/} & Current pulled SD-card dataset and derived outputs: app-data logs, JSONL telemetry, summaries, and Wireshark exports. \\
+\path{vendor/ESP32Marauder/} & Vendored upstream ESP32 Marauder firmware, release binaries, setup headers, assets, and hardware references. \\
+\path{vendor/flipperzero-firmware/} & Vendored upstream Flipper Zero firmware reference tree. \\
+\path{vendor/unleashed-firmware/} & Vendored Unleashed firmware reference tree used for Flipper app/build context. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+\section{Runtime Flow}
+The system starts at the Flipper UI and moves through UART capture, line parsing, in-memory scheduling, SD-card logging, offline analysis, and Wireshark export.
+
+\begingroup
+\small
+\begin{longtable}{@{}p{0.34\linewidth}@{\hspace{0.02\linewidth}}p{0.61\linewidth}@{}}
+\caption{End-to-end control and data flow.}\label{tab:runtime-flow}\\
+\toprule
+Phase & Flow \\
+\midrule
+\endfirsthead
+\toprule
+Phase & Flow \\
+\midrule
+\endhead
+\texttt{Boot and allocation} & The app disables expansion, enables OTG power for the Wi-Fi board, opens GUI/storage records, allocates the view dispatcher, view model, mutex, storage logs, module config, dynamic scheduler, and UART link. \\
+\texttt{Module selection} & The idle UI cycles first-class modules with left/right. OK starts the selected module; OK while running stops it. \\
+\texttt{Start run} & OK resets per-run counters, records the selected module and strategy, opens raw log, telemetry JSONL, module JSONL, and optional window JSONL files under apps\_data/flippergotchi, then starts the worker. \\
+\texttt{Automation loop} & Auto Agent and Scheduler Benchmark run the default Marauder sequence. Scan stages send scanall/stopscan. Sniff stages ask the dynamic scheduler for a discovered candidate, send channel -s N, wait for settle, start a window, send sniffbeacon, then finish and score the window. \\
+\texttt{Single-module run} & AP Scan, Beacon Sniffer, Tracked AP, Active Validation, and Active Deauth Trial dispatch one bounded UART command plan and log module metadata around the run. \\
+\texttt{UART receive path} & The serial IRQ pushes bytes into a Furi stream buffer. The UART worker drains chunks and calls the app RX callback. \\
+\texttt{Line processing} & The RX callback writes raw bytes to the raw log, assembles newline-terminated text, parses AP/beacon telemetry and optional CSI summary telemetry, updates scheduler observations for AP events, updates the active window, remembers BSSIDs, and writes event JSONL. \\
+\texttt{Window finish} & A sniff window is converted into FlipperGotchiDwellWindow, scored with a component breakdown, written to windows\_N.jsonl, and used to select the next channel/dwell. \\
+\texttt{Stop and cleanup} & Stop sends stopscan, joins the automation thread, closes any active window, syncs/closes logs, frees UART/storage/UI resources, restores OTG state, and re-enables expansion. \\
+\texttt{Active modules} & Active modules are first-class module entries. Validation and deauth trials require owned-AP configuration, are operator-started, and are not reachable from Auto Agent scheduling. \\
+\texttt{Offline analysis} & The analyzer merges JSONL telemetry and raw Marauder logs into normalized Observation records, channel summaries, AP summaries, aggregate windows, and a recommendation. \\
+\texttt{Wireshark export} & The exporter serializes telemetry/analysis records as JSON UDP payloads inside pseudo Ethernet/IPv4 packets, preserving tick-derived timing for Wireshark and pyshark workflows. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+\section{In-Memory Data Structures}
+These are the concrete C and Python structures that carry state from the first button press through the final analysis files.
+
+\subsection{Flipper C Structures}
+\begingroup
+\small
+\begin{longtable}{@{}p{0.33\linewidth}@{\hspace{0.015\linewidth}}p{0.22\linewidth}@{\hspace{0.015\linewidth}}p{0.38\linewidth}@{}}
+\caption{C structs and enums used by the on-device Flipper app.}\label{tab:c-data-structures}\\
+\toprule
+Structure & Location & Stored state / role \\
+\midrule
+\endfirsthead
+\toprule
+Structure & Location & Stored state / role \\
+\midrule
+\endhead
+\texttt{FlipperGotchiRunState} & \path{flipper_app/flippergotchi.c} & UI/run state enum: Idle, Running, Stopping, and Error. \\
+\texttt{FlipperGotchiModuleKind} & \path{flipper_app/services/module_catalog.h} & First-class module enum for Auto Agent, AP Scan, Beacon Sniffer, Packet Sniffer, Scheduler Benchmark, Tracked AP, Active Validation, Connection Diagnostic, Active Deauth Trial, and Logs/Session. \\
+\texttt{FlipperGotchiModuleDescriptor} & \path{flipper_app/services/module_catalog.h} & Static module metadata: names, strategy, UART command, dwell, active RF flag, runnable flag, scheduler/window usage, and allowlist requirement. \\
+\texttt{FlipperGotchiModuleConfig} & \path{flipper_app/services/module_catalog.h} & Per-run module config: module kind, strategy, optional target, allowed channel list, dwell/time limits, and allowlist status. \\
+\texttt{FlipperGotchiWindowStats} & \path{flipper_app/flippergotchi.c} & Live on-device sniff-window accumulator: active flag, start tick, cycle, dwell, channel, AP counts, split novelty, repeat count, activity counters, RSSI summary, and hashed per-window BSSID memory. \\
+\texttt{FlipperGotchiViewModel} & \path{flipper_app/flippergotchi.c} & Locked GUI model: run state, selected/running module, RX counters, telemetry and window counters, scheduler score, cycle, dwell, channel, mode/status strings, log labels, and last-RX preview. \\
+\texttt{FlipperGotchiApp} & \path{flipper_app/flippergotchi.c} & Top-level app object: GUI, storage, view handles, mutex, automation thread, UART link, raw, telemetry, window and module logs, scheduler, module config, active window, counters, mode/strategy, line buffer, JSON buffers, and hashed global BSSID memory. \\
+\texttt{FlipperGotchiTelemetryKind} & \path{flipper_app/services/telemetry_parser.h} & Telemetry kind enum: unknown, beacon, scan\_ap, and csi\_summary. \\
+\texttt{FlipperGotchiTelemetry} & \path{flipper_app/services/telemetry_parser.h} & Parsed Marauder record: valid flag, kind, channel, RSSI, BSSID string, SSID string, and optional CSI summary fields such as buffer length, amplitude mean/std, noise floor, and first-word-invalid flag. \\
+\texttt{FlipperGotchiDwellWindow} & \path{flipper_app/services/channel_scheduler.h} & Completed sniff-window summary passed into the scheduler: channel, dwell\_ms, AP counts, split novelty, repeat count, activity counters, and RSSI mean. \\
+\texttt{FlipperGotchiScoreBreakdown} & \path{flipper_app/services/channel_scheduler.h} & Per-window score components: yield, novelty, RSSI, exploration, coverage, recent penalty, repeat penalty, and total. \\
+\texttt{FlipperGotchiChannelScheduler} & \path{flipper_app/services/channel_scheduler.h} & Dynamic scheduler state: bounded candidate list, per-channel observations, visits, windows, scores, score breakdowns, spent-ms arrays, current/previous channel, decision count, dwell\_ms, and choice reason. \\
+\texttt{FlipperGotchiAutomationStage} & \path{flipper_app/services/marauder_automation.h} & One automation step: Marauder command string, dwell\_ms, and capture\_output flag. \\
+\texttt{FlipperGotchiStorageLog} & \path{flipper_app/services/storage_log.c} & Opaque storage wrapper: Storage pointer, File pointer, active path buffer, and bytes-written counter. \\
+\texttt{FlipperGotchiUartLink} & \path{flipper_app/services/uart_link.c} & Opaque UART wrapper: RX worker thread, stream buffer, serial handle, RX chunk buffer, callback pointer, and callback context. \\
+\texttt{FlipperGotchiUartWorkerEvent} & \path{flipper_app/services/uart_link.c} & Worker event bits for stop and RX notifications. \\
+\texttt{FlipperGotchiActiveTrialPlan} & \path{flipper_app/services/active_trials.h} & Validated manual owned-network deauth-trial plan: configured channel, capped duration, allowlisted BSSID, channel command, and bounded UART trial command. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+\subsection{Python Analysis Structures}
+\begingroup
+\small
+\begin{longtable}{@{}p{0.33\linewidth}@{\hspace{0.015\linewidth}}p{0.22\linewidth}@{\hspace{0.015\linewidth}}p{0.38\linewidth}@{}}
+\caption{Python dataclasses used by the local analysis and Wireshark tools.}\label{tab:python-data-structures}\\
+\toprule
+Structure & Location & Stored state / role \\
+\midrule
+\endfirsthead
+\toprule
+Structure & Location & Stored state / role \\
+\midrule
+\endhead
+\texttt{Observation} & \path{tools/analyze_flippergotchi.py} & Normalized telemetry observation from JSONL or raw logs: source, kind, mode, module, strategy, channel, reported channel, RSSI, BSSID, SSID, tick, cycle, active channel, dwell\_ms, and optional CSI summary fields. \\
+\texttt{RawMetrics} & \path{tools/analyze_flippergotchi.py} & Raw-log side counters: Marauder commands, data-frame line count, AP data-frame counters, and selected-channel counts. \\
+\texttt{PacketRecord} & \path{tools/export_wireshark.py} & Pseudo-PCAP packet model: timestamp\_ms, source and destination IP, source and destination UDP port, and JSON payload bytes. \\
+\texttt{PacketView} & \path{tools/inspect_wireshark.py} & Decoded packet model used by pyshark or fallback reader: source file, frame number, timestamp, IP and UDP addresses, payload, and backend label. \\
+\bottomrule
+\end{longtable}
+\endgroup
+
+\section{On-Disk Data Structures}
+The app writes four primary on-device products: raw UART text, event telemetry JSONL, dwell-window JSONL, and module/session JSONL. The tools then build summary JSON, Markdown, TSV, and pseudo-PCAP views from those records.
+
+\subsection{SD-Card Layout}
+\begin{verbatim}
+/ext/apps_data/flippergotchi/
+|-- logs/session_N.log        raw Marauder UART text
+|-- telemetry/session_N.jsonl parsed AP/beacon event JSONL
+|-- windows/windows_N.jsonl   completed sniff dwell-window JSONL
+`-- modules/module_N.jsonl    module start/stop and active-trial JSONL
+\end{verbatim}
+
+\subsection{Telemetry Event JSONL}
+\begin{verbatim}
+{"type":"event","kind":"beacon|scan_ap|csi_summary","tick":uint32,
+ "cycle":uint32,"module":"Auto Agent|...","strategy":"name",
+ "stage":"scanall|sniffbeacon|...","active_channel":uint8,
+ "reported_channel":int,"channel":int,"channel_mismatch":bool,"rssi":int,
+ "bssid":"aa:bb:cc:dd:ee:ff","ssid":"name","dwell_ms":uint32,
+ "csi_len":int,"csi_amp_mean_x100":int,"csi_amp_std_x100":int,
+ "noise_floor":int,"first_word_invalid":bool}
+\end{verbatim}
+
+\subsection{On-Device Window JSONL}
+\begin{verbatim}
+{"type":"window","tick":uint32,"cycle":uint32,"module":"name",
+ "strategy":"name","mode":"sniff","ch":uint8,"active_channel":uint8,
+ "dwell_s":uint32,"aps_seen":uint16,"new_aps":uint16,
+ "new_in_window":uint16,"new_in_session":uint16,"known_repeat":uint16,
+ "beacons":uint16,"probes":uint16,"data_frames":uint16,"eapol":uint16,
+ "rssi_mean":int,"rssi_min":int,"rssi_max":int,
+ "score_*_x100":uint32,"penalty_*_x100":uint32,
+ "score":float,"score_x100":uint32,"reason":"text","choice_reason":"text"}
+\end{verbatim}
+
+\subsection{Module JSONL}
+\begin{verbatim}
+{"type":"module","phase":"start|stop","tick":uint32,"cycle":uint32,
+ "module":"name","strategy":"name","active_rf":bool,
+ "runnable":bool,"requires_allowlist":bool,"allowlist_ok":bool,
+ "raw_log":"path","telemetry_log":"path","windows_log":"path"}
+\end{verbatim}
+
+\subsection{Offline Summary JSON}
+\begin{verbatim}
+{
+  "input": {"telemetry_files": [], "raw_files": [],
+            "malformed_jsonl_lines": int},
+  "totals": {"telemetry_events": int, "raw_ap_observations": int,
+             "unique_aps": int, "raw_data_frames": int,
+             "csi_events": int, "csi_channels": int,
+             "commands": {}, "selected_channels": {},
+             "tick_start": int|null, "tick_end": int|null},
+  "channels": [channel_summary],
+  "csi_channels": [csi_channel_summary],
+  "top_aps_by_observations": [ap_summary],
+  "windows": [analysis_window],
+  "recommendation": {"next_channel": int, "dwell_s": int,
+                     "reason": "text"}
+}
+\end{verbatim}
+
+\subsection{Wireshark Pseudo-PCAP Mapping}
+\begin{itemize}
+\item UDP 57770: telemetry event records from \path{telemetry_events.pcap}.
+\item UDP 57771: on-device and offline window records from \path{analysis_windows.pcap}.
+\item UDP 57772: channel-summary records from \path{channel_summary.pcap}.
+\item UDP 57773: AP-summary records from \path{top_aps.pcap}.
+\item Source IP format: \path{10.70.<channel>.<stream-host>}; each UDP payload is one JSON record.
+\end{itemize}
+
+\section{Capture and Analysis Workflow}
+This report documents a FlipperGotchi learning run copied from \path{experiments/flipper_sd/pull_2026-05-14_0847}. The app sends Marauder UART commands, receives text output, writes raw UART logs, writes per-event JSONL telemetry, writes compact on-device dwell-window JSONL records, and in v0.5 records module/session metadata.
+
+\begin{enumerate}
+\item The Flipper app was run in automation mode. It alternated \texttt{scanall} sweeps with multiple \texttt{channel -s <n>} / \texttt{sniffbeacon} dwell windows.
+\item The Flipper SD app-data folder was copied to the workstation.
+\item The current long run was separated from earlier sessions on the SD card by focusing the main analysis on \texttt{session\_3.log}, \texttt{session\_3.jsonl}, and \texttt{windows\_0.jsonl}.
+\item Raw Marauder text and event telemetry were analyzed with the local Python analyzer to produce channel, AP, dwell, RSSI, and scheduler summaries.
+\item The telemetry was exported into Wireshark-openable pseudo-PCAP files. These files wrap JSON records as Ethernet/IP/UDP packets so that Wireshark, tshark, and pyshark can filter and inspect them.
+\item This LaTeX report and PDF were generated from the machine-readable analysis outputs.
+\end{enumerate}
+
+\section{Generated Artifacts}
+\begin{itemize}
+\item Raw UART logs: \path{flippergotchi/logs/*.log}.
+\item Main long-run raw log: \path{flippergotchi/logs/session_3.log}.
+\item Event telemetry: \path{flippergotchi/telemetry/session_3.jsonl}.
+\item On-device dwell windows: \path{flippergotchi/windows/windows_0.jsonl}.
+\item Module/session records: \path{flippergotchi/modules/module_N.jsonl}.
+\item Offline long-run summary: \path{long_run_summary.json}.
+\item Offline long-run Markdown report: \path{long_run_report.md}.
+\item Canonical LaTeX report: \path{docs/flippergotchi_report.tex} and \path{docs/flippergotchi_report.pdf}.
+\item Wireshark pseudo-PCAP export: \path{wireshark/}.
+\end{itemize}
+
+\section{Long-Run Results Summary}
+The capture is telemetry exported from the Flipper app and Marauder text output; the generated Wireshark files are Ethernet/IP/UDP pseudo-packets carrying JSON payloads, not raw 802.11 monitor-mode frames.
+
+\begin{itemize}
+\item Long-run telemetry events: \textbf{10253}.
+\item Unique AP/BSSID identifiers in the long-run analysis: \textbf{77}.
+\item Estimated timed span: \textbf{7.3 minutes}.
+\item Passive commands observed: scanall=9, sniffbeacon=32, channel=32, stopscan=41.
+\item CSI summary records: \textbf{0} across \textbf{0} channels; \textbf{0} marked first-word-invalid.
+\item On-device dwell-window records: \textbf{32}.
+\item Full SD pull also contains earlier sessions: 10594 total event records and 84 total AP/BSSID identifiers.
+\end{itemize}
+
+\section{Channel-Level Findings}
+Channel 1 remains the dominant beacon source, but channel 6 is now clearly a second high-value channel rather than just a scan-only candidate. Channel 11 is useful but much lower yield than channels 1 and 6 in this run.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{rrrrrrrrr}
+\toprule
+Ch & Score & Events & APs & New & Beacons & Dwell s & Beacon/s & RSSI \\
+\midrule
+1 & 21.72 & 7796 & 35 & 34 & 7637 & 224.00 & 34.094 & -70.39 \\
+6 & 10.68 & 1952 & 22 & 20 & 1844 & 191.50 & 9.629 & -59.06 \\
+11 & 6.65 & 339 & 16 & 14 & 265 & 130.00 & 2.038 & -62.81 \\
+13 & 1.21 & 51 & 3 & 3 & 35 & 125.00 & 0.280 & -65.71 \\
+4 & 0.99 & 71 & 3 & 3 & 56 & 140.00 & 0.400 & -55.77 \\
+3 & 0.80 & 26 & 2 & 1 & 21 & 65.00 & 0.323 & -52.46 \\
+10 & 0.80 & 7 & 2 & 1 & 4 & 50.00 & 0.080 & -53.00 \\
+2 & 0.69 & 5 & 2 & 0 & 3 & 35.00 & 0.086 & -54.20 \\
+12 & 0.40 & 6 & 2 & 1 & 4 & 35.00 & 0.114 & -64.33 \\
+\bottomrule
+\end{tabular}
+\caption{Long-run channel summary sorted by the offline information score.}
+\label{tab:channels}
+\end{table}
+
+\section{On-Device Dwell Windows}
+The on-device window log confirms that the app no longer stayed on one channel. It produced multiple dwell windows across the channels discovered in this run. This is the correct shape for the scan/sniff/scheduler loop: scanall provides the coarse map, then short sniff windows provide per-channel yield estimates.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{rrrrrrrr}
+\toprule
+Ch & Windows & Dwell s & AP hits & New hits & Beacons & Mean score & Max score \\
+\midrule
+11 & 1 & 5.00 & 15 & 4 & 264 & 56.19 & 56.19 \\
+1 & 18 & 175.00 & 482 & 386 & 7631 & 50.22 & 74.20 \\
+6 & 7 & 65.00 & 102 & 37 & 1843 & 31.00 & 37.13 \\
+4 & 1 & 5.00 & 3 & 0 & 56 & 11.85 & 11.85 \\
+13 & 1 & 5.00 & 1 & 0 & 35 & 7.36 & 7.36 \\
+3 & 1 & 5.00 & 2 & 0 & 21 & 4.75 & 4.75 \\
+12 & 1 & 5.00 & 2 & 1 & 4 & 1.73 & 1.73 \\
+2 & 1 & 5.00 & 2 & 1 & 3 & 1.55 & 1.55 \\
+10 & 1 & 5.00 & 1 & 0 & 4 & 1.26 & 1.26 \\
+\bottomrule
+\end{tabular}
+\caption{On-device dwell-window records grouped by channel.}
+\label{tab:device-windows}
+\end{table}
+
+\section{Scheduler Interpretation}
+\begin{itemize}
+\item Offline recommendation after this long run: sniff channel \textbf{2} for about \textbf{6} seconds.
+\item Recommendation reason: exploration: channel has much less sniff dwell than the current best.
+\item Channel selections observed in the raw command stream: ch 1: 18, ch 2: 1, ch 3: 1, ch 4: 1, ch 6: 7, ch 10: 1, ch 11: 1, ch 12: 1, ch 13: 1.
+\item The scheduler is still beacon-heavy. This is acceptable for the current passive AP-mapping stage, but client/probe/EAPOL behavior is not yet represented strongly in the reward.
+\end{itemize}
+
+\section{Top AP Observations}
+\begin{longtable}{rrrlp{0.27\linewidth}p{0.25\linewidth}}
+\caption{Most frequently observed AP identifiers in the long run.}\label{tab:aps}\\
+\toprule
+Obs. & Ch & RSSI & Age s & BSSID & SSID \\
+\midrule
+\endfirsthead
+\toprule
+Obs. & Ch & RSSI & Age s & BSSID & SSID \\
+\midrule
+\endhead
+1686 & 1,2 & -55.10 & 5.51 & <redacted-bssid> & <redacted-target> \\
+963 & 1,6 & -66.57 & 0.84 & <redacted-mac> & Numericable-8b18 \\
+713 & 1 & -68.09 & 6.77 & <redacted-mac> & NUMERICABLE-5F8E \\
+639 & 6 & -30.28 & 0.89 & <redacted-bssid> & <redacted-target> \\
+530 & 1 & -74.23 & 7.55 & <redacted-mac> & NUMERICABLE-78C8 \\
+501 & 1 & -71.76 & 5.51 & <redacted-mac> & NUMERICABLE-61EA \\
+490 & 1 & -74.07 & 9.20 & <redacted-mac> & NUMERICABLE-4683 \\
+430 & 1 & -74.34 & 7.17 & <redacted-mac> & Numericable-27b0 \\
+385 & 1 & -78.39 & 5.85 & <redacted-mac> & NUMERICABLE-EA75 \\
+342 & 1 & -78.87 & 8.57 & <redacted-mac> & NUMERICABLE-5091 \\
+\bottomrule
+\end{longtable}
+
+\section{Limitations}
+\begin{itemize}
+\item The Wireshark files are pseudo-PCAP telemetry containers. They are useful for filtering, stream-following, and plotting JSON records, but they are not raw Wi-Fi frames.
+\item Probe, EAPOL, and client dynamics remain mostly absent in this dataset. The current evidence is strongest for AP distribution, beacon activity, channel dwell, and RSSI.
+\item Legacy logs only have a single \texttt{new\_aps} counter. The v0.5 app splits novelty into \texttt{new\_in\_window}, \texttt{new\_in\_session}, and \texttt{known\_repeat} using hashed BSSID memory.
+\item Active modules are separate first-class modules in v0.5. They are not invoked by \texttt{Auto Agent} and require explicit owned-AP configuration where applicable.
+\end{itemize}
+
+\section{Next Experiment}
+\begin{enumerate}
+\item Run the v0.5 module sequence after clearing or isolating old SD sessions.
+\item Start with AP Scan, then Beacon Sniffer, then Auto Agent or Scheduler Benchmark.
+\item Confirm module/session records exist for every run.
+\item Compare on-device windows against offline windows and tune score component weights.
+\item Use Active Validation and Active Deauth Trial only as separate owned-network modules.
+\end{enumerate}
+
+\end{document}

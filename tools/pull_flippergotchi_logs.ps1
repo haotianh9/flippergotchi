@@ -26,7 +26,7 @@ $summaryJson = Join-Path $pullRoot "analysis_summary.json"
 $reportMd = Join-Path $pullRoot "long_run_report.md"
 $windowsJsonl = Join-Path $pullRoot "analysis_windows.jsonl"
 $longSummaryJson = Join-Path $pullRoot "long_run_summary.json"
-$reportTex = Join-Path $pullRoot "flippergotchi_report.tex"
+$reportTex = Join-Path ".\\docs" "flippergotchi_report.tex"
 
 if($Analyze -or $Report) {
     python .\tools\analyze_flippergotchi.py `
@@ -51,6 +51,19 @@ if($Report) {
 
     if($LASTEXITCODE -ne 0) {
         throw "Analyzer worked, but report generation failed."
+    }
+
+    $pdflatex = Get-Command pdflatex -ErrorAction SilentlyContinue
+    if($pdflatex) {
+        & $pdflatex.Source -interaction=nonstopmode -halt-on-error -output-directory .\docs .\docs\flippergotchi_report.tex | Out-Null
+        if($LASTEXITCODE -ne 0) {
+            throw "Report .tex was generated, but pdflatex failed on pass 1."
+        }
+
+        & $pdflatex.Source -interaction=nonstopmode -halt-on-error -output-directory .\docs .\docs\flippergotchi_report.tex | Out-Null
+        if($LASTEXITCODE -ne 0) {
+            throw "Report .tex was generated, but pdflatex failed on pass 2."
+        }
     }
 }
 

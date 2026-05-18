@@ -83,6 +83,8 @@ Pull logs, analyze, and generate the canonical LaTeX report:
 powershell -ExecutionPolicy Bypass -File .\tools\pull_flippergotchi_logs.ps1 -Analyze -Report
 ```
 
+If `pdflatex` is available, the pull script also compiles `docs/flippergotchi_report.pdf`.
+
 Clean logs from the Flipper after copying them:
 
 ```powershell
@@ -107,7 +109,8 @@ python tools\write_flippergotchi_latex_report.py `
 
 This writes:
 
-- `experiments/flipper_sd/pull_2026-05-14_0847/flippergotchi_report.tex`
+- `docs/flippergotchi_report.tex`
+- `docs/flippergotchi_report.pdf` when `pdflatex` is available
 
 By default, the report tool also removes the older duplicate LaTeX families:
 

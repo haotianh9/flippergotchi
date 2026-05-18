@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 CANONICAL_REPORT_BASENAME = "flippergotchi_report"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CANONICAL_REPORT_DIR = REPO_ROOT / "docs"
 LEGACY_REPORT_STEMS = (
     "flippergotchi_long_run_report",
     "flippergotchi_architecture_telemetry_report",
@@ -39,7 +41,7 @@ CODE_STRUCTURE_ROWS = [
     ("tools/write_flippergotchi_latex_report.py", "This report generator; reads summary JSON and on-device windows, then writes the LaTeX source."),
     ("tools/pull_flippergotchi_logs.ps1", "Windows helper that copies /ext/apps_data/flippergotchi from the device into a timestamped local experiment folder, with optional analyzer/report steps."),
     ("tools/clean_flippergotchi_logs.ps1", "Windows helper that removes /ext/apps_data/flippergotchi from the device after logs have been copied."),
-    ("experiments/flipper_sd/pull_2026-05-14_0847/", "Current pulled SD-card dataset and derived outputs: app-data logs, JSONL telemetry, summaries, Wireshark exports, LaTeX, and PDF."),
+    ("experiments/flipper_sd/pull_2026-05-14_0847/", "Current pulled SD-card dataset and derived outputs: app-data logs, JSONL telemetry, summaries, and Wireshark exports."),
     ("vendor/ESP32Marauder/", "Vendored upstream ESP32 Marauder firmware, release binaries, setup headers, assets, and hardware references."),
     ("vendor/flipperzero-firmware/", "Vendored upstream Flipper Zero firmware reference tree."),
     ("vendor/unleashed-firmware/", "Vendored Unleashed firmware reference tree used for Flipper app/build context."),
@@ -311,8 +313,9 @@ def write_project_structure(lines: list[str]) -> None:
             "|           |   `-- windows/",
             "|           |-- long_run_summary.json",
             "|           |-- long_run_report.md",
-            "|           |-- wireshark/",
-            "|           `-- flippergotchi_report.*",
+            "|           `-- wireshark/",
+            "|-- docs/",
+            "|   `-- flippergotchi_report.*",
             "`-- vendor/",
             "    |-- ESP32Marauder/",
             "    |-- flipperzero-firmware/",
@@ -693,7 +696,7 @@ def build_report(
         r"\item Module/session records: \path{flippergotchi/modules/module_N.jsonl}.",
         r"\item Offline long-run summary: \path{long_run_summary.json}.",
         r"\item Offline long-run Markdown report: \path{long_run_report.md}.",
-        rf"\item Canonical LaTeX report: \path{{{CANONICAL_REPORT_BASENAME}.tex}} and \path{{{CANONICAL_REPORT_BASENAME}.pdf}}.",
+        rf"\item Canonical LaTeX report: \path{{docs/{CANONICAL_REPORT_BASENAME}.tex}} and \path{{docs/{CANONICAL_REPORT_BASENAME}.pdf}}.",
         r"\item Wireshark pseudo-PCAP export: \path{wireshark/}.",
         r"\end{itemize}",
         "",
@@ -848,7 +851,7 @@ def main() -> int:
     full_summary = load_json(args.full_summary)
     long_summary = load_json(args.long_summary)
     device_windows = load_device_windows(app_dir)
-    out_path = args.out or (pull_root / f"{CANONICAL_REPORT_BASENAME}.tex")
+    out_path = args.out or (CANONICAL_REPORT_DIR / f"{CANONICAL_REPORT_BASENAME}.tex")
 
     report = build_report(pull_root, full_summary, long_summary, device_windows)
     out_path.parent.mkdir(parents=True, exist_ok=True)
