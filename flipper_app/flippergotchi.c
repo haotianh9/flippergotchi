@@ -121,7 +121,7 @@ typedef struct {
     char line_buf[FLIPPERGOTCHI_LINE_SIZE];
     char escaped_ssid[128];
     char escaped_bssid[40];
-    char telemetry_json[512];
+    char telemetry_json[768];
     char window_json[768];
     char module_json[512];
     size_t line_len;
@@ -248,9 +248,18 @@ static const char*
         return "beacon";
     case FlipperGotchiTelemetryKindScanAp:
         return "scan_ap";
+    case FlipperGotchiTelemetryKindCsiSummary:
+        return "csi_summary";
     default:
         return "unknown";
     }
+}
+
+static bool flippergotchi_telemetry_is_ap_event(const FlipperGotchiTelemetry* telemetry) {
+    if(!telemetry) return false;
+
+    return telemetry->kind == FlipperGotchiTelemetryKindBeacon ||
+           telemetry->kind == FlipperGotchiTelemetryKindScanAp;
 }
 
 static char flippergotchi_ascii_lower(char c) {
@@ -410,7 +419,9 @@ static void flippergotchi_write_telemetry_locked(
         "{\"type\":\"event\",\"kind\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
         "\"module\":\"%s\",\"strategy\":\"%s\",\"stage\":\"%s\",\"active_channel\":%u,"
         "\"reported_channel\":%d,\"channel\":%d,\"channel_mismatch\":%s,"
-        "\"rssi\":%d,\"bssid\":\"%s\",\"ssid\":\"%s\",\"dwell_ms\":%lu}\n",
+        "\"rssi\":%d,\"bssid\":\"%s\",\"ssid\":\"%s\",\"dwell_ms\":%lu,"
+        "\"csi_len\":%d,\"csi_amp_mean_x100\":%d,\"csi_amp_std_x100\":%d,"
+        "\"noise_floor\":%d,\"first_word_invalid\":%s}\n",
         flippergotchi_telemetry_kind_name(telemetry->kind),
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
@@ -427,7 +438,12 @@ static void flippergotchi_write_telemetry_locked(
         telemetry->rssi,
         app->escaped_bssid,
         app->escaped_ssid,
-        (unsigned long)app->dwell_ms);
+        (unsigned long)app->dwell_ms,
+        telemetry->csi_len,
+        telemetry->csi_amp_mean_x100,
+        telemetry->csi_amp_std_x100,
+        telemetry->noise_floor,
+        telemetry->csi_first_word_invalid ? "true" : "false");
 
     if(len > 0) {
         size_t to_write = (size_t)len;
@@ -533,9 +549,11 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
     FlipperGotchiTelemetry telemetry;
     if(!flippergotchi_telemetry_parse_line(line, &telemetry)) return;
 
-    flippergotchi_channel_scheduler_observe(&app->scheduler, &telemetry);
-    bool globally_new_ap = flippergotchi_remember_bssid_locked(app, telemetry.bssid);
-    flippergotchi_window_observe_locked(app, &telemetry, globally_new_ap);
+    if(flippergotchi_telemetry_is_ap_event(&telemetry)) {
+        flippergotchi_channel_scheduler_observe(&app->scheduler, &telemetry);
+        bool globally_new_ap = flippergotchi_remember_bssid_locked(app, telemetry.bssid);
+        flippergotchi_window_observe_locked(app, &telemetry, globally_new_ap);
+    }
     app->telemetry_events++;
     flippergotchi_write_telemetry_locked(app, &telemetry);
 }

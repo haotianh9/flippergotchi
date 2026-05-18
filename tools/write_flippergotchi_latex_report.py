@@ -29,7 +29,7 @@ CODE_STRUCTURE_ROWS = [
     ("flipper_app/services/active_trials.c/.h", "Owned-AP active deauth-trial guard: compile-time BSSID/channel allowlist, timing cap, bounded UART command, and JSONL logging."),
     ("flipper_app/services/uart_link.c/.h", "USART acquisition, interrupt receive path, stream buffer, RX worker thread, transmit helpers, and callback registration."),
     ("flipper_app/services/storage_log.c/.h", "SD-card app-data folder creation, unique log-name allocation, write/sync/close helpers, and path/byte accounting."),
-    ("flipper_app/services/telemetry_parser.c/.h", "Marauder text parser for sniffbeacon rows and scan AP-list rows, normalized into a compact telemetry record."),
+    ("flipper_app/services/telemetry_parser.c/.h", "Marauder text parser for sniffbeacon rows, scan AP-list rows, and compact CSI summary rows, normalized into a compact telemetry record."),
     ("flipper_app/services/marauder_automation.c/.h", "Default passive command sequence: scanall, stopscan, repeated sniffbeacon windows, and channel-settle timing."),
     ("flipper_app/services/channel_scheduler.c/.h", "Dynamic channel scheduler: scan-derived candidates, visits, dwell time, score breakdown, smoothed score, and next-channel choice reason."),
     ("tools/analyze_flippergotchi.py", "Offline analyzer for raw logs and telemetry JSONL; produces channel scores, AP summaries, aggregate windows, recommendations, Markdown, and JSON."),
@@ -53,7 +53,7 @@ RUNTIME_FLOW_ROWS = [
     ("Automation loop", "Auto Agent and Scheduler Benchmark run the default Marauder sequence. Scan stages send scanall/stopscan. Sniff stages ask the dynamic scheduler for a discovered candidate, send channel -s N, wait for settle, start a window, send sniffbeacon, then finish and score the window."),
     ("Single-module run", "AP Scan, Beacon Sniffer, Tracked AP, Active Validation, and Active Deauth Trial dispatch one bounded UART command plan and log module metadata around the run."),
     ("UART receive path", "The serial IRQ pushes bytes into a Furi stream buffer. The UART worker drains chunks and calls the app RX callback."),
-    ("Line processing", "The RX callback writes raw bytes to the raw log, assembles newline-terminated text, parses AP/beacon telemetry, updates scheduler observations, updates the active window, remembers BSSIDs, and writes event JSONL."),
+    ("Line processing", "The RX callback writes raw bytes to the raw log, assembles newline-terminated text, parses AP/beacon telemetry and optional CSI summary telemetry, updates scheduler observations for AP events, updates the active window, remembers BSSIDs, and writes event JSONL."),
     ("Window finish", "A sniff window is converted into FlipperGotchiDwellWindow, scored with a component breakdown, written to windows_N.jsonl, and used to select the next channel/dwell."),
     ("Stop and cleanup", "Stop sends stopscan, joins the automation thread, closes any active window, syncs/closes logs, frees UART/storage/UI resources, restores OTG state, and re-enables expansion."),
     ("Active modules", "Active modules are first-class module entries. Validation and deauth trials require owned-AP configuration, are operator-started, and are not reachable from Auto Agent scheduling."),
@@ -70,8 +70,8 @@ C_DATA_STRUCTURE_ROWS = [
     ("FlipperGotchiWindowStats", "flipper_app/flippergotchi.c", "Live on-device sniff-window accumulator: active flag, start tick, cycle, dwell, channel, AP counts, split novelty, repeat count, activity counters, RSSI summary, and hashed per-window BSSID memory."),
     ("FlipperGotchiViewModel", "flipper_app/flippergotchi.c", "Locked GUI model: run state, selected/running module, RX counters, telemetry and window counters, scheduler score, cycle, dwell, channel, mode/status strings, log labels, and last-RX preview."),
     ("FlipperGotchiApp", "flipper_app/flippergotchi.c", "Top-level app object: GUI, storage, view handles, mutex, automation thread, UART link, raw, telemetry, window and module logs, scheduler, module config, active window, counters, mode/strategy, line buffer, JSON buffers, and hashed global BSSID memory."),
-    ("FlipperGotchiTelemetryKind", "flipper_app/services/telemetry_parser.h", "Telemetry kind enum: unknown, beacon, and scan_ap."),
-    ("FlipperGotchiTelemetry", "flipper_app/services/telemetry_parser.h", "Parsed Marauder AP/beacon record: valid flag, kind, channel, RSSI, BSSID string, and SSID string."),
+    ("FlipperGotchiTelemetryKind", "flipper_app/services/telemetry_parser.h", "Telemetry kind enum: unknown, beacon, scan_ap, and csi_summary."),
+    ("FlipperGotchiTelemetry", "flipper_app/services/telemetry_parser.h", "Parsed Marauder record: valid flag, kind, channel, RSSI, BSSID string, SSID string, and optional CSI summary fields such as buffer length, amplitude mean/std, noise floor, and first-word-invalid flag."),
     ("FlipperGotchiDwellWindow", "flipper_app/services/channel_scheduler.h", "Completed sniff-window summary passed into the scheduler: channel, dwell_ms, AP counts, split novelty, repeat count, activity counters, and RSSI mean."),
     ("FlipperGotchiScoreBreakdown", "flipper_app/services/channel_scheduler.h", "Per-window score components: yield, novelty, RSSI, exploration, coverage, recent penalty, repeat penalty, and total."),
     ("FlipperGotchiChannelScheduler", "flipper_app/services/channel_scheduler.h", "Dynamic scheduler state: bounded candidate list, per-channel observations, visits, windows, scores, score breakdowns, spent-ms arrays, current/previous channel, decision count, dwell_ms, and choice reason."),
@@ -84,7 +84,7 @@ C_DATA_STRUCTURE_ROWS = [
 
 
 PYTHON_DATA_STRUCTURE_ROWS = [
-    ("Observation", "tools/analyze_flippergotchi.py", "Normalized AP observation from JSONL or raw logs: source, mode, module, strategy, channel, reported channel, RSSI, BSSID, SSID, tick, cycle, active channel, and dwell_ms."),
+    ("Observation", "tools/analyze_flippergotchi.py", "Normalized telemetry observation from JSONL or raw logs: source, kind, mode, module, strategy, channel, reported channel, RSSI, BSSID, SSID, tick, cycle, active channel, dwell_ms, and optional CSI summary fields."),
     ("RawMetrics", "tools/analyze_flippergotchi.py", "Raw-log side counters: Marauder commands, data-frame line count, AP data-frame counters, and selected-channel counts."),
     ("PacketRecord", "tools/export_wireshark.py", "Pseudo-PCAP packet model: timestamp_ms, source and destination IP, source and destination UDP port, and JSON payload bytes."),
     ("PacketView", "tools/inspect_wireshark.py", "Decoded packet model used by pyshark or fallback reader: source file, frame number, timestamp, IP and UDP addresses, payload, and backend label."),
@@ -402,11 +402,13 @@ def write_file_data_schemas(lines: list[str]) -> None:
             "",
             r"\subsection{Telemetry Event JSONL}",
             r"\begin{verbatim}",
-            '{"type":"event","kind":"beacon|scan_ap","tick":uint32,',
+            '{"type":"event","kind":"beacon|scan_ap|csi_summary","tick":uint32,',
             ' "cycle":uint32,"module":"Auto Agent|...","strategy":"name",',
             ' "stage":"scanall|sniffbeacon|...","active_channel":uint8,',
             ' "reported_channel":int,"channel":int,"channel_mismatch":bool,"rssi":int,',
-            ' "bssid":"aa:bb:cc:dd:ee:ff","ssid":"name","dwell_ms":uint32}',
+            ' "bssid":"aa:bb:cc:dd:ee:ff","ssid":"name","dwell_ms":uint32,',
+            ' "csi_len":int,"csi_amp_mean_x100":int,"csi_amp_std_x100":int,',
+            ' "noise_floor":int,"first_word_invalid":bool}',
             r"\end{verbatim}",
             "",
             r"\subsection{On-Device Window JSONL}",
@@ -436,9 +438,11 @@ def write_file_data_schemas(lines: list[str]) -> None:
             '            "malformed_jsonl_lines": int},',
             '  "totals": {"telemetry_events": int, "raw_ap_observations": int,',
             '             "unique_aps": int, "raw_data_frames": int,',
+            '             "csi_events": int, "csi_channels": int,',
             '             "commands": {}, "selected_channels": {},',
             '             "tick_start": int|null, "tick_end": int|null},',
             '  "channels": [channel_summary],',
+            '  "csi_channels": [csi_channel_summary],',
             '  "top_aps_by_observations": [ap_summary],',
             '  "windows": [analysis_window],',
             '  "recommendation": {"next_channel": int, "dwell_s": int,',
@@ -528,6 +532,43 @@ def write_device_window_table(lines: list[str], windows: list[dict[str, Any]], l
             r"\end{tabular}",
             r"\caption{On-device dwell-window records grouped by channel.}",
             r"\label{tab:device-windows}",
+            r"\end{table}",
+            "",
+        ]
+    )
+
+
+def write_csi_table(lines: list[str], channels: list[dict[str, Any]], limit: int = 12) -> None:
+    lines.extend(
+        [
+            r"\begin{table}[htbp]",
+            r"\centering",
+            r"\small",
+            r"\begin{tabular}{rrrrrrrr}",
+            r"\toprule",
+            r"Ch & Events & MACs & RSSI & Amp mean & Amp std & Len & Invalid \\",
+            r"\midrule",
+        ]
+    )
+    for row in channels[:limit]:
+        lines.append(
+            "{} & {} & {} & {} & {} & {} & {} & {} \\\\".format(
+                row.get("channel"),
+                row.get("events"),
+                row.get("unique_macs"),
+                fmt(row.get("rssi_mean")),
+                fmt(row.get("amp_mean")),
+                fmt(row.get("amp_std_mean")),
+                fmt(row.get("csi_len_mean")),
+                row.get("first_word_invalid_events"),
+            )
+        )
+    lines.extend(
+        [
+            r"\bottomrule",
+            r"\end{tabular}",
+            r"\caption{Compact CSI summary records grouped by reported channel.}",
+            r"\label{tab:csi-channels}",
             r"\end{table}",
             "",
         ]
@@ -673,6 +714,11 @@ def build_report(
             f"channel={totals['commands'].get('channel', 0)}, "
             f"stopscan={totals['commands'].get('stopscan', 0)}."
         ),
+        (
+            f"\\item CSI summary records: \\textbf{{{totals.get('csi_events', 0)}}} across "
+            f"\\textbf{{{totals.get('csi_channels', 0)}}} channels; "
+            f"\\textbf{{{totals.get('csi_first_word_invalid_events', 0)}}} marked first-word-invalid."
+        ),
         f"\\item On-device dwell-window records: \\textbf{{{len(device_windows)}}}.",
         (
             f"\\item Full SD pull also contains earlier sessions: {full_totals['telemetry_events']} "
@@ -691,6 +737,21 @@ def build_report(
     )
 
     write_channel_table(lines, long_summary["channels"])
+
+    if long_summary.get("csi_channels"):
+        lines.extend(
+            [
+                r"\section{CSI Summary Readiness}",
+                (
+                    "When the ESP32 firmware emits compact CSI summary lines instead of raw CSI buffers, "
+                    "the Flipper app and offline tools can store and group them separately from AP-mapping telemetry. "
+                    "This keeps beacon/AP scheduler statistics stable while still preserving CSI-derived RSSI, "
+                    "amplitude summary, buffer length, and first-word-invalid status."
+                ),
+                "",
+            ]
+        )
+        write_csi_table(lines, long_summary["csi_channels"])
 
     lines.extend(
         [

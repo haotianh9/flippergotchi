@@ -199,6 +199,7 @@ void flippergotchi_channel_scheduler_observe(
     FlipperGotchiChannelScheduler* scheduler,
     const FlipperGotchiTelemetry* telemetry) {
     if(!scheduler || !telemetry || !telemetry->valid) return;
+    if(telemetry->kind == FlipperGotchiTelemetryKindCsiSummary) return;
 
     if(telemetry->channel > 0 &&
        telemetry->channel < (int)COUNT_OF(scheduler->observations)) {

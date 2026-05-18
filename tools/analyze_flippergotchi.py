@@ -23,6 +23,15 @@ AP_LINE_RE = re.compile(
     r"^\s*>?\s*(?P<rssi>-?\d+)\s+Ch:\s*(?P<channel>\d+)\s+"
     r"(?P<bssid>(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\s+ESSID:\s*(?P<ssid>.*)$"
 )
+CSI_LINE_RE = re.compile(
+    r"^\s*>?\s*CSI_SUM\s+CH:(?P<channel>\d+)\s+RSSI:(?P<rssi>-?\d+)\s+"
+    r"MAC:(?P<bssid>(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\s+LEN:(?P<csi_len>\d+)\s+"
+    r"AMP_MEAN_X100:(?P<csi_amp_mean_x100>-?\d+)\s+"
+    r"AMP_STD_X100:(?P<csi_amp_std_x100>-?\d+)"
+    r"(?:\s+NF:(?P<noise_floor>-?\d+))?"
+    r"(?:\s+FWI:(?P<first_word_invalid>[01]))?\s*$",
+    re.IGNORECASE,
+)
 DATA_LINE_RE = re.compile(
     r"^\s*>?\s*\d+:\s+"
     r"(?P<src_role>ap|sta):\s+(?P<src>(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})\s+->\s+"
@@ -36,6 +45,7 @@ HEX_TRAILER_RE = re.compile(r"\s+(?:[0-9a-fA-F]{2}\s+){1,4}$")
 @dataclass
 class Observation:
     source: str
+    kind: str
     mode: str
     module: str
     strategy: str
@@ -48,6 +58,11 @@ class Observation:
     cycle: int | None = None
     active_channel: int | None = None
     dwell_ms: int | None = None
+    csi_len: int | None = None
+    csi_amp_mean_x100: int | None = None
+    csi_amp_std_x100: int | None = None
+    noise_floor: int | None = None
+    first_word_invalid: bool | None = None
 
 
 @dataclass
@@ -124,6 +139,7 @@ def parse_jsonl_file(path: Path) -> tuple[list[Observation], int]:
             observations.append(
                 Observation(
                     source=str(path),
+                    kind=str(event.get("kind") or "unknown"),
                     mode=str(event.get("stage") or event.get("mode") or "telemetry"),
                     module=str(event.get("module") or ""),
                     strategy=str(event.get("strategy") or ""),
@@ -138,6 +154,17 @@ def parse_jsonl_file(path: Path) -> tuple[list[Observation], int]:
                     if "active_channel" in event
                     else None,
                     dwell_ms=int(event["dwell_ms"]) if "dwell_ms" in event else None,
+                    csi_len=int(event["csi_len"]) if "csi_len" in event else None,
+                    csi_amp_mean_x100=int(event["csi_amp_mean_x100"])
+                    if "csi_amp_mean_x100" in event
+                    else None,
+                    csi_amp_std_x100=int(event["csi_amp_std_x100"])
+                    if "csi_amp_std_x100" in event
+                    else None,
+                    noise_floor=int(event["noise_floor"]) if "noise_floor" in event else None,
+                    first_word_invalid=bool(event["first_word_invalid"])
+                    if "first_word_invalid" in event
+                    else None,
                 )
             )
 
@@ -172,6 +199,7 @@ def parse_raw_file(path: Path) -> tuple[list[Observation], RawMetrics]:
                 observations.append(
                     Observation(
                         source=str(path),
+                        kind="beacon",
                         mode=f"raw_{mode}",
                         module="raw",
                         strategy="raw",
@@ -180,6 +208,32 @@ def parse_raw_file(path: Path) -> tuple[list[Observation], RawMetrics]:
                         rssi=int(match.group("rssi")),
                         bssid=match.group("bssid").lower(),
                         ssid=clean_ssid(match.group("ssid")),
+                    )
+                )
+                continue
+
+            if match := CSI_LINE_RE.match(stripped):
+                observations.append(
+                    Observation(
+                        source=str(path),
+                        kind="csi_summary",
+                        mode=f"raw_{mode}",
+                        module="raw",
+                        strategy="raw",
+                        channel=int(match.group("channel")),
+                        reported_channel=int(match.group("channel")),
+                        rssi=int(match.group("rssi")),
+                        bssid=match.group("bssid").lower(),
+                        ssid="",
+                        csi_len=int(match.group("csi_len")),
+                        csi_amp_mean_x100=int(match.group("csi_amp_mean_x100")),
+                        csi_amp_std_x100=int(match.group("csi_amp_std_x100")),
+                        noise_floor=int(match.group("noise_floor"))
+                        if match.group("noise_floor") is not None
+                        else None,
+                        first_word_invalid=bool(int(match.group("first_word_invalid")))
+                        if match.group("first_word_invalid") is not None
+                        else None,
                     )
                 )
                 continue
@@ -244,12 +298,17 @@ def build_summary(
     telemetry_files: list[Path],
     raw_files: list[Path],
 ) -> dict[str, Any]:
-    timed = [event for event in telemetry if event.tick is not None]
-    all_observations = telemetry + raw_observations
+    ap_telemetry = [event for event in telemetry if event.kind != "csi_summary"]
+    csi_telemetry = [event for event in telemetry if event.kind == "csi_summary"]
+    ap_raw_observations = [event for event in raw_observations if event.kind != "csi_summary"]
+    csi_raw_observations = [event for event in raw_observations if event.kind == "csi_summary"]
+
+    timed = [event for event in ap_telemetry if event.tick is not None]
+    all_observations = ap_telemetry + ap_raw_observations
     max_tick = max((event.tick for event in timed if event.tick is not None), default=None)
     channel_mismatches = sum(
         1
-        for event in telemetry
+        for event in ap_telemetry
         if event.active_channel
         and event.reported_channel
         and event.active_channel != event.reported_channel
@@ -266,9 +325,9 @@ def build_summary(
 
     telemetry_by_channel: dict[int, list[Observation]] = defaultdict(list)
     raw_by_channel: dict[int, list[Observation]] = defaultdict(list)
-    for event in telemetry:
+    for event in ap_telemetry:
         telemetry_by_channel[event.channel].append(event)
-    for event in raw_observations:
+    for event in ap_raw_observations:
         raw_by_channel[event.channel].append(event)
 
     channel_ids = sorted(set(telemetry_by_channel) | set(raw_by_channel))
@@ -348,7 +407,47 @@ def build_summary(
 
     aps.sort(key=lambda item: (-item["observations"], item["bssid"]))
 
-    windows = build_windows(telemetry, first_seen_tick)
+    windows = build_windows(ap_telemetry, first_seen_tick)
+
+    csi_events = csi_telemetry + csi_raw_observations
+    csi_by_channel: dict[int, list[Observation]] = defaultdict(list)
+    for event in csi_events:
+        csi_by_channel[event.channel].append(event)
+
+    csi_channels: list[dict[str, Any]] = []
+    for channel in sorted(csi_by_channel):
+        events = csi_by_channel[channel]
+        rssi_values = [event.rssi for event in events]
+        amp_means = [
+            float(event.csi_amp_mean_x100) / 100.0
+            for event in events
+            if event.csi_amp_mean_x100 is not None
+        ]
+        amp_stds = [
+            float(event.csi_amp_std_x100) / 100.0
+            for event in events
+            if event.csi_amp_std_x100 is not None
+        ]
+        csi_lengths = [event.csi_len for event in events if event.csi_len is not None]
+        noise_floors = [event.noise_floor for event in events if event.noise_floor is not None]
+        invalid_count = sum(1 for event in events if event.first_word_invalid)
+        csi_channels.append(
+            {
+                "channel": channel,
+                "events": len(events),
+                "unique_macs": len({event.bssid for event in events if event.bssid}),
+                "rssi_mean": round(mean([float(value) for value in rssi_values]), 2),
+                "amp_mean": round(mean(amp_means), 2) if amp_means else None,
+                "amp_std_mean": round(mean(amp_stds), 2) if amp_stds else None,
+                "csi_len_mean": round(mean([float(value) for value in csi_lengths]), 2)
+                if csi_lengths
+                else None,
+                "noise_floor_mean": round(mean([float(value) for value in noise_floors]), 2)
+                if noise_floors
+                else None,
+                "first_word_invalid_events": invalid_count,
+            }
+        )
 
     return {
         "input": {
@@ -358,10 +457,15 @@ def build_summary(
         },
         "totals": {
             "telemetry_events": len(telemetry),
-            "raw_ap_observations": len(raw_observations),
+            "raw_ap_observations": len(ap_raw_observations),
             "unique_aps": len(ap_groups),
             "raw_data_frames": raw_metrics.data_frames,
             "channel_mismatches": channel_mismatches,
+            "csi_events": len(csi_events),
+            "csi_channels": len(csi_channels),
+            "csi_first_word_invalid_events": sum(
+                channel["first_word_invalid_events"] for channel in csi_channels
+            ),
             "modules": dict(modules),
             "commands": dict(raw_metrics.commands),
             "selected_channels": dict(raw_metrics.selected_channels),
@@ -369,6 +473,7 @@ def build_summary(
             "tick_end": max_tick,
         },
         "channels": channels,
+        "csi_channels": csi_channels,
         "top_aps_by_observations": aps[:20],
         "windows": windows,
         "recommendation": recommend_next_channel(channels),
@@ -472,6 +577,11 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
     lines.append(f"- Unique APs/BSSIDs: {totals['unique_aps']}")
     lines.append(f"- Raw AP/client frame lines: {totals['raw_data_frames']}")
     lines.append(f"- Channel mismatches: {totals.get('channel_mismatches', 0)}")
+    lines.append(
+        f"- CSI events: {totals.get('csi_events', 0)} across "
+        f"{totals.get('csi_channels', 0)} channels "
+        f"({totals.get('csi_first_word_invalid_events', 0)} first-word-invalid)"
+    )
     lines.append(f"- Modules: {totals.get('modules', {})}")
     lines.append(f"- Commands seen: {totals['commands']}")
     lines.append("")
@@ -496,6 +606,20 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
     )
     lines.append(f"- Reason: {recommendation['reason']}")
     lines.append("")
+    if summary.get("csi_channels"):
+        lines.append("## CSI Summary")
+        lines.append("")
+        lines.append(
+            "| ch | events | MACs | RSSI mean | amp mean | amp std mean | csi len mean | noise floor | invalid |"
+        )
+        lines.append("|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+        for channel in summary["csi_channels"]:
+            lines.append(
+                "| {channel} | {events} | {unique_macs} | {rssi_mean} | {amp_mean} | "
+                "{amp_std_mean} | {csi_len_mean} | {noise_floor_mean} | "
+                "{first_word_invalid_events} |".format(**channel)
+            )
+        lines.append("")
     lines.append("## Session Windows")
     lines.append("")
     for window in summary["windows"][:top]:

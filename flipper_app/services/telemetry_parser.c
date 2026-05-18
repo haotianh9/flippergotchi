@@ -13,6 +13,25 @@ static bool flippergotchi_is_hex_byte_token(const char* token) {
            flippergotchi_is_hex_digit(token[1]);
 }
 
+static bool flippergotchi_parse_int_field(const char* line, const char* prefix, int* out) {
+    if(!line || !prefix || !out) return false;
+
+    const char* start = strstr(line, prefix);
+    if(!start) return false;
+
+    return sscanf(start + strlen(prefix), "%d", out) == 1;
+}
+
+static const char* flippergotchi_skip_uart_prefix(const char* line) {
+    if(!line) return line;
+
+    while(*line == ' ' || *line == '\t' || *line == '>') {
+        line++;
+    }
+
+    return line;
+}
+
 void flippergotchi_telemetry_reset(FlipperGotchiTelemetry* telemetry) {
     if(!telemetry) return;
 
@@ -22,6 +41,11 @@ void flippergotchi_telemetry_reset(FlipperGotchiTelemetry* telemetry) {
     telemetry->rssi = 0;
     telemetry->bssid[0] = '\0';
     telemetry->ssid[0] = '\0';
+    telemetry->csi_len = 0;
+    telemetry->csi_amp_mean_x100 = 0;
+    telemetry->csi_amp_std_x100 = 0;
+    telemetry->noise_floor = 0;
+    telemetry->csi_first_word_invalid = false;
 }
 
 static void flippergotchi_copy_trimmed_ssid(char* dest, size_t dest_size, const char* src) {
@@ -117,9 +141,60 @@ static bool flippergotchi_telemetry_parse_list_ap(const char* line, FlipperGotch
     return true;
 }
 
+static bool flippergotchi_telemetry_parse_csi_summary(
+    const char* line,
+    FlipperGotchiTelemetry* out) {
+    int channel = 0;
+    int rssi = 0;
+    int csi_len = 0;
+    int amp_mean_x100 = 0;
+    int amp_std_x100 = 0;
+    char mac[FLIPPERGOTCHI_TELEMETRY_BSSID_SIZE];
+
+    int matched = sscanf(
+        line,
+        "CSI_SUM CH:%d RSSI:%d MAC:%17s LEN:%d AMP_MEAN_X100:%d AMP_STD_X100:%d",
+        &channel,
+        &rssi,
+        mac,
+        &csi_len,
+        &amp_mean_x100,
+        &amp_std_x100);
+    if(matched != 6) return false;
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindCsiSummary;
+    out->channel = channel;
+    out->rssi = rssi;
+    out->csi_len = csi_len;
+    out->csi_amp_mean_x100 = amp_mean_x100;
+    out->csi_amp_std_x100 = amp_std_x100;
+    snprintf(out->bssid, sizeof(out->bssid), "%s", mac);
+
+    int noise_floor = 0;
+    if(flippergotchi_parse_int_field(line, "NF:", &noise_floor)) {
+        out->noise_floor = noise_floor;
+    }
+
+    int first_word_invalid = 0;
+    if(flippergotchi_parse_int_field(line, "FWI:", &first_word_invalid)) {
+        out->csi_first_word_invalid = first_word_invalid != 0;
+    }
+
+    return true;
+}
+
 bool flippergotchi_telemetry_parse_line(const char* line, FlipperGotchiTelemetry* telemetry) {
     if(!line || !telemetry) return false;
 
+    line = flippergotchi_skip_uart_prefix(line);
+    if(!line || line[0] == '\0') {
+        flippergotchi_telemetry_reset(telemetry);
+        return false;
+    }
+
+    if(flippergotchi_telemetry_parse_csi_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_sniffbeacon(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_list_ap(line, telemetry)) return true;
 

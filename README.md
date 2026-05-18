@@ -11,6 +11,15 @@ ESP32 Marauder board. The Flipper side is responsible for:
 
 It does not implement ESP32 Wi-Fi packet capture or packet parsing internals.
 
+The Flipper parser currently understands:
+
+- AP/beacon lines such as `-54 Ch: 1 aa:bb:cc:dd:ee:ff ESSID: Example`
+- future compact CSI summary lines such as
+  `CSI_SUM CH:6 RSSI:-54 MAC:aa:bb:cc:dd:ee:ff LEN:128 AMP_MEAN_X100:1280 AMP_STD_X100:410 NF:-96 FWI:1`
+
+That CSI format is a Flipper-side UART contract for future ESP32 firmware work. The current app can
+parse and log it, but the vendored ESP32 Marauder firmware does not emit it yet.
+
 ## Where To Configure Things
 
 Edit [app_config.h](flipper_app/services/app_config.h)
