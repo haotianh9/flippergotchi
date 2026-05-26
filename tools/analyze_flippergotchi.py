@@ -29,7 +29,8 @@ CSI_LINE_RE = re.compile(
     r"AMP_MEAN_X100:(?P<csi_amp_mean_x100>-?\d+)\s+"
     r"AMP_STD_X100:(?P<csi_amp_std_x100>-?\d+)"
     r"(?:\s+NF:(?P<noise_floor>-?\d+))?"
-    r"(?:\s+FWI:(?P<first_word_invalid>[01]))?\s*$",
+    r"(?:\s+FWI:(?P<first_word_invalid>[01]))?"
+    r"(?:\s+SRC:(?P<csi_source>[A-Za-z0-9_-]+))?\s*$",
     re.IGNORECASE,
 )
 DATA_LINE_RE = re.compile(
@@ -63,6 +64,7 @@ class Observation:
     csi_amp_std_x100: int | None = None
     noise_floor: int | None = None
     first_word_invalid: bool | None = None
+    csi_source: str | None = None
 
 
 @dataclass
@@ -71,6 +73,16 @@ class RawMetrics:
     data_frames: int = 0
     ap_data_frames: Counter[str] = field(default_factory=Counter)
     selected_channels: Counter[int] = field(default_factory=Counter)
+
+
+@dataclass
+class TelemetryMetrics:
+    kinds: Counter[str] = field(default_factory=Counter)
+    mode_families: Counter[str] = field(default_factory=Counter)
+    wifi_states: Counter[str] = field(default_factory=Counter)
+    wifi_events: Counter[str] = field(default_factory=Counter)
+    link_rssi_values: list[int] = field(default_factory=list)
+    session_ids: Counter[str] = field(default_factory=Counter)
 
 
 def discover_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
@@ -108,8 +120,9 @@ def clean_ssid(value: str) -> str:
     return HEX_TRAILER_RE.sub("", value.strip())
 
 
-def parse_jsonl_file(path: Path) -> tuple[list[Observation], int]:
+def parse_jsonl_file(path: Path) -> tuple[list[Observation], TelemetryMetrics, int]:
     observations: list[Observation] = []
+    metrics = TelemetryMetrics()
     malformed = 0
 
     with path.open("r", encoding="utf-8", errors="replace") as file:
@@ -126,6 +139,33 @@ def parse_jsonl_file(path: Path) -> tuple[list[Observation], int]:
             if event.get("type") and event.get("type") != "event":
                 continue
 
+            kind = str(event.get("kind") or "unknown")
+            metrics.kinds[kind] += 1
+            mode_family = str(
+                event.get("category")
+                or event.get("transport_kind")
+                or event.get("mode_family")
+                or event.get("mode")
+                or "unknown"
+            )
+            metrics.mode_families[mode_family] += 1
+            session_id = str(event.get("session_id") or "")
+            if session_id:
+                metrics.session_ids[session_id] += 1
+
+            if kind == "wifi_status":
+                metrics.wifi_states[str(event.get("status") or "unknown")] += 1
+                continue
+            if kind == "wifi_event":
+                metrics.wifi_events[str(event.get("status") or "unknown")] += 1
+                continue
+            if kind == "link_rssi":
+                if "rssi" in event:
+                    metrics.link_rssi_values.append(int(event["rssi"]))
+                continue
+            if kind == "fgcap":
+                continue
+
             bssid = str(event.get("bssid", "")).lower()
             reported_channel = int(
                 event.get("reported_channel") or event.get("channel") or 0
@@ -139,9 +179,9 @@ def parse_jsonl_file(path: Path) -> tuple[list[Observation], int]:
             observations.append(
                 Observation(
                     source=str(path),
-                    kind=str(event.get("kind") or "unknown"),
+                    kind=kind,
                     mode=str(event.get("stage") or event.get("mode") or "telemetry"),
-                    module=str(event.get("module") or ""),
+                    module=str(event.get("action") or event.get("module") or ""),
                     strategy=str(event.get("strategy") or ""),
                     channel=channel,
                     reported_channel=reported_channel or None,
@@ -165,10 +205,11 @@ def parse_jsonl_file(path: Path) -> tuple[list[Observation], int]:
                     first_word_invalid=bool(event["first_word_invalid"])
                     if "first_word_invalid" in event
                     else None,
+                    csi_source=str(event.get("csi_source") or "") or None,
                 )
             )
 
-    return observations, malformed
+    return observations, metrics, malformed
 
 
 def parse_raw_file(path: Path) -> tuple[list[Observation], RawMetrics]:
@@ -234,6 +275,7 @@ def parse_raw_file(path: Path) -> tuple[list[Observation], RawMetrics]:
                         first_word_invalid=bool(int(match.group("first_word_invalid")))
                         if match.group("first_word_invalid") is not None
                         else None,
+                        csi_source=(match.group("csi_source") or "").lower() or None,
                     )
                 )
                 continue
@@ -292,6 +334,7 @@ def score_channel(
 
 def build_summary(
     telemetry: list[Observation],
+    telemetry_metrics: TelemetryMetrics,
     raw_observations: list[Observation],
     raw_metrics: RawMetrics,
     malformed_jsonl: int,
@@ -313,7 +356,7 @@ def build_summary(
         and event.reported_channel
         and event.active_channel != event.reported_channel
     )
-    modules = Counter(event.module or "legacy" for event in telemetry)
+    modules = Counter(event.module or "unknown" for event in telemetry)
 
     first_seen_tick: dict[str, int] = {}
     for event in sorted(timed, key=lambda item: item.tick or 0):
@@ -417,6 +460,7 @@ def build_summary(
     csi_channels: list[dict[str, Any]] = []
     for channel in sorted(csi_by_channel):
         events = csi_by_channel[channel]
+        sources = Counter(event.csi_source or "legacy" for event in events)
         rssi_values = [event.rssi for event in events]
         amp_means = [
             float(event.csi_amp_mean_x100) / 100.0
@@ -446,8 +490,11 @@ def build_summary(
                 if noise_floors
                 else None,
                 "first_word_invalid_events": invalid_count,
+                "sources": dict(sources),
             }
         )
+
+    csi_sources = Counter(event.csi_source or "legacy" for event in csi_events)
 
     return {
         "input": {
@@ -457,6 +504,8 @@ def build_summary(
         },
         "totals": {
             "telemetry_events": len(telemetry),
+            "telemetry_kinds": dict(telemetry_metrics.kinds),
+            "mode_families": dict(telemetry_metrics.mode_families),
             "raw_ap_observations": len(ap_raw_observations),
             "unique_aps": len(ap_groups),
             "raw_data_frames": raw_metrics.data_frames,
@@ -466,11 +515,28 @@ def build_summary(
             "csi_first_word_invalid_events": sum(
                 channel["first_word_invalid_events"] for channel in csi_channels
             ),
+            "csi_sources": dict(csi_sources),
             "modules": dict(modules),
             "commands": dict(raw_metrics.commands),
             "selected_channels": dict(raw_metrics.selected_channels),
             "tick_start": min((event.tick for event in timed), default=None),
             "tick_end": max_tick,
+        },
+        "sensing": {
+            "wifi_states": dict(telemetry_metrics.wifi_states),
+            "wifi_events": dict(telemetry_metrics.wifi_events),
+            "session_ids": dict(telemetry_metrics.session_ids),
+            "link_rssi_events": len(telemetry_metrics.link_rssi_values),
+            "link_rssi_mean": round(
+                mean([float(value) for value in telemetry_metrics.link_rssi_values]), 2
+            )
+            if telemetry_metrics.link_rssi_values
+            else None,
+            "link_rssi_stddev": round(
+                pstdev([float(value) for value in telemetry_metrics.link_rssi_values]), 2
+            )
+            if telemetry_metrics.link_rssi_values
+            else None,
         },
         "channels": channels,
         "csi_channels": csi_channels,
@@ -582,9 +648,25 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
         f"{totals.get('csi_channels', 0)} channels "
         f"({totals.get('csi_first_word_invalid_events', 0)} first-word-invalid)"
     )
+    if totals.get("csi_sources"):
+        lines.append(f"- CSI sources: {totals['csi_sources']}")
+    if totals.get("mode_families"):
+        lines.append(f"- Mode families: {totals['mode_families']}")
     lines.append(f"- Modules: {totals.get('modules', {})}")
     lines.append(f"- Commands seen: {totals['commands']}")
     lines.append("")
+    sensing = summary.get("sensing", {})
+    if sensing:
+        lines.append("## Router And CSI Session")
+        lines.append("")
+        lines.append(f"- Wi-Fi states: {sensing.get('wifi_states', {})}")
+        lines.append(f"- Wi-Fi events: {sensing.get('wifi_events', {})}")
+        lines.append(f"- Session ids: {sensing.get('session_ids', {})}")
+        lines.append(
+            f"- Link RSSI: {sensing.get('link_rssi_events', 0)} events, "
+            f"mean {sensing.get('link_rssi_mean')}, sd {sensing.get('link_rssi_stddev')}"
+        )
+        lines.append("")
     lines.append("## Channel Scores")
     lines.append("")
     lines.append(
@@ -677,10 +759,17 @@ def main() -> int:
     telemetry_files, raw_files = discover_files(args.paths)
 
     telemetry: list[Observation] = []
+    telemetry_metrics = TelemetryMetrics()
     malformed_jsonl = 0
     for path in telemetry_files:
-        parsed, malformed = parse_jsonl_file(path)
+        parsed, metrics, malformed = parse_jsonl_file(path)
         telemetry.extend(parsed)
+        telemetry_metrics.kinds.update(metrics.kinds)
+        telemetry_metrics.mode_families.update(metrics.mode_families)
+        telemetry_metrics.wifi_states.update(metrics.wifi_states)
+        telemetry_metrics.wifi_events.update(metrics.wifi_events)
+        telemetry_metrics.link_rssi_values.extend(metrics.link_rssi_values)
+        telemetry_metrics.session_ids.update(metrics.session_ids)
         malformed_jsonl += malformed
 
     telemetry_stems = {path.stem for path in telemetry_files}
@@ -698,6 +787,7 @@ def main() -> int:
 
     summary = build_summary(
         telemetry,
+        telemetry_metrics,
         raw_observations,
         raw_metrics,
         malformed_jsonl,

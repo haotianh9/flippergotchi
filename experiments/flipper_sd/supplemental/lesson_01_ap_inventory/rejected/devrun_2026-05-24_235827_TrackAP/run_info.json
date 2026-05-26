@@ -1,0 +1,22 @@
+{
+  "action": "TrackAP",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 25.0,
+  "delay_ms": 10000,
+  "capture_stream": true,
+  "artifacts": {
+    "session_log": "session_2.log",
+    "session_jsonl": "session_2.jsonl",
+    "module_jsonl": "module_2.jsonl",
+    "window_jsonl": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "1",
+    "before_telemetry": "1",
+    "before_modules": "1",
+    "before_windows": "-1"
+  }
+}

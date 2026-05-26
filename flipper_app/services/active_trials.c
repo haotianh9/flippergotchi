@@ -63,6 +63,19 @@ static uint32_t flippergotchi_active_trials_capped_ms(void) {
     return configured_ms;
 }
 
+static uint32_t flippergotchi_active_validation_capped_ms(void) {
+    uint32_t configured_ms = FLIPPERGOTCHI_ACTIVE_VALIDATION_DWELL_MS;
+    if(configured_ms == 0) configured_ms = 5000;
+    if(configured_ms > FLIPPERGOTCHI_ACTIVE_VALIDATION_MAX_MS) {
+        configured_ms = FLIPPERGOTCHI_ACTIVE_VALIDATION_MAX_MS;
+    }
+    return configured_ms;
+}
+
+static bool flippergotchi_active_trials_ssid_configured(const char* value) {
+    return value && value[0] != '\0';
+}
+
 bool flippergotchi_active_trials_build_plan(
     FlipperGotchiActiveTrialPlan* plan,
     char* reason,
@@ -123,6 +136,68 @@ bool flippergotchi_active_trials_target_configured(char* reason, size_t reason_s
     return true;
 }
 
+bool flippergotchi_active_validation_target_configured(char* reason, size_t reason_size) {
+    uint8_t bssid_bytes[6] = {0};
+
+    if(!FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED) {
+        flippergotchi_active_trials_reason(reason, reason_size, "active modules disabled");
+        return false;
+    }
+
+    if(!flippergotchi_active_trials_ssid_configured(FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID)) {
+        flippergotchi_active_trials_reason(reason, reason_size, "configure lab SSID");
+        return false;
+    }
+
+    if(!flippergotchi_active_trials_parse_bssid(
+           FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID, bssid_bytes)) {
+        flippergotchi_active_trials_reason(reason, reason_size, "configure lab BSSID");
+        return false;
+    }
+
+    if(FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL < 1 ||
+       FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL > 14) {
+        flippergotchi_active_trials_reason(reason, reason_size, "configure AP channel");
+        return false;
+    }
+
+    if(!FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND[0]) {
+        flippergotchi_active_trials_reason(reason, reason_size, "configure validation command");
+        return false;
+    }
+
+    flippergotchi_active_trials_reason(reason, reason_size, "ready");
+    return true;
+}
+
+bool flippergotchi_active_validation_build_plan(
+    FlipperGotchiActiveValidationPlan* plan,
+    char* reason,
+    size_t reason_size) {
+    if(!plan) {
+        flippergotchi_active_trials_reason(reason, reason_size, "missing plan");
+        return false;
+    }
+
+    memset(plan, 0, sizeof(FlipperGotchiActiveValidationPlan));
+    if(!flippergotchi_active_validation_target_configured(reason, reason_size)) {
+        return false;
+    }
+
+    plan->channel = FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL;
+    plan->dwell_ms = flippergotchi_active_validation_capped_ms();
+    snprintf(plan->ssid, sizeof(plan->ssid), "%s", FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID);
+    snprintf(plan->bssid, sizeof(plan->bssid), "%s", FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID);
+    snprintf(plan->channel_command, sizeof(plan->channel_command), "channel -s %u", plan->channel);
+    snprintf(
+        plan->validation_command,
+        sizeof(plan->validation_command),
+        "%s",
+        FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND);
+    flippergotchi_active_trials_reason(reason, reason_size, "ready");
+    return true;
+}
+
 static void flippergotchi_active_trials_json_escape(
     char* dest,
     size_t dest_size,
@@ -170,6 +245,44 @@ void flippergotchi_active_trials_write_log(
         plan->channel,
         (unsigned long)plan->trial_ms,
         plan->bssid,
+        escaped_note);
+    if(len <= 0) return;
+
+    size_t to_write = (size_t)len;
+    if(to_write >= sizeof(line)) to_write = sizeof(line) - 1;
+    flippergotchi_storage_log_write(log, (const uint8_t*)line, to_write);
+}
+
+void flippergotchi_active_validation_write_log(
+    FlipperGotchiStorageLog* log,
+    const FlipperGotchiActiveValidationPlan* plan,
+    const char* phase,
+    uint32_t cycle,
+    uint32_t tick,
+    int observed_rssi,
+    const char* note) {
+    if(!log || !plan || !flippergotchi_storage_log_is_open(log)) return;
+
+    char escaped_note[96];
+    char escaped_ssid[FLIPPERGOTCHI_TELEMETRY_SSID_SIZE];
+    char line[352];
+    flippergotchi_active_trials_json_escape(escaped_note, sizeof(escaped_note), note ? note : "");
+    flippergotchi_active_trials_json_escape(escaped_ssid, sizeof(escaped_ssid), plan->ssid);
+
+    int len = snprintf(
+        line,
+        sizeof(line),
+        "{\"type\":\"active_validation\",\"module\":\"Active Validation\","
+        "\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,\"ch\":%u,\"dwell_ms\":%lu,"
+        "\"bssid\":\"%s\",\"ssid\":\"%s\",\"observed_rssi\":%d,\"note\":\"%s\"}\n",
+        phase ? phase : "",
+        (unsigned long)tick,
+        (unsigned long)cycle,
+        plan->channel,
+        (unsigned long)plan->dwell_ms,
+        plan->bssid,
+        escaped_ssid,
+        observed_rssi,
         escaped_note);
     if(len <= 0) return;
 

@@ -1,0 +1,22 @@
+{
+  "action": "Auto",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 50.0,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_118.log",
+    "session_jsonl": "session_118.jsonl",
+    "module_jsonl": "module_112.jsonl",
+    "window_jsonl": "windows_31.jsonl",
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "117",
+    "before_telemetry": "117",
+    "before_modules": "111",
+    "before_windows": "30"
+  }
+}

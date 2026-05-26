@@ -1,0 +1,22 @@
+{
+  "action": "Beacon",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 18.0,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_3.log",
+    "session_jsonl": "session_3.jsonl",
+    "module_jsonl": "module_3.jsonl",
+    "window_jsonl": "windows_0.jsonl",
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "2",
+    "before_telemetry": "2",
+    "before_modules": "2",
+    "before_windows": "-1"
+  }
+}

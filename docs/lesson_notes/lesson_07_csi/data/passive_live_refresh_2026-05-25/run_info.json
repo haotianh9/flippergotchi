@@ -1,0 +1,22 @@
+{
+  "action": "CSIPSum",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 20.0,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_5.log",
+    "session_jsonl": "session_5.jsonl",
+    "module_jsonl": "module_5.jsonl",
+    "window_jsonl": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "4",
+    "before_telemetry": "4",
+    "before_modules": "4",
+    "before_windows": "1"
+  }
+}

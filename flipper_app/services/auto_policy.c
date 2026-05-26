@@ -1,0 +1,152 @@
+#include "auto_policy.h"
+
+#include "app_config.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static bool flippergotchi_auto_policy_due(
+    const FlipperGotchiAutoPolicyState* state,
+    FlipperGotchiActionKind action,
+    uint32_t interval_cycles) {
+    if(!state || interval_cycles == 0U) return false;
+    return state->cycles_started == 0U ||
+           (state->cycles_started - state->last_cycle_by_action[action]) >= interval_cycles;
+}
+
+static bool flippergotchi_auto_policy_action_ready(
+    const FlipperGotchiAutoPolicyContext* context,
+    FlipperGotchiActionKind action) {
+    if(!context) return false;
+    const FlipperGotchiActionDescriptor* descriptor = flippergotchi_action_descriptor(action);
+
+    if(!descriptor->auto_allowed) return false;
+    if(descriptor->requires_profile && !context->has_selected_profile) return false;
+    if(descriptor->requires_allowlist) {
+        if(action == FlipperGotchiActionKindActiveValidation && !context->active_validation_ready) {
+            return false;
+        }
+        if(action == FlipperGotchiActionKindActiveDeauthTrial && !context->active_deauth_ready) {
+            return false;
+        }
+    }
+    if(!flippergotchi_capability_state_supports(&context->capabilities, descriptor->capability_flags)) {
+        return false;
+    }
+
+    return descriptor->runnable;
+}
+
+static FlipperGotchiAutoDecision flippergotchi_auto_policy_make(
+    FlipperGotchiActionKind action,
+    const char* reason) {
+    FlipperGotchiAutoDecision decision;
+    memset(&decision, 0, sizeof(decision));
+    decision.action = action;
+    decision.valid = true;
+    snprintf(decision.reason, sizeof(decision.reason), "%s", reason ? reason : "");
+    return decision;
+}
+
+void flippergotchi_auto_policy_reset(FlipperGotchiAutoPolicyState* state) {
+    if(!state) return;
+    memset(state, 0, sizeof(*state));
+}
+
+void flippergotchi_auto_policy_note_result(
+    FlipperGotchiAutoPolicyState* state,
+    FlipperGotchiActionKind action,
+    bool success) {
+    if(!state || action >= FlipperGotchiActionKindCount) return;
+
+    if(success) {
+        state->failure_count[action] = 0;
+    } else {
+        state->failure_count[action]++;
+    }
+    state->last_cycle_by_action[action] = state->cycles_started;
+}
+
+FlipperGotchiAutoDecision flippergotchi_auto_policy_select(
+    FlipperGotchiAutoPolicyState* state,
+    const FlipperGotchiAutoPolicyContext* context,
+    bool benchmark_mode) {
+    FlipperGotchiAutoDecision invalid = {0};
+    if(!state || !context) return invalid;
+
+    state->cycles_started++;
+
+    if(!context->has_channel_candidates) {
+        return flippergotchi_auto_policy_make(
+            FlipperGotchiActionKindApScan, "bootstrap: no channel candidates");
+    }
+
+    if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
+                              context, FlipperGotchiActionKindRouterLinkCheck) &&
+       flippergotchi_auto_policy_due(
+           state,
+           FlipperGotchiActionKindRouterLinkCheck,
+           FLIPPERGOTCHI_AUTO_ROUTER_LINK_INTERVAL)) {
+        return flippergotchi_auto_policy_make(
+            FlipperGotchiActionKindRouterLinkCheck,
+            "router: selected profile and WiFi session available");
+    }
+
+    if(flippergotchi_auto_policy_action_ready(context, FlipperGotchiActionKindPassiveCsiSummary) &&
+       flippergotchi_auto_policy_due(
+           state,
+           FlipperGotchiActionKindPassiveCsiSummary,
+           FLIPPERGOTCHI_AUTO_PASSIVE_CSI_INTERVAL)) {
+        return flippergotchi_auto_policy_make(
+            FlipperGotchiActionKindPassiveCsiSummary,
+            "csi: periodic passive CSI summary on discovered channels");
+    }
+
+    if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
+                              context, FlipperGotchiActionKindRouterCsiSummary) &&
+       flippergotchi_auto_policy_due(
+           state,
+           FlipperGotchiActionKindRouterCsiSummary,
+           FLIPPERGOTCHI_AUTO_ROUTER_CSI_INTERVAL)) {
+        return flippergotchi_auto_policy_make(
+            FlipperGotchiActionKindRouterCsiSummary,
+            "router-csi: session healthy and router sensing enabled");
+    }
+
+    if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
+                              context, FlipperGotchiActionKindActiveValidation) &&
+       flippergotchi_auto_policy_due(
+           state,
+           FlipperGotchiActionKindActiveValidation,
+           FLIPPERGOTCHI_AUTO_ACTIVE_VALIDATION_INTERVAL)) {
+        return flippergotchi_auto_policy_make(
+            FlipperGotchiActionKindActiveValidation,
+            "active: validation configured and auto-eligible");
+    }
+
+    if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
+                              context, FlipperGotchiActionKindActiveDeauthTrial) &&
+       flippergotchi_auto_policy_due(
+           state,
+           FlipperGotchiActionKindActiveDeauthTrial,
+           FLIPPERGOTCHI_AUTO_ACTIVE_DEAUTH_INTERVAL)) {
+        return flippergotchi_auto_policy_make(
+            FlipperGotchiActionKindActiveDeauthTrial,
+            "active: deauth trial configured, allowlisted, and auto-eligible");
+    }
+
+    if(flippergotchi_auto_policy_action_ready(context, FlipperGotchiActionKindPacketSniffer) &&
+       flippergotchi_auto_policy_due(
+           state,
+           FlipperGotchiActionKindPacketSniffer,
+           FLIPPERGOTCHI_AUTO_PACKET_SNIFFER_INTERVAL)) {
+        return flippergotchi_auto_policy_make(
+            FlipperGotchiActionKindPacketSniffer,
+            "discovery: periodic packet sniffer coverage");
+    }
+
+    return flippergotchi_auto_policy_make(
+        FlipperGotchiActionKindBeaconSniffer,
+        benchmark_mode ? "benchmark: scheduler beacon dwell" :
+                         "baseline: scheduler-driven passive observation");
+}

@@ -1,0 +1,41 @@
+# Flipper SD Experiment Data
+
+This folder keeps the Flipper-path data artifacts.
+
+## Top-Level Layout
+
+- `devrun_2026-05-23_*`
+  - the retained validated Flipper-path sample set used by the current validation snapshot
+- `supplemental/`
+  - extra teaching or debugging runs that are useful, but not part of the main retained validation baseline
+- `validation_snapshot_2026-05-23.md`
+  - the canonical map from validated actions to retained sample runs
+
+## Current Cleanup Rule
+
+Keep the top level focused on the validated retained action set.
+
+Use `supplemental/` for:
+
+- lesson-specific fresh teaching captures
+- rejected launch attempts
+- extra comparison runs that are useful for study but not part of the canonical retained validation set
+
+Curated lesson-oriented study copies are now stored beside the corresponding lesson note under:
+
+- `docs/lesson_notes/lesson_XX_topic/data/`
+
+## Current Supplemental Content
+
+- lesson-specific supplemental teaching data now uses the same numbering rule as the lesson docs:
+  - `lesson_XX_topic`
+
+- `supplemental/lesson_01_ap_inventory/accepted/`
+  - fresh structured AP inventory capture used by Lesson 1
+- `supplemental/lesson_01_ap_inventory/rejected/`
+  - unsuccessful or superseded `TrackAP`/`APScan` lesson attempts kept only for traceability
+- `supplemental/refresh_2026-05-25/accepted/`
+  - fresh passive-CSI refresh that produced valid structured teaching evidence
+- `supplemental/refresh_2026-05-25/rejected/`
+  - fresh Beacon / Packet / Router-Link attempts that launched but did not produce valid
+    structured outputs

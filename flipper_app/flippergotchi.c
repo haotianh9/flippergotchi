@@ -5,21 +5,29 @@
 #include <gui/canvas.h>
 #include <gui/elements.h>
 #include <gui/gui.h>
+#include <gui/modules/submenu.h>
+#include <gui/modules/text_input.h>
 #include <gui/view.h>
 #include <gui/view_dispatcher.h>
 #include <storage/storage.h>
 
 #include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "services/active_trials.h"
+#include "services/action_registry.h"
+#include "services/auto_policy.h"
 #include "services/app_config.h"
+#include "services/capability_state.h"
 #include "services/channel_scheduler.h"
-#include "services/marauder_automation.h"
-#include "services/module_catalog.h"
+#include "services/host_stream.h"
+#include "services/router_session.h"
 #include "services/storage_log.h"
 #include "services/telemetry_parser.h"
 #include "services/uart_link.h"
+#include "services/wifi_profiles.h"
 
 #define TAG "FlipperGotchi"
 
@@ -29,14 +37,23 @@
 #define FLIPPERGOTCHI_WINDOWS_PREFIX "windows"
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_PREFIX "trial"
 #define FLIPPERGOTCHI_MODULE_PREFIX "module"
+#define FLIPPERGOTCHI_START_DEBUG_FILE EXT_PATH("apps_data/flippergotchi/start_debug.txt")
 #define FLIPPERGOTCHI_PREVIEW_SIZE (64)
 #define FLIPPERGOTCHI_STATUS_SIZE (40)
 #define FLIPPERGOTCHI_LABEL_SIZE (48)
 #define FLIPPERGOTCHI_MODE_SIZE (18)
+#define FLIPPERGOTCHI_POLICY_REASON_SIZE (96)
 #define FLIPPERGOTCHI_STRATEGY_SIZE (28)
+#define FLIPPERGOTCHI_SESSION_ID_SIZE (32)
+#define FLIPPERGOTCHI_PROFILE_PREVIEW_SIZE (48)
+#define FLIPPERGOTCHI_WIFI_COMMAND_SIZE (256)
 #define FLIPPERGOTCHI_LINE_SIZE (192)
 #define FLIPPERGOTCHI_SEEN_BSSID_HASH_COUNT (512)
 #define FLIPPERGOTCHI_WINDOW_BSSID_HASH_COUNT (64)
+#define FLIPPERGOTCHI_PROFILE_MENU_SELECT_BASE (100U)
+#define FLIPPERGOTCHI_PROFILE_MENU_ADD (1000U)
+#define FLIPPERGOTCHI_PROFILE_MENU_EDIT (1001U)
+#define FLIPPERGOTCHI_PROFILE_MENU_DELETE (1002U)
 
 typedef enum {
     FlipperGotchiRunStateIdle,
@@ -44,6 +61,27 @@ typedef enum {
     FlipperGotchiRunStateStopping,
     FlipperGotchiRunStateError,
 } FlipperGotchiRunState;
+
+typedef enum {
+    FlipperGotchiViewIdMain,
+    FlipperGotchiViewIdProfiles,
+    FlipperGotchiViewIdTextInput,
+} FlipperGotchiViewId;
+
+typedef enum {
+    FlipperGotchiProfileEditNone,
+    FlipperGotchiProfileEditAddSsid,
+    FlipperGotchiProfileEditAddPassword,
+    FlipperGotchiProfileEditEditSsid,
+    FlipperGotchiProfileEditEditPassword,
+} FlipperGotchiProfileEditStage;
+
+typedef struct {
+    bool has_action;
+    bool autostart;
+    FlipperGotchiActionKind action;
+    uint32_t startup_delay_ms;
+} FlipperGotchiLaunchConfig;
 
 typedef struct {
     bool active;
@@ -79,14 +117,16 @@ typedef struct {
     uint32_t cycle_count;
     uint32_t dwell_ms;
     uint8_t active_channel;
-    FlipperGotchiModuleKind selected_module;
-    FlipperGotchiModuleKind running_module;
+    FlipperGotchiActionKind selected_action;
+    FlipperGotchiActionKind running_action;
+    FlipperGotchiActionCategory selected_category;
     char mode[FLIPPERGOTCHI_MODE_SIZE];
     char module[FLIPPERGOTCHI_MODE_SIZE];
     char strategy[FLIPPERGOTCHI_STRATEGY_SIZE];
     char status[FLIPPERGOTCHI_STATUS_SIZE];
     char raw_label[FLIPPERGOTCHI_LABEL_SIZE];
     char json_label[FLIPPERGOTCHI_LABEL_SIZE];
+    char profile[FLIPPERGOTCHI_PROFILE_PREVIEW_SIZE];
     char last_rx[FLIPPERGOTCHI_PREVIEW_SIZE];
 } FlipperGotchiViewModel;
 
@@ -95,20 +135,27 @@ typedef struct {
     Storage* storage;
     ViewDispatcher* view_dispatcher;
     View* view;
+    Submenu* profiles_submenu;
+    TextInput* text_input;
     FuriMutex* io_mutex;
     FuriThread* automation_thread;
     FlipperGotchiUartLink* uart;
+    FlipperGotchiHostStream* host_stream;
     FlipperGotchiStorageLog* raw_log;
     FlipperGotchiStorageLog* telemetry_log;
     FlipperGotchiStorageLog* windows_log;
-    FlipperGotchiStorageLog* module_log;
+    FlipperGotchiStorageLog* action_log;
+    FlipperGotchiWiFiProfiles* wifi_profiles;
     FlipperGotchiChannelScheduler scheduler;
-    FlipperGotchiModuleConfig module_config;
+    FlipperGotchiActionConfig action_config;
+    FlipperGotchiAutoPolicyState auto_policy;
+    FlipperGotchiCapabilityState capabilities;
     FlipperGotchiWindowStats window;
     volatile bool stop_requested;
     bool running;
-    FlipperGotchiModuleKind selected_module;
-    FlipperGotchiModuleKind running_module;
+    FlipperGotchiActionCategory selected_category;
+    FlipperGotchiActionKind selected_action;
+    FlipperGotchiActionKind running_action;
     uint32_t telemetry_events;
     uint32_t unique_bssids;
     uint32_t windows;
@@ -116,18 +163,49 @@ typedef struct {
     uint32_t cycle_count;
     uint32_t dwell_ms;
     uint8_t active_channel;
+    uint8_t passive_csi_channel;
+    bool validation_target_monitor_active;
+    bool validation_target_seen;
+    int validation_target_rssi;
+    uint8_t validation_target_channel;
+    uint32_t session_counter;
+    size_t profile_edit_index;
+    FlipperGotchiProfileEditStage profile_edit_stage;
     char active_mode[FLIPPERGOTCHI_MODE_SIZE];
     char active_strategy[FLIPPERGOTCHI_STRATEGY_SIZE];
+    char active_policy_reason[FLIPPERGOTCHI_POLICY_REASON_SIZE];
     char line_buf[FLIPPERGOTCHI_LINE_SIZE];
     char escaped_ssid[128];
     char escaped_bssid[40];
-    char telemetry_json[768];
-    char window_json[768];
-    char module_json[512];
+    char escaped_source[32];
+    char escaped_status[64];
+    char escaped_detail[128];
+    char escaped_ip[32];
+    char telemetry_json[1024];
+    char window_json[896];
+    char module_json[768];
+    char session_id[FLIPPERGOTCHI_SESSION_ID_SIZE];
+    char profile_ssid_buf[FLIPPERGOTCHI_WIFI_SSID_SIZE];
+    char profile_password_buf[FLIPPERGOTCHI_WIFI_PASSWORD_SIZE];
+    char validation_target_bssid[FLIPPERGOTCHI_TELEMETRY_BSSID_SIZE];
+    char validation_target_ssid[FLIPPERGOTCHI_WIFI_SSID_SIZE];
     size_t line_len;
     uint32_t seen_bssid_hashes[FLIPPERGOTCHI_SEEN_BSSID_HASH_COUNT];
     size_t seen_bssid_hash_count;
 } FlipperGotchiApp;
+
+static void flippergotchi_profiles_menu_callback(void* context, uint32_t index);
+
+static bool flippergotchi_module_allowlist_ready(
+    FlipperGotchiActionKind module,
+    char* reason,
+    size_t reason_size);
+
+static char flippergotchi_ascii_lower(char c);
+static void flippergotchi_log_tx_locked(
+    FlipperGotchiApp* app,
+    const char* prefix,
+    const char* line);
 
 static const char* flippergotchi_path_label(const char* path) {
     if(!path || path[0] == '\0') return "";
@@ -135,15 +213,232 @@ static const char* flippergotchi_path_label(const char* path) {
     return slash ? slash + 1 : path;
 }
 
+static void flippergotchi_write_start_debug(FlipperGotchiApp* app, const char* fmt, ...) {
+    if(!app || !app->storage || !fmt) return;
+
+    if(!storage_simply_mkdir(app->storage, EXT_PATH("apps_data")) ||
+       !storage_simply_mkdir(app->storage, FLIPPERGOTCHI_APP_FOLDER)) {
+        return;
+    }
+
+    File* file = storage_file_alloc(app->storage);
+    if(!file) return;
+
+    if(storage_file_open(file, FLIPPERGOTCHI_START_DEBUG_FILE, FSAM_WRITE, FSOM_OPEN_APPEND)) {
+        char line[256];
+        va_list args;
+        va_start(args, fmt);
+        int len = vsnprintf(line, sizeof(line), fmt, args);
+        va_end(args);
+        if(len > 0) {
+            size_t to_write = (size_t)len;
+            if(to_write >= sizeof(line)) to_write = sizeof(line) - 1;
+            storage_file_write(file, line, to_write);
+        }
+        storage_file_close(file);
+    }
+
+    storage_file_free(file);
+}
+
+static const char* flippergotchi_selected_category_name(const FlipperGotchiApp* app) {
+    return app ? flippergotchi_action_category_name(app->selected_category) : "All";
+}
+
+static const char* flippergotchi_selected_short_name(const FlipperGotchiApp* app) {
+    return app ? flippergotchi_action_short_name(app->selected_action) : "";
+}
+
+static const char* flippergotchi_selected_strategy(const FlipperGotchiApp* app) {
+    return app ? flippergotchi_action_strategy(app->selected_action) : "";
+}
+
+static const char* flippergotchi_running_name(const FlipperGotchiApp* app) {
+    return app ? flippergotchi_action_name(app->running_action) : "";
+}
+
+static const char* flippergotchi_running_short_name(const FlipperGotchiApp* app) {
+    return app ? flippergotchi_action_short_name(app->running_action) : "";
+}
+
+static bool flippergotchi_equals_case_insensitive(const char* left, const char* right) {
+    if(!left || !right) return false;
+
+    while(*left != '\0' && *right != '\0') {
+        if(flippergotchi_ascii_lower(*left) != flippergotchi_ascii_lower(*right)) {
+            return false;
+        }
+        left++;
+        right++;
+    }
+
+    return *left == '\0' && *right == '\0';
+}
+
+static bool flippergotchi_parse_bool_token(const char* value) {
+    return value && (flippergotchi_equals_case_insensitive(value, "1") ||
+                     flippergotchi_equals_case_insensitive(value, "true") ||
+                     flippergotchi_equals_case_insensitive(value, "yes") ||
+                     flippergotchi_equals_case_insensitive(value, "on"));
+}
+
+static bool flippergotchi_is_launch_delimiter(char c) {
+    return c == ' ' || c == ',' || c == ';' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static uint32_t flippergotchi_parse_u32_token(const char* text, uint32_t fallback) {
+    if(!text || text[0] == '\0') {
+        return fallback;
+    }
+
+    char* end = NULL;
+    unsigned long parsed = strtoul(text, &end, 10);
+    if(!end || *end != '\0') {
+        return fallback;
+    }
+
+    return (uint32_t)parsed;
+}
+
+static bool flippergotchi_action_from_token(
+    const char* token,
+    FlipperGotchiActionKind* out_action) {
+    if(!token || token[0] == '\0' || !out_action) return false;
+
+    for(uint8_t i = 0; i < FlipperGotchiActionKindCount; i++) {
+        FlipperGotchiActionKind kind = (FlipperGotchiActionKind)i;
+        if(flippergotchi_equals_case_insensitive(token, flippergotchi_action_short_name(kind)) ||
+           flippergotchi_equals_case_insensitive(token, flippergotchi_action_name(kind))) {
+            *out_action = kind;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* args) {
+    FlipperGotchiLaunchConfig config = {
+        .has_action = false,
+        .autostart = false,
+        .action = FlipperGotchiActionKindAutoAgent,
+        .startup_delay_ms = 2000,
+    };
+
+    if(!args || args[0] == '\0') {
+        return config;
+    }
+
+    char* copy = strdup(args);
+    if(!copy) {
+        return config;
+    }
+
+    char* cursor = copy;
+    while(*cursor != '\0') {
+        while(flippergotchi_is_launch_delimiter(*cursor)) {
+            cursor++;
+        }
+        if(*cursor == '\0') {
+            break;
+        }
+
+        char* token = cursor;
+        while(*cursor != '\0' && !flippergotchi_is_launch_delimiter(*cursor)) {
+            cursor++;
+        }
+        if(*cursor != '\0') {
+            *cursor = '\0';
+            cursor++;
+        }
+
+        char* equals = strchr(token, '=');
+        if(equals) {
+            *equals = '\0';
+            const char* key = token;
+            const char* value = equals + 1;
+
+            if(flippergotchi_equals_case_insensitive(key, "action")) {
+                config.has_action = flippergotchi_action_from_token(value, &config.action);
+            } else if(
+                flippergotchi_equals_case_insensitive(key, "delay") ||
+                flippergotchi_equals_case_insensitive(key, "delay_ms")) {
+                config.startup_delay_ms = flippergotchi_parse_u32_token(value, config.startup_delay_ms);
+            } else if(
+                flippergotchi_equals_case_insensitive(key, "start") ||
+                flippergotchi_equals_case_insensitive(key, "run") ||
+                flippergotchi_equals_case_insensitive(key, "autostart")) {
+                config.autostart = flippergotchi_parse_bool_token(value);
+            }
+            continue;
+        }
+
+        if(flippergotchi_equals_case_insensitive(token, "start") ||
+           flippergotchi_equals_case_insensitive(token, "run") ||
+           flippergotchi_equals_case_insensitive(token, "autostart")) {
+            config.autostart = true;
+            continue;
+        }
+
+        FlipperGotchiActionKind parsed_action = FlipperGotchiActionKindAutoAgent;
+        if(flippergotchi_action_from_token(token, &parsed_action)) {
+            config.has_action = true;
+            config.action = parsed_action;
+        }
+    }
+
+    free(copy);
+    return config;
+}
+
+static void flippergotchi_session_id_new(FlipperGotchiApp* app) {
+    app->session_counter++;
+    snprintf(
+        app->session_id,
+        sizeof(app->session_id),
+        "%s_%lu",
+        flippergotchi_action_transport_name(
+            flippergotchi_action_descriptor(app->selected_action)->transport_kind),
+        (unsigned long)app->session_counter);
+}
+
+static void flippergotchi_profile_preview(
+    const FlipperGotchiWiFiProfiles* profiles,
+    char* out,
+    size_t out_size) {
+    if(out_size == 0) return;
+
+    const FlipperGotchiWiFiProfile* profile = flippergotchi_wifi_profiles_selected(profiles);
+    if(!profile) {
+        snprintf(out, out_size, "%s", "profile:none");
+        return;
+    }
+
+    size_t ssid_chars = out_size > 9 ? out_size - 9 : 0;
+    snprintf(out, out_size, "profile:%.*s", (int)ssid_chars, profile->ssid);
+}
+
+static void flippergotchi_host_stream_send_locked(FlipperGotchiApp* app, const char* line) {
+    if(!app || !app->host_stream || !line || line[0] == '\0') {
+        return;
+    }
+
+    flippergotchi_host_stream_send_line(app->host_stream, line);
+}
+
 static void flippergotchi_model_set_status(
     FlipperGotchiApp* app,
     FlipperGotchiRunState state,
     const char* status) {
+    char profile_preview[FLIPPERGOTCHI_PROFILE_PREVIEW_SIZE];
+    flippergotchi_profile_preview(app->wifi_profiles, profile_preview, sizeof(profile_preview));
+
     with_view_model(
         app->view,
         FlipperGotchiViewModel * model,
         {
             model->state = state;
+            model->selected_category = app->selected_category;
             snprintf(model->status, sizeof(model->status), "%s", status ? status : "");
             snprintf(
                 model->raw_label,
@@ -155,11 +450,15 @@ static void flippergotchi_model_set_status(
                 sizeof(model->json_label),
                 "%s",
                 flippergotchi_path_label(flippergotchi_storage_log_path(app->telemetry_log)));
+            snprintf(model->profile, sizeof(model->profile), "%s", profile_preview);
         },
         true);
 }
 
 static void flippergotchi_model_reset_counts(FlipperGotchiApp* app) {
+    char profile_preview[FLIPPERGOTCHI_PROFILE_PREVIEW_SIZE];
+    flippergotchi_profile_preview(app->wifi_profiles, profile_preview, sizeof(profile_preview));
+
     with_view_model(
         app->view,
         FlipperGotchiViewModel * model,
@@ -173,19 +472,25 @@ static void flippergotchi_model_reset_counts(FlipperGotchiApp* app) {
             model->cycle_count = 0;
             model->dwell_ms = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
             model->active_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
-            model->selected_module = app->selected_module;
-            model->running_module = app->running_module;
-            snprintf(model->mode, sizeof(model->mode), "idle");
+            model->selected_category = app->selected_category;
+            model->selected_action = app->selected_action;
+            model->running_action = app->running_action;
+            snprintf(
+                model->mode,
+                sizeof(model->mode),
+                "%s",
+                flippergotchi_selected_category_name(app));
             snprintf(
                 model->module,
                 sizeof(model->module),
                 "%s",
-                flippergotchi_module_short_name(app->selected_module));
+                flippergotchi_selected_short_name(app));
             snprintf(
                 model->strategy,
                 sizeof(model->strategy),
                 "%s",
-                flippergotchi_module_strategy(app->selected_module));
+                flippergotchi_selected_strategy(app));
+            snprintf(model->profile, sizeof(model->profile), "%s", profile_preview);
             model->last_rx[0] = '\0';
         },
         true);
@@ -250,6 +555,14 @@ static const char*
         return "scan_ap";
     case FlipperGotchiTelemetryKindCsiSummary:
         return "csi_summary";
+    case FlipperGotchiTelemetryKindLinkRssi:
+        return "link_rssi";
+    case FlipperGotchiTelemetryKindWifiStatus:
+        return "wifi_status";
+    case FlipperGotchiTelemetryKindWifiEvent:
+        return "wifi_event";
+    case FlipperGotchiTelemetryKindCapabilities:
+        return "fgcap";
     default:
         return "unknown";
     }
@@ -260,6 +573,21 @@ static bool flippergotchi_telemetry_is_ap_event(const FlipperGotchiTelemetry* te
 
     return telemetry->kind == FlipperGotchiTelemetryKindBeacon ||
            telemetry->kind == FlipperGotchiTelemetryKindScanAp;
+}
+
+static const char* flippergotchi_telemetry_rssi_kind(const FlipperGotchiTelemetry* telemetry) {
+    if(!telemetry) return "none";
+
+    if(telemetry->kind == FlipperGotchiTelemetryKindLinkRssi) {
+        return "link";
+    }
+    if(telemetry->kind == FlipperGotchiTelemetryKindBeacon ||
+       telemetry->kind == FlipperGotchiTelemetryKindScanAp ||
+       telemetry->kind == FlipperGotchiTelemetryKindCsiSummary) {
+        return "observed";
+    }
+
+    return "none";
 }
 
 static char flippergotchi_ascii_lower(char c) {
@@ -283,6 +611,20 @@ static bool flippergotchi_contains_case_insensitive(const char* text, const char
     return false;
 }
 
+static bool flippergotchi_should_mirror_start_debug_line(const char* line) {
+    if(!line || line[0] == '\0') return false;
+
+    return flippergotchi_contains_case_insensitive(line, "FGCAP ") ||
+           flippergotchi_contains_case_insensitive(line, "CSI_DEBUG") ||
+           flippergotchi_contains_case_insensitive(line, "CSI_STATUS") ||
+           flippergotchi_contains_case_insensitive(line, "CSI_ROUTER STATUS:") ||
+           flippergotchi_contains_case_insensitive(line, "WIFI_STATUS ") ||
+           flippergotchi_contains_case_insensitive(line, "WIFI_EVENT ") ||
+           flippergotchi_contains_case_insensitive(line, "RSSI_LINK ") ||
+           flippergotchi_contains_case_insensitive(line, "Starting passive CSI capture") ||
+           flippergotchi_contains_case_insensitive(line, "Starting router CSI capture");
+}
+
 static uint32_t flippergotchi_hash_bssid(const char* bssid) {
     uint32_t hash = 2166136261UL;
     for(size_t i = 0; bssid && bssid[i] != '\0'; i++) {
@@ -303,6 +645,75 @@ static bool flippergotchi_hash_set_contains(
         if(hashes[i] == hash) return true;
     }
     return false;
+}
+
+static void flippergotchi_validation_target_reset_locked(FlipperGotchiApp* app) {
+    app->validation_target_monitor_active = false;
+    app->validation_target_seen = false;
+    app->validation_target_rssi = 0;
+    app->validation_target_channel = 0;
+    app->validation_target_bssid[0] = '\0';
+    app->validation_target_ssid[0] = '\0';
+}
+
+static void flippergotchi_validation_target_arm_locked(
+    FlipperGotchiApp* app,
+    const FlipperGotchiActiveValidationPlan* plan) {
+    flippergotchi_validation_target_reset_locked(app);
+    if(!plan) return;
+
+    app->validation_target_monitor_active = true;
+    app->validation_target_channel = plan->channel;
+    snprintf(
+        app->validation_target_bssid,
+        sizeof(app->validation_target_bssid),
+        "%s",
+        plan->bssid);
+    snprintf(
+        app->validation_target_ssid,
+        sizeof(app->validation_target_ssid),
+        "%s",
+        plan->ssid);
+}
+
+static void flippergotchi_validation_target_observe_locked(
+    FlipperGotchiApp* app,
+    const FlipperGotchiTelemetry* telemetry) {
+    if(!app->validation_target_monitor_active || !telemetry || !telemetry->valid) return;
+    if(telemetry->kind != FlipperGotchiTelemetryKindBeacon &&
+       telemetry->kind != FlipperGotchiTelemetryKindScanAp) {
+        return;
+    }
+
+    if(app->validation_target_channel > 0 && telemetry->channel > 0 &&
+       telemetry->channel != app->validation_target_channel) {
+        return;
+    }
+    if(app->validation_target_bssid[0] != '\0' &&
+       !flippergotchi_equals_case_insensitive(
+           app->validation_target_bssid, telemetry->bssid)) {
+        return;
+    }
+    if(app->validation_target_ssid[0] != '\0' &&
+       !flippergotchi_equals_case_insensitive(
+           app->validation_target_ssid, telemetry->ssid)) {
+        return;
+    }
+
+    if(!app->validation_target_seen) {
+        flippergotchi_write_start_debug(
+            app,
+            "validation: observed target ssid=%s bssid=%s ch=%d rssi=%d\n",
+            telemetry->ssid,
+            telemetry->bssid,
+            telemetry->channel,
+            telemetry->rssi);
+    }
+    app->validation_target_seen = true;
+    app->validation_target_rssi = telemetry->rssi;
+    if(telemetry->channel > 0) {
+        app->validation_target_channel = (uint8_t)telemetry->channel;
+    }
 }
 
 static void flippergotchi_window_reset_locked(FlipperGotchiApp* app) {
@@ -412,22 +823,45 @@ static void flippergotchi_write_telemetry_locked(
 
     flippergotchi_json_escape(app->escaped_ssid, sizeof(app->escaped_ssid), telemetry->ssid);
     flippergotchi_json_escape(app->escaped_bssid, sizeof(app->escaped_bssid), telemetry->bssid);
+    flippergotchi_json_escape(
+        app->escaped_source, sizeof(app->escaped_source), telemetry->csi_source);
+    flippergotchi_json_escape(app->escaped_status, sizeof(app->escaped_status), telemetry->status);
+    flippergotchi_json_escape(app->escaped_detail, sizeof(app->escaped_detail), telemetry->detail);
+    flippergotchi_json_escape(app->escaped_ip, sizeof(app->escaped_ip), telemetry->ip);
 
     int len = snprintf(
         app->telemetry_json,
         sizeof(app->telemetry_json),
-        "{\"type\":\"event\",\"kind\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
-        "\"module\":\"%s\",\"strategy\":\"%s\",\"stage\":\"%s\",\"active_channel\":%u,"
+        "{\"type\":\"event\",\"record_type\":\"%s\",\"kind\":\"%s\",\"category\":\"%s\","
+        "\"transport_kind\":\"%s\",\"output_kind\":\"%s\",\"risk_level\":\"%s\","
+        "\"api_version\":%u,\"session_id\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
+        "\"action\":\"%s\",\"strategy\":\"%s\",\"stage\":\"%s\",\"policy_reason\":\"%s\","
+        "\"active_channel\":%u,"
         "\"reported_channel\":%d,\"channel\":%d,\"channel_mismatch\":%s,"
         "\"rssi\":%d,\"bssid\":\"%s\",\"ssid\":\"%s\",\"dwell_ms\":%lu,"
         "\"csi_len\":%d,\"csi_amp_mean_x100\":%d,\"csi_amp_std_x100\":%d,"
-        "\"noise_floor\":%d,\"first_word_invalid\":%s}\n",
+        "\"noise_floor\":%d,\"first_word_invalid\":%s,\"csi_source\":\"%s\","
+        "\"rssi_kind\":\"%s\",\"status\":\"%s\",\"detail\":\"%s\",\"ip\":\"%s\","
+        "\"session_active\":%s,\"capability_csi\":%s,\"capability_wifi_session\":%s,"
+        "\"capability_link_rssi\":%s,\"capability_raw_csi\":%s}\n",
         flippergotchi_telemetry_kind_name(telemetry->kind),
+        flippergotchi_telemetry_kind_name(telemetry->kind),
+        flippergotchi_action_category_name(
+            flippergotchi_action_descriptor(app->running_action)->category),
+        flippergotchi_action_transport_name(
+            flippergotchi_action_descriptor(app->running_action)->transport_kind),
+        flippergotchi_action_output_name(
+            flippergotchi_action_descriptor(app->running_action)->output_kind),
+        flippergotchi_action_risk_name(
+            flippergotchi_action_descriptor(app->running_action)->risk_level),
+        app->capabilities.api_version,
+        app->session_id,
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
-        flippergotchi_module_name(app->running_module),
+        flippergotchi_running_name(app),
         app->active_strategy,
         app->active_mode,
+        app->active_policy_reason,
         app->active_channel,
         telemetry->channel,
         telemetry->channel,
@@ -443,13 +877,24 @@ static void flippergotchi_write_telemetry_locked(
         telemetry->csi_amp_mean_x100,
         telemetry->csi_amp_std_x100,
         telemetry->noise_floor,
-        telemetry->csi_first_word_invalid ? "true" : "false");
+        telemetry->csi_first_word_invalid ? "true" : "false",
+        app->escaped_source,
+        flippergotchi_telemetry_rssi_kind(telemetry),
+        app->escaped_status,
+        app->escaped_detail,
+        app->escaped_ip,
+        telemetry->session_active ? "true" : "false",
+        telemetry->capability_csi ? "true" : "false",
+        telemetry->capability_wifi_session ? "true" : "false",
+        telemetry->capability_link_rssi ? "true" : "false",
+        telemetry->capability_raw_csi ? "true" : "false");
 
     if(len > 0) {
         size_t to_write = (size_t)len;
         if(to_write >= sizeof(app->telemetry_json)) to_write = sizeof(app->telemetry_json) - 1;
         flippergotchi_storage_log_write(
             app->telemetry_log, (const uint8_t*)app->telemetry_json, to_write);
+        flippergotchi_host_stream_send_locked(app, app->telemetry_json);
     }
 }
 
@@ -488,7 +933,9 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
         int len = snprintf(
             app->window_json,
             sizeof(app->window_json),
-            "{\"type\":\"window\",\"tick\":%lu,\"cycle\":%lu,\"module\":\"%s\","
+            "{\"type\":\"window\",\"category\":\"%s\",\"transport_kind\":\"%s\","
+            "\"session_id\":\"%s\","
+            "\"tick\":%lu,\"cycle\":%lu,\"action\":\"%s\","
             "\"strategy\":\"%s\",\"mode\":\"sniff\","
             "\"ch\":%u,\"active_channel\":%u,\"dwell_s\":%lu,\"aps_seen\":%u,"
             "\"new_aps\":%u,\"new_in_window\":%u,\"new_in_session\":%u,\"known_repeat\":%u,"
@@ -499,10 +946,15 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
             "\"score_coverage_x100\":%lu,\"penalty_recent_x100\":%lu,"
             "\"penalty_repeat_x100\":%lu,"
             "\"score\":%lu.%02lu,\"score_x100\":%lu,\"reason\":\"%s\","
-            "\"choice_reason\":\"%s\"}\n",
+            "\"choice_reason\":\"%s\",\"policy_reason\":\"%s\"}\n",
+            flippergotchi_action_category_name(
+                flippergotchi_action_descriptor(app->running_action)->category),
+            flippergotchi_action_transport_name(
+                flippergotchi_action_descriptor(app->running_action)->transport_kind),
+            app->session_id,
             (unsigned long)furi_get_tick(),
             (unsigned long)app->window.cycle_count,
-            flippergotchi_module_name(app->running_module),
+            flippergotchi_running_name(app),
             app->active_strategy,
             window.channel,
             window.channel,
@@ -530,13 +982,15 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
             (unsigned long)(score_x100 % 100U),
             (unsigned long)score_x100,
             reason ? reason : "complete",
-            flippergotchi_channel_scheduler_choice_reason(&app->scheduler));
+            flippergotchi_channel_scheduler_choice_reason(&app->scheduler),
+            app->active_policy_reason);
 
         if(len > 0) {
             size_t to_write = (size_t)len;
             if(to_write >= sizeof(app->window_json)) to_write = sizeof(app->window_json) - 1;
             flippergotchi_storage_log_write(
                 app->windows_log, (const uint8_t*)app->window_json, to_write);
+            flippergotchi_host_stream_send_locked(app, app->window_json);
         }
     }
 
@@ -546,13 +1000,22 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
 static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char* line) {
     flippergotchi_window_observe_line_hint_locked(app, line);
 
+    if(flippergotchi_should_mirror_start_debug_line(line)) {
+        flippergotchi_write_start_debug(app, "rx: %s\n", line);
+    }
+
     FlipperGotchiTelemetry telemetry;
     if(!flippergotchi_telemetry_parse_line(line, &telemetry)) return;
+
+    if(telemetry.kind == FlipperGotchiTelemetryKindCapabilities) {
+        flippergotchi_capability_state_update_from_telemetry(&app->capabilities, &telemetry);
+    }
 
     if(flippergotchi_telemetry_is_ap_event(&telemetry)) {
         flippergotchi_channel_scheduler_observe(&app->scheduler, &telemetry);
         bool globally_new_ap = flippergotchi_remember_bssid_locked(app, telemetry.bssid);
         flippergotchi_window_observe_locked(app, &telemetry, globally_new_ap);
+        flippergotchi_validation_target_observe_locked(app, &telemetry);
     }
     app->telemetry_events++;
     flippergotchi_write_telemetry_locked(app, &telemetry);
@@ -563,7 +1026,8 @@ static void flippergotchi_process_rx_lines_locked(
     const uint8_t* data,
     size_t len) {
     for(size_t i = 0; i < len; i++) {
-        char c = (char)data[i];
+        unsigned char byte = data[i];
+        char c = (char)byte;
 
         if(c == '\r') continue;
 
@@ -573,6 +1037,11 @@ static void flippergotchi_process_rx_lines_locked(
                 flippergotchi_process_line_locked(app, app->line_buf);
                 app->line_len = 0;
             }
+        } else if((byte < 0x20 && c != '\t') || byte > 0x7E) {
+            // Keep raw logs byte-exact, but drop control/binary noise from the
+            // parser path so corrupted console echoes do not hide structured
+            // records like FGCAP or WIFI_STATUS.
+            continue;
         } else if(app->line_len + 1 < sizeof(app->line_buf)) {
             app->line_buf[app->line_len++] = c;
         } else {
@@ -591,9 +1060,12 @@ static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void
     uint32_t cycle_count = 0;
     uint32_t dwell_ms = 0;
     uint8_t active_channel = 0;
-    FlipperGotchiModuleKind running_module = FlipperGotchiModuleKindAutoAgent;
+    FlipperGotchiActionKind running_action = FlipperGotchiActionKindAutoAgent;
+    FlipperGotchiActionCategory selected_category = FlipperGotchiActionCategoryAll;
     char active_mode[FLIPPERGOTCHI_MODE_SIZE];
     char active_strategy[FLIPPERGOTCHI_STRATEGY_SIZE];
+    char running_label[FLIPPERGOTCHI_MODE_SIZE];
+    char profile_preview[FLIPPERGOTCHI_PROFILE_PREVIEW_SIZE];
 
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
     if(app->running && flippergotchi_storage_log_is_open(app->raw_log)) {
@@ -610,9 +1082,12 @@ static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void
     cycle_count = app->cycle_count;
     dwell_ms = app->dwell_ms;
     active_channel = app->active_channel;
-    running_module = app->running_module;
+    running_action = app->running_action;
+    selected_category = app->selected_category;
     snprintf(active_mode, sizeof(active_mode), "%s", app->active_mode);
     snprintf(active_strategy, sizeof(active_strategy), "%s", app->active_strategy);
+    snprintf(running_label, sizeof(running_label), "%s", flippergotchi_running_short_name(app));
+    flippergotchi_profile_preview(app->wifi_profiles, profile_preview, sizeof(profile_preview));
     furi_mutex_release(app->io_mutex);
 
     with_view_model(
@@ -628,14 +1103,12 @@ static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void
             model->cycle_count = cycle_count;
             model->dwell_ms = dwell_ms;
             model->active_channel = active_channel;
-            model->running_module = running_module;
+            model->running_action = running_action;
+            model->selected_category = selected_category;
             snprintf(model->mode, sizeof(model->mode), "%s", active_mode);
-            snprintf(
-                model->module,
-                sizeof(model->module),
-                "%s",
-                flippergotchi_module_short_name(running_module));
+            snprintf(model->module, sizeof(model->module), "%s", running_label);
             snprintf(model->strategy, sizeof(model->strategy), "%s", active_strategy);
+            snprintf(model->profile, sizeof(model->profile), "%s", profile_preview);
             flippergotchi_copy_printable_tail(
                 model->last_rx, sizeof(model->last_rx), data, len);
             if(!wrote_raw && model->state == FlipperGotchiRunStateRunning) {
@@ -649,12 +1122,141 @@ static bool flippergotchi_tx_line(FlipperGotchiApp* app, const char* line) {
     bool sent = false;
 
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-    if(app->uart) {
+    flippergotchi_log_tx_locked(app, "TX", line ? line : "");
+    if(app->uart && line) {
         sent = flippergotchi_uart_link_tx_line(app->uart, line);
     }
+    flippergotchi_log_tx_locked(app, sent ? "TX_OK" : "TX_FAIL", line ? line : "");
     furi_mutex_release(app->io_mutex);
 
     return sent;
+}
+
+static void flippergotchi_reset_sensing_capabilities(FlipperGotchiApp* app) {
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    flippergotchi_capability_state_reset(&app->capabilities);
+    furi_mutex_release(app->io_mutex);
+}
+
+static bool flippergotchi_wait_for_capabilities(FlipperGotchiApp* app, uint32_t timeout_ms) {
+    uint32_t waited = 0;
+    while(waited < timeout_ms && !app->stop_requested) {
+        bool seen = false;
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        seen = app->capabilities.seen;
+        furi_mutex_release(app->io_mutex);
+        if(seen) return true;
+
+        furi_delay_ms(50);
+        waited += 50;
+    }
+
+    return false;
+}
+
+static bool flippergotchi_contains_quote(const char* text) {
+    if(!text) return false;
+    while(*text) {
+        if(*text == '"') return true;
+        text++;
+    }
+    return false;
+}
+
+static void flippergotchi_redact_command(const char* line, char* out, size_t out_size) {
+    if(!out || out_size == 0) return;
+
+    out[0] = '\0';
+    if(!line) return;
+
+    const char* redacted = "<redacted>";
+    size_t out_len = 0;
+    const char* cursor = line;
+
+    while(*cursor != '\0' && out_len + 1 < out_size) {
+        while((*cursor == ' ' || *cursor == '\t') && out_len + 1 < out_size) {
+            out[out_len++] = *cursor++;
+        }
+        if(*cursor == '\0') break;
+
+        const char* token_start = cursor;
+        while(*cursor != '\0' && *cursor != ' ' && *cursor != '\t') {
+            cursor++;
+        }
+
+        size_t token_len = (size_t)(cursor - token_start);
+        bool redact_next =
+            token_len == 2 && token_start[0] == '-' && token_start[1] == 'p';
+        bool inline_password =
+            token_len > 3 && token_start[0] == '-' && token_start[1] == 'p' &&
+            token_start[2] == '=';
+
+        if(inline_password) {
+            const char prefix[] = "-p=";
+            size_t prefix_len = sizeof(prefix) - 1;
+            if(out_len + prefix_len >= out_size) prefix_len = out_size - out_len - 1;
+            memcpy(out + out_len, prefix, prefix_len);
+            out_len += prefix_len;
+
+            size_t redact_len = strlen(redacted);
+            if(out_len + redact_len >= out_size) redact_len = out_size - out_len - 1;
+            memcpy(out + out_len, redacted, redact_len);
+            out_len += redact_len;
+            continue;
+        }
+
+        size_t to_copy = token_len;
+        if(out_len + to_copy >= out_size) to_copy = out_size - out_len - 1;
+        memcpy(out + out_len, token_start, to_copy);
+        out_len += to_copy;
+
+        if(!redact_next) continue;
+
+        while((*cursor == ' ' || *cursor == '\t') && out_len + 1 < out_size) {
+            out[out_len++] = *cursor++;
+        }
+        if(*cursor == '\0') break;
+
+        const char* value_end = cursor;
+        if(*value_end == '"') {
+            value_end++;
+            while(*value_end != '\0' && *value_end != '"') {
+                value_end++;
+            }
+            if(*value_end == '"') value_end++;
+        } else {
+            while(*value_end != '\0' && *value_end != ' ' && *value_end != '\t') {
+                value_end++;
+            }
+        }
+
+        size_t redact_len = strlen(redacted);
+        if(out_len + redact_len >= out_size) redact_len = out_size - out_len - 1;
+        memcpy(out + out_len, redacted, redact_len);
+        out_len += redact_len;
+        cursor = value_end;
+    }
+
+    out[out_len] = '\0';
+}
+
+static void flippergotchi_log_tx_locked(
+    FlipperGotchiApp* app,
+    const char* prefix,
+    const char* line) {
+    if(!app || !prefix || !line) return;
+    if(!flippergotchi_storage_log_is_open(app->raw_log)) return;
+
+    char redacted[FLIPPERGOTCHI_WIFI_COMMAND_SIZE];
+    char entry[FLIPPERGOTCHI_WIFI_COMMAND_SIZE + 32];
+    flippergotchi_redact_command(line, redacted, sizeof(redacted));
+
+    int len = snprintf(entry, sizeof(entry), "%s %s\r\n", prefix, redacted);
+    if(len <= 0) return;
+
+    size_t to_write = (size_t)len;
+    if(to_write >= sizeof(entry)) to_write = sizeof(entry) - 1;
+    flippergotchi_storage_log_write(app->raw_log, (const uint8_t*)entry, to_write);
 }
 
 static void flippergotchi_set_stage(
@@ -685,26 +1287,37 @@ static void flippergotchi_set_stage(
 }
 
 static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, const char* phase) {
-    if(!flippergotchi_storage_log_is_open(app->module_log)) return;
+    if(!flippergotchi_storage_log_is_open(app->action_log)) return;
 
-    const FlipperGotchiModuleDescriptor* descriptor =
-        flippergotchi_module_descriptor(app->running_module);
+    const FlipperGotchiActionDescriptor* descriptor =
+        flippergotchi_action_descriptor(app->running_action);
     int len = snprintf(
         app->module_json,
         sizeof(app->module_json),
-        "{\"type\":\"module\",\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
-        "\"module\":\"%s\",\"strategy\":\"%s\",\"active_rf\":%s,\"runnable\":%s,"
-        "\"requires_allowlist\":%s,\"allowlist_ok\":%s,"
+        "{\"type\":\"action\",\"category\":\"%s\",\"transport_kind\":\"%s\","
+        "\"output_kind\":\"%s\",\"risk_level\":\"%s\",\"session_id\":\"%s\","
+        "\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
+        "\"action\":\"%s\",\"strategy\":\"%s\",\"manual_allowed\":%s,\"auto_allowed\":%s,"
+        "\"runnable\":%s,\"requires_profile\":%s,\"requires_allowlist\":%s,\"allowlist_ok\":%s,"
+        "\"policy_reason\":\"%s\","
         "\"raw_log\":\"%s\",\"telemetry_log\":\"%s\",\"windows_log\":\"%s\"}\n",
+        flippergotchi_action_category_name(descriptor->category),
+        flippergotchi_action_transport_name(descriptor->transport_kind),
+        flippergotchi_action_output_name(descriptor->output_kind),
+        flippergotchi_action_risk_name(descriptor->risk_level),
+        app->session_id,
         phase ? phase : "",
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
-        descriptor->name,
-        descriptor->strategy,
-        descriptor->active_rf ? "true" : "false",
+        flippergotchi_running_name(app),
+        app->active_strategy,
+        descriptor->manual_allowed ? "true" : "false",
+        descriptor->auto_allowed ? "true" : "false",
         descriptor->runnable ? "true" : "false",
+        descriptor->requires_profile ? "true" : "false",
         descriptor->requires_allowlist ? "true" : "false",
-        app->module_config.allowlist_ok ? "true" : "false",
+        app->action_config.allowlist_ok ? "true" : "false",
+        app->active_policy_reason,
         flippergotchi_storage_log_is_open(app->raw_log) ?
             flippergotchi_storage_log_path(app->raw_log) :
             "",
@@ -719,7 +1332,8 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
 
     size_t to_write = (size_t)len;
     if(to_write >= sizeof(app->module_json)) to_write = sizeof(app->module_json) - 1;
-    flippergotchi_storage_log_write(app->module_log, (const uint8_t*)app->module_json, to_write);
+    flippergotchi_storage_log_write(app->action_log, (const uint8_t*)app->module_json, to_write);
+    flippergotchi_host_stream_send_locked(app, app->module_json);
 }
 
 static bool flippergotchi_wait_or_stop(FlipperGotchiApp* app, uint32_t delay_ms) {
@@ -734,6 +1348,358 @@ static bool flippergotchi_wait_or_stop(FlipperGotchiApp* app, uint32_t delay_ms)
     }
 
     return app->stop_requested;
+}
+
+static uint32_t flippergotchi_duration_seconds(uint32_t dwell_ms) {
+    return MAX(1UL, (dwell_ms + 999UL) / 1000UL);
+}
+
+static int32_t flippergotchi_router_or_csi_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    FlipperGotchiActionKind action = app->running_action;
+    const FlipperGotchiActionDescriptor* descriptor = flippergotchi_action_descriptor(action);
+    uint32_t cycle_count = 0;
+    uint32_t dwell_ms = descriptor->dwell_ms > 0 ? descriptor->dwell_ms : 5000;
+    uint8_t passive_channel = app->passive_csi_channel;
+    char command[FLIPPERGOTCHI_WIFI_COMMAND_SIZE];
+    uint32_t sample_divisor =
+        action == FlipperGotchiActionKindPassiveCsiRaw || action == FlipperGotchiActionKindRouterCsiRaw ?
+            FLIPPERGOTCHI_SENSING_ROUTER_RAW_SAMPLE :
+            FLIPPERGOTCHI_SENSING_ROUTER_SUMMARY_SAMPLE;
+    uint32_t ping_hz =
+        action == FlipperGotchiActionKindRouterCsiRaw ?
+            FLIPPERGOTCHI_SENSING_ROUTER_RAW_PING_HZ :
+            FLIPPERGOTCHI_SENSING_ROUTER_SUMMARY_PING_HZ;
+
+    if(action == FlipperGotchiActionKindPassiveCsiSummary) {
+        sample_divisor = FLIPPERGOTCHI_SENSING_PASSIVE_SUMMARY_SAMPLE;
+    } else if(action == FlipperGotchiActionKindPassiveCsiRaw) {
+        sample_divisor = FLIPPERGOTCHI_SENSING_PASSIVE_RAW_SAMPLE;
+    }
+
+    flippergotchi_write_start_debug(
+        app, "worker: action=%s enter\n", flippergotchi_action_short_name(action));
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    app->cycle_count++;
+    cycle_count = app->cycle_count;
+    furi_mutex_release(app->io_mutex);
+
+    flippergotchi_reset_sensing_capabilities(app);
+    flippergotchi_set_stage(app, "fgcap", passive_channel, dwell_ms, cycle_count, "Capability probe");
+    flippergotchi_tx_line(app, "fgcap");
+    flippergotchi_wait_for_capabilities(app, 400);
+    flippergotchi_write_start_debug(
+        app,
+        "worker: fgcap seen=%d api=%u wifi=%d link=%d csi=%d raw=%d\n",
+        app->capabilities.seen ? 1 : 0,
+        app->capabilities.api_version,
+        app->capabilities.wifi_session ? 1 : 0,
+        app->capabilities.link_rssi ? 1 : 0,
+        app->capabilities.csi ? 1 : 0,
+        app->capabilities.raw_csi ? 1 : 0);
+
+    if(action == FlipperGotchiActionKindPassiveCsiSummary ||
+       action == FlipperGotchiActionKindPassiveCsiRaw) {
+        char channel_command[24];
+        snprintf(channel_command, sizeof(channel_command), "channel -s %u", passive_channel);
+        flippergotchi_set_stage(
+            app, "csi-chan", passive_channel, dwell_ms, cycle_count, "Setting passive CSI channel");
+        flippergotchi_write_start_debug(
+            app, "worker: tx passive channel=%u\n", passive_channel);
+        flippergotchi_tx_line(app, channel_command);
+        if(flippergotchi_wait_or_stop(app, FLIPPERGOTCHI_CHANNEL_SETTLE_MS)) {
+            flippergotchi_write_start_debug(app, "worker: stop during passive channel settle\n");
+            return 0;
+        }
+
+        snprintf(
+            command,
+            sizeof(command),
+            "csi -start -src passive -fmt %s -sample %lu -duration %lu",
+            descriptor->output_kind == FlipperGotchiActionOutputCsiRaw ? "raw" : "summary",
+            (unsigned long)sample_divisor,
+            (unsigned long)flippergotchi_duration_seconds(dwell_ms));
+        flippergotchi_set_stage(
+            app,
+            descriptor->output_kind == FlipperGotchiActionOutputCsiRaw ?
+                "csi-passive-raw" :
+                "csi-passive-summary",
+            passive_channel,
+            dwell_ms,
+            cycle_count,
+            command);
+        flippergotchi_write_start_debug(app, "worker: tx passive csi start\n");
+        flippergotchi_tx_line(app, command);
+        bool stop_waiting = flippergotchi_wait_or_stop(app, dwell_ms);
+        flippergotchi_write_start_debug(app, "worker: tx passive csi status\n");
+        flippergotchi_tx_line(app, "csi -status");
+        flippergotchi_wait_or_stop(app, 200);
+        flippergotchi_write_start_debug(app, "worker: tx passive csi stop\n");
+        flippergotchi_tx_line(app, "csi -stop");
+        flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+        flippergotchi_model_set_status(
+            app,
+            FlipperGotchiRunStateRunning,
+            stop_waiting ? "Passive CSI stopped" : "Passive CSI done, OK close");
+        return 0;
+    }
+
+    const FlipperGotchiWiFiProfile* profile = flippergotchi_wifi_profiles_selected(app->wifi_profiles);
+    if(!profile) {
+        flippergotchi_write_start_debug(app, "worker: no selected profile after fgcap\n");
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "Add/select a WiFi profile");
+        return 0;
+    }
+    if(flippergotchi_contains_quote(profile->ssid) || flippergotchi_contains_quote(profile->password)) {
+        flippergotchi_write_start_debug(app, "worker: profile contains quote\n");
+        flippergotchi_model_set_status(
+            app, FlipperGotchiRunStateError, "Quotes not supported in profile");
+        return 0;
+    }
+
+    bool use_v2 = flippergotchi_router_session_can_use_wifi_api(&app->capabilities);
+    flippergotchi_write_start_debug(
+        app,
+        "worker: profile=%s use_v2=%d\n",
+        profile->ssid,
+        use_v2 ? 1 : 0);
+
+    if(!flippergotchi_router_session_build_connect_command(
+           command, sizeof(command), &app->capabilities, profile)) {
+        flippergotchi_write_start_debug(app, "worker: connect command build failed\n");
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "Profile command too long");
+        return 0;
+    }
+
+    flippergotchi_set_stage(
+        app,
+        use_v2 ? "wifi-connect" : "join-legacy",
+        0,
+        dwell_ms,
+        cycle_count,
+        use_v2 ? "Connecting router session" : "Legacy router join");
+    flippergotchi_write_start_debug(app, "worker: tx connect\n");
+    flippergotchi_tx_line(app, command);
+    if(flippergotchi_wait_or_stop(app, 4000)) {
+        flippergotchi_write_start_debug(app, "worker: stop during connect wait\n");
+        flippergotchi_tx_line(
+            app, flippergotchi_router_session_disconnect_command(&app->capabilities));
+        return 0;
+    }
+
+    if(use_v2) {
+        if(flippergotchi_router_session_build_maintain_command(
+               command,
+               sizeof(command),
+               ping_hz,
+               FLIPPERGOTCHI_SENSING_LINK_RSSI_HZ)) {
+            flippergotchi_write_start_debug(app, "worker: tx maintain\n");
+            flippergotchi_tx_line(app, command);
+        }
+        flippergotchi_write_start_debug(app, "worker: tx status\n");
+        flippergotchi_tx_line(app, flippergotchi_router_session_status_command(&app->capabilities));
+        if(flippergotchi_wait_or_stop(app, 300)) {
+            flippergotchi_write_start_debug(app, "worker: stop during status wait\n");
+            flippergotchi_tx_line(
+                app, flippergotchi_router_session_disconnect_command(&app->capabilities));
+            return 0;
+        }
+    }
+
+    if(action == FlipperGotchiActionKindRouterLinkCheck) {
+        flippergotchi_write_start_debug(app, "worker: router link monitor wait\n");
+        flippergotchi_set_stage(app, "router-link", 0, dwell_ms, cycle_count, "Monitoring router link");
+        bool stop_waiting = flippergotchi_wait_or_stop(app, dwell_ms);
+        flippergotchi_tx_line(
+            app, flippergotchi_router_session_disconnect_command(&app->capabilities));
+        flippergotchi_model_set_status(
+            app,
+            FlipperGotchiRunStateRunning,
+            stop_waiting ? "Router link stopped" : "Router link done, OK close");
+        return 0;
+    }
+
+    snprintf(
+        command,
+        sizeof(command),
+        "csi -start -src router -fmt %s -sample %lu -ping %lu -duration %lu",
+        descriptor->output_kind == FlipperGotchiActionOutputCsiRaw ? "raw" : "summary",
+        (unsigned long)sample_divisor,
+        (unsigned long)ping_hz,
+        (unsigned long)flippergotchi_duration_seconds(dwell_ms));
+    flippergotchi_set_stage(
+        app,
+        descriptor->output_kind == FlipperGotchiActionOutputCsiRaw ?
+            "csi-router-raw" :
+            "csi-router-summary",
+        0,
+        dwell_ms,
+        cycle_count,
+        command);
+    flippergotchi_write_start_debug(app, "worker: tx router csi start\n");
+    flippergotchi_tx_line(app, command);
+    bool stop_waiting = flippergotchi_wait_or_stop(app, dwell_ms);
+    flippergotchi_tx_line(app, "csi -status");
+    flippergotchi_wait_or_stop(app, 200);
+    flippergotchi_tx_line(app, "csi -stop");
+    flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+    flippergotchi_tx_line(
+        app, flippergotchi_router_session_disconnect_command(&app->capabilities));
+
+    flippergotchi_model_set_status(
+        app,
+        FlipperGotchiRunStateRunning,
+        stop_waiting ? "Router CSI stopped" : "Router CSI done, OK close");
+    return 0;
+}
+
+static bool flippergotchi_manual_scheduler_bootstrap(
+    FlipperGotchiApp* app,
+    FlipperGotchiActionKind action,
+    uint32_t cycle_count) {
+    uint32_t bootstrap_ms =
+        FLIPPERGOTCHI_AP_SCAN_DWELL_MS > 0 ? FLIPPERGOTCHI_AP_SCAN_DWELL_MS : 5000;
+
+    flippergotchi_set_stage(
+        app,
+        "bootstrap-scan",
+        0,
+        bootstrap_ms,
+        cycle_count,
+        "Bootstrap AP Scan for scheduler candidates");
+    flippergotchi_write_start_debug(
+        app,
+        "worker: action=%s bootstrap scheduler with %s\n",
+        flippergotchi_action_short_name(action),
+        FLIPPERGOTCHI_AP_SCAN_COMMAND);
+    flippergotchi_tx_line(app, FLIPPERGOTCHI_AP_SCAN_COMMAND);
+    bool stop_waiting = flippergotchi_wait_or_stop(app, bootstrap_ms);
+    flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+
+    if(stop_waiting) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateRunning, "Bootstrap stopped");
+        return false;
+    }
+
+    /* Let buffered scan telemetry land before choosing the first manual dwell channel. */
+    if(flippergotchi_wait_or_stop(app, 250)) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateRunning, "Bootstrap stopped");
+        return false;
+    }
+
+    bool have_channel = false;
+    uint8_t selected_channel = 0;
+    uint32_t selected_dwell_ms = 0;
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    selected_channel = flippergotchi_channel_scheduler_next(&app->scheduler);
+    selected_dwell_ms = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
+    if(selected_channel > 0) {
+        app->active_channel = selected_channel;
+        app->dwell_ms = selected_dwell_ms;
+        have_channel = true;
+    }
+    furi_mutex_release(app->io_mutex);
+
+    flippergotchi_write_start_debug(
+        app,
+        "worker: action=%s bootstrap selected channel=%u dwell_ms=%lu have_channel=%d\n",
+        flippergotchi_action_short_name(action),
+        selected_channel,
+        (unsigned long)selected_dwell_ms,
+        have_channel ? 1 : 0);
+
+    return have_channel;
+}
+
+static int32_t flippergotchi_active_validation_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    FlipperGotchiActiveValidationPlan plan;
+    char reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
+
+    if(!flippergotchi_active_validation_build_plan(&plan, reason, sizeof(reason))) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, reason);
+        return 0;
+    }
+
+    uint32_t cycle_count = 0;
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    app->cycle_count++;
+    cycle_count = app->cycle_count;
+    flippergotchi_validation_target_arm_locked(app, &plan);
+    furi_mutex_release(app->io_mutex);
+
+    flippergotchi_active_validation_write_log(
+        app->action_log,
+        &plan,
+        "armed",
+        cycle_count,
+        furi_get_tick(),
+        0,
+        "owned target preflight");
+
+    flippergotchi_set_stage(
+        app, "validate-chan", plan.channel, plan.dwell_ms, cycle_count, "Setting target channel");
+    flippergotchi_tx_line(app, plan.channel_command);
+    if(flippergotchi_wait_or_stop(app, FLIPPERGOTCHI_CHANNEL_SETTLE_MS)) {
+        flippergotchi_active_validation_write_log(
+            app->action_log,
+            &plan,
+            "stopped",
+            cycle_count,
+            furi_get_tick(),
+            0,
+            "stop before validation");
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        flippergotchi_validation_target_reset_locked(app);
+        furi_mutex_release(app->io_mutex);
+        return 0;
+    }
+
+    flippergotchi_set_stage(
+        app,
+        "active-validate",
+        plan.channel,
+        plan.dwell_ms,
+        cycle_count,
+        "Validating owned target visibility");
+    flippergotchi_active_validation_write_log(
+        app->action_log,
+        &plan,
+        "start",
+        cycle_count,
+        furi_get_tick(),
+        0,
+        plan.validation_command);
+    flippergotchi_tx_line(app, plan.validation_command);
+
+    bool stop_waiting = flippergotchi_wait_or_stop(app, plan.dwell_ms);
+    flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+
+    bool seen = false;
+    int seen_rssi = 0;
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    seen = app->validation_target_seen;
+    seen_rssi = app->validation_target_rssi;
+    flippergotchi_validation_target_reset_locked(app);
+    furi_mutex_release(app->io_mutex);
+
+    flippergotchi_active_validation_write_log(
+        app->action_log,
+        &plan,
+        stop_waiting ? "stopped" : (seen ? "observed" : "missed"),
+        cycle_count,
+        furi_get_tick(),
+        seen_rssi,
+        stop_waiting ? "operator stop" : (seen ? "target observed" : "target not observed"));
+
+    flippergotchi_model_set_status(
+        app,
+        FlipperGotchiRunStateRunning,
+        stop_waiting ? "Validation stopped" : (seen ? "Validation observed target" :
+                                                      "Validation missed target"));
+    return 0;
 }
 
 static int32_t flippergotchi_active_trial_worker(void* context) {
@@ -753,14 +1719,14 @@ static int32_t flippergotchi_active_trial_worker(void* context) {
     furi_mutex_release(app->io_mutex);
 
     flippergotchi_active_trials_write_log(
-        app->module_log, &plan, "armed", cycle_count, furi_get_tick(), "operator started");
+        app->action_log, &plan, "armed", cycle_count, furi_get_tick(), "operator started");
 
     flippergotchi_set_stage(
         app, "trial-chan", plan.channel, plan.trial_ms, cycle_count, "Setting lab channel");
     flippergotchi_tx_line(app, plan.channel_command);
-    if(flippergotchi_wait_or_stop(app, flippergotchi_automation_channel_settle_ms())) {
+    if(flippergotchi_wait_or_stop(app, FLIPPERGOTCHI_CHANNEL_SETTLE_MS)) {
         flippergotchi_active_trials_write_log(
-            app->module_log,
+            app->action_log,
             &plan,
             "stopped",
             cycle_count,
@@ -772,7 +1738,7 @@ static int32_t flippergotchi_active_trial_worker(void* context) {
     flippergotchi_set_stage(
         app, "active-trial", plan.channel, plan.trial_ms, cycle_count, "Active lab trial");
     flippergotchi_active_trials_write_log(
-        app->module_log,
+        app->action_log,
         &plan,
         "start",
         cycle_count,
@@ -783,7 +1749,7 @@ static int32_t flippergotchi_active_trial_worker(void* context) {
     bool stop_waiting = flippergotchi_wait_or_stop(app, plan.trial_ms);
     flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
     flippergotchi_active_trials_write_log(
-        app->module_log,
+        app->action_log,
         &plan,
         stop_waiting ? "stopped" : "complete",
         cycle_count,
@@ -797,8 +1763,8 @@ static int32_t flippergotchi_active_trial_worker(void* context) {
 
 static int32_t flippergotchi_module_command_worker(void* context) {
     FlipperGotchiApp* app = context;
-    FlipperGotchiModuleKind module = app->running_module;
-    const char* command = flippergotchi_module_command(module);
+    FlipperGotchiActionKind action = app->running_action;
+    const char* command = flippergotchi_action_command(action);
 
     if(!command || command[0] == '\0') {
         flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "No UART command configured");
@@ -806,30 +1772,39 @@ static int32_t flippergotchi_module_command_worker(void* context) {
     }
 
     uint32_t cycle_count = 0;
-    uint32_t dwell_ms = flippergotchi_module_dwell_ms(module);
+    uint32_t dwell_ms = flippergotchi_action_dwell_ms(action);
     uint8_t channel = 0;
 
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
     app->cycle_count++;
     cycle_count = app->cycle_count;
-    if(flippergotchi_module_uses_scheduler(module)) {
+    if(flippergotchi_action_uses_scheduler(action)) {
         channel = flippergotchi_channel_scheduler_current(&app->scheduler);
         dwell_ms = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
     }
     furi_mutex_release(app->io_mutex);
 
-    if(flippergotchi_module_uses_scheduler(module)) {
+    if(flippergotchi_action_uses_scheduler(action)) {
         if(channel == 0) {
-            flippergotchi_model_set_status(
-                app, FlipperGotchiRunStateError, "Run AP Scan for channels");
-            return 0;
+            if(!flippergotchi_manual_scheduler_bootstrap(app, action, cycle_count)) {
+                if(!app->stop_requested) {
+                    flippergotchi_model_set_status(
+                        app, FlipperGotchiRunStateError, "No channels after bootstrap");
+                }
+                return 0;
+            }
+
+            furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            channel = flippergotchi_channel_scheduler_current(&app->scheduler);
+            dwell_ms = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
+            furi_mutex_release(app->io_mutex);
         }
 
         char channel_command[24];
         snprintf(channel_command, sizeof(channel_command), "channel -s %u", channel);
         flippergotchi_set_stage(app, "channel", channel, dwell_ms, cycle_count, "Setting channel");
         flippergotchi_tx_line(app, channel_command);
-        if(flippergotchi_wait_or_stop(app, flippergotchi_automation_channel_settle_ms())) {
+        if(flippergotchi_wait_or_stop(app, FLIPPERGOTCHI_CHANNEL_SETTLE_MS)) {
             return 0;
         }
     } else if(dwell_ms == 0) {
@@ -837,7 +1812,7 @@ static int32_t flippergotchi_module_command_worker(void* context) {
     }
 
     flippergotchi_set_stage(app, command, channel, dwell_ms, cycle_count, command);
-    if(flippergotchi_module_writes_windows(module)) {
+    if(flippergotchi_action_writes_windows(action)) {
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
         flippergotchi_channel_scheduler_mark_visit(&app->scheduler, channel);
         flippergotchi_window_start_locked(app, channel, dwell_ms, cycle_count);
@@ -848,7 +1823,7 @@ static int32_t flippergotchi_module_command_worker(void* context) {
     bool stop_waiting = flippergotchi_wait_or_stop(app, dwell_ms);
     flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
 
-    if(flippergotchi_module_writes_windows(module)) {
+    if(flippergotchi_action_writes_windows(action)) {
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
         flippergotchi_window_finish_locked(app, stop_waiting ? "stop" : "module-complete");
         if(!stop_waiting) {
@@ -868,145 +1843,170 @@ static int32_t flippergotchi_module_command_worker(void* context) {
 
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
-    if(app->running_module == FlipperGotchiModuleKindActiveDeauthTrial) {
+    FlipperGotchiActionKind selected_action = app->running_action;
+
+    if(selected_action == FlipperGotchiActionKindActiveDeauthTrial) {
         return flippergotchi_active_trial_worker(context);
     }
+    if(selected_action == FlipperGotchiActionKindActiveValidation) {
+        return flippergotchi_active_validation_worker(context);
+    }
 
-    if(app->running_module != FlipperGotchiModuleKindAutoAgent &&
-       app->running_module != FlipperGotchiModuleKindSchedulerBenchmark) {
+    if(selected_action == FlipperGotchiActionKindPassiveCsiSummary ||
+       selected_action == FlipperGotchiActionKindPassiveCsiRaw ||
+       selected_action == FlipperGotchiActionKindRouterLinkCheck ||
+       selected_action == FlipperGotchiActionKindRouterCsiSummary ||
+       selected_action == FlipperGotchiActionKindRouterCsiRaw) {
+        return flippergotchi_router_or_csi_worker(context);
+    }
+
+    if(selected_action != FlipperGotchiActionKindAutoAgent &&
+       selected_action != FlipperGotchiActionKindSchedulerBenchmark) {
         return flippergotchi_module_command_worker(context);
     }
 
-    size_t stage_count = 0;
-    const FlipperGotchiAutomationStage* stages =
-        flippergotchi_automation_default_sequence(&stage_count);
+    bool benchmark_mode = selected_action == FlipperGotchiActionKindSchedulerBenchmark;
+    flippergotchi_reset_sensing_capabilities(app);
+    flippergotchi_set_stage(
+        app,
+        "fgcap",
+        0,
+        400,
+        0,
+        benchmark_mode ? "Benchmark capability probe" : "Auto-agent capability probe");
+    flippergotchi_tx_line(app, "fgcap");
+    flippergotchi_wait_for_capabilities(app, 400);
 
     while(!app->stop_requested) {
-        uint32_t cycle_count = 0;
+        char validation_reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
+        char deauth_reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
+        FlipperGotchiAutoPolicyContext policy_context;
+        memset(&policy_context, 0, sizeof(policy_context));
+        policy_context.capabilities = app->capabilities;
+        policy_context.has_channel_candidates =
+            flippergotchi_channel_scheduler_current(&app->scheduler) > 0;
+        policy_context.has_selected_profile =
+            flippergotchi_wifi_profiles_selected(app->wifi_profiles) != NULL;
+        policy_context.packet_sniffer_runnable =
+            flippergotchi_action_is_runnable(FlipperGotchiActionKindPacketSniffer);
+        policy_context.active_validation_ready = flippergotchi_module_allowlist_ready(
+            FlipperGotchiActionKindActiveValidation,
+            validation_reason,
+            sizeof(validation_reason));
+        policy_context.active_deauth_ready = flippergotchi_module_allowlist_ready(
+            FlipperGotchiActionKindActiveDeauthTrial,
+            deauth_reason,
+            sizeof(deauth_reason));
+
+        FlipperGotchiAutoDecision decision =
+            flippergotchi_auto_policy_select(&app->auto_policy, &policy_context, benchmark_mode);
+        if(!decision.valid) {
+            if(flippergotchi_wait_or_stop(app, 500)) break;
+            continue;
+        }
 
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-        app->cycle_count++;
-        cycle_count = app->cycle_count;
+        app->running_action = decision.action;
+        app->action_config.allowlist_ok =
+            !flippergotchi_action_requires_allowlist(decision.action) ||
+            (decision.action == FlipperGotchiActionKindActiveValidation ?
+                 policy_context.active_validation_ready :
+                 policy_context.active_deauth_ready);
+        snprintf(
+            app->active_policy_reason,
+            sizeof(app->active_policy_reason),
+            "%s",
+            decision.reason);
+        flippergotchi_write_module_metadata_locked(app, "cycle");
         furi_mutex_release(app->io_mutex);
 
-        for(size_t i = 0; i < stage_count && !app->stop_requested; i++) {
-            const FlipperGotchiAutomationStage* stage = &stages[i];
-            uint32_t dwell_ms = stage->dwell_ms;
-            uint8_t channel = 0;
-            bool is_sniff_stage =
-                strcmp(stage->command, flippergotchi_automation_default_sniff_command()) == 0;
-
-            if(is_sniff_stage) {
-                furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-                channel = flippergotchi_channel_scheduler_current(&app->scheduler);
-                dwell_ms = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
-                if(channel > 0) {
-                    flippergotchi_channel_scheduler_mark_visit(&app->scheduler, channel);
-                }
-                furi_mutex_release(app->io_mutex);
-
-                if(channel == 0) {
-                    flippergotchi_set_stage(
-                        app, "wait-scan", 0, dwell_ms, cycle_count, "No channel candidates");
-                    if(flippergotchi_wait_or_stop(app, 1000)) break;
-                    continue;
-                }
-
-                char channel_command[24];
-                snprintf(channel_command, sizeof(channel_command), "channel -s %u", channel);
-                flippergotchi_set_stage(
-                    app, "channel", channel, dwell_ms, cycle_count, "Setting channel");
-                flippergotchi_tx_line(app, channel_command);
-                if(flippergotchi_wait_or_stop(
-                       app, flippergotchi_automation_channel_settle_ms())) {
-                    break;
-                }
-            }
-
-            flippergotchi_set_stage(
-                app, stage->command, channel, dwell_ms, cycle_count, stage->command);
-            if(is_sniff_stage) {
-                furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-                flippergotchi_window_start_locked(app, channel, dwell_ms, cycle_count);
-                furi_mutex_release(app->io_mutex);
-            }
-            flippergotchi_tx_line(app, stage->command);
-
-            bool stop_waiting = flippergotchi_wait_or_stop(app, dwell_ms);
-            if(is_sniff_stage) {
-                uint8_t next_channel = channel;
-                uint32_t next_dwell = dwell_ms;
-                uint32_t windows = 0;
-                uint32_t last_score_x100 = 0;
-                furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-                flippergotchi_window_finish_locked(app, stop_waiting ? "stop" : "complete");
-                if(!stop_waiting) {
-                    next_channel = flippergotchi_channel_scheduler_next(&app->scheduler);
-                    next_dwell = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
-                    app->active_channel = next_channel;
-                    app->dwell_ms = next_dwell;
-                }
-                windows = app->windows;
-                last_score_x100 = app->last_score_x100;
-                furi_mutex_release(app->io_mutex);
-
-                with_view_model(
-                    app->view,
-                    FlipperGotchiViewModel * model,
-                    {
-                        model->windows = windows;
-                        model->last_score_x100 = last_score_x100;
-                        model->active_channel = next_channel;
-                        model->dwell_ms = next_dwell;
-                    },
-                    true);
-            }
-
-            if(stop_waiting) break;
+        if(decision.action == FlipperGotchiActionKindActiveDeauthTrial) {
+            flippergotchi_active_trial_worker(app);
+        } else if(decision.action == FlipperGotchiActionKindActiveValidation) {
+            flippergotchi_active_validation_worker(app);
+        } else if(decision.action == FlipperGotchiActionKindPassiveCsiSummary ||
+                  decision.action == FlipperGotchiActionKindPassiveCsiRaw ||
+                  decision.action == FlipperGotchiActionKindRouterLinkCheck ||
+                  decision.action == FlipperGotchiActionKindRouterCsiSummary ||
+                  decision.action == FlipperGotchiActionKindRouterCsiRaw) {
+            flippergotchi_router_or_csi_worker(app);
+        } else {
+            flippergotchi_module_command_worker(app);
         }
+
+        flippergotchi_auto_policy_note_result(
+            &app->auto_policy, decision.action, !app->stop_requested);
+
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        app->running_action = selected_action;
+        furi_mutex_release(app->io_mutex);
     }
 
     return 0;
 }
 
 static bool flippergotchi_module_allowlist_ready(
-    FlipperGotchiModuleKind module,
+    FlipperGotchiActionKind module,
     char* reason,
     size_t reason_size) {
-    if(!flippergotchi_module_requires_allowlist(module)) {
+    if(!flippergotchi_action_requires_allowlist(module)) {
         if(reason_size) snprintf(reason, reason_size, "ready");
         return true;
     }
 
-    if(module == FlipperGotchiModuleKindActiveDeauthTrial) {
+    if(module == FlipperGotchiActionKindActiveDeauthTrial) {
         FlipperGotchiActiveTrialPlan plan;
         return flippergotchi_active_trials_build_plan(&plan, reason, reason_size);
+    }
+
+    if(module == FlipperGotchiActionKindActiveValidation) {
+        return flippergotchi_active_validation_target_configured(reason, reason_size);
     }
 
     return flippergotchi_active_trials_target_configured(reason, reason_size);
 }
 
-static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiModuleKind module) {
+static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKind action) {
     if(!app->uart) {
+        flippergotchi_write_start_debug(app, "error: uart unavailable\n");
         flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "UART unavailable");
         return;
     }
 
-    if(!flippergotchi_module_is_runnable(module)) {
-        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "Module not configured");
+    bool profiles_loaded = false;
+    if(app->wifi_profiles) {
+        profiles_loaded = flippergotchi_wifi_profiles_load(app->wifi_profiles);
+    }
+    flippergotchi_write_start_debug(
+        app,
+        "action=%s profiles_loaded=%d selected_profile=%ld profile_count=%lu\n",
+        flippergotchi_action_short_name(action),
+        profiles_loaded ? 1 : 0,
+        app->wifi_profiles ?
+            (long)flippergotchi_wifi_profiles_selected_index(app->wifi_profiles) :
+            -1L,
+        app->wifi_profiles ? (unsigned long)flippergotchi_wifi_profiles_count(app->wifi_profiles) : 0UL);
+
+    const FlipperGotchiActionDescriptor* descriptor = flippergotchi_action_descriptor(action);
+    if(!descriptor->runnable) {
+        flippergotchi_write_start_debug(app, "error: action not configured\n");
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "Action not configured");
         return;
     }
 
-    if(!flippergotchi_automation_is_enabled()) {
-        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "Automation disabled");
+    if(descriptor->requires_profile &&
+       !flippergotchi_wifi_profiles_selected(app->wifi_profiles)) {
+        flippergotchi_write_start_debug(app, "error: select wifi profile\n");
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "Select WiFi profile");
         return;
     }
 
     bool allowlist_ok = true;
-    if(flippergotchi_module_requires_allowlist(module)) {
+    if(flippergotchi_action_requires_allowlist(action)) {
         char reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
-        allowlist_ok = flippergotchi_module_allowlist_ready(module, reason, sizeof(reason));
+        allowlist_ok = flippergotchi_module_allowlist_ready(action, reason, sizeof(reason));
         if(!allowlist_ok) {
+            flippergotchi_write_start_debug(app, "error: allowlist %s\n", reason);
             flippergotchi_model_set_status(app, FlipperGotchiRunStateError, reason);
             return;
         }
@@ -1025,19 +2025,28 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiModuleKi
     app->last_score_x100 = 0;
     app->cycle_count = 0;
     app->line_len = 0;
-    app->running_module = module;
-    flippergotchi_module_config_init(&app->module_config, module);
-    app->module_config.allowlist_ok = allowlist_ok;
+    app->running_action = action;
+    flippergotchi_action_config_init(&app->action_config, action);
+    app->action_config.allowlist_ok = allowlist_ok;
+    flippergotchi_auto_policy_reset(&app->auto_policy);
+    flippergotchi_capability_state_reset(&app->capabilities);
     app->seen_bssid_hash_count = 0;
     flippergotchi_window_reset_locked(app);
-    app->active_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
-    app->dwell_ms = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
+    app->active_channel =
+        (action == FlipperGotchiActionKindPassiveCsiSummary ||
+         action == FlipperGotchiActionKindPassiveCsiRaw) ?
+            app->passive_csi_channel :
+            flippergotchi_channel_scheduler_current(&app->scheduler);
+    app->dwell_ms = descriptor->dwell_ms > 0 ? descriptor->dwell_ms :
+            flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
     snprintf(app->active_mode, sizeof(app->active_mode), "starting");
     snprintf(
         app->active_strategy,
         sizeof(app->active_strategy),
         "%s",
-        flippergotchi_module_strategy(module));
+        flippergotchi_action_strategy(action));
+    app->active_policy_reason[0] = '\0';
+    flippergotchi_session_id_new(app);
 
     bool ready = flippergotchi_storage_log_ensure_dirs(app->raw_log) &&
                  flippergotchi_storage_log_open_unique_ext(
@@ -1049,9 +2058,9 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiModuleKi
                      "jsonl");
     if(ready) {
         ready = flippergotchi_storage_log_open_unique_ext(
-            app->module_log, FLIPPERGOTCHI_MODULES_FOLDER, FLIPPERGOTCHI_MODULE_PREFIX, "jsonl");
+            app->action_log, FLIPPERGOTCHI_MODULES_FOLDER, FLIPPERGOTCHI_MODULE_PREFIX, "jsonl");
     }
-    if(ready && flippergotchi_module_writes_windows(module)) {
+    if(ready && flippergotchi_action_writes_windows(action)) {
         ready = flippergotchi_storage_log_open_unique_ext(
             app->windows_log, FLIPPERGOTCHI_WINDOWS_FOLDER, FLIPPERGOTCHI_WINDOWS_PREFIX, "jsonl");
     }
@@ -1063,10 +2072,11 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiModuleKi
     furi_mutex_release(app->io_mutex);
 
     if(!ready) {
+        flippergotchi_write_start_debug(app, "error: cannot open sd logs\n");
         flippergotchi_storage_log_close(app->raw_log);
         flippergotchi_storage_log_close(app->telemetry_log);
         flippergotchi_storage_log_close(app->windows_log);
-        flippergotchi_storage_log_close(app->module_log);
+        flippergotchi_storage_log_close(app->action_log);
         flippergotchi_model_set_status(
             app, FlipperGotchiRunStateError, "Cannot open SD logs");
         return;
@@ -1076,28 +2086,30 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiModuleKi
     flippergotchi_model_set_status(
         app,
         FlipperGotchiRunStateRunning,
-        flippergotchi_module_name(module));
+        flippergotchi_action_name(action));
 
     app->automation_thread =
-        furi_thread_alloc_ex("FgAuto", 4096, flippergotchi_automation_worker, app);
+        furi_thread_alloc_ex("FgAuto", 8192, flippergotchi_automation_worker, app);
     if(!app->automation_thread) {
+        flippergotchi_write_start_debug(app, "error: worker alloc failed\n");
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
         app->running = false;
         flippergotchi_storage_log_close(app->raw_log);
         flippergotchi_storage_log_close(app->telemetry_log);
         flippergotchi_storage_log_close(app->windows_log);
-        flippergotchi_storage_log_close(app->module_log);
+        flippergotchi_storage_log_close(app->action_log);
         furi_mutex_release(app->io_mutex);
         flippergotchi_model_set_status(
             app, FlipperGotchiRunStateError, "Worker alloc failed");
         return;
     }
 
+    flippergotchi_write_start_debug(app, "ok: started %s\n", flippergotchi_action_short_name(action));
     furi_thread_start(app->automation_thread);
 }
 
 static void flippergotchi_start_selected_module(FlipperGotchiApp* app) {
-    flippergotchi_start_run(app, app->selected_module);
+    flippergotchi_start_run(app, app->selected_action);
 }
 
 static void flippergotchi_stop_run(FlipperGotchiApp* app) {
@@ -1120,16 +2132,222 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
 
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
     app->running = false;
+    app->running_action = app->selected_action;
     flippergotchi_window_finish_locked(app, "stop");
     flippergotchi_write_module_metadata_locked(app, "stop");
     flippergotchi_storage_log_close(app->raw_log);
     flippergotchi_storage_log_close(app->telemetry_log);
     flippergotchi_storage_log_close(app->windows_log);
-    flippergotchi_storage_log_close(app->module_log);
+    flippergotchi_storage_log_close(app->action_log);
     furi_mutex_release(app->io_mutex);
 
     flippergotchi_model_set_status(
         app, FlipperGotchiRunStateIdle, "Stopped, logs closed");
+}
+
+static uint32_t flippergotchi_profiles_previous_callback(void* context) {
+    UNUSED(context);
+    return FlipperGotchiViewIdMain;
+}
+
+static uint32_t flippergotchi_text_input_previous_callback(void* context) {
+    UNUSED(context);
+    return FlipperGotchiViewIdProfiles;
+}
+
+static bool flippergotchi_profile_text_validator(
+    const char* text,
+    FuriString* error,
+    void* context) {
+    FlipperGotchiApp* app = context;
+    if(!text) return false;
+
+    if((app->profile_edit_stage == FlipperGotchiProfileEditAddSsid ||
+        app->profile_edit_stage == FlipperGotchiProfileEditEditSsid) &&
+       text[0] == '\0') {
+        furi_string_set(error, "SSID required");
+        return false;
+    }
+
+    if(flippergotchi_contains_quote(text)) {
+        furi_string_set(error, "Quotes not supported");
+        return false;
+    }
+
+    return true;
+}
+
+static void flippergotchi_profiles_refresh(FlipperGotchiApp* app) {
+    submenu_reset(app->profiles_submenu);
+    submenu_set_header(app->profiles_submenu, "WiFi Profiles");
+
+    int32_t selected_index = flippergotchi_wifi_profiles_selected_index(app->wifi_profiles);
+    uint32_t selected_item = FLIPPERGOTCHI_PROFILE_MENU_ADD;
+
+    for(size_t i = 0; i < flippergotchi_wifi_profiles_count(app->wifi_profiles); i++) {
+        const FlipperGotchiWiFiProfile* profile =
+            flippergotchi_wifi_profiles_get(app->wifi_profiles, i);
+        if(!profile) continue;
+
+        char label[FLIPPERGOTCHI_PROFILE_PREVIEW_SIZE];
+        size_t ssid_chars = sizeof(label) > 3 ? sizeof(label) - 3 : 0;
+        snprintf(
+            label,
+            sizeof(label),
+            "%c %.*s",
+            selected_index == (int32_t)i ? '*' : ' ',
+            (int)ssid_chars,
+            profile->ssid);
+        submenu_add_item(
+            app->profiles_submenu,
+            label,
+            FLIPPERGOTCHI_PROFILE_MENU_SELECT_BASE + (uint32_t)i,
+            flippergotchi_profiles_menu_callback,
+            app);
+        if(selected_index == (int32_t)i) {
+            selected_item = FLIPPERGOTCHI_PROFILE_MENU_SELECT_BASE + (uint32_t)i;
+        }
+    }
+
+    submenu_add_item(
+        app->profiles_submenu,
+        "Add profile",
+        FLIPPERGOTCHI_PROFILE_MENU_ADD,
+        flippergotchi_profiles_menu_callback,
+        app);
+    submenu_add_item(
+        app->profiles_submenu,
+        "Edit selected",
+        FLIPPERGOTCHI_PROFILE_MENU_EDIT,
+        flippergotchi_profiles_menu_callback,
+        app);
+    submenu_add_item(
+        app->profiles_submenu,
+        "Delete selected",
+        FLIPPERGOTCHI_PROFILE_MENU_DELETE,
+        flippergotchi_profiles_menu_callback,
+        app);
+    submenu_set_selected_item(app->profiles_submenu, selected_item);
+}
+
+static void flippergotchi_profile_password_ready(void* context) {
+    FlipperGotchiApp* app = context;
+    bool ok = false;
+
+    if(app->profile_edit_stage == FlipperGotchiProfileEditAddPassword) {
+        ok = flippergotchi_wifi_profiles_add(
+            app->wifi_profiles, app->profile_ssid_buf, app->profile_password_buf, true);
+    } else if(app->profile_edit_stage == FlipperGotchiProfileEditEditPassword) {
+        ok = flippergotchi_wifi_profiles_update(
+            app->wifi_profiles,
+            app->profile_edit_index,
+            app->profile_ssid_buf,
+            app->profile_password_buf);
+    }
+
+    app->profile_edit_stage = FlipperGotchiProfileEditNone;
+    flippergotchi_profiles_refresh(app);
+    flippergotchi_model_set_status(
+        app, FlipperGotchiRunStateIdle, ok ? "Profile saved" : "Profile save failed");
+    view_dispatcher_switch_to_view(app->view_dispatcher, FlipperGotchiViewIdProfiles);
+}
+
+static void flippergotchi_profile_ssid_ready(void* context) {
+    FlipperGotchiApp* app = context;
+
+    if(app->profile_edit_stage == FlipperGotchiProfileEditAddSsid) {
+        app->profile_edit_stage = FlipperGotchiProfileEditAddPassword;
+    } else if(app->profile_edit_stage == FlipperGotchiProfileEditEditSsid) {
+        app->profile_edit_stage = FlipperGotchiProfileEditEditPassword;
+    }
+
+    text_input_reset(app->text_input);
+    text_input_set_header_text(app->text_input, "WiFi Password");
+    text_input_set_minimum_length(app->text_input, 0);
+    text_input_set_validator(app->text_input, flippergotchi_profile_text_validator, app);
+    text_input_set_result_callback(
+        app->text_input,
+        flippergotchi_profile_password_ready,
+        app,
+        app->profile_password_buf,
+        sizeof(app->profile_password_buf),
+        false);
+    view_dispatcher_switch_to_view(app->view_dispatcher, FlipperGotchiViewIdTextInput);
+}
+
+static void flippergotchi_profiles_menu_callback(void* context, uint32_t index) {
+    FlipperGotchiApp* app = context;
+
+    if(index >= FLIPPERGOTCHI_PROFILE_MENU_SELECT_BASE &&
+       index < FLIPPERGOTCHI_PROFILE_MENU_SELECT_BASE + FLIPPERGOTCHI_WIFI_PROFILE_MAX) {
+        size_t profile_index = index - FLIPPERGOTCHI_PROFILE_MENU_SELECT_BASE;
+        if(flippergotchi_wifi_profiles_select(app->wifi_profiles, profile_index)) {
+            flippergotchi_profiles_refresh(app);
+            flippergotchi_model_set_status(app, FlipperGotchiRunStateIdle, "Profile selected");
+        }
+        return;
+    }
+
+    if(index == FLIPPERGOTCHI_PROFILE_MENU_ADD) {
+        memset(app->profile_ssid_buf, 0, sizeof(app->profile_ssid_buf));
+        memset(app->profile_password_buf, 0, sizeof(app->profile_password_buf));
+        app->profile_edit_stage = FlipperGotchiProfileEditAddSsid;
+        text_input_reset(app->text_input);
+        text_input_set_header_text(app->text_input, "WiFi SSID");
+        text_input_set_minimum_length(app->text_input, 1);
+        text_input_set_validator(app->text_input, flippergotchi_profile_text_validator, app);
+        text_input_set_result_callback(
+            app->text_input,
+            flippergotchi_profile_ssid_ready,
+            app,
+            app->profile_ssid_buf,
+            sizeof(app->profile_ssid_buf),
+            true);
+        view_dispatcher_switch_to_view(app->view_dispatcher, FlipperGotchiViewIdTextInput);
+        return;
+    }
+
+    int32_t selected_index = flippergotchi_wifi_profiles_selected_index(app->wifi_profiles);
+    const FlipperGotchiWiFiProfile* selected_profile =
+        flippergotchi_wifi_profiles_selected(app->wifi_profiles);
+    if(!selected_profile || selected_index < 0) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "No profile selected");
+        view_dispatcher_switch_to_view(app->view_dispatcher, FlipperGotchiViewIdMain);
+        return;
+    }
+
+    if(index == FLIPPERGOTCHI_PROFILE_MENU_EDIT) {
+        app->profile_edit_index = (size_t)selected_index;
+        snprintf(app->profile_ssid_buf, sizeof(app->profile_ssid_buf), "%s", selected_profile->ssid);
+        snprintf(
+            app->profile_password_buf,
+            sizeof(app->profile_password_buf),
+            "%s",
+            selected_profile->password);
+        app->profile_edit_stage = FlipperGotchiProfileEditEditSsid;
+        text_input_reset(app->text_input);
+        text_input_set_header_text(app->text_input, "WiFi SSID");
+        text_input_set_minimum_length(app->text_input, 1);
+        text_input_set_validator(app->text_input, flippergotchi_profile_text_validator, app);
+        text_input_set_result_callback(
+            app->text_input,
+            flippergotchi_profile_ssid_ready,
+            app,
+            app->profile_ssid_buf,
+            sizeof(app->profile_ssid_buf),
+            false);
+        view_dispatcher_switch_to_view(app->view_dispatcher, FlipperGotchiViewIdTextInput);
+        return;
+    }
+
+    if(index == FLIPPERGOTCHI_PROFILE_MENU_DELETE) {
+        if(flippergotchi_wifi_profiles_remove(app->wifi_profiles, (size_t)selected_index)) {
+            flippergotchi_profiles_refresh(app);
+            flippergotchi_model_set_status(app, FlipperGotchiRunStateIdle, "Profile deleted");
+        } else {
+            flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "Delete failed");
+        }
+    }
 }
 
 static void flippergotchi_draw_callback(Canvas* canvas, void* context) {
@@ -1139,7 +2357,7 @@ static void flippergotchi_draw_callback(Canvas* canvas, void* context) {
     canvas_set_color(canvas, ColorBlack);
 
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 2, 10, "FlipperGotchi v0.5");
+    canvas_draw_str(canvas, 2, 10, "FlipperGotchi v0.6");
 
     canvas_set_font(canvas, FontSecondary);
     canvas_draw_str(canvas, 2, 21, model->status);
@@ -1158,11 +2376,19 @@ static void flippergotchi_draw_callback(Canvas* canvas, void* context) {
     snprintf(
         line,
         sizeof(line),
-        "RX:%lu  AP lines:%lu  BSSID:%lu",
+        "%s  %s",
+        flippergotchi_action_category_name(model->selected_category),
+        model->profile);
+    canvas_draw_str(canvas, 2, 43, line);
+
+    snprintf(
+        line,
+        sizeof(line),
+        "RX:%lu AP:%lu BSSID:%lu",
         (unsigned long)model->rx_bytes,
         (unsigned long)model->telemetry_events,
         (unsigned long)model->unique_bssids);
-    canvas_draw_str(canvas, 2, 43, line);
+    canvas_draw_str(canvas, 2, 54, line);
 
     snprintf(
         line,
@@ -1172,7 +2398,7 @@ static void flippergotchi_draw_callback(Canvas* canvas, void* context) {
         (unsigned long)model->windows,
         (unsigned long)(model->last_score_x100 / 100U),
         (unsigned long)(model->last_score_x100 % 100U));
-    canvas_draw_str(canvas, 2, 54, line);
+    canvas_draw_str(canvas, 2, 64, line);
 
     if(model->state == FlipperGotchiRunStateRunning ||
        model->state == FlipperGotchiRunStateStopping) {
@@ -1184,57 +2410,127 @@ static void flippergotchi_draw_callback(Canvas* canvas, void* context) {
     }
 }
 
-static void flippergotchi_select_module(FlipperGotchiApp* app, FlipperGotchiModuleKind module) {
-    app->selected_module = module;
-    flippergotchi_module_config_init(&app->module_config, module);
+static bool flippergotchi_selected_action_uses_passive_channel(const FlipperGotchiApp* app) {
+    return app && (app->selected_action == FlipperGotchiActionKindPassiveCsiSummary ||
+                   app->selected_action == FlipperGotchiActionKindPassiveCsiRaw);
+}
+
+static void flippergotchi_select_action(FlipperGotchiApp* app, FlipperGotchiActionKind action) {
+    app->selected_action = action;
+    flippergotchi_action_config_init(&app->action_config, action);
 
     with_view_model(
         app->view,
         FlipperGotchiViewModel * model,
         {
-            model->selected_module = module;
-            model->running_module = module;
+            model->selected_category = app->selected_category;
+            model->selected_action = action;
+            model->running_action = action;
             snprintf(
                 model->module,
                 sizeof(model->module),
                 "%s",
-                flippergotchi_module_short_name(module));
+                flippergotchi_action_short_name(action));
             snprintf(
                 model->strategy,
                 sizeof(model->strategy),
                 "%s",
-                flippergotchi_module_strategy(module));
-            snprintf(model->mode, sizeof(model->mode), "idle");
-            snprintf(model->status, sizeof(model->status), "%s", flippergotchi_module_name(module));
+                flippergotchi_action_strategy(action));
+            snprintf(
+                model->mode,
+                sizeof(model->mode),
+                "%s",
+                flippergotchi_action_category_name(app->selected_category));
+            snprintf(model->status, sizeof(model->status), "%s", flippergotchi_action_name(action));
         },
         true);
+}
+
+static void flippergotchi_select_category(
+    FlipperGotchiApp* app,
+    FlipperGotchiActionCategory category) {
+    if(category >= FlipperGotchiActionCategoryCount) {
+        category = FlipperGotchiActionCategoryAll;
+    }
+
+    app->selected_category = category;
+    if(!flippergotchi_action_in_category(app->selected_action, app->selected_category)) {
+        app->selected_action = flippergotchi_action_first_in_category(app->selected_category);
+    }
+    flippergotchi_select_action(app, app->selected_action);
+}
+
+static void flippergotchi_start_selected_action(FlipperGotchiApp* app) {
+    if(flippergotchi_action_opens_profiles(app->selected_action)) {
+        flippergotchi_profiles_refresh(app);
+        view_dispatcher_switch_to_view(app->view_dispatcher, FlipperGotchiViewIdProfiles);
+        return;
+    }
+
+    if(flippergotchi_action_opens_logs(app->selected_action)) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateIdle, "See apps_data/flippergotchi");
+        return;
+    }
+
+    flippergotchi_start_selected_module(app);
 }
 
 static bool flippergotchi_input_callback(InputEvent* event, void* context) {
     FlipperGotchiApp* app = context;
 
-    if(event->type != InputTypeShort) return false;
-
-    if(event->key == InputKeyOk) {
+    if(event->type == InputTypeShort && event->key == InputKeyOk) {
         if(app->running) {
             flippergotchi_stop_run(app);
         } else {
-            flippergotchi_start_selected_module(app);
+            flippergotchi_start_selected_action(app);
         }
         return true;
     }
 
-    if(event->key == InputKeyRight && !app->running) {
-        flippergotchi_select_module(app, flippergotchi_module_next(app->selected_module));
+    if(event->type == InputTypeShort && event->key == InputKeyUp && !app->running) {
+        FlipperGotchiActionCategory next_category =
+            app->selected_category == FlipperGotchiActionCategoryAll ?
+                (FlipperGotchiActionCategoryCount - 1) :
+                (FlipperGotchiActionCategory)(app->selected_category - 1);
+        flippergotchi_select_category(app, next_category);
         return true;
     }
 
-    if(event->key == InputKeyLeft && !app->running) {
-        flippergotchi_select_module(app, flippergotchi_module_previous(app->selected_module));
+    if(event->type == InputTypeShort && event->key == InputKeyDown && !app->running) {
+        FlipperGotchiActionCategory next_category =
+            (FlipperGotchiActionCategory)((app->selected_category + 1) %
+                                          FlipperGotchiActionCategoryCount);
+        flippergotchi_select_category(app, next_category);
         return true;
     }
 
-    if(event->key == InputKeyBack) {
+    if(event->type == InputTypeShort && event->key == InputKeyRight && !app->running) {
+        flippergotchi_select_action(
+            app, flippergotchi_action_next(app->selected_action, app->selected_category));
+        return true;
+    }
+
+    if(event->type == InputTypeShort && event->key == InputKeyLeft && !app->running) {
+        flippergotchi_select_action(
+            app, flippergotchi_action_previous(app->selected_action, app->selected_category));
+        return true;
+    }
+
+    if(event->type == InputTypeLong && !app->running &&
+       flippergotchi_selected_action_uses_passive_channel(app)) {
+        if(event->key == InputKeyRight && app->passive_csi_channel < 14) {
+            app->passive_csi_channel++;
+            flippergotchi_model_set_status(app, FlipperGotchiRunStateIdle, "Passive channel +");
+            return true;
+        }
+        if(event->key == InputKeyLeft && app->passive_csi_channel > 1) {
+            app->passive_csi_channel--;
+            flippergotchi_model_set_status(app, FlipperGotchiRunStateIdle, "Passive channel -");
+            return true;
+        }
+    }
+
+    if(event->type == InputTypeShort && event->key == InputKeyBack) {
         if(app->running) {
             flippergotchi_stop_run(app);
         }
@@ -1264,30 +2560,51 @@ static FlipperGotchiApp* flippergotchi_app_alloc(void) {
     app->storage = furi_record_open(RECORD_STORAGE);
     app->view_dispatcher = view_dispatcher_alloc();
     app->view = view_alloc();
+    app->profiles_submenu = submenu_alloc();
+    app->text_input = text_input_alloc();
     app->io_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+    app->host_stream = flippergotchi_host_stream_alloc();
     app->raw_log = flippergotchi_storage_log_alloc(app->storage);
     app->telemetry_log = flippergotchi_storage_log_alloc(app->storage);
     app->windows_log = flippergotchi_storage_log_alloc(app->storage);
-    app->module_log = flippergotchi_storage_log_alloc(app->storage);
+    app->action_log = flippergotchi_storage_log_alloc(app->storage);
+    app->wifi_profiles = flippergotchi_wifi_profiles_alloc(app->storage);
     app->running = false;
     app->stop_requested = false;
-    app->selected_module = FlipperGotchiModuleKindAutoAgent;
-    app->running_module = FlipperGotchiModuleKindAutoAgent;
-    flippergotchi_module_config_init(&app->module_config, app->selected_module);
+    app->selected_category = FlipperGotchiActionCategoryAll;
+    app->selected_action = FlipperGotchiActionKindAutoAgent;
+    app->running_action = FlipperGotchiActionKindAutoAgent;
+    app->passive_csi_channel = FLIPPERGOTCHI_SENSING_DEFAULT_CHANNEL;
+    app->profile_edit_stage = FlipperGotchiProfileEditNone;
+    flippergotchi_action_config_init(&app->action_config, app->selected_action);
+    flippergotchi_auto_policy_reset(&app->auto_policy);
+    flippergotchi_capability_state_reset(&app->capabilities);
     flippergotchi_channel_scheduler_init(&app->scheduler);
+    if(app->wifi_profiles) {
+        flippergotchi_wifi_profiles_load(app->wifi_profiles);
+    }
     app->active_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
     app->dwell_ms = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
-    snprintf(app->active_mode, sizeof(app->active_mode), "idle");
+    snprintf(
+        app->active_mode,
+        sizeof(app->active_mode),
+        "%s",
+        flippergotchi_action_category_name(app->selected_category));
     snprintf(
         app->active_strategy,
         sizeof(app->active_strategy),
         "%s",
-        flippergotchi_module_strategy(app->selected_module));
+        flippergotchi_action_strategy(app->selected_action));
+    app->active_policy_reason[0] = '\0';
 
     view_set_draw_callback(app->view, flippergotchi_draw_callback);
     view_set_input_callback(app->view, flippergotchi_input_callback);
     view_set_context(app->view, app);
     view_allocate_model(app->view, ViewModelTypeLocking, sizeof(FlipperGotchiViewModel));
+    view_set_previous_callback(
+        submenu_get_view(app->profiles_submenu), flippergotchi_profiles_previous_callback);
+    view_set_previous_callback(
+        text_input_get_view(app->text_input), flippergotchi_text_input_previous_callback);
     with_view_model(
         app->view,
         FlipperGotchiViewModel * model,
@@ -1302,32 +2619,48 @@ static FlipperGotchiApp* flippergotchi_app_alloc(void) {
             model->cycle_count = 0;
             model->dwell_ms = app->dwell_ms;
             model->active_channel = app->active_channel;
-            model->selected_module = app->selected_module;
-            model->running_module = app->running_module;
-            snprintf(model->mode, sizeof(model->mode), "idle");
+            model->selected_action = app->selected_action;
+            model->running_action = app->running_action;
+            model->selected_category = app->selected_category;
+            snprintf(
+                model->mode,
+                sizeof(model->mode),
+                "%s",
+                flippergotchi_action_category_name(app->selected_category));
             snprintf(
                 model->module,
                 sizeof(model->module),
                 "%s",
-                flippergotchi_module_short_name(app->selected_module));
+                flippergotchi_selected_short_name(app));
             snprintf(
                 model->strategy,
                 sizeof(model->strategy),
                 "%s",
-                flippergotchi_module_strategy(app->selected_module));
-            snprintf(model->status, sizeof(model->status), "Select module, OK start");
+                flippergotchi_selected_strategy(app));
+            snprintf(model->status, sizeof(model->status), "Select action, OK start");
             model->raw_label[0] = '\0';
             model->json_label[0] = '\0';
+            flippergotchi_profile_preview(app->wifi_profiles, model->profile, sizeof(model->profile));
             model->last_rx[0] = '\0';
         },
         true);
+
+    flippergotchi_profiles_refresh(app);
 
     view_dispatcher_attach_to_gui(app->view_dispatcher, app->gui, ViewDispatcherTypeFullscreen);
     view_dispatcher_set_navigation_event_callback(
         app->view_dispatcher, flippergotchi_navigation_callback);
     view_dispatcher_set_event_callback_context(app->view_dispatcher, app);
-    view_dispatcher_add_view(app->view_dispatcher, 0, app->view);
-    view_dispatcher_switch_to_view(app->view_dispatcher, 0);
+    view_dispatcher_add_view(app->view_dispatcher, FlipperGotchiViewIdMain, app->view);
+    view_dispatcher_add_view(
+        app->view_dispatcher,
+        FlipperGotchiViewIdProfiles,
+        submenu_get_view(app->profiles_submenu));
+    view_dispatcher_add_view(
+        app->view_dispatcher,
+        FlipperGotchiViewIdTextInput,
+        text_input_get_view(app->text_input));
+    view_dispatcher_switch_to_view(app->view_dispatcher, FlipperGotchiViewIdMain);
 
     app->uart =
         flippergotchi_uart_link_alloc(FuriHalSerialIdUsart, FLIPPERGOTCHI_UART_BAUD);
@@ -1351,14 +2684,22 @@ static void flippergotchi_app_free(FlipperGotchiApp* app) {
         flippergotchi_uart_link_set_rx_callback(app->uart, NULL, NULL);
         flippergotchi_uart_link_free(app->uart);
     }
+    if(app->host_stream) {
+        flippergotchi_host_stream_free(app->host_stream);
+    }
 
     flippergotchi_storage_log_free(app->raw_log);
     flippergotchi_storage_log_free(app->telemetry_log);
     flippergotchi_storage_log_free(app->windows_log);
-    flippergotchi_storage_log_free(app->module_log);
+    flippergotchi_storage_log_free(app->action_log);
+    flippergotchi_wifi_profiles_free(app->wifi_profiles);
 
-    view_dispatcher_remove_view(app->view_dispatcher, 0);
+    view_dispatcher_remove_view(app->view_dispatcher, FlipperGotchiViewIdTextInput);
+    view_dispatcher_remove_view(app->view_dispatcher, FlipperGotchiViewIdProfiles);
+    view_dispatcher_remove_view(app->view_dispatcher, FlipperGotchiViewIdMain);
     view_dispatcher_free(app->view_dispatcher);
+    text_input_free(app->text_input);
+    submenu_free(app->profiles_submenu);
     view_free(app->view);
 
     furi_mutex_free(app->io_mutex);
@@ -1370,7 +2711,8 @@ static void flippergotchi_app_free(FlipperGotchiApp* app) {
 }
 
 int32_t flippergotchi_app(void* p) {
-    UNUSED(p);
+    const char* launch_args = p;
+    FlipperGotchiLaunchConfig launch_config = flippergotchi_parse_launch_config(launch_args);
 
     Expansion* expansion = furi_record_open(RECORD_EXPANSION);
     expansion_disable(expansion);
@@ -1385,6 +2727,18 @@ int32_t flippergotchi_app(void* p) {
 
     FlipperGotchiApp* app = flippergotchi_app_alloc();
     if(app) {
+        if(launch_config.has_action) {
+            const FlipperGotchiActionDescriptor* descriptor =
+                flippergotchi_action_descriptor(launch_config.action);
+            flippergotchi_select_category(app, descriptor->category);
+            flippergotchi_select_action(app, launch_config.action);
+        }
+
+        if(launch_config.autostart) {
+            furi_delay_ms(launch_config.startup_delay_ms);
+            flippergotchi_start_selected_action(app);
+        }
+
         view_dispatcher_run(app->view_dispatcher);
         flippergotchi_app_free(app);
     } else {

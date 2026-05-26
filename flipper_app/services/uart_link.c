@@ -30,11 +30,8 @@ static void flippergotchi_uart_link_on_irq(
     FlipperGotchiUartLink* uart = context;
 
     if(event & FuriHalSerialRxEventData) {
-        while(furi_hal_serial_async_rx_available(handle)) {
-            uint8_t data = furi_hal_serial_async_rx(handle);
-            furi_stream_buffer_send(uart->rx_stream, &data, 1, 0);
-        }
-
+        uint8_t data = furi_hal_serial_async_rx(handle);
+        furi_stream_buffer_send(uart->rx_stream, &data, 1, 0);
         furi_thread_flags_set(
             furi_thread_get_id(uart->worker_thread), FlipperGotchiUartWorkerEventRx);
     }
@@ -144,5 +141,7 @@ bool flippergotchi_uart_link_tx_line(FlipperGotchiUartLink* uart, const char* li
     if(!line) return false;
 
     if(!flippergotchi_uart_link_tx(uart, (const uint8_t*)line, strlen(line))) return false;
+    // Marauder's companion app sends LF only; matching that transport avoids
+    // subtle CLI behavior differences on the ESP32 side.
     return flippergotchi_uart_link_tx(uart, (const uint8_t*)"\n", 1);
 }

@@ -27,7 +27,6 @@ $summaryJson = Join-Path $pullRoot "analysis_summary.json"
 $reportMd = Join-Path $pullRoot "long_run_report.md"
 $windowsJsonl = Join-Path $pullRoot "analysis_windows.jsonl"
 $longSummaryJson = Join-Path $pullRoot "long_run_summary.json"
-$reportTex = Join-Path ".\\docs" "flippergotchi_report.tex"
 
 if($Analyze -or $Report) {
     python .\tools\analyze_flippergotchi.py `
@@ -48,7 +47,7 @@ if($Report) {
         $pullRoot `
         --full-summary $summaryJson `
         --long-summary $longSummaryJson `
-        --out $reportTex
+        --out-dir .\docs\generated
 
     if($LASTEXITCODE -ne 0) {
         throw "Analyzer worked, but report generation failed."

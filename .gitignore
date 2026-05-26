@@ -1,8 +1,10 @@
-S / editor
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+
+# Local tooling and build helpers
+.tooling/
 
 # Python
 __pycache__/
@@ -18,11 +20,25 @@ dist/
 *.elf
 *.map
 
-# ESP-IDF build artifacts
+# ESP32 build artifacts
 esp32_firmware/build/
 esp32_firmware/managed_components/
 esp32_firmware/sdkconfig
 esp32_firmware/sdkconfig.old
+esp32_firmware/ESP32Marauder/
+
+# Generated report artifacts
+docs/*.aux
+docs/*.bbl
+docs/*.bcf
+docs/*.blg
+docs/*.fdb_latexmk
+docs/*.fls
+docs/*.log
+docs/*.out
+docs/*.run.xml
+docs/*.synctex.gz
+docs/flippergotchi_report.pdf
 
 # Logs / data
 experiments/logs/
@@ -33,5 +49,3 @@ experiments/logs/
 
 # Temporary
 tmp/
-"@ | Out-File -Encoding utf8 .gitignore
-

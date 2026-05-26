@@ -1,0 +1,20 @@
+{
+  "action": "Deauth",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 10.0,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_79.log",
+    "session_jsonl": "session_79.jsonl",
+    "module_jsonl": "module_73.jsonl",
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "78",
+    "before_telemetry": "78",
+    "before_modules": "72"
+  }
+}

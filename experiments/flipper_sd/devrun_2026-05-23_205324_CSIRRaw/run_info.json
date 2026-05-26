@@ -1,0 +1,22 @@
+{
+  "action": "CSIRRaw",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 18.0,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_117.log",
+    "session_jsonl": "session_117.jsonl",
+    "module_jsonl": "module_111.jsonl",
+    "window_jsonl": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "116",
+    "before_telemetry": "116",
+    "before_modules": "110",
+    "before_windows": "30"
+  }
+}
