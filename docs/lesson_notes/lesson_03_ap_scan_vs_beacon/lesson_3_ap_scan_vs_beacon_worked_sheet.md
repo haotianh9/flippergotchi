@@ -20,6 +20,8 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 - `experiments/flipper_sd/supplemental/lesson_01_ap_inventory/accepted/devrun_2026-05-24_235827_APScan`
 - `experiments/flipper_sd/devrun_2026-05-23_201230_Beacon`
 - `experiments/flipper_sd/devrun_2026-05-23_171419_Bench`
+- curated bundle:
+  - `docs/lesson_notes/lesson_03_ap_scan_vs_beacon/data`
 
 ## 3. Files Opened
 

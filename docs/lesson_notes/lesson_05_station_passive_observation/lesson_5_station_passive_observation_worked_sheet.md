@@ -18,6 +18,8 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 
 - `experiments/flipper_sd/devrun_2026-05-23_201302_Packet`
 - `experiments/flipper_sd/devrun_2026-05-23_171036_TrackAP`
+- curated bundle:
+  - `docs/lesson_notes/lesson_05_station_passive_observation/data`
 
 ## 3. Files Opened
 

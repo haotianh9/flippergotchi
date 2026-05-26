@@ -20,6 +20,8 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 - `experiments/flipper_sd/devrun_2026-05-23_201230_Beacon`
 - `experiments/flipper_sd/devrun_2026-05-23_171419_Bench`
 - `experiments/flipper_sd/devrun_2026-05-23_201302_Packet`
+- curated bundle:
+  - `docs/lesson_notes/lesson_06_rssi_observability/data`
 
 ## 3. Files Opened
 

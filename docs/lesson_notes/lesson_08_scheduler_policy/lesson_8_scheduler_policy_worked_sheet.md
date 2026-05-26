@@ -18,6 +18,8 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 
 - `experiments/flipper_sd/devrun_2026-05-23_171419_Bench`
 - `experiments/flipper_sd/devrun_2026-05-23_205433_Auto`
+- curated bundle:
+  - `docs/lesson_notes/lesson_08_scheduler_policy/data`
 
 ## 3. Files Opened
 

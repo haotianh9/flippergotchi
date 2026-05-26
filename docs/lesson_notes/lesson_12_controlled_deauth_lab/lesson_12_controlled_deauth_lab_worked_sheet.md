@@ -17,6 +17,8 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 ## 2. Retained Runs Used
 
 - `experiments/flipper_sd/devrun_2026-05-23_171120_Deauth`
+- curated bundle:
+  - `docs/lesson_notes/lesson_12_controlled_deauth_lab/data`
 
 ## 3. Files Opened
 

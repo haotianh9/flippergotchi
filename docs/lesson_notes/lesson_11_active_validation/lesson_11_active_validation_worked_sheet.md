@@ -17,6 +17,8 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 ## 2. Retained Runs Used
 
 - `experiments/flipper_sd/devrun_2026-05-23_180047_Validate`
+- curated bundle:
+  - `docs/lesson_notes/lesson_11_active_validation/data`
 
 ## 3. Files Opened
 

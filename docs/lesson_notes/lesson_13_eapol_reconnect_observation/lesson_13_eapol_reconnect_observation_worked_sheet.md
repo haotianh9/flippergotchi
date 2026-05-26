@@ -19,6 +19,8 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 - `experiments/flipper_sd/devrun_2026-05-23_201302_Packet`
 - `experiments/flipper_sd/devrun_2026-05-23_200406_RLink`
 - optional `experiments/flipper_sd/devrun_2026-05-23_171120_Deauth`
+- curated bundle:
+  - `docs/lesson_notes/lesson_13_eapol_reconnect_observation/data`
 
 ## 3. Files Opened
 

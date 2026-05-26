@@ -19,6 +19,8 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 - `experiments/flipper_sd/devrun_2026-05-23_200502_CSIRSum`
 - `experiments/flipper_sd/devrun_2026-05-23_205324_CSIRRaw`
 - `experiments/flipper_sd/devrun_2026-05-23_200406_RLink`
+- curated bundle:
+  - `docs/lesson_notes/lesson_10_router_csi/data`
 
 ## 3. Files Opened
 
