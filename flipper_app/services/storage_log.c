@@ -52,7 +52,8 @@ bool flippergotchi_storage_log_ensure_dirs(FlipperGotchiStorageLog* log) {
            storage_simply_mkdir(log->storage, FLIPPERGOTCHI_TELEMETRY_FOLDER) &&
            storage_simply_mkdir(log->storage, FLIPPERGOTCHI_WINDOWS_FOLDER) &&
            storage_simply_mkdir(log->storage, FLIPPERGOTCHI_MODULES_FOLDER) &&
-           storage_simply_mkdir(log->storage, FLIPPERGOTCHI_ACTIVE_TRIALS_FOLDER);
+           storage_simply_mkdir(log->storage, FLIPPERGOTCHI_ACTIVE_TRIALS_FOLDER) &&
+           storage_simply_mkdir(log->storage, FLIPPERGOTCHI_RAW_FRAMES_FOLDER);
 }
 
 bool flippergotchi_storage_log_open_unique_ext(

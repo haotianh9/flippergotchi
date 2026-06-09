@@ -74,6 +74,7 @@ xychart-beta
 ### What This Lesson Is Not
 
 - It is not a raw handshake-cracking workflow.
+- It is not a password-recovery workflow.
 - It is not proof that payload decryption is happening.
 - It is not a reason to collapse Wi-Fi security and HTTPS into one concept.
 
@@ -96,6 +97,7 @@ xychart-beta
 ## What This Lesson Cannot Answer Yet
 
 - raw handshake cracking workflows
+- recovering or guessing Wi-Fi passwords from captured packets
 - full higher-layer traffic decoding
 - complete security protocol analysis from the current retained dataset
 

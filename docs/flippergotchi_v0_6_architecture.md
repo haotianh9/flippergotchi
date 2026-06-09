@@ -158,15 +158,16 @@ Two action-state details are important for honest v0.6 validation:
 - `Packet Sniffer` is now configured as a real `sniffraw` action. Its main structured output is the
   on-device window record, which tracks `probes`, `data_frames`, and `eapol` line-hint counters on
   the selected channel.
-- `Active Validation` is now a distinct owned-target preflight workflow rather than a `scanall`
-  placeholder. It stages the configured allowlisted target channel, runs bounded `sniffbeacon`, and
-  records explicit validation phases plus whether the owned target was actually observed.
+- `Active Validation` is now a distinct fixed-channel validation workflow rather than a `scanall`
+  placeholder. It stages a chosen channel, runs bounded `sniffbeacon`, and records explicit
+  validation phases plus whether the expected target was actually observed.
 
 ## Active Boundaries
 
 Active actions remain first-class actions, but they stay bounded and explicit:
 
-- compile-time allowlist still validates owned-network target BSSID/channel
+- `Active Validation` defaults to no allowlist in v0.7 and remains passive on the air
+- compile-time allowlist still applies to `Active Deauth Trial`
 - deauth duration is capped
 - auto use is separately gated by `FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_VALIDATION` and
   `FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_DEAUTH`

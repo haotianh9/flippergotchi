@@ -24,6 +24,7 @@ typedef enum {
     FlipperGotchiActionOutputCsiSummary,
     FlipperGotchiActionOutputCsiRaw,
     FlipperGotchiActionOutputLinkRssi,
+    FlipperGotchiActionOutputLinkPerf,
     FlipperGotchiActionOutputNone,
 } FlipperGotchiActionOutputKind;
 
@@ -48,9 +49,12 @@ typedef enum {
     FlipperGotchiActionKindPacketSniffer,
     FlipperGotchiActionKindSchedulerBenchmark,
     FlipperGotchiActionKindTrackedAp,
+    FlipperGotchiActionKindActiveScan,
+    FlipperGotchiActionKindDirectedActiveScan,
     FlipperGotchiActionKindPassiveCsiSummary,
     FlipperGotchiActionKindPassiveCsiRaw,
     FlipperGotchiActionKindRouterLinkCheck,
+    FlipperGotchiActionKindRouterSpeedTest,
     FlipperGotchiActionKindRouterCsiSummary,
     FlipperGotchiActionKindRouterCsiRaw,
     FlipperGotchiActionKindActiveValidation,
@@ -75,7 +79,9 @@ typedef struct {
     bool manual_allowed;
     bool auto_allowed;
     bool runnable;
+    bool active_rf;
     bool requires_profile;
+    bool requires_router_session;
     bool requires_allowlist;
     bool writes_windows;
     bool uses_scheduler;
@@ -123,7 +129,11 @@ bool flippergotchi_action_is_manual_allowed(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_is_auto_allowed(FlipperGotchiActionKind kind);
 
+bool flippergotchi_action_is_active_rf(FlipperGotchiActionKind kind);
+
 bool flippergotchi_action_requires_profile(FlipperGotchiActionKind kind);
+
+bool flippergotchi_action_requires_router_session(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_requires_allowlist(FlipperGotchiActionKind kind);
 

@@ -49,3 +49,8 @@ experiments/logs/
 
 # Temporary
 tmp/
+release/
+*.un~
+tmp_*.fap
+tmp_wifi_profiles.txt
+docs/lesson_notes/*.zip

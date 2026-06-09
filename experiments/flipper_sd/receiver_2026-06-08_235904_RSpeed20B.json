@@ -1,0 +1,21 @@
+{
+  "bind_ip": "0.0.0.0",
+  "duration_seconds": 45.0,
+  "udp": {
+    "protocol": "udp",
+    "port": 5001,
+    "bytes_received": 0,
+    "packets_received": 0,
+    "connections": 0,
+    "started_unix": 1780955945.25697
+  },
+  "tcp": {
+    "protocol": "tcp",
+    "port": 5001,
+    "bytes_received": 0,
+    "packets_received": 0,
+    "connections": 0,
+    "started_unix": 1780955945.257006
+  },
+  "finished_unix": 1780955990.2637627
+}

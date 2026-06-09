@@ -4,14 +4,14 @@ FlipperGotchi is a Flipper Zero external app that orchestrates UART workflows fo
 board. The Flipper side owns the action catalog, Wi-Fi profiles, logging, structured telemetry, and
 host USB export. The ESP32 side remains a Marauder-compatible command receiver and sensor.
 
-## FlipperGotchi v0.6
+## FlipperGotchi v0.7
 
 The app now uses one unified action catalog instead of separate `Legacy` and `Sensing` families.
 Every first-class function is exposed through the same action browser and logging path:
 
-- `Discovery`: Auto Agent, AP Scan, Beacon Sniffer, Packet Sniffer, Scheduler Benchmark, Tracked AP
+- `Discovery`: Auto Agent, AP Scan, Active Scan, Directed Active Scan, Beacon Sniffer, Packet Sniffer, Scheduler Benchmark, Tracked AP
 - `CSI`: Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw
-- `Router`: Router Link Check
+- `Router`: Router Link Check, Router Speed Test
 - `Active`: Active Validation, Active Deauth Trial
 - `Utility`: WiFi Profiles, Logs/Session
 
@@ -32,7 +32,7 @@ configured and explicitly auto-eligible.
 
 ## Flipper-Side Services
 
-The v0.6 app is organized around explicit subsystems:
+The v0.7 app is organized around explicit subsystems:
 
 - `action_registry.c/.h`: unified action catalog, category metadata, transport/output kind, risk,
   auto/manual eligibility, profile/allowlist requirements
@@ -50,10 +50,13 @@ The v0.6 app is organized around explicit subsystems:
 The preferred additive Flipper-to-ESP32 API is:
 
 - `fgcap`
+- `fgscan -type active [-ssid <ssid>] -channel <n> -duration <ms>`
 - `wifi -connect -n <ssid> -p <password>`
 - `wifi -status`
 - `wifi -disconnect`
 - `wifi -maintain -ping <hz> -rssi <hz>`
+- `wifi -ping -target <gw|ip> -count <n>`
+- `wifi -throughput -proto <udp|tcp> -target <ip> -port <n> -duration <ms>`
 - `csi -start/-status/-stop` with `-duration <sec>` and `-filter-mac <mac>`
 
 The firmware still keeps older Marauder commands available, including `join -s` as a fallback
@@ -62,9 +65,13 @@ compatibility path.
 ESP32-to-Flipper structured lines include:
 
 - `FGCAP API:2 FLAGS:CSI,WIFI_SESSION,LINK_RSSI,RAW_CSI`
+- `FGSCAN RESULT ...`
+- `FGPKT_SUM ...`
 - `CSI_SUM ...`
 - `CSI_DATA,...`
 - `RSSI_LINK RSSI:<dbm> ...`
+- `LINK_PING ...`
+- `SPEED_TEST ...`
 - `WIFI_STATUS STATE:<...> ...`
 - `WIFI_EVENT EVENT:<...> ...`
 
@@ -104,10 +111,18 @@ cd flipper_app
 ufbt
 ```
 
+Or build the intended v0.7 release artifacts in one pass:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_v07_release.ps1
+```
+
 Build the owned Marauder clone for Flipper runtime:
 
 ```powershell
-C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli.yaml `
+C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
+  --libraries C:\fg\arduino-user\libraries `
+  --library C:\fg\arduino-user\libraries\EspSoftwareSerial `
   --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=default,UploadMode=cdc `
   --build-property "compiler.cpp.extra_flags=-DMARAUDER_FLIPPER -DMARAUDER_DEBUG_USB_BOOT" `
   --build-path C:\fg\b_flipper_uart_dbg `
@@ -124,10 +139,38 @@ experimental build at `C:\fg\b_flipper_uart\esp32_marauder.ino.bin` still hits
 `BROWN_OUT_RST` loops during Flipper-path smoke tests, so it is not the default deployment
 profile at this time.
 
+## Default Update Path
+
+The default v0.7 field update path is now:
+
+- `computer USB -> Flipper`
+- `Flipper UART/GPIO -> ESP32`
+- Flipper app installed as `/ext/apps/GPIO/flippergotchi.fap`
+- ESP32 flashed from Flipper `ESP Flasher`
+
+The helper flow is:
+
+```powershell
+python tools\package_esp_flasher_bundle.py --build-dir C:\fg\b_flipper_uart_dbg
+python tools\push_v07_release_to_flipper.py
+```
+
+That stages:
+
+- `/ext/apps/GPIO/flippergotchi.fap`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/esp32_marauder.ino.bootloader.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/esp32_marauder.ino.partitions.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/Firmware.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/README.txt`
+
+Direct `computer USB -> ESP32` flashing remains a development fallback only.
+
 Build the owned Marauder clone for direct USB debugging:
 
 ```powershell
-C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli.yaml `
+C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
+  --libraries C:\fg\arduino-user\libraries `
+  --library C:\fg\arduino-user\libraries\EspSoftwareSerial `
   --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=cdc,UploadMode=cdc `
   --build-property compiler.cpp.extra_flags=-DMARAUDER_FLIPPER `
   --build-path C:\fg\b_usb_debug `
@@ -202,9 +245,54 @@ the already-validated data before deciding whether any fresh capture is necessar
 per lesson, with both theory focus and exact retained files.
 
 The current course boundary is intentionally narrow: it uses only the current `Flipper Zero`,
-current ESP32 Wi-Fi board, current v0.6 app, current owned Marauder-compatible firmware, Flipper
+current ESP32 Wi-Fi board, current v0.7 app, current owned Marauder-compatible firmware, Flipper
 SD, and the Windows analysis tools. Topics such as `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, and
 `openwifi` are future extensions, not part of the current lesson sequence.
+
+The course also keeps a strict security boundary: it can document how to interpret retained
+authorized Wi-Fi evidence when you already know your own network credentials, but it does not teach
+recovering, guessing, or deriving Wi-Fi passwords from packet capture.
+
+It also now includes a boundary lesson on what raw `802.11 monitor-mode` capture actually is, so
+the difference between source RF evidence and the current `JSONL / pseudo-PCAP` analysis artifacts
+is explicit.
+
+The later lesson notes also explain, at a high level, why Wi-Fi passwords are not directly present
+in retained packet evidence and why the study path stops at protocol intuition rather than password
+testing workflows.
+
+There is also now an experiment-oriented follow-on lesson for passive client evidence, built around
+repeating `Packet Sniffer` at the same location and manually toggling your own devices' Wi-Fi state
+to study when `probe`, `EAPOL`, and `data frame` evidence actually appears.
+
+Another planned current-hardware follow-on is local router-link performance measurement: after the
+main lesson sequence, the project can extend `Router Link Check` into gateway ping, local UDP/TCP
+throughput, and joint analysis with `RSSI_LINK` and `CSI`.
+
+The current codebase now also includes:
+
+- SD-backed router speed-test config via `tools\write_router_speed_test_config.py`
+- grouped packet-repeatability experiment helper via `tools\run_packet_repeatability.py`
+- additive `Active Scan / Directed Active Scan` action slots on the Flipper side
+
+Those are v0.7 implementation surfaces. Lessons `15`, `19`, and `20` now have code/tool support,
+but they still need fresh canonical retained datasets before the tail lessons can be considered
+fully recaptured.
+
+A separate future study branch is also documented for:
+
+- `Linux + monitor-mode USB adapter + Wireshark`
+
+That branch is meant for later cross-validation against true raw wireless capture and is explicitly
+kept outside the current Flipper/ESP32 hardware course.
+
+One in-boundary supplement now exists as an implemented-but-not-yet-recaptured feature:
+
+- `docs/lesson_notes/lesson_15_active_ap_scan_supplement/`
+
+The `fgscan` ESP32 command surface, the Flipper `Active Scan / Directed Active Scan` actions, and
+the parser/analyzer plumbing now exist in `v0.7`. What is still missing is the fresh canonical
+retained dataset that turns Lesson `15` into a fully recaptured current-hardware lesson.
 
 `Active Validation` is part of the current course as an owned-target ground-truth step. `Active
 Deauth Trial` is also documented, but only as a manual controlled lab with allowlist and duration
@@ -215,8 +303,12 @@ bounds; it is not part of the default auto loop.
 The current roadmap also stays inside the same hardware boundary:
 
 - `P0`: stabilize session and log alignment
+- `P0.5`: unify `RSSI`, `beacon yield`, `packet counters`, and `CSI summary` in one shared
+  `action / window / module` logging model before optimization work
 - `P1`: make `Packet Sniffer` counters such as `probes / data_frames / eapol` influence reward
+- `P1.5`: finish live validation and retained-data capture for `Active Scan / Directed Active Scan`
 - `P2`: run dedicated `Passive CSI / Router CSI` stability work
+- `P2.5`: finish live validation and retained-data capture for `Router Speed Test`
 - `P3`: compare scheduler strategies through `Scheduler Benchmark`
 - `P4`: use `Active Validation` as passive-map ground truth
 - `P5`: keep `Controlled Deauth Lab` manual, bounded, owned-network only, and separately logged

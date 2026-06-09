@@ -118,3 +118,10 @@ flowchart LR
 If you want a pre-filled example using the project template, open:
 
 - `docs/lesson_notes/lesson_05_station_passive_observation/lesson_5_station_passive_observation_worked_sheet.md`
+
+## Planned Experimental Follow-On
+
+If you want to turn this lesson into a repeatability experiment with repeated `Packet Sniffer`
+runs, manual own-device Wi-Fi toggling, and `TrackAP` comparison, open:
+
+- `docs/lesson_notes/lesson_19_client_evidence_repeatability/lesson_19_client_evidence_repeatability.md`

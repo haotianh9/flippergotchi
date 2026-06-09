@@ -110,14 +110,14 @@ stopscan
 
 Current active mapping:
 
-- `Active Validation` -> fixed-channel owned-target preflight using `channel -s <n>` plus bounded
+- `Active Validation` -> fixed-channel validation using `channel -s <n>` plus bounded
   `sniffbeacon`
 - `Active Deauth Trial` -> fixed-channel bounded
   `attack -t deauth -s <allowlisted-bssid> -d ff:ff:ff:ff:ff:ff`
 
 The Flipper app does not treat `Active Validation` as a generic scan anymore. It now records
-explicit validation phases and whether the configured owned target SSID/BSSID was actually
-observed during the bounded dwell.
+explicit validation phases and whether the expected target SSID/BSSID was actually observed during
+the bounded dwell.
 
 ## ESP32-to-Flipper Output
 

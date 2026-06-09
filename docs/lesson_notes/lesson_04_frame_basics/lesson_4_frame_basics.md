@@ -117,6 +117,80 @@ xychart-beta
 - `beacons = 0` in the packet window is normal here because this action is not scored as a beacon-harvest dwell.
 - The bootstrap scan context matters because packet counters alone do not tell you what AP environment surrounded the activity.
 
+## Current Packet Window Schema And Next-Step Expansion
+
+The current validated packet window is intentionally compact, for example:
+
+```json
+{
+  "ch": 1,
+  "dwell_s": 5,
+  "beacons": 0,
+  "probes": 2,
+  "data_frames": 1,
+  "eapol": 1,
+  "control_frames": 0,
+  "rssi_mean": -65
+}
+```
+
+Within the current hardware boundary, the next useful expansion would be to add fields such as:
+
+- `mgmt_frames`
+- `ctrl_frames`
+- `data_frames`
+- `eapol`
+- `fcs_fail_reported`
+- `unique_transmitter_count`
+- `unique_receiver_count`
+
+The goal is not to pretend this is a full raw-frame dissector. The goal is to make the packet
+window a better structured summary of what the ESP32 sniffer path actually observed during a short
+dwell.
+
+## Raw-ish ESP32 Sniffer Boundary
+
+On the current ESP32/Marauder hardware path, it is reasonable to treat `Packet Sniffer` as a
+packet-level sniffer built on ESP32 promiscuous/sniffer capability, but not as a full monitor-mode
+Linux Wi-Fi card equivalent.
+
+That means:
+
+- some raw-ish packet metadata and frame evidence is theoretically available at the ESP32 side
+- but not every frame class, error report, or PHY detail should be assumed complete
+- UART transport and lack of ESP32-side SD storage make long raw capture difficult on the current
+  stack
+
+## Which Packet Families Usually Carry The Most Useful Information
+
+For this course, the most useful packet families are not ranked by protocol importance in the
+abstract. They are ranked by how much learning value they usually provide on the current
+FlipperGotchi stack.
+
+### Practical Information Ranking
+
+| Rank | Packet Family | Why It Is Useful In This Course | Best Related Lessons |
+| --- | --- | --- | --- |
+| 1 | `beacon` | best source for AP identity, channel, RSSI, and passive AP presence | `Lesson 1`, `Lesson 2`, `Lesson 3` |
+| 2 | `probe request / response` | strongest clue for active client discovery behavior and active scanning concepts | `Lesson 4`, `Lesson 5`, `Lesson 15` |
+| 3 | `association / reassociation / auth / deauth / disassoc` | best family for understanding session entry, exit, and reconnect transitions | `Lesson 9`, `Lesson 11`, `Lesson 12`, `Lesson 13` |
+| 4 | `EAPOL` | strongest compact clue that Wi-Fi security setup or reconnect activity occurred | `Lesson 13`, `Lesson 16`, `Lesson 18` |
+| 5 | `data frames` | prove real traffic activity exists on a channel, even if payload meaning is not exposed here | `Lesson 4`, `Lesson 5`, `Lesson 6` |
+| 6 | `control frames` | useful for deeper airtime/link behavior, but less intuitive than the families above in the current course | future deeper RF study |
+
+### Why This Order Makes Sense
+
+- `Beacon` is first because it is the cleanest passive AP-information source on the current stack.
+- `Probe` is next because it says much more about client-side discovery than beacon traffic does.
+- `Association` and `deauth` style frames matter because they explain lifecycle changes, not just
+  presence.
+- `EAPOL` matters because it is a compact security-state hint, but it still does not reveal the
+  password itself.
+- `Data frames` matter because they prove activity, but in this course they do not automatically
+  tell us meaning.
+- `Control frames` are real and important, but they are usually not the best first teaching handle
+  for this project.
+
 ## Suggested Reading Order
 
 1. `docs/lesson_notes/lesson_04_frame_basics/data/README.md`

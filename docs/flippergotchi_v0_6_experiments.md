@@ -132,9 +132,9 @@ Goal: run the configured owned-network validation workflow.
 
 Expected:
 
-- action is blocked when allowlist configuration is incomplete
-- action metadata records allowlist readiness plus validation phases
-- raw log shows fixed-channel owned-target validation rather than a generic `scanall` placeholder
+- action runs as bounded fixed-channel validation without RF packet injection
+- action metadata records validation phases
+- raw log shows `channel -s <n>` plus `sniffbeacon` rather than a generic `scanall` placeholder
 - telemetry can be compared against previous passive observations
 
 ### Active Deauth Trial

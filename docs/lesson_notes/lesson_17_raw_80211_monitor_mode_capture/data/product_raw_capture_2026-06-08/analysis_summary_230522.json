@@ -1,0 +1,753 @@
+{
+  "input": {
+    "telemetry_files": [
+      "experiments\\flipper_sd\\devrun_2026-06-08_230522_Packet\\flippergotchi\\telemetry\\session_41.jsonl"
+    ],
+    "raw_files": [
+      "experiments\\flipper_sd\\devrun_2026-06-08_230522_Packet\\flippergotchi\\logs\\session_41.log"
+    ],
+    "raw_pcap_files": [
+      "experiments\\flipper_sd\\devrun_2026-06-08_230522_Packet\\flippergotchi\\raw_frames\\session_1.pcap"
+    ],
+    "malformed_jsonl_lines": 0
+  },
+  "totals": {
+    "telemetry_events": 50,
+    "telemetry_kinds": {
+      "beacon": 50,
+      "packet_summary": 3
+    },
+    "mode_families": {
+      "Discovery": 53
+    },
+    "raw_ap_observations": 0,
+    "unique_aps": 50,
+    "raw_data_frames": 2,
+    "channel_mismatches": 0,
+    "csi_events": 0,
+    "csi_channels": 0,
+    "csi_first_word_invalid_events": 0,
+    "csi_sources": {},
+    "modules": {
+      "Packet Sniffer": 50
+    },
+    "commands": {
+      "scanall": 1,
+      "stopscan": 2,
+      "channel": 1
+    },
+    "selected_channels": {
+      "1": 1
+    },
+    "raw_pcap_artifacts": 1,
+    "raw_pcap_total_packets": 11,
+    "raw_pcap_eapol_like_frames": 0,
+    "raw_pcap_protected_data_frames": 0,
+    "tick_start": 15612197,
+    "tick_end": 15625685
+  },
+  "sensing": {
+    "wifi_states": {},
+    "wifi_events": {},
+    "session_ids": {
+      "passive_1": 53
+    },
+    "active_scan_ap_events": 0,
+    "packet_summary_events": 0,
+    "packet_summary_mean_data_frames": null,
+    "packet_summary_mean_unique_tx": null,
+    "link_rssi_events": 0,
+    "link_rssi_mean": null,
+    "link_rssi_stddev": null,
+    "link_ping_events": 0,
+    "link_ping_rtt_mean_ms": null,
+    "link_ping_loss_mean_pct": null,
+    "speed_test_events": 0,
+    "speed_test_mean_mbps": null
+  },
+  "channels": [
+    {
+      "channel": 1,
+      "score": 14.72,
+      "telemetry_events": 17,
+      "raw_ap_observations": 0,
+      "unique_aps": 17,
+      "new_aps": 17,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "dwell_s": 15.0,
+      "event_span_s": 0.905,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 1.133,
+      "rssi_mean": -77.18,
+      "rssi_stddev": 9.84
+    },
+    {
+      "channel": 11,
+      "score": 12.18,
+      "telemetry_events": 14,
+      "raw_ap_observations": 0,
+      "unique_aps": 14,
+      "new_aps": 14,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 1,
+      "dwell_s": 15.0,
+      "event_span_s": 0.615,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.933,
+      "rssi_mean": -80.14,
+      "rssi_stddev": 7.39
+    },
+    {
+      "channel": 6,
+      "score": 8.32,
+      "telemetry_events": 10,
+      "raw_ap_observations": 0,
+      "unique_aps": 10,
+      "new_aps": 10,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "dwell_s": 15.0,
+      "event_span_s": 0.564,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.667,
+      "rssi_mean": -74.7,
+      "rssi_stddev": 17.02
+    },
+    {
+      "channel": 4,
+      "score": 1.72,
+      "telemetry_events": 2,
+      "raw_ap_observations": 0,
+      "unique_aps": 2,
+      "new_aps": 2,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "dwell_s": 15.0,
+      "event_span_s": 0.309,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.133,
+      "rssi_mean": -82.5,
+      "rssi_stddev": 1.5
+    },
+    {
+      "channel": 3,
+      "score": 1.68,
+      "telemetry_events": 2,
+      "raw_ap_observations": 0,
+      "unique_aps": 2,
+      "new_aps": 2,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 1,
+      "dwell_s": 15.0,
+      "event_span_s": 0.689,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.133,
+      "rssi_mean": -44.0,
+      "rssi_stddev": 4.0
+    },
+    {
+      "channel": 5,
+      "score": 0.88,
+      "telemetry_events": 1,
+      "raw_ap_observations": 0,
+      "unique_aps": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "dwell_s": 15.0,
+      "event_span_s": 0.0,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.067,
+      "rssi_mean": -87.0,
+      "rssi_stddev": 0.0
+    },
+    {
+      "channel": 7,
+      "score": 0.88,
+      "telemetry_events": 1,
+      "raw_ap_observations": 0,
+      "unique_aps": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "dwell_s": 15.0,
+      "event_span_s": 0.0,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.067,
+      "rssi_mean": -84.0,
+      "rssi_stddev": 0.0
+    },
+    {
+      "channel": 9,
+      "score": 0.88,
+      "telemetry_events": 1,
+      "raw_ap_observations": 0,
+      "unique_aps": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "dwell_s": 15.0,
+      "event_span_s": 0.0,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.067,
+      "rssi_mean": -84.0,
+      "rssi_stddev": 0.0
+    },
+    {
+      "channel": 12,
+      "score": 0.88,
+      "telemetry_events": 1,
+      "raw_ap_observations": 0,
+      "unique_aps": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "dwell_s": 15.0,
+      "event_span_s": 0.0,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.067,
+      "rssi_mean": -45.0,
+      "rssi_stddev": 0.0
+    },
+    {
+      "channel": 13,
+      "score": 0.88,
+      "telemetry_events": 1,
+      "raw_ap_observations": 0,
+      "unique_aps": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "dwell_s": 15.0,
+      "event_span_s": 0.0,
+      "beacons_per_s": 0.0,
+      "new_aps_per_s": 0.067,
+      "rssi_mean": -57.0,
+      "rssi_stddev": 0.0
+    }
+  ],
+  "csi_channels": [],
+  "top_aps_by_observations": [
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-108E",
+      "channels": [
+        11
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -88.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -88,
+      "rssi_max": -88,
+      "first_tick": 15625097,
+      "last_tick": 15625097,
+      "age_s": 0.588
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-FF30",
+      "channels": [
+        11
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -71.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -71,
+      "rssi_max": -71,
+      "first_tick": 15625685,
+      "last_tick": 15625685,
+      "age_s": 0.0
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-FDF5",
+      "channels": [
+        11
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -89.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -89,
+      "rssi_max": -89,
+      "first_tick": 15625172,
+      "last_tick": 15625172,
+      "age_s": 0.513
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-FF69",
+      "channels": [
+        6
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -76.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -76,
+      "rssi_max": -76,
+      "first_tick": 15620520,
+      "last_tick": 15620520,
+      "age_s": 5.165
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "Numericable-ce52",
+      "channels": [
+        6
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -86.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -86,
+      "rssi_max": -86,
+      "first_tick": 15620110,
+      "last_tick": 15620110,
+      "age_s": 5.575
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-735F",
+      "channels": [
+        4
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -81.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -81,
+      "rssi_max": -81,
+      "first_tick": 15618194,
+      "last_tick": 15618194,
+      "age_s": 7.491
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-78C8",
+      "channels": [
+        1
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -81.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -81,
+      "rssi_max": -81,
+      "first_tick": 15615074,
+      "last_tick": 15615074,
+      "age_s": 10.611
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "SFR-7ce0",
+      "channels": [
+        6
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -73.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -73,
+      "rssi_max": -73,
+      "first_tick": 15620059,
+      "last_tick": 15620059,
+      "age_s": 5.626
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-EA75",
+      "channels": [
+        1
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -74.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -74,
+      "rssi_max": -74,
+      "first_tick": 15615099,
+      "last_tick": 15615099,
+      "age_s": 10.586
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-0627",
+      "channels": [
+        12
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -45.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -45,
+      "rssi_max": -45,
+      "first_tick": 15612197,
+      "last_tick": 15612197,
+      "age_s": 13.488
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-5F8E",
+      "channels": [
+        1
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -78.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -78,
+      "rssi_max": -78,
+      "first_tick": 15615958,
+      "last_tick": 15615958,
+      "age_s": 9.727
+    },
+    {
+      "bssid": "<redacted-bssid>",
+      "ssid": "<redacted-target>",
+      "channels": [
+        1
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -48.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -48,
+      "rssi_max": -48,
+      "first_tick": 15615053,
+      "last_tick": 15615053,
+      "age_s": 10.632
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-D879",
+      "channels": [
+        6
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -78.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -78,
+      "rssi_max": -78,
+      "first_tick": 15620499,
+      "last_tick": 15620499,
+      "age_s": 5.186
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-4683",
+      "channels": [
+        1
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -78.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -78,
+      "rssi_max": -78,
+      "first_tick": 15615684,
+      "last_tick": 15615684,
+      "age_s": 10.001
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-61EA",
+      "channels": [
+        1
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -70.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -70,
+      "rssi_max": -70,
+      "first_tick": 15615106,
+      "last_tick": 15615106,
+      "age_s": 10.579
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-69BF",
+      "channels": [
+        7
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -84.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -84,
+      "rssi_max": -84,
+      "first_tick": 15621265,
+      "last_tick": 15621265,
+      "age_s": 4.42
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-7E69",
+      "channels": [
+        1
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -80.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -80,
+      "rssi_max": -80,
+      "first_tick": 15615128,
+      "last_tick": 15615128,
+      "age_s": 10.557
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "Van de surveillance du FBI",
+      "channels": [
+        6
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -83.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -83,
+      "rssi_max": -83,
+      "first_tick": 15620227,
+      "last_tick": 15620227,
+      "age_s": 5.458
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "Numericable-adc3",
+      "channels": [
+        6
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 0,
+      "rssi_mean": -85.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -85,
+      "rssi_max": -85,
+      "first_tick": 15620568,
+      "last_tick": 15620568,
+      "age_s": 5.117
+    },
+    {
+      "bssid": "<redacted-mac>",
+      "ssid": "NUMERICABLE-81BF",
+      "channels": [
+        3
+      ],
+      "observations": 1,
+      "telemetry_observations": 1,
+      "data_frames": 1,
+      "rssi_mean": -48.0,
+      "rssi_stddev": 0.0,
+      "rssi_min": -48,
+      "rssi_max": -48,
+      "first_tick": 15617814,
+      "last_tick": 15617814,
+      "age_s": 7.871
+    }
+  ],
+  "windows": [
+    {
+      "t": 15612197,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 12,
+      "dwell_s": 15.0,
+      "aps_seen": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -45.0,
+      "rssi_stddev": 0.0,
+      "score": 0.88
+    },
+    {
+      "t": 15613160,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 13,
+      "dwell_s": 15.0,
+      "aps_seen": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -57.0,
+      "rssi_stddev": 0.0,
+      "score": 0.88
+    },
+    {
+      "t": 15615053,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 1,
+      "dwell_s": 15.0,
+      "aps_seen": 17,
+      "new_aps": 17,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -77.18,
+      "rssi_stddev": 9.84,
+      "score": 14.72
+    },
+    {
+      "t": 15617125,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 3,
+      "dwell_s": 15.0,
+      "aps_seen": 2,
+      "new_aps": 2,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -44.0,
+      "rssi_stddev": 4.0,
+      "score": 1.65
+    },
+    {
+      "t": 15618194,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 4,
+      "dwell_s": 15.0,
+      "aps_seen": 2,
+      "new_aps": 2,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -82.5,
+      "rssi_stddev": 1.5,
+      "score": 1.72
+    },
+    {
+      "t": 15619097,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 5,
+      "dwell_s": 15.0,
+      "aps_seen": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -87.0,
+      "rssi_stddev": 0.0,
+      "score": 0.88
+    },
+    {
+      "t": 15620053,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 6,
+      "dwell_s": 15.0,
+      "aps_seen": 10,
+      "new_aps": 10,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -74.7,
+      "rssi_stddev": 17.02,
+      "score": 8.32
+    },
+    {
+      "t": 15621265,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 7,
+      "dwell_s": 15.0,
+      "aps_seen": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -84.0,
+      "rssi_stddev": 0.0,
+      "score": 0.88
+    },
+    {
+      "t": 15623142,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 9,
+      "dwell_s": 15.0,
+      "aps_seen": 1,
+      "new_aps": 1,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -84.0,
+      "rssi_stddev": 0.0,
+      "score": 0.88
+    },
+    {
+      "t": 15625070,
+      "cycle": 1,
+      "mode": "bootstrap-scan",
+      "ch": 11,
+      "dwell_s": 15.0,
+      "aps_seen": 14,
+      "new_aps": 14,
+      "beacons": 0,
+      "probes": 0,
+      "data_frames": 0,
+      "rssi_mean": -80.14,
+      "rssi_stddev": 7.39,
+      "score": 12.15
+    }
+  ],
+  "raw_pcaps": [
+    {
+      "path": "experiments\\flipper_sd\\devrun_2026-06-08_230522_Packet\\flippergotchi\\raw_frames\\session_1.pcap",
+      "linktype": 105,
+      "total_packets": 11,
+      "mgmt_frames": 9,
+      "ctrl_frames": 0,
+      "data_frames": 1,
+      "protected_data_frames": 0,
+      "eapol_like_frames": 0,
+      "short_packets": 1
+    }
+  ],
+  "recommendation": {
+    "next_channel": 1,
+    "dwell_s": 10,
+    "reason": "exploitation: highest useful-information score"
+  }
+}

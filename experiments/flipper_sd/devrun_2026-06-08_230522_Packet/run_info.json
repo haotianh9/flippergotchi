@@ -1,0 +1,24 @@
+{
+  "action": "Packet",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 30.0,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_41.log",
+    "session_jsonl": "session_41.jsonl",
+    "module_jsonl": "module_41.jsonl",
+    "window_jsonl": "windows_18.jsonl",
+    "raw_frame_pcap": "session_1.pcap",
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "40",
+    "before_telemetry": "40",
+    "before_modules": "40",
+    "before_windows": "17",
+    "before_raw_frames": "0"
+  }
+}

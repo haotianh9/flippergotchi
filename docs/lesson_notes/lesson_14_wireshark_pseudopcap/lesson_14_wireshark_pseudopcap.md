@@ -114,9 +114,20 @@ flowchart LR
 - full raw 802.11 packet dissection in Wireshark
 - monitor-mode frame analysis outside the current hardware workflow
 - claims that the pseudo-PCAP is a substitute for real raw capture
+- Wi-Fi password recovery or packet-based password guessing
 
 ## Worked Study Sheet
 
 If you want a pre-filled example using the project template, open:
 
 - `docs/lesson_notes/lesson_14_wireshark_pseudopcap/lesson_14_wireshark_pseudopcap_worked_sheet.md`
+
+## Planned Follow-On Boundary Lesson
+
+If you want the explicit authorized-decode boundary with a known password, open:
+
+- `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/lesson_16_authorized_wifi_decoding_boundary.md`
+
+If you want the underlying concept of what real raw Wi-Fi source evidence would look like, open:
+
+- `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md`

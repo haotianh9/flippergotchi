@@ -130,3 +130,10 @@ xychart-beta
 If you want a pre-filled example using the project template, open:
 
 - `docs/lesson_notes/lesson_09_router_link_check/lesson_9_router_link_check_worked_sheet.md`
+
+## Planned Follow-On
+
+If you want to extend this lesson from `can connect` to `how well the local Wi-Fi link performs`,
+open:
+
+- `docs/lesson_notes/lesson_20_router_link_performance/lesson_20_router_link_performance.md`

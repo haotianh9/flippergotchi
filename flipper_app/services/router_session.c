@@ -53,6 +53,44 @@ bool flippergotchi_router_session_build_maintain_command(
     return len > 0 && (size_t)len < out_size;
 }
 
+bool flippergotchi_router_session_build_ping_command(
+    char* out,
+    size_t out_size,
+    const char* target,
+    uint32_t count) {
+    if(!out || out_size == 0 || !target || target[0] == '\0') return false;
+
+    int len = snprintf(
+        out,
+        out_size,
+        "wifi -ping -target %s -count %lu",
+        target,
+        (unsigned long)(count == 0 ? 1 : count));
+    return len > 0 && (size_t)len < out_size;
+}
+
+bool flippergotchi_router_session_build_throughput_command(
+    char* out,
+    size_t out_size,
+    const char* proto,
+    const char* target_ip,
+    uint16_t port,
+    uint32_t duration_ms) {
+    if(!out || out_size == 0 || !proto || !target_ip || target_ip[0] == '\0' || port == 0) {
+        return false;
+    }
+
+    int len = snprintf(
+        out,
+        out_size,
+        "wifi -throughput -proto %s -target %s -port %u -duration %lu",
+        proto,
+        target_ip,
+        port,
+        (unsigned long)duration_ms);
+    return len > 0 && (size_t)len < out_size;
+}
+
 const char* flippergotchi_router_session_status_command(
     const FlipperGotchiCapabilityState* capabilities) {
     return flippergotchi_router_session_can_use_wifi_api(capabilities) ? "wifi -status" : "join -s";

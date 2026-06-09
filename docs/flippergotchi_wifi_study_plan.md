@@ -4,7 +4,7 @@
 
 - `Flipper Zero`
 - `当前 ESP32 Wi-Fi board`
-- `当前 v0.6 FlipperGotchi app`
+- `当前 v0.7 FlipperGotchi app`
 - `当前 owned Marauder-compatible firmware`
 - `Flipper SD`
 - `Windows PC 上的 Python / Wireshark 工具`
@@ -294,6 +294,13 @@ Core action:
 
 - `Active Validation`
 
+Important boundary:
+
+- `Active Validation` is a bounded passive validation dwell in the current stack.
+- Default v0.7 behavior:
+  - validation does not require allowlist
+  - deauth still requires allowlist
+
 Expected output:
 
 - one passive-vs-active calibration table
@@ -349,6 +356,193 @@ Expected output:
 
 - one short note explaining why the current `.pcap` is good for telemetry inspection but not a raw monitor-mode 802.11 capture
 
+## 第 15 课：Active AP Scan 补充
+
+Goal: understand how a future additive active AP discovery path should differ from the current
+passive `AP Scan` baseline.
+
+Separate lesson note:
+
+- `docs/lesson_notes/lesson_15_active_ap_scan_supplement/lesson_15_active_ap_scan_supplement.md`
+
+Current status:
+
+- implemented in the `v0.7` code surface
+- not yet recaptured as a canonical retained lesson dataset
+- not part of the current default auto loop
+
+Minimal implementation direction:
+
+- ESP32 command:
+  - `fgscan -type active -ssid <own_ssid> -channel <n> -duration <ms>`
+- ESP32 structured lines:
+  - `FGSCAN RESULT TYPE:ACTIVE SSID:<...> BSSID:<...> CH:<n> RSSI:<dbm>`
+  - `FGSCAN DONE COUNT:<n>`
+- Flipper-side metadata:
+  - `Active Scan`
+  - `Directed Active Scan`
+  - `active_rf=true`
+  - `requires_allowlist=true`
+- analysis boundary:
+  - separate passive AP inventory from active AP discovery
+
+## 第 16 课：已知密码条件下的 Wi-Fi 解读边界
+
+Goal: understand what can and cannot be decoded when you already legitimately know the password of
+your own Wi-Fi network.
+
+Separate lesson note:
+
+- `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/lesson_16_authorized_wifi_decoding_boundary.md`
+
+Current status:
+
+- current-stack boundary lesson
+- safe, authorized interpretation only
+- not a password-recovery lesson
+- not a cracking workflow
+
+Core lesson idea:
+
+- knowing the password is not enough by itself
+- the current FlipperGotchi retained dataset is still not a raw monitor-mode 802.11 capture
+- the current pseudo-PCAP path is for structured telemetry inspection, not Wi-Fi payload decryption
+- this lesson exists to explain the boundary honestly
+
+Course exclusion:
+
+- no lesson in the current course teaches recovering, guessing, or deriving Wi-Fi passwords from
+  captured packets
+- if you own the network but do not know the password, safe recovery belongs in router/admin/reset
+  workflows, not packet-cracking workflows in this project
+
+## 第 17 课：什么是 raw 802.11 monitor-mode 抓包
+
+Goal: understand what raw monitor-mode Wi-Fi capture actually is, and why it is different from the
+current FlipperGotchi telemetry and pseudo-PCAP exports.
+
+Separate lesson note:
+
+- `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md`
+
+Current status:
+
+- current-hardware packet-boundary lesson
+- backed by the `Packet Sniffer` / `FGPKT_SUM` implementation path in `v0.7`
+- still not a true raw monitor-mode retained capture lesson
+
+Core lesson idea:
+
+- monitor mode listens to raw wireless frames in the air
+- raw 802.11 capture preserves frame-level evidence that current JSONL and pseudo-PCAP do not
+- the current project retains structured results after parsing, not full raw frame bytes
+- this lesson exists to make the architectural boundary explicit
+- within the current hardware boundary, the ESP32 sniffer path may still support partial `raw-ish`
+  packet capture, but not a full monitor-mode capture stack
+- this `ESP32 raw-ish` direction belongs to the current hardware roadmap; only the later
+  `Linux + monitor-mode USB adapter + Wireshark` comparison branch is outside the current hardware
+  course
+
+## 第 18 课：为什么密码不会直接在抓包里，以及“密码推测”问题的边界
+
+Goal: understand, at a high level, why Wi-Fi passwords are not directly visible in packet capture
+and why any later password-related question becomes a candidate-verification problem rather than a
+packet-reading problem.
+
+Separate lesson note:
+
+- `docs/lesson_notes/lesson_18_password_inference_boundary/lesson_18_password_inference.md`
+
+Current status:
+
+- concept/boundary lesson only
+- no operational cracking workflow
+- no packet-selection or credential-testing procedure
+- included only to explain protocol intuition and study boundaries
+
+Core lesson idea:
+
+- the password is not transmitted in clear form in normal Wi-Fi traffic
+- observed security exchanges prove or negotiate key material rather than revealing the password
+- this is why “finding the password in packets” is the wrong mental model
+- the safe course boundary is to learn the protocol intuition without turning it into a trial
+  workflow
+
+## 第 19 课：Client 证据的重复性与手动触发实验
+
+Goal: validate how sparse and intermittent passive client evidence really is by repeating
+`Packet Sniffer` runs and manually triggering your own client behavior.
+
+Separate lesson note:
+
+- `docs/lesson_notes/lesson_19_client_evidence_repeatability/lesson_19_client_evidence_repeatability.md`
+
+Current status:
+
+- experiment-oriented supplement
+- safe own-device workflow
+- no deauth or active attack required
+
+Core lesson idea:
+
+- passive client evidence is real but sparse
+- repeated short packet dwells can vary a lot at the same physical location
+- manual client actions such as Wi-Fi off/on, disconnect, and reconnect can help reveal when
+  `probe`, `EAPOL`, and `data frame` evidence appears
+- `TrackAP` and `Packet Sniffer` show different client-side hints and should be compared together
+
+## 第 20 课：Router Link 性能测量
+
+Goal: extend router-session learning from `can connect` to `how well the local Wi-Fi link actually
+performs`.
+
+Separate lesson note:
+
+- `docs/lesson_notes/lesson_20_router_link_performance/lesson_20_router_link_performance.md`
+
+Current status:
+
+- implemented in the `v0.7` code surface
+- intended for after the first 14 lessons are completed
+- not yet recaptured as a canonical retained lesson dataset
+
+Core lesson idea:
+
+- `Passive RSSI`: how strong nearby APs look while observing
+- `RSSI_LINK`: how strong the connected link itself is
+- `ping RTT`: how stable and low-latency the link is
+- `UDP/TCP throughput`: how fast the local link really carries traffic
+- `CSI`: whether channel structure stability explains throughput changes
+
+Important split:
+
+- `no-PC core`: `GOT_IP`, `RSSI_LINK`, gateway `ping RTT/loss`, and optional router-session CSI
+- `receiver-assisted extension`: UDP/TCP throughput using a real LAN receiver endpoint
+
+These are not competing alternatives. The intended completion order is:
+
+1. finish the `no-PC core`
+2. then finish the `receiver-assisted throughput extension`
+
+Planned implementation order:
+
+1. `GOT_IP` success
+2. gateway ping RTT/loss
+3. local UDP throughput when a receiver exists
+4. local TCP throughput when a receiver exists
+5. `RSSI_LINK / CSI / throughput` joint analysis
+
+Planned action-catalog addition:
+
+- `Router Speed Test`
+
+Planned action properties:
+
+- `requires_profile = true`
+- `active_rf = true`
+- `requires_router_session = true`
+- `risk_level = low`
+
 ## Controlled Active Boundary
 
 `Active Validation` and `Active Deauth Trial` can appear in the course, but not as default passive behavior.
@@ -385,8 +579,41 @@ You should also be able to clearly distinguish:
 The current project roadmap should stay inside the same hardware boundary:
 
 - `P0`: stabilize session / log alignment
+- `P0.5`: unify `RSSI`, `beacon yield`, `packet counters`, and `CSI summary` inside one clear
+  `action / window / module` logging system before optimization work
 - `P1`: let `Packet Sniffer` counters such as `probes / data_frames / eapol` really influence reward
+- `P1.2`: extend `Packet Sniffer` windows and evaluate richer ESP32-side packet-level sniffer summaries
+- `P1.5`: plan additive `Active Scan / Directed Active Scan` on the current hardware stack
 - `P2`: run dedicated `Passive CSI / Router CSI` stability experiments
 - `P3`: compare scheduler strategies through `Scheduler Benchmark`
 - `P4`: use `Active Validation` as passive-map ground truth
 - `P5`: keep `Controlled Deauth Lab` manual, bounded, owned-network only, and separately logged
+
+## Separate Future Study Branch
+
+Outside the current hardware course, one useful later branch would be:
+
+- `Linux + monitor-mode USB adapter + Wireshark`
+
+That branch would let you compare:
+
+- FlipperGotchi packet summaries such as `data_frames = 10`
+- against a true raw monitor capture on the same channel and in the same environment
+
+Typical future question:
+
+- if FlipperGotchi says `channel 1` had `data_frames = 10`, does the raw PCAP also show clear
+  data-frame activity on `channel 1`?
+
+This is intentionally **not** part of the current lesson sequence because it requires different
+hardware and tooling than the present:
+
+- `Flipper Zero`
+- `current ESP32 Wi-Fi board`
+- `Flipper SD`
+- `Windows Python / Wireshark analysis tools`
+
+Important distinction:
+
+- `ESP32/Marauder raw-ish sniffer enhancement` = current hardware roadmap
+- `Linux monitor-mode cross-check branch` = separate external comparison branch

@@ -11,7 +11,7 @@ Folder naming rule:
 
 Course boundary:
 
-- current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.6 app + current owned Marauder-compatible firmware + Flipper SD + Windows analysis tools`
+- current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.7 app + current owned Marauder-compatible firmware + Flipper SD + Windows analysis tools`
 - no new hardware is required for the current lessons
 - `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, `openwifi`, multi-node sync, and similar topics are future extensions only
 
@@ -24,7 +24,29 @@ Use these notes together with:
 - `experiments/flipper_sd/README.md`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md`
 
-Worked examples currently exist for Lessons `0-14`.
+Worked examples currently exist for Lessons `0-20`, but the tail lessons have different completion
+states.
+
+Lesson `15` now has an implemented code surface for `Active AP Scan / Directed Active Scan`, but it
+still lacks a fresh canonical retained validation dataset.
+
+Lesson `16` is a boundary note for authorized Wi-Fi decoding with a known password. It explains the
+current stack limits honestly and does not add any password-recovery or cracking workflow.
+
+Lesson `17` is now a current-hardware `raw-ish packet` boundary note. It explains what the current
+`Packet Sniffer` and `FGPKT_SUM` path really captures, while still separating that from true raw
+`802.11 monitor-mode` capture.
+
+Lesson `18` is a concept/boundary note on why Wi-Fi passwords are not directly visible in packet
+capture and why the course does not become a password-testing workflow.
+
+Lesson `19` is an experiment-oriented supplement on repeated `Packet Sniffer` runs and manually
+triggered own-device client behavior. The repeatability helper exists, but the canonical retained
+experiment bundle still needs to be captured.
+
+Lesson `20` now has an implemented current-hardware code surface for local router-link performance
+measurement: `GOT_IP`, gateway ping, local UDP/TCP throughput, and joint analysis against
+`RSSI_LINK` and `CSI`. It still needs a canonical retained lesson dataset.
 
 Accepted or rejected post-validation refresh runs, when relevant to a lesson, are kept under:
 
@@ -52,6 +74,12 @@ numbered lesson folder.
 | 12 | Controlled Deauth Lab | `docs/lesson_notes/lesson_12_controlled_deauth_lab/lesson_12_controlled_deauth_lab.md` |
 | 13 | EAPOL / WPA reconnect observation | `docs/lesson_notes/lesson_13_eapol_reconnect_observation/lesson_13_eapol_reconnect_observation.md` |
 | 14 | Wireshark pseudo-PCAP vs real raw PCAP | `docs/lesson_notes/lesson_14_wireshark_pseudopcap/lesson_14_wireshark_pseudopcap.md` |
+| 15 | Active AP Scan supplement | `docs/lesson_notes/lesson_15_active_ap_scan_supplement/lesson_15_active_ap_scan_supplement.md` |
+| 16 | Authorized Wi-Fi decoding boundary | `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/lesson_16_authorized_wifi_decoding_boundary.md` |
+| 17 | What raw 802.11 monitor-mode capture is | `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md` |
+| 18 | Why passwords are not directly in packets | `docs/lesson_notes/lesson_18_password_inference_boundary/lesson_18_password_inference.md` |
+| 19 | Client evidence repeatability and manual triggering | `docs/lesson_notes/lesson_19_client_evidence_repeatability/lesson_19_client_evidence_repeatability.md` |
+| 20 | Router link performance | `docs/lesson_notes/lesson_20_router_link_performance/lesson_20_router_link_performance.md` |
 
 ## Working Rule
 

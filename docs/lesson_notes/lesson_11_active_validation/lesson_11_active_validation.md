@@ -3,8 +3,14 @@
 ## Theory Focus
 
 - `ground truth` means checking whether a passive belief matches a targeted observation.
-- Active behavior must stay bounded, allowlisted, and auditable.
-- In this project, active validation is more important pedagogically than deauth.
+- In this project, `Active Validation` is a name for a bounded validation workflow, not for RF
+  transmission.
+- The retained workflow is passive on the air:
+  - `channel -s <n>`
+  - `sniffbeacon`
+- Default v0.7 behavior is:
+  - `Active Validation`: no allowlist required
+  - `Active Deauth Trial`: allowlist still required
 
 ## Core Action
 
@@ -27,6 +33,7 @@ Primary retained run:
 ## Actual Retained Observations
 
 - The retained validation run is a distinct owned-target preflight, not a relabeled passive scan.
+- The retained validation run did not transmit probe, deauth, or other active RF packets.
 - `module_80.jsonl` records the validation phases explicitly:
   - `armed`
   - `start`
@@ -41,8 +48,13 @@ Primary retained run:
   - `sniffbeacon`
   - repeated sightings of the owned target
   - bounded stop
+- So the practical meaning of this lesson is:
+  - tune to one channel
+  - run a passive beacon dwell
+  - check whether the expected AP was actually present
 - The retained telemetry file is still large because it keeps the observed passive beacon stream during the validation dwell, but the module file is the cleanest audit record.
-- This is the current-hardware ground-truth lesson for checking passive assumptions against an owned target.
+- This is the current-hardware ground-truth lesson for checking passive assumptions against a chosen
+  AP target without transmitting RF traffic.
 
 ## Data Figures
 
@@ -66,7 +78,8 @@ flowchart LR
 
 - Passive discovery can suggest that an AP is present.
 - Active validation checks that belief on a chosen channel and chosen target.
-- The point is not aggression. The point is auditability and ground truth.
+- In v0.7 this action is passive-on-air even though it remains a distinct validation module.
+- The point is auditability and ground truth.
 
 ## Suggested Reading Order
 
@@ -80,14 +93,13 @@ flowchart LR
 ## What This Lesson Can Answer
 
 - How is an owned-network target checked actively after passive observation?
-- What metadata makes active validation auditable?
-- Why is active validation the right bridge between passive sensing and controlled active behavior?
+- What metadata makes passive validation auditable?
+- Why is validation separate from deauth even though validation itself does not transmit RF?
 
 ## What This Lesson Cannot Answer Yet
 
-- unrestricted active experimentation
-- offensive workflow design outside allowlisted conditions
-- generalized validation over arbitrary third-party targets
+- packet injection or deauth behavior
+- why deauth keeps a stricter allowlist boundary
 
 ## Worked Study Sheet
 

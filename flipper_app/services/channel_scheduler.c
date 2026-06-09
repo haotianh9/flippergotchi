@@ -43,10 +43,12 @@ static FlipperGotchiScoreBreakdown flippergotchi_channel_scheduler_window_score(
          25U * window->aps_seen) /
         dwell_s;
     breakdown.yield_x100 =
-        (100U * window->beacons + 100U * window->probes + 100U * window->data_frames +
-         150U * window->eapol) /
+        (100U * window->beacons + 100U * window->probes + 60U * window->mgmt_frames +
+         40U * window->ctrl_frames + 100U * window->data_frames + 150U * window->eapol +
+         20U * (window->unique_transmitter_count + window->unique_receiver_count)) /
         dwell_s;
     breakdown.repeat_penalty_x100 = (window->known_repeat * 10U) / dwell_s;
+    breakdown.repeat_penalty_x100 += (window->fcs_fail_reported * 5U) / dwell_s;
 
     if(scheduler && flippergotchi_channel_scheduler_valid_channel(window->channel)) {
         uint32_t spent_s = scheduler->spent_ms[window->channel] / 1000U;

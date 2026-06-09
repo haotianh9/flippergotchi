@@ -20,6 +20,20 @@ bool flippergotchi_router_session_build_maintain_command(
     uint32_t ping_hz,
     uint32_t rssi_hz);
 
+bool flippergotchi_router_session_build_ping_command(
+    char* out,
+    size_t out_size,
+    const char* target,
+    uint32_t count);
+
+bool flippergotchi_router_session_build_throughput_command(
+    char* out,
+    size_t out_size,
+    const char* proto,
+    const char* target_ip,
+    uint16_t port,
+    uint32_t duration_ms);
+
 const char* flippergotchi_router_session_status_command(
     const FlipperGotchiCapabilityState* capabilities);
 

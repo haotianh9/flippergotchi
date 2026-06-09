@@ -7,7 +7,16 @@ This bundle corresponds to:
 Contents:
 
 - `active_validation_primary/`
-  - the retained owned-target validation run
+  - the retained fixed-channel passive validation run
+
+Key semantic note:
+
+- `Active Validation` is the lesson name, but the retained on-air workflow is:
+  - `channel -s <n>`
+  - `sniffbeacon`
+- In v0.7 this remains separate from `Active Deauth Trial`:
+  - validation defaults to no allowlist
+  - deauth keeps the allowlist
 
 Open these first:
 

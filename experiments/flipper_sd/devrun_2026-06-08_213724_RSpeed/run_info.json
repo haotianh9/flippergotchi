@@ -1,0 +1,22 @@
+{
+  "action": "RSpeed",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 24.0,
+  "delay_ms": 500,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_19.log",
+    "session_jsonl": "session_19.jsonl",
+    "module_jsonl": "module_19.jsonl",
+    "window_jsonl": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "18",
+    "before_telemetry": "18",
+    "before_modules": "18",
+    "before_windows": "6"
+  }
+}

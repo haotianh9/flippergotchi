@@ -9,10 +9,11 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 ## 1. Theory Keywords
 
 - `ground truth`: checking whether a passive belief is actually correct.
-- `allowlist`: explicit target boundary required before the action can run.
+- `passive validation dwell`: fixed-channel `sniffbeacon` check with no packet injection.
+- `allowlist`: default deauth boundary, not the default validation boundary in v0.7.
 - `bounded dwell`: fixed, limited observation window.
 - `auditable metadata`: phase records that explain what happened.
-- `owned target`: a network you are allowed to test directly.
+- `chosen target`: the AP belief you want to verify on a fixed channel.
 
 ## 2. Retained Runs Used
 
@@ -36,9 +37,13 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 ## 5. What This Action Actually Observed
 
 - The retained run staged an owned AP target, moved to the fixed channel, and performed a bounded validation dwell.
+- On the air, the action stayed passive:
+  - `channel -s 1`
+  - `sniffbeacon`
 - The target was observed successfully, so the passive belief about that AP could be grounded against a controlled active check.
+- The word `active` here names the validation role in the workflow, not RF transmission.
 - The module file records the action phases more clearly than the raw telemetry flood.
-- This is a true bridge between passive discovery and active reasoning, not an attack workflow.
+- This is a bridge between passive discovery and explicit validation reasoning, not an attack workflow.
 
 ## 6. What This Action Still Could Not Observe
 
@@ -57,9 +62,9 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 ## 8. My Conclusion
 
 Lesson 11 makes the role of active behavior much clearer. The point is not to turn the project into
-an unrestricted active lab. The point is to use one tightly bounded, allowlisted action to check
-whether a passive belief about an owned target is actually correct. That is why Active Validation is
-pedagogically more central than deauth.
+an unrestricted active lab. In v0.7 the validation dwell itself stays passive on the air, and that
+is exactly why it should stay clearly separate from deauth. Validation can default to no
+allowlist; deauth must keep the allowlist. That separation is what keeps the project logic clear.
 
 ## 9. Bridge To The Next Lesson
 

@@ -22,6 +22,18 @@ static bool flippergotchi_parse_int_field(const char* line, const char* prefix, 
     return sscanf(start + strlen(prefix), "%d", out) == 1;
 }
 
+static bool flippergotchi_parse_uint_field(const char* line, const char* prefix, uint32_t* out) {
+    if(!line || !prefix || !out) return false;
+
+    const char* start = strstr(line, prefix);
+    if(!start) return false;
+
+    unsigned long value = 0;
+    if(sscanf(start + strlen(prefix), "%lu", &value) != 1) return false;
+    *out = (uint32_t)value;
+    return true;
+}
+
 static bool flippergotchi_parse_string_field(
     const char* line,
     const char* prefix,
@@ -97,6 +109,22 @@ void flippergotchi_telemetry_reset(FlipperGotchiTelemetry* telemetry) {
     telemetry->status[0] = '\0';
     telemetry->detail[0] = '\0';
     telemetry->ip[0] = '\0';
+    telemetry->gateway[0] = '\0';
+    telemetry->mgmt_frames = 0;
+    telemetry->ctrl_frames = 0;
+    telemetry->data_frames = 0;
+    telemetry->eapol_frames = 0;
+    telemetry->fcs_fail_reported = 0;
+    telemetry->unique_transmitter_count = 0;
+    telemetry->unique_receiver_count = 0;
+    telemetry->duration_ms = 0;
+    telemetry->throughput_mbps_x100 = 0;
+    telemetry->bytes = 0;
+    telemetry->target_port = 0;
+    telemetry->loss_pct = 0;
+    telemetry->rtt_ms = 0;
+    telemetry->target_ip[0] = '\0';
+    telemetry->result[0] = '\0';
 }
 
 static void flippergotchi_copy_trimmed_ssid(char* dest, size_t dest_size, const char* src) {
@@ -192,6 +220,77 @@ static bool flippergotchi_telemetry_parse_list_ap(const char* line, FlipperGotch
     return true;
 }
 
+static bool
+    flippergotchi_telemetry_parse_active_scan(const char* line, FlipperGotchiTelemetry* out) {
+    line = flippergotchi_find_record_start(line, "FGSCAN RESULT");
+    if(!line || strncmp(line, "FGSCAN RESULT", strlen("FGSCAN RESULT")) != 0) return false;
+
+    char type[16];
+    int channel = 0;
+    int rssi = 0;
+    char bssid[FLIPPERGOTCHI_TELEMETRY_BSSID_SIZE];
+    char ssid[FLIPPERGOTCHI_TELEMETRY_SSID_SIZE];
+
+    if(!flippergotchi_parse_string_field(line, "TYPE:", type, sizeof(type)) ||
+       strcmp(type, "ACTIVE") != 0) {
+        return false;
+    }
+
+    if(!flippergotchi_parse_string_field(line, "SSID:", ssid, sizeof(ssid)) ||
+       !flippergotchi_parse_string_field(line, "BSSID:", bssid, sizeof(bssid)) ||
+       !flippergotchi_parse_int_field(line, "CH:", &channel) ||
+       !flippergotchi_parse_int_field(line, "RSSI:", &rssi)) {
+        return false;
+    }
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindActiveScanAp;
+    out->channel = channel;
+    out->rssi = rssi;
+    snprintf(out->bssid, sizeof(out->bssid), "%s", bssid);
+    snprintf(out->ssid, sizeof(out->ssid), "%s", ssid);
+    snprintf(out->status, sizeof(out->status), "%s", "active");
+    snprintf(out->result, sizeof(out->result), "%s", "seen");
+    return true;
+}
+
+static bool
+    flippergotchi_telemetry_parse_packet_summary(const char* line, FlipperGotchiTelemetry* out) {
+    line = flippergotchi_find_record_start(line, "FGPKT_SUM");
+    if(!line || strncmp(line, "FGPKT_SUM", strlen("FGPKT_SUM")) != 0) return false;
+
+    int channel = 0;
+    int rssi_mean = 0;
+    if(!flippergotchi_parse_int_field(line, "CH:", &channel) ||
+       !flippergotchi_parse_int_field(line, "RSSI_MEAN:", &rssi_mean)) {
+        return false;
+    }
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindPacketSummary;
+    out->channel = channel;
+    out->rssi = rssi_mean;
+    out->status[0] = '\0';
+
+    int value = 0;
+    if(flippergotchi_parse_int_field(line, "MGMT:", &value)) out->mgmt_frames = (uint32_t)value;
+    if(flippergotchi_parse_int_field(line, "CTRL:", &value)) out->ctrl_frames = (uint32_t)value;
+    if(flippergotchi_parse_int_field(line, "DATA:", &value)) out->data_frames = (uint32_t)value;
+    if(flippergotchi_parse_int_field(line, "EAPOL:", &value)) out->eapol_frames = (uint32_t)value;
+    if(flippergotchi_parse_int_field(line, "FCS_FAIL:", &value)) {
+        out->fcs_fail_reported = (uint32_t)value;
+    }
+    if(flippergotchi_parse_int_field(line, "UNIQUE_TX:", &value)) {
+        out->unique_transmitter_count = (uint32_t)value;
+    }
+    if(flippergotchi_parse_int_field(line, "UNIQUE_RX:", &value)) {
+        out->unique_receiver_count = (uint32_t)value;
+    }
+    return true;
+}
+
 static bool flippergotchi_telemetry_parse_csi_summary(
     const char* line,
     FlipperGotchiTelemetry* out) {
@@ -284,6 +383,60 @@ static bool flippergotchi_telemetry_parse_rssi_link(
     return true;
 }
 
+static bool flippergotchi_telemetry_parse_link_ping(
+    const char* line,
+    FlipperGotchiTelemetry* out) {
+    line = flippergotchi_find_record_start(line, "LINK_PING");
+    if(!line || strncmp(line, "LINK_PING", strlen("LINK_PING")) != 0) return false;
+
+    int rtt_ms = 0;
+    int loss_pct = 0;
+    if(!flippergotchi_parse_int_field(line, "RTT_MS:", &rtt_ms) ||
+       !flippergotchi_parse_int_field(line, "LOSS_PCT:", &loss_pct)) {
+        return false;
+    }
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindLinkPing;
+    out->rtt_ms = (uint16_t)rtt_ms;
+    out->loss_pct = (uint16_t)loss_pct;
+    flippergotchi_parse_int_field(line, "RSSI:", &out->rssi);
+    flippergotchi_parse_int_field(line, "CH:", &out->channel);
+    flippergotchi_parse_string_field(line, "TARGET:", out->target_ip, sizeof(out->target_ip));
+    snprintf(out->status, sizeof(out->status), "%s", "link_ping");
+    snprintf(out->result, sizeof(out->result), "%s", loss_pct == 0 ? "ok" : "loss");
+    return true;
+}
+
+static bool flippergotchi_telemetry_parse_speed_test(
+    const char* line,
+    FlipperGotchiTelemetry* out) {
+    line = flippergotchi_find_record_start(line, "SPEED_TEST");
+    if(!line || strncmp(line, "SPEED_TEST", strlen("SPEED_TEST")) != 0) return false;
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindSpeedTest;
+    if(!flippergotchi_parse_string_field(line, "TEST:", out->status, sizeof(out->status)) ||
+       !flippergotchi_parse_string_field(
+           line, "TARGET:", out->target_ip, sizeof(out->target_ip)) ||
+       !flippergotchi_parse_uint_field(line, "DURATION_MS:", &out->duration_ms) ||
+       !flippergotchi_parse_uint_field(line, "BYTES:", &out->bytes) ||
+       !flippergotchi_parse_uint_field(
+           line, "THROUGHPUT_MBPS_X100:", &out->throughput_mbps_x100)) {
+        flippergotchi_telemetry_reset(out);
+        return false;
+    }
+
+    int value = 0;
+    if(flippergotchi_parse_int_field(line, "PORT:", &value)) out->target_port = (uint16_t)value;
+    if(flippergotchi_parse_int_field(line, "RSSI_MEAN:", &value)) out->rssi = value;
+    if(flippergotchi_parse_int_field(line, "PING_RTT_MEAN_MS:", &value)) out->rtt_ms = (uint16_t)value;
+    flippergotchi_parse_string_field(line, "RESULT:", out->result, sizeof(out->result));
+    return true;
+}
+
 static bool flippergotchi_telemetry_parse_wifi_status(
     const char* line,
     FlipperGotchiTelemetry* out) {
@@ -299,6 +452,7 @@ static bool flippergotchi_telemetry_parse_wifi_status(
     snprintf(out->status, sizeof(out->status), "%s", state);
     flippergotchi_parse_string_field(line, "SSID:", out->ssid, sizeof(out->ssid));
     flippergotchi_parse_string_field(line, "IP:", out->ip, sizeof(out->ip));
+    flippergotchi_parse_string_field(line, "GW:", out->gateway, sizeof(out->gateway));
     flippergotchi_parse_int_field(line, "CH:", &out->channel);
     flippergotchi_parse_int_field(line, "RSSI:", &out->rssi);
     int session_active = 0;
@@ -340,7 +494,11 @@ bool flippergotchi_telemetry_parse_line(const char* line, FlipperGotchiTelemetry
     }
 
     if(flippergotchi_telemetry_parse_fgcap(line, telemetry)) return true;
+    if(flippergotchi_telemetry_parse_active_scan(line, telemetry)) return true;
+    if(flippergotchi_telemetry_parse_packet_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_rssi_link(line, telemetry)) return true;
+    if(flippergotchi_telemetry_parse_link_ping(line, telemetry)) return true;
+    if(flippergotchi_telemetry_parse_speed_test(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_wifi_status(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_wifi_event(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_csi_summary(line, telemetry)) return true;

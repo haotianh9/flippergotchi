@@ -1,0 +1,12 @@
+﻿{
+  "path": "experiments\\flipper_sd\\devrun_2026-06-09_083135_Packet\\flippergotchi\\raw_frames\\session_2.pcap",
+  "linktype": 105,
+  "total_packets": 10,
+  "mgmt_frames": 10,
+  "ctrl_frames": 0,
+  "data_frames": 0,
+  "protected_data_frames": 0,
+  "eapol_like_frames": 0,
+  "short_packets": 0,
+  "data_subtypes": {}
+}

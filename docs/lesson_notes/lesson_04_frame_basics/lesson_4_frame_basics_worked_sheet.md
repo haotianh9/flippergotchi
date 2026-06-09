@@ -34,6 +34,17 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 | `sniffraw` packet window | 1 | 5 | 2 | 1 | 1 | 0 |
 | bootstrap scan context | 1 | 15 scan stage | -- | -- | -- | 25 rows |
 
+### Practical Information Ranking
+
+| Rank | Packet Family | Why I Care |
+| --- | --- | --- |
+| 1 | `beacon` | AP identity and passive AP presence |
+| 2 | `probe` | client discovery behavior |
+| 3 | `assoc / deauth` | session lifecycle |
+| 4 | `EAPOL` | security/reconnect hint |
+| 5 | `data` | real traffic activity |
+| 6 | `control` | deeper airtime/link mechanics |
+
 ## 5. What This Action Actually Observed
 
 - The validated packet window on channel `1` saw more than AP presence. It recorded `2` probes, `1` data frame, and `1` EAPOL event.

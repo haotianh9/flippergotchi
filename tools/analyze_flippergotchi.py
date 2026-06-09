@@ -13,6 +13,7 @@ import json
 import math
 import re
 import statistics
+import struct
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,6 +42,8 @@ DATA_LINE_RE = re.compile(
 )
 CHANNEL_CMD_RE = re.compile(r"#channel\s+-s\s+(?P<channel>\d+)")
 HEX_TRAILER_RE = re.compile(r"\s+(?:[0-9a-fA-F]{2}\s+){1,4}$")
+PCAP_MAGIC_LE = 0xA1B2C3D4
+DLT_IEEE802_11 = 105
 
 
 @dataclass
@@ -82,17 +85,23 @@ class TelemetryMetrics:
     wifi_states: Counter[str] = field(default_factory=Counter)
     wifi_events: Counter[str] = field(default_factory=Counter)
     link_rssi_values: list[int] = field(default_factory=list)
+    link_ping_rtt_ms: list[int] = field(default_factory=list)
+    link_ping_loss_pct: list[int] = field(default_factory=list)
+    packet_summaries: list[dict[str, int]] = field(default_factory=list)
+    speed_tests: list[dict[str, Any]] = field(default_factory=list)
     session_ids: Counter[str] = field(default_factory=Counter)
 
 
-def discover_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
+def discover_files(paths: list[Path]) -> tuple[list[Path], list[Path], list[Path]]:
     telemetry_files: set[Path] = set()
     raw_files: set[Path] = set()
+    raw_pcap_files: set[Path] = set()
 
     for path in paths:
         if path.is_dir():
             telemetry_root = path / "flippergotchi" / "telemetry"
             raw_root = path / "flippergotchi" / "logs"
+            raw_frame_root = path / "flippergotchi" / "raw_frames"
             if telemetry_root.exists():
                 telemetry_files.update(telemetry_root.glob("*.jsonl"))
             else:
@@ -108,12 +117,124 @@ def discover_files(paths: list[Path]) -> tuple[list[Path], list[Path]]:
                     for candidate in path.rglob("*.log")
                     if candidate.parent.name == "logs"
                 )
+
+            if raw_frame_root.exists():
+                raw_pcap_files.update(raw_frame_root.glob("*.pcap"))
+            else:
+                raw_pcap_files.update(
+                    candidate
+                    for candidate in path.rglob("*.pcap")
+                    if candidate.parent.name == "raw_frames"
+                )
         elif path.suffix.lower() == ".jsonl":
             telemetry_files.add(path)
         elif path.suffix.lower() == ".log":
             raw_files.add(path)
+        elif path.suffix.lower() == ".pcap":
+            raw_pcap_files.add(path)
 
-    return sorted(telemetry_files), sorted(raw_files)
+    return sorted(telemetry_files), sorted(raw_files), sorted(raw_pcap_files)
+
+
+def read_pcap(path: Path) -> tuple[int, list[bytes]]:
+    raw = path.read_bytes()
+    if len(raw) < 24:
+        raise ValueError(f"{path} is too short to be a PCAP file")
+
+    magic = struct.unpack("<I", raw[:4])[0]
+    if magic == PCAP_MAGIC_LE:
+        endian = "<"
+    else:
+        magic_be = struct.unpack(">I", raw[:4])[0]
+        if magic_be != PCAP_MAGIC_LE:
+            raise ValueError(f"{path} does not have a valid PCAP header")
+        endian = ">"
+
+    _magic, _vmaj, _vmin, _tz, _sig, _snaplen, linktype = struct.unpack(
+        f"{endian}IHHIIII", raw[:24]
+    )
+
+    offset = 24
+    packets: list[bytes] = []
+    while offset + 16 <= len(raw):
+        _ts_sec, _ts_usec, incl_len, _orig_len = struct.unpack(
+            f"{endian}IIII", raw[offset : offset + 16]
+        )
+        offset += 16
+        if offset + incl_len > len(raw):
+            break
+        packets.append(raw[offset : offset + incl_len])
+        offset += incl_len
+
+    return linktype, packets
+
+
+def is_qos_data_subtype(subtype: int) -> bool:
+    return subtype in {8, 9, 10, 11, 12, 14, 15}
+
+
+def data_header_length(frame: bytes, subtype: int) -> int:
+    if len(frame) < 24:
+        return 24
+
+    flags = frame[1]
+    to_ds = (flags & 0x01) != 0
+    from_ds = (flags & 0x02) != 0
+    header_len = 30 if (to_ds and from_ds) else 24
+    if is_qos_data_subtype(subtype):
+        header_len += 2
+    return header_len
+
+
+def summarize_raw_pcap(path: Path) -> dict[str, Any]:
+    linktype, packets = read_pcap(path)
+    summary: dict[str, Any] = {
+        "path": str(path),
+        "linktype": linktype,
+        "total_packets": len(packets),
+        "mgmt_frames": 0,
+        "ctrl_frames": 0,
+        "data_frames": 0,
+        "protected_data_frames": 0,
+        "eapol_like_frames": 0,
+        "short_packets": 0,
+    }
+
+    for packet in packets:
+        if len(packet) < 2:
+            summary["short_packets"] += 1
+            continue
+
+        frame_control = packet[0] | (packet[1] << 8)
+        frame_type = (frame_control >> 2) & 0x3
+        subtype = (frame_control >> 4) & 0xF
+        flags = packet[1]
+
+        if frame_type == 0:
+            summary["mgmt_frames"] += 1
+            continue
+        if frame_type == 1:
+            summary["ctrl_frames"] += 1
+            continue
+        if frame_type != 2:
+            continue
+
+        summary["data_frames"] += 1
+        protected = (flags & 0x40) != 0
+        if protected:
+            summary["protected_data_frames"] += 1
+            continue
+
+        header_len = data_header_length(packet, subtype)
+        if len(packet) < header_len + 8:
+            continue
+        llc = packet[header_len : header_len + 8]
+        if llc[:6] == b"\xaa\xaa\x03\x00\x00\x00":
+            ethertype = (llc[6] << 8) | llc[7]
+            if ethertype == 0x888E:
+                summary["eapol_like_frames"] += 1
+
+    return summary
 
 
 def clean_ssid(value: str) -> str:
@@ -162,6 +283,38 @@ def parse_jsonl_file(path: Path) -> tuple[list[Observation], TelemetryMetrics, i
             if kind == "link_rssi":
                 if "rssi" in event:
                     metrics.link_rssi_values.append(int(event["rssi"]))
+                continue
+            if kind == "link_ping":
+                if "rtt_ms" in event:
+                    metrics.link_ping_rtt_ms.append(int(event["rtt_ms"]))
+                if "loss_pct" in event:
+                    metrics.link_ping_loss_pct.append(int(event["loss_pct"]))
+                continue
+            if kind == "packet_summary":
+                metrics.packet_summaries.append(
+                    {
+                        "channel": int(event.get("channel") or 0),
+                        "mgmt_frames": int(event.get("mgmt_frames") or 0),
+                        "ctrl_frames": int(event.get("ctrl_frames") or 0),
+                        "data_frames": int(event.get("data_frames") or 0),
+                        "eapol_frames": int(event.get("eapol_frames") or 0),
+                        "unique_transmitter_count": int(
+                            event.get("unique_transmitter_count") or 0
+                        ),
+                        "unique_receiver_count": int(
+                            event.get("unique_receiver_count") or 0
+                        ),
+                    }
+                )
+                continue
+            if kind == "speed_test":
+                metrics.speed_tests.append(
+                    {
+                        "test": str(event.get("result") or event.get("test") or ""),
+                        "throughput_mbps_x100": int(event.get("throughput_mbps_x100") or 0),
+                        "rssi": int(event.get("rssi") or 0),
+                    }
+                )
                 continue
             if kind == "fgcap":
                 continue
@@ -337,9 +490,11 @@ def build_summary(
     telemetry_metrics: TelemetryMetrics,
     raw_observations: list[Observation],
     raw_metrics: RawMetrics,
+    raw_pcap_summaries: list[dict[str, Any]],
     malformed_jsonl: int,
     telemetry_files: list[Path],
     raw_files: list[Path],
+    raw_pcap_files: list[Path],
 ) -> dict[str, Any]:
     ap_telemetry = [event for event in telemetry if event.kind != "csi_summary"]
     csi_telemetry = [event for event in telemetry if event.kind == "csi_summary"]
@@ -500,6 +655,7 @@ def build_summary(
         "input": {
             "telemetry_files": [str(path) for path in telemetry_files],
             "raw_files": [str(path) for path in raw_files],
+            "raw_pcap_files": [str(path) for path in raw_pcap_files],
             "malformed_jsonl_lines": malformed_jsonl,
         },
         "totals": {
@@ -519,6 +675,16 @@ def build_summary(
             "modules": dict(modules),
             "commands": dict(raw_metrics.commands),
             "selected_channels": dict(raw_metrics.selected_channels),
+            "raw_pcap_artifacts": len(raw_pcap_summaries),
+            "raw_pcap_total_packets": sum(
+                int(summary.get("total_packets", 0)) for summary in raw_pcap_summaries
+            ),
+            "raw_pcap_eapol_like_frames": sum(
+                int(summary.get("eapol_like_frames", 0)) for summary in raw_pcap_summaries
+            ),
+            "raw_pcap_protected_data_frames": sum(
+                int(summary.get("protected_data_frames", 0)) for summary in raw_pcap_summaries
+            ),
             "tick_start": min((event.tick for event in timed), default=None),
             "tick_end": max_tick,
         },
@@ -526,6 +692,30 @@ def build_summary(
             "wifi_states": dict(telemetry_metrics.wifi_states),
             "wifi_events": dict(telemetry_metrics.wifi_events),
             "session_ids": dict(telemetry_metrics.session_ids),
+            "active_scan_ap_events": telemetry_metrics.kinds.get("active_scan_ap", 0),
+            "packet_summary_events": len(telemetry_metrics.packet_summaries),
+            "packet_summary_mean_data_frames": round(
+                mean(
+                    [
+                        float(record["data_frames"])
+                        for record in telemetry_metrics.packet_summaries
+                    ]
+                ),
+                2,
+            )
+            if telemetry_metrics.packet_summaries
+            else None,
+            "packet_summary_mean_unique_tx": round(
+                mean(
+                    [
+                        float(record["unique_transmitter_count"])
+                        for record in telemetry_metrics.packet_summaries
+                    ]
+                ),
+                2,
+            )
+            if telemetry_metrics.packet_summaries
+            else None,
             "link_rssi_events": len(telemetry_metrics.link_rssi_values),
             "link_rssi_mean": round(
                 mean([float(value) for value in telemetry_metrics.link_rssi_values]), 2
@@ -537,11 +727,38 @@ def build_summary(
             )
             if telemetry_metrics.link_rssi_values
             else None,
+            "link_ping_events": len(telemetry_metrics.link_ping_rtt_ms),
+            "link_ping_rtt_mean_ms": round(
+                mean([float(value) for value in telemetry_metrics.link_ping_rtt_ms]), 2
+            )
+            if telemetry_metrics.link_ping_rtt_ms
+            else None,
+            "link_ping_loss_mean_pct": round(
+                mean([float(value) for value in telemetry_metrics.link_ping_loss_pct]), 2
+            )
+            if telemetry_metrics.link_ping_loss_pct
+            else None,
+            "speed_test_events": len(telemetry_metrics.speed_tests),
+            "speed_test_mean_mbps": round(
+                mean(
+                    [
+                        float(record["throughput_mbps_x100"]) / 100.0
+                        for record in telemetry_metrics.speed_tests
+                        if record["throughput_mbps_x100"] > 0
+                    ]
+                ),
+                2,
+            )
+            if any(
+                record["throughput_mbps_x100"] > 0 for record in telemetry_metrics.speed_tests
+            )
+            else None,
         },
         "channels": channels,
         "csi_channels": csi_channels,
         "top_aps_by_observations": aps[:20],
         "windows": windows,
+        "raw_pcaps": raw_pcap_summaries,
         "recommendation": recommend_next_channel(channels),
     }
 
@@ -644,6 +861,12 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
     lines.append(f"- Raw AP/client frame lines: {totals['raw_data_frames']}")
     lines.append(f"- Channel mismatches: {totals.get('channel_mismatches', 0)}")
     lines.append(
+        f"- Raw frame PCAPs: {totals.get('raw_pcap_artifacts', 0)}, "
+        f"total packets {totals.get('raw_pcap_total_packets', 0)}, "
+        f"EAPOL-like {totals.get('raw_pcap_eapol_like_frames', 0)}, "
+        f"protected data {totals.get('raw_pcap_protected_data_frames', 0)}"
+    )
+    lines.append(
         f"- CSI events: {totals.get('csi_events', 0)} across "
         f"{totals.get('csi_channels', 0)} channels "
         f"({totals.get('csi_first_word_invalid_events', 0)} first-word-invalid)"
@@ -665,6 +888,21 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
         lines.append(
             f"- Link RSSI: {sensing.get('link_rssi_events', 0)} events, "
             f"mean {sensing.get('link_rssi_mean')}, sd {sensing.get('link_rssi_stddev')}"
+        )
+        lines.append(
+            f"- Active scan AP discoveries: {sensing.get('active_scan_ap_events', 0)}; "
+            f"packet summaries: {sensing.get('packet_summary_events', 0)} "
+            f"(mean data frames {sensing.get('packet_summary_mean_data_frames')}, "
+            f"mean unique tx {sensing.get('packet_summary_mean_unique_tx')})"
+        )
+        lines.append(
+            f"- Link ping: {sensing.get('link_ping_events', 0)} events, "
+            f"RTT mean {sensing.get('link_ping_rtt_mean_ms')} ms, "
+            f"loss mean {sensing.get('link_ping_loss_mean_pct')}%"
+        )
+        lines.append(
+            f"- Speed tests: {sensing.get('speed_test_events', 0)} events, "
+            f"throughput mean {sensing.get('speed_test_mean_mbps')} Mbps"
         )
         lines.append("")
     lines.append("## Channel Scores")
@@ -700,6 +938,20 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
                 "| {channel} | {events} | {unique_macs} | {rssi_mean} | {amp_mean} | "
                 "{amp_std_mean} | {csi_len_mean} | {noise_floor_mean} | "
                 "{first_word_invalid_events} |".format(**channel)
+            )
+        lines.append("")
+    if summary.get("raw_pcaps"):
+        lines.append("## Raw Frame PCAPs")
+        lines.append("")
+        lines.append(
+            "| packets | mgmt | ctrl | data | protected | EAPOL-like | linktype | path |"
+        )
+        lines.append("|---:|---:|---:|---:|---:|---:|---:|---|")
+        for pcap in summary["raw_pcaps"]:
+            lines.append(
+                f"| {pcap['total_packets']} | {pcap['mgmt_frames']} | {pcap['ctrl_frames']} | "
+                f"{pcap['data_frames']} | {pcap['protected_data_frames']} | "
+                f"{pcap['eapol_like_frames']} | {pcap['linktype']} | {pcap['path']} |"
             )
         lines.append("")
     lines.append("## Session Windows")
@@ -749,14 +1001,19 @@ def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("paths", nargs="+", type=Path, help="Pulled app-data dir or log files")
+    parser.add_argument(
+        "paths",
+        nargs="+",
+        type=Path,
+        help="Pulled app-data dir or direct .jsonl/.log/.pcap files",
+    )
     parser.add_argument("--json-out", type=Path, help="Write machine-readable summary JSON")
     parser.add_argument("--md-out", type=Path, help="Write Markdown report")
     parser.add_argument("--windows-out", type=Path, help="Write aggregate window JSONL")
     parser.add_argument("--top", type=int, default=12, help="Number of AP/window rows to print")
     args = parser.parse_args()
 
-    telemetry_files, raw_files = discover_files(args.paths)
+    telemetry_files, raw_files, raw_pcap_files = discover_files(args.paths)
 
     telemetry: list[Observation] = []
     telemetry_metrics = TelemetryMetrics()
@@ -785,14 +1042,36 @@ def main() -> int:
         raw_metrics.ap_data_frames.update(metrics.ap_data_frames)
         raw_metrics.selected_channels.update(metrics.selected_channels)
 
+    raw_pcap_summaries: list[dict[str, Any]] = []
+    for path in raw_pcap_files:
+        try:
+            raw_pcap_summaries.append(summarize_raw_pcap(path))
+        except Exception as exc:
+            raw_pcap_summaries.append(
+                {
+                    "path": str(path),
+                    "linktype": None,
+                    "total_packets": 0,
+                    "mgmt_frames": 0,
+                    "ctrl_frames": 0,
+                    "data_frames": 0,
+                    "protected_data_frames": 0,
+                    "eapol_like_frames": 0,
+                    "short_packets": 0,
+                    "error": str(exc),
+                }
+            )
+
     summary = build_summary(
         telemetry,
         telemetry_metrics,
         raw_observations,
         raw_metrics,
+        raw_pcap_summaries,
         malformed_jsonl,
         telemetry_files,
         raw_files,
+        raw_pcap_files,
     )
     markdown = print_markdown(summary, args.top)
     print(markdown)

@@ -46,10 +46,15 @@ bool flippergotchi_active_trials_build_plan(
 
 bool flippergotchi_active_trials_target_configured(char* reason, size_t reason_size);
 
-bool flippergotchi_active_validation_target_configured(char* reason, size_t reason_size);
+bool flippergotchi_active_validation_target_configured(
+    bool require_configured_target,
+    char* reason,
+    size_t reason_size);
 
 bool flippergotchi_active_validation_build_plan(
     FlipperGotchiActiveValidationPlan* plan,
+    bool require_configured_target,
+    uint8_t fallback_channel,
     char* reason,
     size_t reason_size);
 

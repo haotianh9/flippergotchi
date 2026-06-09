@@ -136,12 +136,20 @@ bool flippergotchi_active_trials_target_configured(char* reason, size_t reason_s
     return true;
 }
 
-bool flippergotchi_active_validation_target_configured(char* reason, size_t reason_size) {
+bool flippergotchi_active_validation_target_configured(
+    bool require_configured_target,
+    char* reason,
+    size_t reason_size) {
     uint8_t bssid_bytes[6] = {0};
 
-    if(!FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED) {
-        flippergotchi_active_trials_reason(reason, reason_size, "active modules disabled");
+    if(!FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND[0]) {
+        flippergotchi_active_trials_reason(reason, reason_size, "configure validation command");
         return false;
+    }
+
+    if(!require_configured_target) {
+        flippergotchi_active_trials_reason(reason, reason_size, "ready");
+        return true;
     }
 
     if(!flippergotchi_active_trials_ssid_configured(FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID)) {
@@ -161,17 +169,14 @@ bool flippergotchi_active_validation_target_configured(char* reason, size_t reas
         return false;
     }
 
-    if(!FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND[0]) {
-        flippergotchi_active_trials_reason(reason, reason_size, "configure validation command");
-        return false;
-    }
-
     flippergotchi_active_trials_reason(reason, reason_size, "ready");
     return true;
 }
 
 bool flippergotchi_active_validation_build_plan(
     FlipperGotchiActiveValidationPlan* plan,
+    bool require_configured_target,
+    uint8_t fallback_channel,
     char* reason,
     size_t reason_size) {
     if(!plan) {
@@ -180,14 +185,23 @@ bool flippergotchi_active_validation_build_plan(
     }
 
     memset(plan, 0, sizeof(FlipperGotchiActiveValidationPlan));
-    if(!flippergotchi_active_validation_target_configured(reason, reason_size)) {
+    if(!flippergotchi_active_validation_target_configured(
+           require_configured_target, reason, reason_size)) {
         return false;
     }
 
-    plan->channel = FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL;
     plan->dwell_ms = flippergotchi_active_validation_capped_ms();
-    snprintf(plan->ssid, sizeof(plan->ssid), "%s", FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID);
-    snprintf(plan->bssid, sizeof(plan->bssid), "%s", FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID);
+    if(require_configured_target) {
+        plan->channel = FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL;
+        snprintf(plan->ssid, sizeof(plan->ssid), "%s", FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID);
+        snprintf(plan->bssid, sizeof(plan->bssid), "%s", FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID);
+    } else {
+        plan->channel =
+            (fallback_channel >= 1 && fallback_channel <= 14) ? fallback_channel :
+                                                                 FLIPPERGOTCHI_SENSING_DEFAULT_CHANNEL;
+        plan->ssid[0] = '\0';
+        plan->bssid[0] = '\0';
+    }
     snprintf(plan->channel_command, sizeof(plan->channel_command), "channel -s %u", plan->channel);
     snprintf(
         plan->validation_command,

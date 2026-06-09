@@ -1,0 +1,21 @@
+{
+  "bind_ip": "<redacted-target>",
+  "duration_seconds": 55.0,
+  "udp": {
+    "protocol": "udp",
+    "port": 5001,
+    "bytes_received": 0,
+    "packets_received": 0,
+    "connections": 0,
+    "started_unix": 1780957298.1797953
+  },
+  "tcp": {
+    "protocol": "tcp",
+    "port": 5001,
+    "bytes_received": 0,
+    "packets_received": 0,
+    "connections": 0,
+    "started_unix": 1780957298.1799169
+  },
+  "finished_unix": 1780957353.4180362
+}

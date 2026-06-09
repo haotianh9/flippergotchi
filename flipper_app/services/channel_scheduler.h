@@ -15,8 +15,13 @@ typedef struct {
     uint16_t known_repeat;
     uint16_t beacons;
     uint16_t probes;
+    uint16_t mgmt_frames;
+    uint16_t ctrl_frames;
     uint16_t data_frames;
     uint16_t eapol;
+    uint16_t fcs_fail_reported;
+    uint16_t unique_transmitter_count;
+    uint16_t unique_receiver_count;
     int16_t rssi_mean;
 } FlipperGotchiDwellWindow;
 

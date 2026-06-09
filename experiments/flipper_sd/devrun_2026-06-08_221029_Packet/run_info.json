@@ -1,0 +1,22 @@
+{
+  "action": "Packet",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 28.0,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_35.log",
+    "session_jsonl": "session_35.jsonl",
+    "module_jsonl": "module_35.jsonl",
+    "window_jsonl": "windows_15.jsonl",
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "34",
+    "before_telemetry": "34",
+    "before_modules": "34",
+    "before_windows": "14"
+  }
+}

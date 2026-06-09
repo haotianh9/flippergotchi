@@ -1,0 +1,22 @@
+{
+  "action": "RLink",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 20.0,
+  "delay_ms": 300,
+  "capture_stream": true,
+  "artifacts": {
+    "session_log": "session_8.log",
+    "session_jsonl": "session_8.jsonl",
+    "module_jsonl": "module_8.jsonl",
+    "window_jsonl": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "7",
+    "before_telemetry": "7",
+    "before_modules": "7",
+    "before_windows": "1"
+  }
+}

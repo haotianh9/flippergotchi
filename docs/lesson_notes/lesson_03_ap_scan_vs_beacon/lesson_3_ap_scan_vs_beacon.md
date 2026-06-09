@@ -99,9 +99,16 @@ xychart-beta
 - client activity dynamics
 - connected-link behavior
 - CSI structure
+- what an additive active AP discovery path should look like on the same hardware stack
 
 ## Worked Study Sheet
 
 If you want a pre-filled example using the project template, open:
 
 - `docs/lesson_notes/lesson_03_ap_scan_vs_beacon/lesson_3_ap_scan_vs_beacon_worked_sheet.md`
+
+## Planned Follow-On Supplement
+
+If you want the planned active extension of this topic, open:
+
+- `docs/lesson_notes/lesson_15_active_ap_scan_supplement/lesson_15_active_ap_scan_supplement.md`

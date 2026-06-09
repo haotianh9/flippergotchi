@@ -13,8 +13,12 @@ typedef enum {
     FlipperGotchiTelemetryKindUnknown,
     FlipperGotchiTelemetryKindBeacon,
     FlipperGotchiTelemetryKindScanAp,
+    FlipperGotchiTelemetryKindActiveScanAp,
+    FlipperGotchiTelemetryKindPacketSummary,
     FlipperGotchiTelemetryKindCsiSummary,
     FlipperGotchiTelemetryKindLinkRssi,
+    FlipperGotchiTelemetryKindLinkPing,
+    FlipperGotchiTelemetryKindSpeedTest,
     FlipperGotchiTelemetryKindWifiStatus,
     FlipperGotchiTelemetryKindWifiEvent,
     FlipperGotchiTelemetryKindCapabilities,
@@ -42,6 +46,22 @@ typedef struct {
     char status[FLIPPERGOTCHI_TELEMETRY_STATUS_SIZE];
     char detail[FLIPPERGOTCHI_TELEMETRY_DETAIL_SIZE];
     char ip[FLIPPERGOTCHI_TELEMETRY_IP_SIZE];
+    char gateway[FLIPPERGOTCHI_TELEMETRY_IP_SIZE];
+    uint32_t mgmt_frames;
+    uint32_t ctrl_frames;
+    uint32_t data_frames;
+    uint32_t eapol_frames;
+    uint32_t fcs_fail_reported;
+    uint32_t unique_transmitter_count;
+    uint32_t unique_receiver_count;
+    uint32_t duration_ms;
+    uint32_t throughput_mbps_x100;
+    uint32_t bytes;
+    uint16_t target_port;
+    uint16_t loss_pct;
+    uint16_t rtt_ms;
+    char target_ip[FLIPPERGOTCHI_TELEMETRY_IP_SIZE];
+    char result[FLIPPERGOTCHI_TELEMETRY_STATUS_SIZE];
 } FlipperGotchiTelemetry;
 
 void flippergotchi_telemetry_reset(FlipperGotchiTelemetry* telemetry);

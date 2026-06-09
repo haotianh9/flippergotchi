@@ -9,7 +9,7 @@ It automates the repetitive loop of:
 1. close current app
 2. launch FlipperGotchi with an autostart action
 3. wait for the action to run
-4. pull only the new session/module files and start_debug.txt
+4. pull only the new session/module files, raw frame artifacts, and start_debug.txt
 
 It does not flash the ESP32. Fully unattended ESP32 reflashing still requires
 hardware control of the ESP32 BOOT and EN/RESET pins.
@@ -56,6 +56,7 @@ class RunArtifacts:
     session_jsonl: str | None
     module_jsonl: str | None
     window_jsonl: str | None
+    raw_frame_pcap: str | None
     start_debug: str | None
 
 
@@ -124,6 +125,10 @@ def snapshot_indices(storage: FlipperStorage) -> dict[str, int]:
     result["telemetry"] = max((filename_index(name) for name in walk_files(storage, "telemetry")), default=-1)
     result["modules"] = max((filename_index(name) for name in walk_files(storage, "modules")), default=-1)
     result["windows"] = max((filename_index(name) for name in walk_files(storage, "windows")), default=-1)
+    result["raw_frames"] = max(
+        (filename_index(name) for name in walk_files(storage, "raw_frames")),
+        default=-1,
+    )
     return result
 
 
@@ -162,6 +167,7 @@ def launch_action(
     action: str,
     delay_ms: int,
     clear_start_debug: bool,
+    channel: int | None,
 ) -> dict[str, str]:
     storage = open_storage_with_retry(port)
     try:
@@ -184,8 +190,11 @@ def launch_action(
         try:
             storage = open_storage_with_retry(port, retries=3, delay_s=0.3)
             try:
+                launch_args = f'action={action},start=1,delay={delay_ms}'
+                if channel is not None:
+                    launch_args += f",channel={channel}"
                 storage.send_and_wait_prompt(
-                    f'loader open "{APP_PATH}" action={action},start=1,delay={delay_ms}\r'
+                    f'loader open "{APP_PATH}" {launch_args}\r'
                 )
                 last_error = None
                 break
@@ -203,6 +212,7 @@ def launch_action(
         "before_telemetry": str(before["telemetry"]),
         "before_modules": str(before["modules"]),
         "before_windows": str(before["windows"]),
+        "before_raw_frames": str(before["raw_frames"]),
     }
 
 
@@ -224,6 +234,7 @@ def pull_artifacts_once(
         telemetry = walk_files(storage, "telemetry")
         modules = walk_files(storage, "modules")
         windows = walk_files(storage, "windows")
+        raw_frames = walk_files(storage, "raw_frames")
 
         session_log = latest_newer_file(logs, "session_", int(before_indices["before_logs"]))
         session_jsonl = latest_newer_file(
@@ -231,12 +242,18 @@ def pull_artifacts_once(
         )
         module_jsonl = latest_newer_file(modules, "module_", int(before_indices["before_modules"]))
         window_jsonl = latest_newer_file(windows, "windows_", int(before_indices["before_windows"]))
+        raw_frame_pcap = latest_newer_file(
+            raw_frames,
+            "session_",
+            int(before_indices["before_raw_frames"]),
+        )
 
         local_root = output_dir / "flippergotchi"
         (local_root / "logs").mkdir(parents=True, exist_ok=True)
         (local_root / "telemetry").mkdir(parents=True, exist_ok=True)
         (local_root / "modules").mkdir(parents=True, exist_ok=True)
         (local_root / "windows").mkdir(parents=True, exist_ok=True)
+        (local_root / "raw_frames").mkdir(parents=True, exist_ok=True)
 
         if session_log:
             storage.receive_file(
@@ -258,6 +275,11 @@ def pull_artifacts_once(
                 f"{APP_DATA_ROOT}/windows/{window_jsonl}",
                 str(local_root / "windows" / window_jsonl),
             )
+        if raw_frame_pcap:
+            storage.receive_file(
+                f"{APP_DATA_ROOT}/raw_frames/{raw_frame_pcap}",
+                str(local_root / "raw_frames" / raw_frame_pcap),
+            )
 
         start_debug_name = None
         if pull_start_debug and storage.exist_file(f"{APP_DATA_ROOT}/start_debug.txt"):
@@ -272,6 +294,7 @@ def pull_artifacts_once(
             session_jsonl=session_jsonl,
             module_jsonl=module_jsonl,
             window_jsonl=window_jsonl,
+            raw_frame_pcap=raw_frame_pcap,
             start_debug=start_debug_name,
         )
     finally:
@@ -324,6 +347,11 @@ def main() -> int:
     parser.add_argument("--control-port", default="auto", help="Flipper control/RPC USB CDC port, default: auto")
     parser.add_argument("--stream-port", default="auto", help="Flipper host-stream USB CDC port, default: auto")
     parser.add_argument("--delay-ms", type=int, default=300, help="Autostart delay passed to loader open")
+    parser.add_argument(
+        "--channel",
+        type=int,
+        help="Optional fixed channel override passed to the Flipper app launch config",
+    )
     parser.add_argument("--wait-seconds", type=float, default=20.0, help="How long to let the action run before pulling artifacts")
     parser.add_argument(
         "--destination-root",
@@ -373,6 +401,7 @@ def main() -> int:
         action=args.action,
         delay_ms=args.delay_ms,
         clear_start_debug=not args.keep_start_debug,
+        channel=args.channel,
     )
 
     time.sleep(args.wait_seconds)
@@ -394,12 +423,14 @@ def main() -> int:
         "stream_port": stream_port or None,
         "wait_seconds": args.wait_seconds,
         "delay_ms": args.delay_ms,
+        "channel": args.channel,
         "capture_stream": args.capture_stream,
         "artifacts": {
             "session_log": artifacts.session_log,
             "session_jsonl": artifacts.session_jsonl,
             "module_jsonl": artifacts.module_jsonl,
             "window_jsonl": artifacts.window_jsonl,
+            "raw_frame_pcap": artifacts.raw_frame_pcap,
             "start_debug": artifacts.start_debug,
         },
         "stream_error": capture.error if capture else None,
