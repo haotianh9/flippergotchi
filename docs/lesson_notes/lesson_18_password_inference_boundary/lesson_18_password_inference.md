@@ -5,6 +5,7 @@
 - `current-hardware evidence lesson`
 - `built on Lessons 13, 16, and 17`
 - `focuses on what current retained artifacts actually show`
+- `no real packet decoding result in the current lesson artifact set`
 
 Lesson 18 is not about abstract slogans. It is about reading the current artifacts correctly.
 
@@ -41,6 +42,37 @@ Current retained artifacts may additionally show:
 - gateway ping and throughput command attempts
 
 These artifacts describe your own active link.
+
+## What Lesson 18 Does Not Yet Have
+
+The accepted lesson artifacts still do not contain:
+
+- decrypted Wi-Fi payload content
+- a canonical raw `EAPOL` decode example
+- a canonical protected/encrypted data-frame decode example
+- a retained lesson artifact showing decoded packet contents after using known credentials
+
+So this lesson is currently:
+
+- `security-related evidence`
+- not `packet decoding`
+
+## Missing Data vs Hardware Requirement
+
+| Needed Lesson Artifact | Current Hardware Status | Hardware Update Needed? | What Is Actually Missing |
+| --- | --- | --- | --- |
+| `EAPOL` counters or reconnect-related events | already available | no | nothing fundamental; this is already part of packet-summary evidence |
+| bounded raw frame-byte `.pcap` | already available | no | nothing fundamental; this already exists |
+| retained raw `EAPOL` frame bytes | theoretically reachable on current hardware | no board upgrade required to try | a capture that preserves those bytes in the retained lesson artifact |
+| retained protected/encrypted data-frame bytes | theoretically reachable on current hardware | no board upgrade required to try | a capture that preserves those bytes in the retained lesson artifact |
+| same-session join evidence plus raw security-related packets | theoretically reachable on current hardware | no board upgrade required to try | one bound lesson bundle tying the successful join and the packet bytes together |
+| stable lesson-quality decoded packet contents | not yet available on the finished lesson path | likely needs a stronger and more reproducible capture path if current retries still miss the needed frames | the missing piece is the retained raw evidence pipeline, not just knowing the password |
+
+The clean reading is:
+
+- `already available now`: counters, reconnect evidence, bounded raw packet retention
+- `should still be attempted on current hardware`: raw `EAPOL` and protected-frame exemplars
+- `may require stronger capture tooling`: repeatable decode-grade packet artifacts
 
 ## Current Evidence Base
 
@@ -113,6 +145,12 @@ Lesson-oriented data bundle:
 - why passive and authorized-link artifacts should not be mixed together
 - why the known-password validation run is a more important lesson artifact than guessing from
   passive packets
+
+## What This Lesson Cannot Yet Answer
+
+- what decoded packet contents would look like in a retained lesson artifact
+- how a canonical raw `EAPOL` sample would decode
+- how a canonical protected/encrypted data-frame sample would decode
 
 ## Worked Study Sheet
 

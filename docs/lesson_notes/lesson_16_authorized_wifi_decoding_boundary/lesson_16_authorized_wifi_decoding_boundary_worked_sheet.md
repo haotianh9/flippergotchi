@@ -46,12 +46,27 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
   - `Gateway: 192.0.2.1`
 - That is stronger than just seeing a remembered SSID in configuration.
 - It proves the saved password/profile is usable on current hardware.
+- It does **not** prove that packet contents were decoded.
 
 ## 6. What This Action Still Could Not Observe
 
 - a stable v0.7 router-session on every new runtime path
 - successful ping/throughput from every diagnostic run
 - a guarantee that every `wifi -connect` path behaves as smoothly as the older successful join
+- any real packet decoding result
+- decrypted payload content
+- a canonical raw `EAPOL` decode sample
+- a canonical protected/encrypted data-frame decode sample
+
+## 6A. Which Missing Items Still Fit Current Hardware
+
+| Missing Item | Current Hardware Or New Hardware? | Plain Answer |
+| --- | --- | --- |
+| another successful join with IP/gateway | current hardware | already proven once; just needs more clean reruns |
+| stable `RSSI_LINK` plus ping/throughput lesson data | current hardware | this is a runtime/firmware completion issue, not a board-upgrade issue |
+| retained raw `EAPOL` frame bytes | current hardware should still be tried | needs a targeted capture that actually catches and preserves them |
+| retained protected/encrypted data-frame bytes | current hardware should still be tried | needs a targeted capture from the same session |
+| decoded packet-content lesson artifact | maybe beyond the finished Flipper lesson path | the main gap is the retained raw sample and reproducible decode workflow, not just the password |
 
 ## 7. Signal And Telemetry Notes
 
@@ -70,6 +85,8 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 Lesson 16 is where the course should clearly split into two data models. Without password, I can
 observe the air. With a known saved profile, I can validate the owned link itself. The June 8
 `RLink` run is the key proof because it shows a real association with IP and gateway assignment.
+What is still missing is not "another theory paragraph" but a better retained raw packet bundle:
+raw `EAPOL`, protected frame bytes, and a same-session link to the successful join.
 
 ## 9. Bridge To The Next Lesson
 

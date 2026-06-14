@@ -52,6 +52,7 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 - So the current stack already separates:
   - environment evidence
   - link-validation evidence
+- It does **not** yet show a real packet decoding result.
 
 ## 6. What This Action Still Could Not Observe
 
@@ -59,6 +60,19 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 - a canonical retained protected/encrypted data-frame sample
 - a stable successful active-link measurement on every v0.7 diagnostic run
 - a product-path retained raw packet dataset matching a Linux monitor-mode workflow
+- decrypted payload content
+- a canonical raw `EAPOL` decode sample
+- a canonical protected/encrypted data-frame decode sample
+
+## 6A. Which Missing Items Still Fit Current Hardware
+
+| Missing Item | Current Hardware Or New Hardware? | Plain Answer |
+| --- | --- | --- |
+| reconnect-related packet counters | current hardware | already available in packet-summary form |
+| raw bounded packet bytes | current hardware | already available in bounded `.pcap` form |
+| raw `EAPOL` frame-byte exemplar | current hardware should still be pushed further | not yet captured in the canonical lesson bundle |
+| raw protected/encrypted frame-byte exemplar | current hardware should still be pushed further | not yet captured in the canonical lesson bundle |
+| decoded packet-content lesson artifact | maybe beyond the finished Flipper lesson path | if repeated current-hardware retries still miss the needed packets, the next step is stronger capture tooling rather than more theory |
 
 ## 7. Signal And Telemetry Notes
 
@@ -75,7 +89,9 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 
 Lesson 18 is most useful when read as an evidence-separation lesson. The current artifacts already
 let me compare passive packet visibility, known-profile validation, and active-link diagnostics. The
-important thing is not to mix those categories together.
+important thing is not to mix those categories together. The real unfinished work is concrete:
+capture raw `EAPOL`, capture protected frame bytes, and bind them to a successful known-profile
+session.
 
 ## 9. Bridge To The Next Lesson
 

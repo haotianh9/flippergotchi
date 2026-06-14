@@ -5,6 +5,7 @@
 - `current-hardware evidence lesson`
 - `known-profile validation included`
 - `explains the artifact difference with and without password/profile access`
+- `no real packet decoding result in the current lesson artifact set`
 
 Lesson 16 is the first place where the curriculum should clearly split two kinds of data:
 
@@ -69,6 +70,41 @@ The current stack can additionally retain:
 
 This is the single most important data-model difference in the second half of the course.
 
+## What Lesson 16 Does Not Yet Have
+
+The accepted lesson artifacts do not yet contain:
+
+- decrypted Wi-Fi payload content
+- a canonical raw `EAPOL` frame-byte decode example
+- a canonical protected/encrypted data-frame decode example
+- a retained lesson artifact showing that known credentials were used to decode captured packet
+  contents
+
+So Lesson 16 is currently:
+
+- `authorized validation and link-state evidence`
+- not `packet decoding`
+
+## Missing Data vs Hardware Requirement
+
+| Needed Lesson Artifact | Current Hardware Status | Hardware Update Needed? | What Is Actually Missing |
+| --- | --- | --- | --- |
+| successful known-profile join with `GOT_IP` and gateway | already demonstrated | no | nothing; this is already present in `devrun_2026-06-08_205719_RLink` |
+| `RSSI_LINK`, router-session state, ping/throughput telemetry | supported by current stack | no | more stable successful reruns on updated firmware path |
+| bounded raw 802.11 frame-byte `.pcap` | already demonstrated | no | nothing fundamental; this already exists in Lesson 17 evidence |
+| canonical raw `EAPOL` frame-byte sample | theoretically reachable on current hardware | no board upgrade required to try | a retained run that actually catches and preserves raw `EAPOL` bytes on the Flipper lesson path |
+| canonical protected/encrypted data-frame sample | theoretically reachable on current hardware | no board upgrade required to try | a retained run that preserves protected frame bytes from the same session |
+| same-session bundle linking join success plus raw packet samples | theoretically reachable on current hardware | no board upgrade required to try | one experiment bundle that contains both successful join evidence and the raw packet artifacts |
+| lesson-quality decoded packet content artifact | not yet available on the current lesson path | likely needs a stronger capture/export path if we want this to be reliable | not just credentials; we still lack the right retained raw packets plus a reproducible decode workflow |
+
+The practical split is:
+
+- `current hardware already works` for join validation, router-session evidence, and bounded raw packet
+  retention
+- `current hardware should still be pushed further` for raw `EAPOL` and protected frame exemplars
+- `full decode-grade packet lessons` are where the product path may hit a real ceiling even if the board
+  itself can expose some raw bytes
+
 ## Current-Hardware Evidence
 
 Positive validation run:
@@ -124,6 +160,12 @@ Lesson-oriented data bundle:
 - what extra artifact families appear once you use a known profile
 - how current hardware validates a known password in practice
 - how passive data and authorized-link data differ
+
+## What This Lesson Cannot Yet Answer
+
+- whether the current stack can already produce a canonical decoded packet-content lesson artifact
+- what decrypted payload content looks like after a known-profile join
+- how a retained raw `EAPOL` or protected data-frame sample would decode in a lesson-quality way
 
 ## Worked Study Sheet
 

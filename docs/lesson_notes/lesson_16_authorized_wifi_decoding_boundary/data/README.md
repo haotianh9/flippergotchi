@@ -36,3 +36,23 @@ Known-profile data is different from passive-only data because it can produce:
 - `link_ping`
 
 Passive-only data cannot produce those artifacts.
+
+## Important Boundary
+
+This Lesson 16 bundle is an `authorized validation` bundle, not a `packet decoding` bundle.
+
+Missing lesson artifacts:
+
+- decrypted Wi-Fi payload results
+- canonical raw `EAPOL` decode results
+- canonical protected/encrypted data-frame decode results
+
+## Hardware Readiness Of The Missing Pieces
+
+| Missing Piece | Current Hardware? | Note |
+| --- | --- | --- |
+| successful join validation | yes | already captured in the accepted bundle |
+| raw bounded packet `.pcap` | yes | already captured in Lesson 17 evidence |
+| raw `EAPOL` exemplar | should still be attempted on current hardware | not yet present in the accepted lesson set |
+| raw protected/encrypted frame exemplar | should still be attempted on current hardware | not yet present in the accepted lesson set |
+| stable decode-grade lesson artifact | not yet demonstrated on the Flipper lesson path | may require a stronger capture/export path if current retries still fail |
