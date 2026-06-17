@@ -3,6 +3,8 @@
 #include <furi.h>
 #include <furi_hal.h>
 
+#define FLIPPERGOTCHI_UART_RX_CHUNK_MAX (256)
+
 typedef struct FlipperGotchiUartLink FlipperGotchiUartLink;
 
 typedef void (*FlipperGotchiUartRxCallback)(

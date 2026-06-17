@@ -9,6 +9,10 @@ This note keeps the next project steps inside the current validated hardware bou
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
 
+Related boundary note:
+
+- `docs/current_hardware_bandwidth_constraints.md`
+
 ## Current Evidence Snapshot
 
 Already captured on current hardware:
@@ -43,6 +47,12 @@ Already captured on current hardware:
       - packet summaries reported `MGMT:2630 DATA:1183 EAPOL:0`
       - the retained raw `.pcap` still summarized to only `10` management frames and `0` data /
         protected / EAPOL-like frames
+  - first post-fix bandwidth smoke run:
+    - `experiments/flipper_sd/devrun_2026-06-15_230559_Packet`
+  - this run is important for product-path stability, not packet semantics:
+    - `raw_frame_bytes = 32768`
+    - `raw_frame_truncated = true`
+    - the run completed and `COM5` was still reopenable afterward
 - active-scan command-path diagnostics:
   - `experiments/flipper_sd/devrun_2026-06-08_220328_ActScan`
   - `experiments/flipper_sd/devrun_2026-06-08_220419_DirScan`
@@ -112,6 +122,16 @@ So the practical curriculum split is:
     - `RSSI_LINK`
     - `link_ping`
     - `speed_test`
+  - the analyzer now has retained report outputs proving that one summary can already combine:
+    - passive RSSI
+    - packet yields
+    - CSI summary
+    - `RSSI_LINK`
+    - ping
+    - throughput fields when present in retained telemetry
+  - current generated references:
+    - `docs/generated/signal_model_overview_2026-06-15.md`
+    - `docs/generated/bandwidth_stability_2026-06-15.md`
   - keep `CSI` distinctions explicit:
     - `passive` vs `router`
     - `summary` vs `raw`
@@ -142,6 +162,17 @@ So the practical curriculum split is:
       - bounded retained `.pcap` samples
     - determine whether a bounded Flipper-side raw lesson path is enough, or whether the real
       product boundary still stops short of a fuller retained packet workflow
+- `P1.3`: quantify and respect the product-path bandwidth boundary
+  - treat the Flipper raw path as:
+    - `ESP32 UART ingest`
+    - optional `USB host stream`
+    - SD-card retention
+  - use the documented bandwidth test matrix in:
+    - `docs/current_hardware_bandwidth_constraints.md`
+  - accepted settings must keep:
+    - app responsiveness
+    - readable retained artifacts
+    - USB CDC reopenability after the run
 - `P1.5`: finish `Lesson 15` active AP discovery validation
   - current product path now proves:
     - `fgscan` command emission
@@ -255,6 +286,33 @@ So the current deployment boundary is:
 - `ESP32 direct USB flash path`: verified
 - `ESP32 remote blind flash via Flipper ESP Flasher`: attempted and tooled, but not yet proven by
   retained runtime signature on the board
+
+## Product-Path Bandwidth Boundary
+
+The current raw-ish packet path must now be treated as a bounded product path, not as an unlimited
+capture path.
+
+What has now been documented explicitly:
+
+- raw serial packet export can stress:
+  - Flipper UART ingest
+  - SD-card retention
+  - USB CDC stability
+- the Flipper app now mitigates this with:
+  - chunked raw-frame writes
+  - fixed-buffer UART filtering
+  - explicit raw-frame byte cap
+- the detailed note and test matrix live in:
+  - `docs/current_hardware_bandwidth_constraints.md`
+- current accepted post-fix settings now include:
+  - `Packet Sniffer 5 s`
+  - `Packet Sniffer 5 s + host-stream`
+  - `EAPOL Capture Manual 10-30 s`
+  - `EAPOL Capture Manual 10-30 s + host-stream`
+- the raw frame cap should be treated as expected behavior on longer or heavier runs, not as a
+  parser bug:
+  - `raw_frame_bytes = 32768`
+  - `raw_frame_truncated = true`
 
 ## Explicitly Not Current Priorities
 

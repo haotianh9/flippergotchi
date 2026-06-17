@@ -1,0 +1,25 @@
+{
+  "action": "APScan",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 10.0,
+  "delay_ms": 300,
+  "channel": null,
+  "capture_stream": true,
+  "artifacts": {
+    "session_log": "session_58.log",
+    "session_jsonl": "session_58.jsonl",
+    "module_jsonl": "module_58.jsonl",
+    "window_jsonl": null,
+    "raw_frame_pcap": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "57",
+    "before_telemetry": "57",
+    "before_modules": "57",
+    "before_windows": "19",
+    "before_raw_frames": "2"
+  }
+}

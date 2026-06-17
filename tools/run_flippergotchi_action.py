@@ -84,6 +84,25 @@ def detect_flipper_ports() -> tuple[str | None, str | None]:
     return control, stream
 
 
+def wait_for_stream_port(current_port: str | None, timeout_s: float = 5.0) -> str | None:
+    if current_port:
+        return current_port
+
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        _control, stream = detect_flipper_ports()
+        if stream:
+            return stream
+        time.sleep(0.25)
+
+    return None
+
+
+def refresh_control_port(current_port: str) -> str:
+    detected_control, _detected_stream = detect_flipper_ports()
+    return detected_control or current_port
+
+
 def open_storage_with_retry(port: str, retries: int = 12, delay_s: float = 0.5) -> FlipperStorage:
     last_error: Exception | None = None
     for _ in range(retries):
@@ -324,21 +343,34 @@ def pull_artifacts(
     delay_s: float = 0.75,
 ) -> RunArtifacts:
     last_error: Exception | None = None
+    current_port = port
     for attempt in range(1, retries + 1):
         try:
             return pull_artifacts_once(
-                port=port,
+                port=current_port,
                 output_dir=output_dir,
                 before_indices=before_indices,
                 pull_start_debug=pull_start_debug,
             )
         except Exception as exc:  # pragma: no cover - depends on Flipper USB recovery timing
             last_error = exc
-            print(f"Artifact pull attempt {attempt}/{retries} failed: {exc}", file=sys.stderr)
-            nudge_flipper_cli(port)
+            next_port = refresh_control_port(current_port)
+            if next_port != current_port:
+                print(
+                    f"Artifact pull attempt {attempt}/{retries} failed on {current_port}: {exc}. "
+                    f"Re-detected Flipper control port as {next_port}.",
+                    file=sys.stderr,
+                )
+                current_port = next_port
+            else:
+                print(
+                    f"Artifact pull attempt {attempt}/{retries} failed on {current_port}: {exc}",
+                    file=sys.stderr,
+                )
+            nudge_flipper_cli(current_port)
             time.sleep(delay_s)
 
-    raise RuntimeError(f"Unable to pull FlipperGotchi artifacts from {port}: {last_error}")
+    raise RuntimeError(f"Unable to pull FlipperGotchi artifacts from {current_port}: {last_error}")
 
 
 def main() -> int:
@@ -392,6 +424,7 @@ def main() -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
 
     capture = None
+    capture_after_launch = args.capture_stream and not stream_port
     if args.capture_stream and stream_port:
         capture = NdjsonCapture(stream_port, run_dir / "host_stream.ndjson")
         capture.start()
@@ -403,6 +436,12 @@ def main() -> int:
         clear_start_debug=not args.keep_start_debug,
         channel=args.channel,
     )
+
+    if capture_after_launch:
+        stream_port = wait_for_stream_port(stream_port, timeout_s=5.0) or ""
+        if stream_port:
+            capture = NdjsonCapture(stream_port, run_dir / "host_stream.ndjson")
+            capture.start()
 
     time.sleep(args.wait_seconds)
 

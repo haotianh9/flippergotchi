@@ -5,6 +5,7 @@
 - `current-hardware boundary lesson`
 - `packet-family summary validated on the Flipper product path`
 - `bounded raw frame-byte retention now validated on the Flipper product path`
+- `product-path bandwidth boundary now documented separately`
 
 Lesson 17 is where the course stops speaking in possibilities and starts speaking in evidence.
 
@@ -104,6 +105,12 @@ The current canonical Flipper-side artifacts now retain:
 - packet-window totals
 - line-oriented logs
 - a bounded raw frame-byte `.pcap` artifact pulled from the Flipper product path
+
+Important product-path note:
+
+- the bounded raw artifact path is also limited by Flipper-side bandwidth and storage pressure
+- see:
+  - `docs/current_hardware_bandwidth_constraints.md`
 
 What they do **not yet** retain as canonical lesson evidence:
 

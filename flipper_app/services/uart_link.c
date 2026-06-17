@@ -4,7 +4,6 @@
 #include <furi_hal_serial_control.h>
 
 #define FLIPPERGOTCHI_UART_STREAM_SIZE (2048)
-#define FLIPPERGOTCHI_UART_RX_CHUNK (256)
 
 typedef enum {
     FlipperGotchiUartWorkerEventStop = (1 << 0),
@@ -18,7 +17,7 @@ struct FlipperGotchiUartLink {
     FuriThread* worker_thread;
     FuriStreamBuffer* rx_stream;
     FuriHalSerialHandle* serial_handle;
-    uint8_t rx_buf[FLIPPERGOTCHI_UART_RX_CHUNK];
+    uint8_t rx_buf[FLIPPERGOTCHI_UART_RX_CHUNK_MAX];
     FlipperGotchiUartRxCallback rx_callback;
     void* rx_context;
 };

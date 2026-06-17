@@ -8,87 +8,89 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 
 ## 1. Theory Keywords
 
-- `GOT_IP`: proof that the station join progressed into usable LAN presence.
-- `link_ping`: gateway reachability, RTT, and loss measurement.
-- `receiver-assisted throughput`: local-link goodput measurement using a LAN receiver.
-- `RSSI_LINK`: link-side signal strength after association.
+- `GOT_IP`: proof that the ESP32 is no longer only observing and is now present on the LAN.
+- `RSSI_LINK`: signal strength after join, not just passive observation strength.
+- `link_ping`: gateway reachability, RTT, and loss.
+- `receiver-assisted throughput`: actual local-link payload transfer to a LAN receiver.
 - `20A/20B split`: no-PC core and receiver-assisted extension answer different questions.
 
 ## 2. Retained Runs Used
 
-- positive known-profile baseline:
-  - `experiments/flipper_sd/devrun_2026-06-08_205719_RLink`
-- `20A` no-PC diagnostic:
-  - `experiments/flipper_sd/devrun_2026-06-08_220054_RSpeed`
-  - `experiments/flipper_sd/devrun_2026-06-08_231202_RSpeed`
-- `20B` receiver-assisted diagnostic:
-  - `experiments/flipper_sd/devrun_2026-06-08_221844_RSpeed`
-- curated bundle:
-  - `docs/lesson_notes/lesson_20_router_link_performance/data`
+- router-link baseline:
+  - `docs/lesson_notes/lesson_20_router_link_performance/data/router_link_primary_2026-06-17/`
+- `20A` no-PC accepted run:
+  - `docs/lesson_notes/lesson_20_router_link_performance/data/router_speed_20a_primary_2026-06-17/`
+- `20B` receiver-assisted accepted run:
+  - `docs/lesson_notes/lesson_20_router_link_performance/data/router_speed_20b_primary_2026-06-17/`
+- combined analyzer summary:
+  - `docs/generated/signal_model_overview_2026-06-17.md`
 
 ## 3. Files Opened
 
-- `docs/lesson_notes/lesson_20_router_link_performance/data/README.md`
-- `experiments/flipper_sd/devrun_2026-06-08_220054_RSpeed/flippergotchi/telemetry/session_25.jsonl`
-- `experiments/flipper_sd/devrun_2026-06-08_221844_RSpeed/flippergotchi/logs/session_31.log`
-- `docs/lesson_notes/lesson_20_router_link_performance/lesson_20_router_link_performance.md`
+- `router_link_primary_2026-06-17/flippergotchi/telemetry/session_89.jsonl`
+- `router_speed_20a_primary_2026-06-17/flippergotchi/logs/session_90.log`
+- `router_speed_20a_primary_2026-06-17/flippergotchi/telemetry/session_90.jsonl`
+- `router_speed_20b_primary_2026-06-17/flippergotchi/logs/session_91.log`
+- `router_speed_20b_primary_2026-06-17/flippergotchi/telemetry/session_91.jsonl`
+- `router_speed_20b_primary_2026-06-17/receiver_summary.json`
 
 ## 4. Key Table Or Diagram
 
-| Version | Current Retained Evidence | Main Lesson |
-| --- | --- | --- |
-| `20A` no-PC | join sequencing is now correct; `wifi -connect` and legacy `join` were both attempted | this version measures reachability/RTT/loss |
-| `20B` receiver-assisted | throughput command emission exists; transfer did not complete | this version measures goodput when link and receiver both cooperate |
+| Version | Required Capability | Accepted Retained Result | Main Lesson |
+| --- | --- | --- | --- |
+| `20A` no-PC | known saved profile only | `GOT_IP`, gateway ping success, `RSSI_LINK`, clean disconnect | this version measures reachability, RTT, and loss |
+| `20B` receiver-assisted | known profile plus LAN receiver | UDP `speed_test` telemetry and matching receiver bytes | this version measures local goodput |
 
-### Password/Profile Split
+### Concrete Accepted Values
 
-| Situation | Data Available |
+| Item | Value |
 | --- | --- |
-| passive only, no join | observed RSSI, beacon yield, packet-family summary, passive CSI |
-| known profile, active join | `GOT_IP`, IP/gateway, `RSSI_LINK`, `link_ping`, throughput command path |
+| joined SSID | `<redacted-target>` |
+| joined channel | `11` |
+| `20A` gateway | `192.0.2.1` |
+| `20A` ping result | `RTT_MS:8`, `LOSS_PCT:0` |
+| `20B` gateway ping result | `RTT_MS:4`, `LOSS_PCT:0` |
+| `20B` UDP target | `<redacted-target>:5001` |
+| `20B` sender bytes | `3072` |
+| `20B` receiver bytes | `3072` |
+| `20B` receiver packets | `3` |
+| `20B` throughput field | `THROUGHPUT_MBPS_X100:491` |
 
 ## 5. What This Action Actually Observed
 
-- The course now has retained diagnostics for both `20A` and `20B`.
-- `20A` proved:
-  - `FGCAP`
-  - `Router Speed Test`
-  - `wifi -connect` emits `WIFI_EVENT/WIFI_STATUS`
-  - fallback from `wifi -connect` to legacy `join`
-- `20B` proved:
-  - SD-backed receiver config loading
-  - UDP throughput command emission toward `<redacted-target>:5001`
+- `20A` really joined the AP and reached `GOT_IP`.
+- `20A` really pinged the gateway successfully.
+- `20B` really emitted a retained `SPEED_TEST` event.
+- `20B` receiver-side data confirms that the ESP32 really delivered UDP payload.
 
 ## 6. What This Action Still Could Not Observe
 
-- a successful canonical `GOT_IP -> ping success -> disconnect` `20A` run on the current v0.7 path
-- a successful retained UDP goodput measurement in `20B`
-- a stable TCP-throughput canonical dataset
+- stable canonical TCP throughput
+- a cleaned-up firmware duration field with literal millisecond semantics
+- repeated joined throughput experiments across many channels and CSI conditions
 
 ## 7. Signal And Telemetry Notes
 
-- `20A` is the minimum owned-link measurement path and does not need a second host.
-- `20B` adds throughput and therefore needs a receiver.
-- The known-profile baseline matters because without it there is no owned-link measurement layer at
-  all.
-- `RSSI_LINK` belongs to the active-link side of the model, not the passive-only side.
-- The current runtime blocker is now narrower:
-  - join bring-up itself
-  - not premature app-side entry into ping or throughput
+- This lesson is where `known password` materially changes what data exists.
+- Passive-only sensing can never produce `GOT_IP`, gateway ping, or throughput.
+- `RSSI_LINK` is a joined-link signal; passive RSSI is not the same thing.
+- `20B` currently proves UDP, not yet a full TCP lesson.
+- The retained `SPEED_TEST` line currently prints `DURATION_MS:5` even though the request was
+  `5000 ms`; treat that as a current firmware output detail, not as a reason to reject the run.
 
 ## 8. My Conclusion
 
-Lesson 20 now has real retained current-hardware evidence on both branches. The no-PC branch is the
-gateway-ping core, and the receiver-assisted branch is the throughput extension. Both depend on the
-same prerequisite: a known working profile that can bring the ESP32 onto the owned network.
+Lesson 20 is now real on current hardware. `20A` proves that the Flipper-side path can join and
+measure the owned link without a second host. `20B` proves that, when a LAN receiver exists, the
+same path can retain actual UDP transfer evidence instead of only command emission.
 
 ## 9. Bridge To The Next Lesson
 
-`This lesson closes the current-hardware curriculum tail by turning owned-link validation into owned-link measurement.`
+`This lesson closes the current-hardware curriculum tail by showing the difference between seeing a network and measuring a joined link on that network.`
 
 ## 10. Completion Check
 
 - I can explain this lesson's Wi-Fi concept: yes
-- I can explain why this action exists in FlipperGotchi: yes
-- I can identify the most important output files: yes
-- I can explain one limitation of this action: yes
+- I can explain why `20A` and `20B` are different: yes
+- I can identify the accepted current-hardware files: yes
+- I can explain one remaining limitation of the speed-test path: yes

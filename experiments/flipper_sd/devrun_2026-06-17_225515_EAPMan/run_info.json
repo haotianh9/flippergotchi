@@ -1,0 +1,25 @@
+{
+  "action": "EAPMan",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 18.0,
+  "delay_ms": 200,
+  "channel": 6,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_84.log",
+    "session_jsonl": "session_84.jsonl",
+    "module_jsonl": "module_84.jsonl",
+    "window_jsonl": "windows_45.jsonl",
+    "raw_frame_pcap": "session_23.pcap",
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "83",
+    "before_telemetry": "83",
+    "before_modules": "83",
+    "before_windows": "44",
+    "before_raw_frames": "22"
+  }
+}

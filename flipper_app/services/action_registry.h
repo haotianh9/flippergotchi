@@ -58,6 +58,8 @@ typedef enum {
     FlipperGotchiActionKindRouterCsiSummary,
     FlipperGotchiActionKindRouterCsiRaw,
     FlipperGotchiActionKindActiveValidation,
+    FlipperGotchiActionKindEapolCaptureManual,
+    FlipperGotchiActionKindEapolCaptureDeauthLab,
     FlipperGotchiActionKindActiveDeauthTrial,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
