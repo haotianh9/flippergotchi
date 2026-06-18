@@ -9,6 +9,10 @@ This note documents the practical bandwidth boundary on the current product path
 It is not a generic Wi-Fi theory note. It is the concrete runtime boundary for the current
 FlipperGotchi stack.
 
+Use it together with:
+
+- `docs/current_hardware_development_guide.md`
+
 ## Why This Matters
 
 The current project now supports:
@@ -240,6 +244,38 @@ Interpretation:
 - this is the strongest current evidence that the bounded raw path is now operationally stable
   enough for lesson-grade retained artifacts
 
+### Router Link And Router Speed Test
+
+Retained joined-link runs:
+
+- `experiments/flipper_sd/devrun_2026-06-17_232305_RLink`
+- `experiments/flipper_sd/devrun_2026-06-17_232351_RSpeed`
+- `experiments/flipper_sd/devrun_2026-06-17_232521_RSpeed`
+
+Observed:
+
+- all three runs completed on the normal `Flipper -> UART -> ESP32` path
+- the no-PC `20A` path retained:
+  - `GOT_IP`
+  - `LINK_PING`
+  - repeated `RSSI_LINK`
+  - clean disconnect
+- the receiver-assisted `20B` path retained:
+  - `GOT_IP`
+  - `LINK_PING`
+  - `SPEED_TEST`
+  - matching nonzero receiver bytes in:
+    - `experiments/flipper_sd/receiver_2026-06-17_2325_RSpeed20B.json`
+- none of these joined-link runs required host-stream capture to produce lesson-grade artifacts
+
+Interpretation:
+
+- link-performance lessons are much lighter than bounded raw-frame export on the product path
+- the main difficulty in `RLink` and `RSpeed` is join-state correctness and output semantics, not
+  raw-bandwidth saturation
+- the sharp bandwidth boundary is therefore on raw-ish packet retention, not on structured
+  joined-link telemetry
+
 ## Accepted Current Settings
 
 Current accepted product-path settings:
@@ -294,6 +330,9 @@ Minimum matrix:
 3. `EAPOL Capture Manual`, `10 s`, channel-targeted
 4. `EAPOL Capture Manual`, `20 s`, channel-targeted
 5. `EAPOL Capture Manual`, `30 s`, channel-targeted
+6. `Router Link Check`, joined no-PC path
+7. `Router Speed Test 20A`, joined ping path
+8. `Router Speed Test 20B`, joined UDP path with receiver confirmation
 
 For each run, record:
 
@@ -325,10 +364,15 @@ Fail condition:
 As of this note:
 
 - the current hardware can retain bounded raw-ish packet artifacts on the Flipper path
+- the current hardware can also retain stable joined-link telemetry for:
+  - `GOT_IP`
+  - `RSSI_LINK`
+  - gateway ping
+  - receiver-assisted UDP speed-test results
 - the current hardware cannot yet be treated as a stable, sustained, full-copy raw packet logger on
   the Flipper path
 - the real lesson/product boundary is therefore:
-  - `summary + bounded exemplar`, not
+  - `summary + bounded exemplar + joined-link telemetry`, not
   - `full retained packet history`
 
 ## Related Files
@@ -338,5 +382,6 @@ As of this note:
 - `flipper_app/services/uart_link.h`
 - `flipper_app/services/app_config.h`
 - `docs/generated/bandwidth_stability_2026-06-15.md`
-- `docs/current_hardware_project_priorities.md`
+- `docs/generated/signal_model_overview_2026-06-17.md`
+- `docs/current_hardware_development_guide.md`
 - `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md`

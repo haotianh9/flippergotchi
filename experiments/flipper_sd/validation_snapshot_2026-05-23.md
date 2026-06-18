@@ -1,5 +1,12 @@
 # FlipperGotchi Validation Snapshot - 2026-05-23
 
+Historical note:
+
+- this file is the retained May 23 validation baseline
+- it is useful for understanding the earlier closeout sample set
+- it is not the only current evidence source anymore
+- newer accepted lesson-tail datasets now live under `docs/lesson_notes/lesson_XX_topic/data/`
+
 This note maps the current end-to-end Flipper validation runs to the action catalog. All runs
 below used the normal validation topology:
 
@@ -36,13 +43,14 @@ For a theory-first study path over this retained set, use:
 
 - `docs/flippergotchi_wifi_study_plan.md`
 - `docs/flippergotchi_wifi_study_template.md`
-- `docs/current_hardware_project_priorities.md`
+- `docs/current_hardware_development_guide.md`
+- `docs/current_hardware_bandwidth_constraints.md`
 - `docs/future_extensions.md`
 - `docs/lesson_notes/README.md`
 
 Current course boundary:
 
-- current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.6 app + current owned Marauder-compatible firmware + Flipper SD + Windows analysis tools`
+- current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.7 app + current owned Marauder-compatible firmware + Flipper SD + Windows analysis tools`
 - no `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, `openwifi`, or multi-node topics in the current lesson path
 - `Active Deauth Trial` remains a manual controlled lab, not a default auto-loop behavior
 

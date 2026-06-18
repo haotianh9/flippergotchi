@@ -12,13 +12,13 @@
 - CSI events: 0 across 0 channels (0 first-word-invalid)
 - Mode families: {'Active': 13, 'Router': 52}
 - Modules: {}
-- Commands seen: {'channel': 1, 'stopscan': 3}
+- Commands seen: {'channel': 1, 'stopscan': 3, 'wifi-throughput': 1}
 
 ## Signal Model
 
 - Passive RSSI: None dBm mean, range None..None, spread mean None
 - Passive yields: beacon 0.0/s, packet 784.333/s, data 129.067/s, EAPOL 0.533/s
-- Router link: RSSI_LINK mean -28.5 dBm (sd 3.47), ping RTT mean 6.0 ms, loss mean 0.0%, throughput mean 4.91 Mbps
+- Router link: RSSI_LINK mean -28.5 dBm (sd 3.47), ping RTT mean 6.0 ms, loss mean 0.0%, throughput mean 4.91 Mbps, requested duration mean 5000.0 ms, reported duration mean 5.0 ms
 
 ### CSI Buckets
 
@@ -33,7 +33,7 @@
 - Link RSSI: 20 events, mean -28.5, sd 3.47
 - Active scan AP discoveries: 0; packet summaries: 13 (mean data frames 1544.23, mean unique tx 25.0)
 - Link ping: 2 events, RTT mean 6.0 ms, loss mean 0.0%
-- Speed tests: 1 events, throughput mean 4.91 Mbps
+- Speed tests: 1 events, throughput mean 4.91 Mbps, requested duration mean 5000.0 ms, reported duration mean 5.0 ms, bytes mean 3072.0
 
 ## Channel Scores
 

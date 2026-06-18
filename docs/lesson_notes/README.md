@@ -1,7 +1,6 @@
 # FlipperGotchi Lesson Notes
 
-This folder organizes the current retained May 23 validation evidence into one separate study note
-per lesson.
+This folder organizes the current retained evidence into one separate study note per lesson.
 
 Folder naming rule:
 
@@ -19,10 +18,18 @@ Use these notes together with:
 
 - `docs/flippergotchi_wifi_study_plan.md`
 - `docs/flippergotchi_wifi_study_template.md`
-- `docs/current_hardware_project_priorities.md`
+- `docs/current_hardware_development_guide.md`
+- `docs/current_hardware_bandwidth_constraints.md`
 - `docs/future_extensions.md`
 - `experiments/flipper_sd/README.md`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md`
+
+Each lesson folder keeps two primary markdown files on purpose:
+
+- `lesson_X_topic.md`
+  - the main lesson note with theory, retained observations, and lesson boundary
+- `lesson_X_topic_worked_sheet.md`
+  - the guided reading sheet for walking through the data and writing conclusions
 
 Worked examples currently exist for Lessons `0-20`, but the tail lessons have different completion
 states.
@@ -38,15 +45,19 @@ Lesson `17` is now a current-hardware `raw-ish packet` boundary note. It explain
 `802.11 monitor-mode` capture.
 
 Lesson `18` is a concept/boundary note on why Wi-Fi passwords are not directly visible in packet
-capture and why the course does not become a password-testing workflow.
+capture and why the course does not become a password-testing workflow. Lessons `16-18` now also
+include copied support bundles from the accepted `2026-06-17` current-hardware evidence refresh.
 
-Lesson `19` is an experiment-oriented supplement on repeated `Packet Sniffer` runs and manually
-triggered own-device client behavior. The repeatability helper exists, but the canonical retained
-experiment bundle still needs to be captured.
+Lesson `19` is an accepted retained experiment lesson on repeated `Packet Sniffer` runs and
+manually triggered own-device client behavior.
 
-Lesson `20` now has an implemented current-hardware code surface for local router-link performance
-measurement: `GOT_IP`, gateway ping, local UDP/TCP throughput, and joint analysis against
-`RSSI_LINK` and `CSI`. It still needs a canonical retained lesson dataset.
+Lesson `20` now has accepted retained current-hardware datasets for both:
+
+- `20A` no-PC router/gateway measurement
+- `20B` receiver-assisted UDP throughput
+
+The main remaining tail-lesson gap is now `Lesson 15`, which still needs an accepted retained run
+with real `FGSCAN RESULT`.
 
 Accepted or rejected post-validation refresh runs, when relevant to a lesson, are kept under:
 

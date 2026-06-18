@@ -5,11 +5,11 @@ This folder keeps the Flipper-path data artifacts.
 ## Top-Level Layout
 
 - `devrun_2026-05-23_*`
-  - the retained validated Flipper-path sample set used by the current validation snapshot
+  - the historical retained Flipper-path sample set used by the May 23 validation snapshot
 - `supplemental/`
   - extra teaching or debugging runs that are useful, but not part of the main retained validation baseline
 - `validation_snapshot_2026-05-23.md`
-  - the canonical map from validated actions to retained sample runs
+  - the historical baseline map from validated actions to retained sample runs
 
 ## Current Cleanup Rule
 
@@ -24,6 +24,12 @@ Use `supplemental/` for:
 Curated lesson-oriented study copies are now stored beside the corresponding lesson note under:
 
 - `docs/lesson_notes/lesson_XX_topic/data/`
+
+That is now the preferred place for accepted teaching bundles such as:
+
+- manual reconnect EAPOL evidence
+- lesson-tail router-link datasets
+- lesson-specific copied support bundles
 
 ## Current Supplemental Content
 

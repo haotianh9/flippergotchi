@@ -25,7 +25,7 @@ This is a planning-oriented filled sheet using `docs/flippergotchi_wifi_study_te
 
 - `docs/lesson_notes/lesson_15_active_ap_scan_supplement/lesson_15_active_ap_scan_supplement.md`
 - `docs/lesson_notes/lesson_15_active_ap_scan_supplement/data/README.md`
-- `docs/current_hardware_project_priorities.md`
+- `docs/current_hardware_development_guide.md`
 
 ## 4. Key Table Or Diagram
 

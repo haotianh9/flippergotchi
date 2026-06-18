@@ -1,0 +1,103 @@
+# FlipperGotchi Validation Matrix
+
+This is the current-hardware validation map for `v0.7`.
+
+Status labels used here:
+
+- `accepted`
+  - canonical retained evidence exists and is suitable for lessons or product claims
+- `smoke`
+  - the path runs and is useful engineering evidence, but not yet a stronger lesson-grade retained
+    set
+- `partial`
+  - code path exists, but the intended retained result is still missing
+
+Use it together with:
+
+- `README.md`
+- `docs/flippergotchi_architecture.md`
+- `docs/current_hardware_development_guide.md`
+- `docs/current_hardware_bandwidth_constraints.md`
+- `docs/lesson_notes/`
+
+## Evidence Organization
+
+Keep evidence in three layers:
+
+- raw development pulls:
+  - `experiments/flipper_sd/devrun_*`
+- grouped supplemental passes:
+  - `experiments/flipper_sd/supplemental/`
+- canonical lesson-facing copies:
+  - `docs/lesson_notes/lesson_XX_topic/data/`
+
+When a lesson already has a curated `data/` copy, that lesson-local copy is the first place to
+read.
+
+## Action Matrix
+
+| Surface | Status | Canonical evidence | Notes |
+| --- | --- | --- | --- |
+| `AP Scan` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200337_APScan/` and Lesson 1 data | accepted passive AP inventory baseline |
+| `Active Scan` | partial | `experiments/flipper_sd/devrun_2026-06-08_220328_ActScan/` | command path works; still missing accepted `FGSCAN RESULT` dataset |
+| `Directed Active Scan` | partial | `experiments/flipper_sd/devrun_2026-06-08_220419_DirScan/` | structured path exists; still missing accepted `FGSCAN RESULT` dataset |
+| `Beacon Sniffer` | accepted | `experiments/flipper_sd/devrun_2026-05-23_201230_Beacon/` and Lesson 2 data | accepted passive beacon/window evidence |
+| `Packet Sniffer` | accepted | `experiments/flipper_sd/devrun_2026-05-23_201302_Packet/`, `experiments/flipper_sd/devrun_2026-06-08_224621_Packet/`, Lesson 17 data | packet windows, `FGPKT_SUM`, and bounded raw-ish samples are retained |
+| `Tracked AP` | accepted | `experiments/flipper_sd/devrun_2026-05-23_171036_TrackAP/` | accepted tracked-observation baseline |
+| `Scheduler Benchmark` | accepted | `experiments/flipper_sd/devrun_2026-05-23_171419_Bench/` | accepted scheduler-window baseline |
+| `Auto Agent` | accepted | `experiments/flipper_sd/devrun_2026-05-23_205433_Auto/` | accepted integrated policy-loop baseline |
+| `Passive CSI Summary` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200435_CSIPSum/` and Lesson 7 data | accepted passive CSI summary path |
+| `Passive CSI Raw` | smoke | `experiments/flipper_sd/devrun_2026-05-23_200535_CSIPRaw/` | engineering smoke path, not a heavy retained raw export workflow |
+| `Router Link Check` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200406_RLink/`, `experiments/flipper_sd/devrun_2026-06-08_205719_RLink/`, Lesson 9 data | accepted known-profile join and `GOT_IP` evidence |
+| `Router Speed Test 20A` | accepted | `docs/lesson_notes/lesson_20_router_link_performance/data/router_speed_20a_primary_2026-06-17/` | accepted `GOT_IP + LINK_PING + RSSI_LINK` lesson bundle |
+| `Router Speed Test 20B` | accepted | `docs/lesson_notes/lesson_20_router_link_performance/data/router_speed_20b_primary_2026-06-17/` | accepted UDP throughput lesson bundle with receiver confirmation |
+| `Router CSI Summary` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200502_CSIRSum/` and Lesson 10 data | accepted joined-link CSI summary path |
+| `Router CSI Raw` | smoke | `experiments/flipper_sd/devrun_2026-05-23_205324_CSIRRaw/` | engineering smoke path, not a full retained raw curriculum path |
+| `Active Validation` | accepted | `experiments/flipper_sd/devrun_2026-05-23_180047_Validate/` and Lesson 11 data | passive validation path remains separate from deauth |
+| `Active Deauth Trial` | accepted | `experiments/flipper_sd/devrun_2026-05-23_171120_Deauth/` and Lesson 12 data | bounded owned-lab action with allowlist |
+| `EAPOL Capture Manual` | accepted | `docs/lesson_notes/lesson_13_eapol_reconnect_observation/data/manual_reconnect_primary_2026-06-17/` | accepted manual reconnect EAPOL evidence |
+| `EAPOL Capture Deauth Lab` | partial | support material under Lesson 13 and Lesson 12 data | workflow boundary is documented, but a standalone accepted closed-loop retained bundle still needs to be recaptured cleanly |
+
+## Raw-Ish Retention Matrix
+
+| Raw-ish artifact target | Status | Evidence | Notes |
+| --- | --- | --- | --- |
+| bounded retained frame bytes on Flipper path | accepted | `experiments/flipper_sd/devrun_2026-06-08_224621_Packet/` and Lesson 17 data | proves retained `.pcap` sample path is real |
+| bandwidth-stable post-fix retained raw sample | accepted | `experiments/flipper_sd/devrun_2026-06-15_230559_Packet/` | proves app stays responsive with capped raw export |
+| canonical raw `EAPOL` frame-byte sample | partial | Lesson 13 and Lesson 18 support bundles | packet-summary EAPOL evidence exists; canonical retained raw sample still needs a cleaner accepted capture |
+| canonical protected/encrypted data-frame sample | partial | Lesson 17 support bundles | protected-frame retention remains an upper-bound validation target |
+
+## Analyzer Validation
+
+Current generated analyzer outputs already summarize:
+
+- passive RSSI
+- packet yields
+- CSI summary
+- `RSSI_LINK`
+- ping
+- throughput
+
+Current generated references:
+
+- `docs/generated/signal_model_overview_2026-06-17.md`
+- `docs/generated/signal_model_full_current_hardware_2026-06-17.md`
+- `docs/generated/bandwidth_stability_2026-06-15.md`
+
+## Current Honest Gaps
+
+The most important remaining gaps are:
+
+1. one accepted `Lesson 15` retained run with real `FGSCAN RESULT`
+2. one cleaner retained raw `EAPOL` frame-byte exemplar on the normal Flipper path
+3. one cleaner retained protected/encrypted frame exemplar on the normal Flipper path
+4. more repeated `Lesson 20` joined-link runs for stronger signal-vs-performance comparison
+
+## Validation Rule
+
+Do not promote a path from `partial` or `smoke` to `accepted` until:
+
+- the normal Flipper path runs it
+- retained artifacts are readable
+- the analyzer or lesson-facing note can explain the result
+- the lesson/data copy is updated when the feature is curriculum-facing

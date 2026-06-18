@@ -39,7 +39,8 @@ Current retained artifacts may additionally show:
 - `WIFI_EVENT`
 - `WIFI_STATUS`
 - `RSSI_LINK`
-- gateway ping and throughput command attempts
+- gateway ping
+- retained throughput telemetry
 
 These artifacts describe your own active link.
 
@@ -94,9 +95,11 @@ Current bounded raw-frame evidence:
   - `0` retained `EAPOL`-like frames
   - `0` retained protected data frames
 
-Current router-speed diagnostics:
+Current accepted authorized-link support:
 
-- `experiments/flipper_sd/devrun_2026-06-08_221844_RSpeed`
+- `docs/lesson_notes/lesson_18_password_inference_boundary/data/manual_reconnect_primary_2026-06-17/`
+- `docs/lesson_notes/lesson_18_password_inference_boundary/data/router_link_primary_2026-06-17/`
+- `docs/lesson_notes/lesson_18_password_inference_boundary/data/router_speed_20b_primary_2026-06-17/`
 
 ## What The Current Artifacts Really Show
 
@@ -107,6 +110,7 @@ The current lesson set can already demonstrate:
 - passive packet evidence can now also retain bounded frame bytes
 - `EAPOL` and reconnect-related phenomena are meaningful state changes
 - router-side measurements require actual association, not just passive listening
+- active-link measurements can now include successful retained ping and UDP throughput evidence
 
 The practical reading rule is simple:
 
@@ -145,6 +149,8 @@ Lesson-oriented data bundle:
 - why passive and authorized-link artifacts should not be mixed together
 - why the known-password validation run is a more important lesson artifact than guessing from
   passive packets
+- how `manual reconnect EAPOL` and successful authorized-link measurement belong to different parts
+  of the same current-hardware story
 
 ## What This Lesson Cannot Yet Answer
 

@@ -7,7 +7,7 @@ Current boundary:
 
 - `Flipper Zero`
 - `current ESP32 Wi-Fi board`
-- `current v0.6 FlipperGotchi app`
+- `current v0.7 FlipperGotchi app`
 - `current owned Marauder-compatible firmware`
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
@@ -30,6 +30,11 @@ These items are not part of the current lesson sequence.
 They are also not covered by the current retained validation data under
 `experiments/flipper_sd/validation_snapshot_2026-05-23.md`.
 
+For the in-boundary roadmap, use:
+
+- `docs/current_hardware_development_guide.md`
+- `docs/current_hardware_bandwidth_constraints.md`
+
 ## Separate Raw-Capture Study Branch
 
 One especially useful future branch is:
@@ -50,7 +55,7 @@ Important distinction:
 - this branch is **not** the same thing as the current-hardware `ESP32 promiscuous/sniffer`
   enhancement work
 - the current-hardware ESP32 packet-sniffer expansion remains in
-  `docs/current_hardware_project_priorities.md` under `P1.2`
+  `docs/current_hardware_development_guide.md` under `P2`
 
 This branch is intentionally **not** in the current hardware course because it depends on:
 

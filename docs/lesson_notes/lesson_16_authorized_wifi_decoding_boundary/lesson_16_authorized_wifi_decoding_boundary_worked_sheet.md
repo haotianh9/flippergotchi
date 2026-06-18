@@ -18,9 +18,10 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 
 - positive known-profile validation:
   - `experiments/flipper_sd/devrun_2026-06-08_205719_RLink`
-- supporting router-session diagnostics:
-  - `experiments/flipper_sd/devrun_2026-06-08_220054_RSpeed`
-  - `experiments/flipper_sd/devrun_2026-06-08_221844_RSpeed`
+- supporting current accepted router-session evidence:
+  - `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/router_link_primary_2026-06-17/`
+  - `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/router_speed_20a_primary_2026-06-17/`
+  - `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/router_speed_20b_primary_2026-06-17/`
 - curated bundle:
   - `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data`
 
@@ -28,7 +29,8 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 
 - `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/README.md`
 - `experiments/flipper_sd/devrun_2026-06-08_205719_RLink/flippergotchi/logs/session_7.log`
-- `experiments/flipper_sd/devrun_2026-06-08_220054_RSpeed/flippergotchi/telemetry/session_25.jsonl`
+- `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/router_speed_20a_primary_2026-06-17/flippergotchi/telemetry/session_90.jsonl`
+- `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/router_speed_20b_primary_2026-06-17/flippergotchi/telemetry/session_91.jsonl`
 - `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/lesson_16_authorized_wifi_decoding_boundary.md`
 
 ## 4. Key Table Or Diagram
@@ -36,7 +38,7 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 | Data Situation | What The Current Hardware Retains |
 | --- | --- |
 | without password / passive only | AP inventory, beacon evidence, packet-family summary, bounded raw frame-byte PCAP, passive CSI, observed RSSI |
-| with known saved profile | connection attempts, `WIFI_EVENT`, `WIFI_STATUS`, `GOT_IP`, IP/gateway, `RSSI_LINK`, `link_ping`, throughput command path |
+| with known saved profile | connection attempts, `WIFI_EVENT`, `WIFI_STATUS`, `GOT_IP`, IP/gateway, `RSSI_LINK`, `link_ping`, retained UDP throughput telemetry |
 
 ## 5. What This Action Actually Observed
 
@@ -50,9 +52,6 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 
 ## 6. What This Action Still Could Not Observe
 
-- a stable v0.7 router-session on every new runtime path
-- successful ping/throughput from every diagnostic run
-- a guarantee that every `wifi -connect` path behaves as smoothly as the older successful join
 - any real packet decoding result
 - decrypted payload content
 - a canonical raw `EAPOL` decode sample
@@ -63,7 +62,7 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 | Missing Item | Current Hardware Or New Hardware? | Plain Answer |
 | --- | --- | --- |
 | another successful join with IP/gateway | current hardware | already proven once; just needs more clean reruns |
-| stable `RSSI_LINK` plus ping/throughput lesson data | current hardware | this is a runtime/firmware completion issue, not a board-upgrade issue |
+| stable `RSSI_LINK` plus ping/throughput lesson data | current hardware | now demonstrated by the accepted `2026-06-17` router-link and router-speed bundles |
 | retained raw `EAPOL` frame bytes | current hardware should still be tried | needs a targeted capture that actually catches and preserves them |
 | retained protected/encrypted data-frame bytes | current hardware should still be tried | needs a targeted capture from the same session |
 | decoded packet-content lesson artifact | maybe beyond the finished Flipper lesson path | the main gap is the retained raw sample and reproducible decode workflow, not just the password |
@@ -77,6 +76,7 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
   - router identity
   - `RSSI_LINK`
   - active-link measurements
+  - retained ping and UDP throughput evidence
 - Passive packet runs can now also add:
   - a retained bounded raw frame-byte `.pcap`
 

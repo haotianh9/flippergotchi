@@ -27,8 +27,13 @@ configured and explicitly auto-eligible.
   Wi-Fi session API changes
 - `vendor/ESP32Marauder`: clean upstream reference submodule
 - `tools`: log pull/analyze/report/build helpers
-- `docs`: architecture, experiments, API notes, the main LaTeX report template, and generated
+  - `docs`: architecture, experiments, API notes, the main LaTeX report template, and generated
   report fragments under `docs/generated`
+  - current source-of-truth entry points:
+    - `docs/flippergotchi_architecture.md`
+    - `docs/flippergotchi_validation_matrix.md`
+    - `docs/current_hardware_development_guide.md`
+    - `docs/current_hardware_bandwidth_constraints.md`
 
 ## Flipper-Side Services
 
@@ -220,27 +225,29 @@ This writes a timestamped run folder under `experiments/flipper_sd/devrun_*` con
 
 This is the recommended path for unattended `computer -> Flipper -> ESP32` validation.
 
-The current validation snapshot is tracked in `experiments/flipper_sd/validation_snapshot_2026-05-23.md`.
-That sample set now includes real end-to-end evidence for `AP Scan`, `Beacon Sniffer`, `Packet Sniffer`
-(`sniffraw`), `Tracked AP`, passive/router CSI summary and raw, `Router Link Check`,
-`Active Validation` (owned-target preflight), `Scheduler Benchmark`, `Active Deauth Trial`, and
-`Auto Agent`.
+The historical action-by-action baseline snapshot is tracked in
+`experiments/flipper_sd/validation_snapshot_2026-05-23.md`. Newer accepted lesson-tail captures now
+also live beside the corresponding lesson notes under `docs/lesson_notes/lesson_XX_topic/data/`,
+including the accepted manual reconnect EAPOL path and accepted `Lesson 20A/20B` router-link
+performance bundles from `2026-06-17`.
 
 ## Wi-Fi Study Guide
 
-If you want to use the retained May 23 validation set as a theory-first Wi-Fi learning path, start
-with:
+If you want to use the retained current-hardware evidence as a theory-first Wi-Fi learning path,
+start with:
 
 - `docs/flippergotchi_wifi_study_plan.md`
 - `docs/flippergotchi_wifi_study_template.md`
-- `docs/current_hardware_project_priorities.md`
+- `docs/current_hardware_development_guide.md`
+- `docs/current_hardware_bandwidth_constraints.md`
 - `docs/future_extensions.md`
 - `docs/lesson_notes/README.md`
 - `experiments/flipper_sd/README.md`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md`
 
-The study guide is designed around the current retained `devrun_*` folders, so you can learn from
-the already-validated data before deciding whether any fresh capture is necessary. The
+The study guide is designed around the retained `devrun_*` folders, copied lesson data bundles, and
+historical validation baselines, so you can learn from the already-validated data before deciding
+whether any fresh capture is necessary. The
 `docs/lesson_notes/` folder further organizes that retained evidence into one separate lesson note
 per lesson, with both theory focus and exact retained files.
 
@@ -265,9 +272,9 @@ There is also now an experiment-oriented follow-on lesson for passive client evi
 repeating `Packet Sniffer` at the same location and manually toggling your own devices' Wi-Fi state
 to study when `probe`, `EAPOL`, and `data frame` evidence actually appears.
 
-Another planned current-hardware follow-on is local router-link performance measurement: after the
-main lesson sequence, the project can extend `Router Link Check` into gateway ping, local UDP/TCP
-throughput, and joint analysis with `RSSI_LINK` and `CSI`.
+The current-hardware lesson tail now already includes accepted local router-link performance
+measurement: `Lesson 20A` covers `GOT_IP`, gateway ping, and `RSSI_LINK`, while `Lesson 20B`
+extends that into receiver-assisted UDP throughput.
 
 The current codebase now also includes:
 
@@ -275,9 +282,12 @@ The current codebase now also includes:
 - grouped packet-repeatability experiment helper via `tools\run_packet_repeatability.py`
 - additive `Active Scan / Directed Active Scan` action slots on the Flipper side
 
-Those are v0.7 implementation surfaces. Lessons `15`, `19`, and `20` now have code/tool support,
-but they still need fresh canonical retained datasets before the tail lessons can be considered
-fully recaptured.
+Those are v0.7 implementation surfaces. Their current lesson status is now:
+
+- `Lesson 15`: command path implemented, but still missing an accepted retained run with real
+  `FGSCAN RESULT`
+- `Lesson 19`: retained experiment bundle already captured
+- `Lesson 20`: accepted retained `20A` and `20B` datasets already captured
 
 A separate future study branch is also documented for:
 
@@ -308,12 +318,15 @@ The current roadmap also stays inside the same hardware boundary:
 - `P1`: make `Packet Sniffer` counters such as `probes / data_frames / eapol` influence reward
 - `P1.5`: finish live validation and retained-data capture for `Active Scan / Directed Active Scan`
 - `P2`: run dedicated `Passive CSI / Router CSI` stability work
-- `P2.5`: finish live validation and retained-data capture for `Router Speed Test`
+- `P2.5`: stabilize and extend repeated retained-data capture for `Router Speed Test`
 - `P3`: compare scheduler strategies through `Scheduler Benchmark`
 - `P4`: use `Active Validation` as passive-map ground truth
 - `P5`: keep `Controlled Deauth Lab` manual, bounded, owned-network only, and separately logged
 
-The longer explanation for those priorities lives in `docs/current_hardware_project_priorities.md`.
+The longer explanation for those priorities lives in:
+
+- `docs/current_hardware_development_guide.md`
+- `docs/current_hardware_bandwidth_constraints.md`
 
 ## Unattended Flashing Boundary
 

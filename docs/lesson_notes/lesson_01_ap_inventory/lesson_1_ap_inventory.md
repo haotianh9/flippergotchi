@@ -113,14 +113,13 @@ This is the concrete Lesson 1 inventory derived from `session_2.jsonl`:
 ## Suggested Reading Order
 
 1. `docs/lesson_notes/lesson_01_ap_inventory/data/README.md`
-2. `docs/lesson_notes/lesson_01_ap_inventory/lesson_1_data_note_2026-05-24.md`
-3. fresh `session_2.jsonl`
-4. fresh `session_2.log`
-5. retained `session_77.jsonl`
-6. retained `session_77.log`
-7. retained `session_105.log`
-8. `experiments/flipper_sd/README.md`
-9. `validation_snapshot_2026-05-23.md`
+2. fresh `session_2.jsonl`
+3. fresh `session_2.log`
+4. retained `session_77.jsonl`
+5. retained `session_77.log`
+6. retained `session_105.log`
+7. `experiments/flipper_sd/README.md`
+8. `validation_snapshot_2026-05-23.md`
 
 ## What This Lesson Can Answer
 

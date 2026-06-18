@@ -19,3 +19,42 @@ Open these first:
 - `structured_teaching_apscan/flippergotchi/logs/session_2.log`
 - `tracked_ap_compare/flippergotchi/logs/session_77.log`
 - `validated_apscan_baseline/flippergotchi/logs/session_105.log`
+
+## Key Structured Summary
+
+Fresh accepted teaching run:
+
+- `55` unique AP records
+- strongest AP:
+  - `<redacted-target>`
+  - `<redacted-bssid>`
+  - channel `6`
+  - `-25 dBm`
+
+Fresh AP inventory by channel:
+
+| Channel | Unique APs |
+| --- | ---: |
+| 1 | 20 |
+| 3 | 1 |
+| 4 | 3 |
+| 6 | 14 |
+| 11 | 14 |
+| 13 | 3 |
+
+Strongest AP examples:
+
+| SSID | BSSID | Channel | RSSI |
+| --- | --- | ---: | ---: |
+| `<redacted-target>` | `<redacted-bssid>` | 6 | -25 |
+| `NUMERICABLE-81BF` | `<redacted-mac>` | 4 | -35 |
+| `NUMERICABLE-21EE` | `<redacted-mac>` | 11 | -44 |
+| `<redacted-target>` | `<redacted-bssid>` | 1 | -47 |
+| `NUMERICABLE-0627` | `<redacted-mac>` | 11 | -56 |
+
+Tracked AP comparison summary:
+
+- retained comparison run contains `47` unique AP records
+- raw log includes `ap -> sta` and `sta -> ap` relationship hints
+- a fresh `TrackAP` autostart attempt on `2026-05-24` fell back to `AP Scan`, so it is kept only
+  under the rejected supplemental trace set and is not used as canonical lesson evidence

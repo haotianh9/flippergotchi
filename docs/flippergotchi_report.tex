@@ -9,7 +9,7 @@
 \setlist{nosep}
 \title{FlipperGotchi Modular UART Architecture and Telemetry Report}
 \author{FlipperGotchi learning build}
-\date{2026-05-23}
+\date{2026-06-18}
 \begin{document}
 \maketitle
 
@@ -20,13 +20,14 @@ The FlipperGotchi project has three layers: the Flipper external app, owned ESP3
 flippergotchi/
 |-- README.md
 |-- docs/
-|   |-- flippergotchi_v0_6_architecture.md
-|   |-- flippergotchi_v0_6_experiments.md
-|   |-- current_hardware_project_priorities.md
+|   |-- flippergotchi_architecture.md
+|   |-- flippergotchi_validation_matrix.md
+|   |-- current_hardware_development_guide.md
+|   |-- current_hardware_bandwidth_constraints.md
 |   |-- future_extensions.md
 |   |-- lesson_notes/
-|   |   |-- lesson_0_system_structure_and_logs.md
-|   |   |-- lesson_1_ap_inventory.md
+|   |   |-- lesson_00_system_structure_and_logs/
+|   |   |-- lesson_01_ap_inventory/
 |   |   `-- ...
 |   |-- generated/
 |   |   |-- flippergotchi_report_selected_dataset.tex
@@ -103,9 +104,10 @@ Path & Role \\
 \midrule
 \endhead
 \path{README.md} & Project goals and passive/authorized-lab scope. \\
-\path{docs/flippergotchi_v0_6_architecture.md} & v0.6 unified action architecture, subsystem APIs, integrated auto-agent policy, scheduler role, and logging model. \\
-\path{docs/flippergotchi_v0_6_experiments.md} & v0.6 action-by-action verification matrix covering discovery, CSI, router, active, and utility actions. \\
-\path{docs/current_hardware_project_priorities.md} & Current hardware-only roadmap priorities, kept intentionally inside the validated Flipper + ESP32 stack. \\
+\path{docs/flippergotchi_architecture.md} & Current v0.7 architecture note covering the unified action catalog, retained evidence model, and product boundary. \\
+\path{docs/flippergotchi_validation_matrix.md} & Current hardware validation matrix showing which actions and lesson-tail surfaces are accepted, smoke-only, or still partial. \\
+\path{docs/current_hardware_development_guide.md} & Primary development guide covering roadmap priorities, firmware update workflow, and next implementation order. \\
+\path{docs/current_hardware_bandwidth_constraints.md} & Product-path bandwidth and retention boundary for raw-ish packet capture, joined-link telemetry, and lesson-grade artifact retention. \\
 \path{docs/future_extensions.md} & Short note listing hardware and course directions that are explicitly outside the current lesson path and retained validation set. \\
 \path{flipper_app/application.fam} & Flipper external-app manifest used by the firmware build. \\
 \path{flipper_app/flippergotchi.c} & Main Flipper application: unified action browser, lifecycle, OTG setup, UART callback, worker dispatch, JSONL writers, dwell-window accounting, and stop/start behavior. \\
@@ -137,7 +139,7 @@ Path & Role \\
 \path{tools/clean_flippergotchi_report.ps1} & Windows helper that removes LaTeX intermediate files for the canonical report in docs/ on demand, while keeping the .tex and optional PDF. \\
 \path{tools/pull_flippergotchi_logs.ps1} & Windows helper that copies /ext/apps\_data/flippergotchi from the device into a timestamped local experiment folder, with optional analyzer/report steps. \\
 \path{tools/clean_flippergotchi_logs.ps1} & Windows helper that removes /ext/apps\_data/flippergotchi from the device after logs have been copied. \\
-\path{experiments/flipper_sd/validation_snapshot_2026-05-23.md} & Current action-by-action validation snapshot mapping each v0.6 mode to its fresh May 23 Flipper-path sample data and current status. \\
+\path{experiments/flipper_sd/validation_snapshot_2026-05-23.md} & Historical May 23 action-by-action baseline snapshot; newer accepted lesson-tail datasets are curated under \path{docs/lesson_notes/lesson_XX_topic/data/}. \\
 \path{esp32_firmware/ESP32Marauder/} & Local Marauder clone used as the working ESP32 firmware repo, preserving upstream git history for future fetch/rebase work. \\
 \path{esp32_firmware/ESP32Marauder/esp32_marauder/} & Owned Marauder-compatible ESP32 sketch with CSI support, USB-safe CSI buffering, and router auto-connect/reconnect behavior. \\
 \path{esp32_firmware/UPSTREAM.md} & Clone workflow, upstream base commit, and sync notes for keeping the local firmware repo aligned with Marauder. \\
@@ -314,14 +316,17 @@ The app writes four primary on-device products: raw UART text, event telemetry J
 \end{itemize}
 
 \section{Validation Snapshot}
-Fresh May 23, 2026 end-to-end Flipper-path validation now exists for the unified action catalog. The canonical sample map is recorded in \path{experiments/flipper_sd/validation_snapshot_2026-05-23.md}.
+The historical May 23, 2026 end-to-end Flipper-path baseline for the unified action catalog is
+recorded in \path{experiments/flipper_sd/validation_snapshot_2026-05-23.md}. Newer accepted
+lesson-tail datasets are curated under \path{docs/lesson_notes/lesson_XX_topic/data/}.
 
 \begin{itemize}
-\item Verified with fresh sample data over the real Flipper UART path: \texttt{AP Scan}, \texttt{Beacon Sniffer}, \texttt{Packet Sniffer}, \texttt{Tracked AP}, \texttt{Passive CSI Summary}, \texttt{Passive CSI Raw}, \texttt{Router Link Check}, \texttt{Router CSI Summary}, \texttt{Router CSI Raw}, \texttt{Active Validation}, \texttt{Scheduler Benchmark}, \texttt{Active Deauth Trial}, and \texttt{Auto Agent}.
+\item Verified in the May 23 baseline over the real Flipper UART path: \texttt{AP Scan}, \texttt{Beacon Sniffer}, \texttt{Packet Sniffer}, \texttt{Tracked AP}, \texttt{Passive CSI Summary}, \texttt{Passive CSI Raw}, \texttt{Router Link Check}, \texttt{Router CSI Summary}, \texttt{Router CSI Raw}, \texttt{Active Validation}, \texttt{Scheduler Benchmark}, \texttt{Active Deauth Trial}, and \texttt{Auto Agent}.
 \item Cold manual scheduler-backed discovery actions are now usable from the host helper: \texttt{Beacon Sniffer} and \texttt{Packet Sniffer} automatically bootstrap channel candidates with a bounded \texttt{scanall} stage before their own dwell windows begin.
 \item \texttt{Packet Sniffer} is now a real configured \texttt{sniffraw} action. Its structured evidence is primarily the on-device window record, which accumulates packet-activity counters such as \texttt{probes}, \texttt{data\_frames}, and \texttt{eapol}.
 \item \texttt{Active Validation} is now a distinct fixed-channel validation workflow. On the air it remains passive: it sets a chosen channel, runs bounded \texttt{sniffbeacon}, and records explicit validation phases plus whether the expected target SSID/BSSID pair was actually observed.
 \item Host-side evidence collection improved during this pass: \path{tools/run_flippergotchi_action.py} now also pulls \path{windows/windows\_N.jsonl}, which is required to inspect scheduler-driven beacon and auto-policy behavior from the PC side.
+\item Newer accepted lesson-tail evidence now includes a retained manual reconnect EAPOL bundle and accepted \texttt{Lesson 20A/20B} router-link datasets from 2026-06-17.
 \item Follow-up smoke attempts on 2026-05-23 showed repeated \texttt{BROWN\_OUT\_RST} loops on the flagless experimental ESP32 Flipper-UART image, including later lean-boot and TX-capped rebuilds. The Flipper-UART image built with \texttt{-DMARAUDER\_DEBUG\_USB\_BOOT} remains the currently validated runtime on the Flipper path.
 \end{itemize}
 
@@ -381,7 +386,7 @@ The Flipper Zero side interacts with the ESP32 firmware entirely through Maraude
 \end{itemize}
 
 \section{Capture and Analysis Workflow}
-This report documents a FlipperGotchi exported dataset selected at report-generation time. In the normal workflow, that dataset lives under \path{experiments/flipper_sd/pull_<timestamp>/}. The app sends Marauder UART commands, receives text output, writes raw UART logs, writes per-event JSONL telemetry, writes compact on-device dwell-window JSONL records, and in v0.6 records action/session metadata.
+This report documents a FlipperGotchi exported dataset selected at report-generation time. In the normal workflow, that dataset lives under \path{experiments/flipper_sd/pull_<timestamp>/}. The app sends Marauder UART commands, receives text output, writes raw UART logs, writes per-event JSONL telemetry, writes compact on-device dwell-window JSONL records, and in current builds records action/session metadata.
 
 \begin{enumerate}
 \item The Flipper app was run in automation mode. It alternated \texttt{scanall} sweeps with multiple \texttt{channel -s <n>} / \texttt{sniffbeacon} dwell windows.
@@ -421,11 +426,11 @@ and selected-dataset analysis. Lesson-specific theory and retained-data interpre
 this report in separate study notes.
 
 \begin{itemize}
-\item Current course boundary: the existing \texttt{Flipper Zero}, the current ESP32 Wi-Fi board, the current v0.6 FlipperGotchi app, the current owned Marauder-compatible firmware, the Flipper SD card, and the Windows Python/Wireshark analysis tools.
+\item Current course boundary: the existing \texttt{Flipper Zero}, the current ESP32 Wi-Fi board, the current v0.7 FlipperGotchi app, the current owned Marauder-compatible firmware, the Flipper SD card, and the Windows Python/Wireshark analysis tools.
 \item Theory-first study route: \path{docs/flippergotchi_wifi_study_plan.md}.
 \item Reusable lesson worksheet: \path{docs/flippergotchi_wifi_study_template.md}.
 \item Separate lesson notes with both theory focus and exact retained evidence: \path{docs/lesson_notes/}.
-\item Current hardware-only roadmap priorities: \path{docs/current_hardware_project_priorities.md}.
+\item Current development guide and roadmap entry point: \path{docs/current_hardware_development_guide.md}.
 \item Future directions such as GPS, ESP32-C5, LoRa, HaLow, and openwifi are explicitly kept out of the current lesson path; see \path{docs/future_extensions.md}.
 \item \texttt{Active Deauth Trial} remains part of the project, but in the course boundary it is treated only as a manual controlled owned-network lab, not as default auto-loop behavior.
 \end{itemize}
@@ -441,17 +446,17 @@ Generated analysis fragment missing. Refresh \path{docs/generated/flippergotchi_
 \begin{itemize}
 \item The Wireshark files are pseudo-PCAP telemetry containers. They are useful for filtering, stream-following, and plotting JSON records, but they are not raw Wi-Fi frames.
 \item Probe, EAPOL, and client dynamics remain mostly absent in this dataset. The current evidence is strongest for AP distribution, beacon activity, channel dwell, and RSSI.
-\item Older logs only have a single \texttt{new\_aps} counter. The v0.6 app splits novelty into \texttt{new\_in\_window}, \texttt{new\_in\_session}, and \texttt{known\_repeat} using hashed BSSID memory.
-\item Active actions remain bounded and explicit in v0.6. They require owned-AP configuration and only become auto-selectable when their dedicated auto-allow flags are enabled.
+\item Older logs only have a single \texttt{new\_aps} counter. The current v0.7 app splits novelty into \texttt{new\_in\_window}, \texttt{new\_in\_session}, and \texttt{known\_repeat} using hashed BSSID memory.
+\item Active actions remain bounded and explicit in v0.7. They require owned-AP configuration and only become auto-selectable when their dedicated auto-allow flags are enabled.
 \end{itemize}
 
-\section{Next Experiment}
+\section{Next Development Cycle}
 \begin{enumerate}
-\item Run the v0.6 action matrix after clearing or isolating old SD sessions.
-\item Start with AP Scan, then Beacon Sniffer, then Auto Agent or Scheduler Benchmark.
-\item Confirm module/session records exist for every run.
-\item Compare on-device windows against offline windows and tune score component weights.
-\item Use Active Validation and Active Deauth Trial only as separate owned-network modules.
+\item Keep the shared signal model stable across passive RSSI, packet yields, CSI summary, \texttt{RSSI\_LINK}, ping, and throughput.
+\item Finish the remaining accepted lesson-tail gap by capturing an \texttt{FGSCAN RESULT} dataset for Lesson 15.
+\item Continue current-hardware upper-bound validation for raw \texttt{EAPOL} and protected-frame exemplars.
+\item Add repeated joined-link runs so \texttt{RSSI\_LINK / ping / throughput / CSI} comparisons are based on more than one accepted example.
+\item Use \path{docs/current_hardware_development_guide.md} as the maintained roadmap entry point for future iterations.
 \end{enumerate}
 
 \end{document}

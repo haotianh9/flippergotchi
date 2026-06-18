@@ -41,6 +41,11 @@ DATA_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 CHANNEL_CMD_RE = re.compile(r"#channel\s+-s\s+(?P<channel>\d+)")
+THROUGHPUT_CMD_RE = re.compile(
+    r"#wifi\s+-throughput\s+-proto\s+(?P<proto>\w+)\s+-target\s+(?P<target>[^\s]+)\s+"
+    r"-port\s+(?P<port>\d+)\s+-duration\s+(?P<duration>\d+)",
+    re.IGNORECASE,
+)
 HEX_TRAILER_RE = re.compile(r"\s+(?:[0-9a-fA-F]{2}\s+){1,4}$")
 PCAP_MAGIC_LE = 0xA1B2C3D4
 DLT_IEEE802_11 = 105
@@ -116,6 +121,7 @@ class RawMetrics:
     data_frames: int = 0
     ap_data_frames: Counter[str] = field(default_factory=Counter)
     selected_channels: Counter[int] = field(default_factory=Counter)
+    throughput_commands: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -439,6 +445,10 @@ def parse_jsonl_file(path: Path) -> tuple[list[Observation], TelemetryMetrics, i
                         "test": str(event.get("result") or event.get("test") or ""),
                         "throughput_mbps_x100": int(event.get("throughput_mbps_x100") or 0),
                         "rssi": int(event.get("rssi") or 0),
+                        "duration_ms": int(event.get("duration_ms") or 0),
+                        "bytes": int(event.get("bytes") or 0),
+                        "target_ip": str(event.get("target_ip") or ""),
+                        "target_port": int(event.get("target_port") or 0),
                     }
                 )
                 continue
@@ -691,6 +701,16 @@ def parse_raw_file(path: Path) -> tuple[list[Observation], RawMetrics]:
                 channel = int(match.group("channel"))
                 metrics.commands["channel"] += 1
                 metrics.selected_channels[channel] += 1
+            elif match := THROUGHPUT_CMD_RE.search(stripped):
+                metrics.commands["wifi-throughput"] += 1
+                metrics.throughput_commands.append(
+                    {
+                        "proto": match.group("proto").lower(),
+                        "target_ip": match.group("target"),
+                        "port": int(match.group("port")),
+                        "duration_ms": int(match.group("duration")),
+                    }
+                )
 
             if match := AP_LINE_RE.match(stripped):
                 observations.append(
@@ -893,6 +913,7 @@ def summarize_csi_bucket(events: list[Observation]) -> dict[str, Any]:
 def build_signal_model(
     windows: list[WindowRecord],
     telemetry_metrics: TelemetryMetrics,
+    raw_metrics: RawMetrics,
     ap_events: list[Observation],
     csi_events: list[Observation],
 ) -> dict[str, Any]:
@@ -922,6 +943,21 @@ def build_signal_model(
         float(record["throughput_mbps_x100"]) / 100.0
         for record in telemetry_metrics.speed_tests
         if record["throughput_mbps_x100"] > 0
+    ]
+    speed_reported_durations = [
+        float(record["duration_ms"])
+        for record in telemetry_metrics.speed_tests
+        if record["duration_ms"] > 0
+    ]
+    speed_requested_durations = [
+        float(record["duration_ms"])
+        for record in raw_metrics.throughput_commands
+        if record["duration_ms"] > 0
+    ]
+    speed_bytes = [
+        float(record["bytes"])
+        for record in telemetry_metrics.speed_tests
+        if record["bytes"] > 0
     ]
 
     return {
@@ -1001,9 +1037,17 @@ def build_signal_model(
             )
             if telemetry_metrics.link_ping_loss_pct
             else None,
+            "speed_test_command_count": len(raw_metrics.throughput_commands),
             "speed_test_events": len(telemetry_metrics.speed_tests),
             "speed_test_mean_mbps": round(mean(speed_values), 2) if speed_values else None,
             "speed_test_max_mbps": round(max(speed_values), 2) if speed_values else None,
+            "speed_test_requested_duration_ms_mean": round(mean(speed_requested_durations), 2)
+            if speed_requested_durations
+            else None,
+            "speed_test_reported_duration_ms_mean": round(mean(speed_reported_durations), 2)
+            if speed_reported_durations
+            else None,
+            "speed_test_bytes_mean": round(mean(speed_bytes), 2) if speed_bytes else None,
         },
     }
 
@@ -1328,7 +1372,9 @@ def build_summary(
         )
 
     csi_sources = Counter(event.csi_source or "legacy" for event in csi_events)
-    signal_model = build_signal_model(window_records, telemetry_metrics, ap_telemetry, csi_events)
+    signal_model = build_signal_model(
+        window_records, telemetry_metrics, raw_metrics, ap_telemetry, csi_events
+    )
     stability_runs = build_stability_runs(module_records, run_infos, raw_pcap_summaries)
 
     return {
@@ -1437,6 +1483,42 @@ def build_summary(
             if any(
                 record["throughput_mbps_x100"] > 0 for record in telemetry_metrics.speed_tests
             )
+            else None,
+            "speed_test_requested_duration_ms_mean": round(
+                mean(
+                    [
+                        float(record["duration_ms"])
+                        for record in raw_metrics.throughput_commands
+                        if record["duration_ms"] > 0
+                    ]
+                ),
+                2,
+            )
+            if any(record["duration_ms"] > 0 for record in raw_metrics.throughput_commands)
+            else None,
+            "speed_test_reported_duration_ms_mean": round(
+                mean(
+                    [
+                        float(record["duration_ms"])
+                        for record in telemetry_metrics.speed_tests
+                        if record["duration_ms"] > 0
+                    ]
+                ),
+                2,
+            )
+            if any(record["duration_ms"] > 0 for record in telemetry_metrics.speed_tests)
+            else None,
+            "speed_test_bytes_mean": round(
+                mean(
+                    [
+                        float(record["bytes"])
+                        for record in telemetry_metrics.speed_tests
+                        if record["bytes"] > 0
+                    ]
+                ),
+                2,
+            )
+            if any(record["bytes"] > 0 for record in telemetry_metrics.speed_tests)
             else None,
         },
         "channels": channels,
@@ -1627,7 +1709,9 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
             f"(sd {router_link.get('link_rssi_stddev')}), ping RTT mean "
             f"{router_link.get('link_ping_rtt_mean_ms')} ms, loss mean "
             f"{router_link.get('link_ping_loss_mean_pct')}%, throughput mean "
-            f"{router_link.get('speed_test_mean_mbps')} Mbps"
+            f"{router_link.get('speed_test_mean_mbps')} Mbps, requested duration mean "
+            f"{router_link.get('speed_test_requested_duration_ms_mean')} ms, reported duration mean "
+            f"{router_link.get('speed_test_reported_duration_ms_mean')} ms"
         )
         lines.append("")
         lines.append("### CSI Buckets")
@@ -1677,7 +1761,10 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
         )
         lines.append(
             f"- Speed tests: {sensing.get('speed_test_events', 0)} events, "
-            f"throughput mean {sensing.get('speed_test_mean_mbps')} Mbps"
+            f"throughput mean {sensing.get('speed_test_mean_mbps')} Mbps, "
+            f"requested duration mean {sensing.get('speed_test_requested_duration_ms_mean')} ms, "
+            f"reported duration mean {sensing.get('speed_test_reported_duration_ms_mean')} ms, "
+            f"bytes mean {sensing.get('speed_test_bytes_mean')}"
         )
     lines.append("")
     lines.append("## Channel Scores")
@@ -1868,6 +1955,7 @@ def main() -> int:
         raw_metrics.data_frames += metrics.data_frames
         raw_metrics.ap_data_frames.update(metrics.ap_data_frames)
         raw_metrics.selected_channels.update(metrics.selected_channels)
+        raw_metrics.throughput_commands.extend(metrics.throughput_commands)
 
     raw_pcap_summaries: list[dict[str, Any]] = []
     for path in raw_pcap_files:

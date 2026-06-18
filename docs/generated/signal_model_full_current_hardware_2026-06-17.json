@@ -1,0 +1,436 @@
+{
+  "input": {
+    "telemetry_files": [
+      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_summary_retained\\flippergotchi\\telemetry\\session_107.jsonl",
+      "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_summary_primary\\flippergotchi\\telemetry\\session_108.jsonl",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_link_primary_2026-06-17\\flippergotchi\\telemetry\\session_89.jsonl",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20a_primary_2026-06-17\\flippergotchi\\telemetry\\session_90.jsonl",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20b_primary_2026-06-17\\flippergotchi\\telemetry\\session_91.jsonl"
+    ],
+    "window_files": [
+      "docs\\lesson_notes\\lesson_06_rssi_observability\\data\\manual_beacon_primary\\flippergotchi\\windows\\windows_28.jsonl",
+      "docs\\lesson_notes\\lesson_06_rssi_observability\\data\\packet_primary\\flippergotchi\\windows\\windows_29.jsonl"
+    ],
+    "raw_files": [
+      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_raw_retained\\flippergotchi\\logs\\session_109.log",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_summary_retained\\flippergotchi\\logs\\session_107.log",
+      "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_raw_primary\\flippergotchi\\logs\\session_117.log",
+      "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_summary_primary\\flippergotchi\\logs\\session_108.log",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_link_primary_2026-06-17\\flippergotchi\\logs\\session_89.log",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20a_primary_2026-06-17\\flippergotchi\\logs\\session_90.log",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20b_primary_2026-06-17\\flippergotchi\\logs\\session_91.log"
+    ],
+    "raw_pcap_files": [],
+    "module_files": [
+      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_raw_retained\\flippergotchi\\modules\\module_103.jsonl",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_summary_retained\\flippergotchi\\modules\\module_101.jsonl",
+      "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_raw_primary\\flippergotchi\\modules\\module_111.jsonl",
+      "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_summary_primary\\flippergotchi\\modules\\module_102.jsonl",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_link_primary_2026-06-17\\flippergotchi\\modules\\module_89.jsonl",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20a_primary_2026-06-17\\flippergotchi\\modules\\module_90.jsonl",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20b_primary_2026-06-17\\flippergotchi\\modules\\module_91.jsonl"
+    ],
+    "run_info_files": [
+      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_raw_retained\\run_info.json",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_summary_retained\\run_info.json",
+      "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_raw_primary\\run_info.json",
+      "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_summary_primary\\run_info.json",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_link_primary_2026-06-17\\run_info.json",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20a_primary_2026-06-17\\run_info.json",
+      "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20b_primary_2026-06-17\\run_info.json"
+    ],
+    "malformed_jsonl_lines": 0
+  },
+  "totals": {
+    "telemetry_events": 90,
+    "window_records": 2,
+    "telemetry_kinds": {
+      "fgcap": 5,
+      "csi_summary": 9,
+      "wifi_event": 18,
+      "wifi_status": 16,
+      "link_rssi": 39,
+      "link_ping": 2,
+      "speed_test": 1
+    },
+    "mode_families": {
+      "CSI": 38,
+      "Router": 52
+    },
+    "raw_ap_observations": 0,
+    "unique_aps": 0,
+    "raw_data_frames": 0,
+    "channel_mismatches": 0,
+    "csi_events": 9,
+    "csi_channels": 1,
+    "csi_first_word_invalid_events": 0,
+    "csi_sources": {
+      "passive": 5,
+      "router": 4
+    },
+    "modules": {
+      "Passive CSI Summary": 5,
+      "Router CSI Summary": 4
+    },
+    "commands": {
+      "channel": 2,
+      "stopscan": 3,
+      "wifi-throughput": 1
+    },
+    "selected_channels": {
+      "6": 2
+    },
+    "raw_pcap_artifacts": 0,
+    "raw_pcap_total_packets": 0,
+    "raw_pcap_eapol_like_frames": 0,
+    "raw_pcap_protected_data_frames": 0,
+    "tick_start": null,
+    "tick_end": null
+  },
+  "signal_model": {
+    "passive": {
+      "window_count": 2,
+      "dwell_s_total": 10.0,
+      "passive_rssi_mean": -69.0,
+      "passive_rssi_min": -89,
+      "passive_rssi_max": -53,
+      "rssi_spread_mean": 36.0,
+      "beacon_yield_per_s": 8.4,
+      "packet_yield_per_s": 0.1,
+      "data_yield_per_s": 0.1,
+      "eapol_yield_per_s": 0.1,
+      "total_beacons": 84,
+      "total_packets": 1,
+      "total_eapol": 1
+    },
+    "csi": {
+      "passive_summary": {
+        "events": 5,
+        "channels": [
+          6
+        ],
+        "unique_macs": 3,
+        "rssi_mean": -65.6,
+        "csi_event_count": 5,
+        "csi_amp_mean_x100_mean": 859.4,
+        "csi_amp_std_x100_mean": 685.0,
+        "noise_floor_mean": -93.0,
+        "first_word_invalid_count": 0
+      },
+      "passive_raw": null,
+      "router_summary": {
+        "events": 4,
+        "channels": [
+          6
+        ],
+        "unique_macs": 1,
+        "rssi_mean": -34.0,
+        "csi_event_count": 4,
+        "csi_amp_mean_x100_mean": 1577.0,
+        "csi_amp_std_x100_mean": 1637.5,
+        "noise_floor_mean": -93.0,
+        "first_word_invalid_count": 0
+      },
+      "router_raw": null
+    },
+    "router_link": {
+      "link_rssi_events": 39,
+      "link_rssi_mean": -29.67,
+      "link_rssi_stddev": 3.58,
+      "link_ping_events": 2,
+      "link_ping_rtt_mean_ms": 6.0,
+      "link_ping_loss_mean_pct": 0.0,
+      "speed_test_command_count": 1,
+      "speed_test_events": 1,
+      "speed_test_mean_mbps": 4.91,
+      "speed_test_max_mbps": 4.91,
+      "speed_test_requested_duration_ms_mean": 5000.0,
+      "speed_test_reported_duration_ms_mean": 5.0,
+      "speed_test_bytes_mean": 3072.0
+    }
+  },
+  "sensing": {
+    "wifi_states": {
+      "CONNECTED": 12,
+      "DISCONNECTED": 2,
+      "IDLE": 2
+    },
+    "wifi_events": {
+      "CONNECTING": 4,
+      "GOT_IP": 4,
+      "CONNECTED": 4,
+      "MAINTAIN_ON": 2,
+      "DISCONNECTED": 4
+    },
+    "session_ids": {
+      "passive_1": 6,
+      "router_1": 84
+    },
+    "active_scan_ap_events": 0,
+    "packet_summary_events": 0,
+    "packet_summary_mean_data_frames": null,
+    "packet_summary_mean_unique_tx": null,
+    "link_rssi_events": 39,
+    "link_rssi_mean": -29.67,
+    "link_rssi_stddev": 3.58,
+    "link_ping_events": 2,
+    "link_ping_rtt_mean_ms": 6.0,
+    "link_ping_loss_mean_pct": 0.0,
+    "speed_test_events": 1,
+    "speed_test_mean_mbps": 4.91,
+    "speed_test_requested_duration_ms_mean": 5000.0,
+    "speed_test_reported_duration_ms_mean": 5.0,
+    "speed_test_bytes_mean": 3072.0
+  },
+  "channels": [
+    {
+      "channel": 1,
+      "score": 2.13,
+      "telemetry_events": 0,
+      "raw_ap_observations": 0,
+      "unique_aps": 0,
+      "new_aps": 0,
+      "beacons": 84,
+      "probes": 2,
+      "mgmt_frames": 0,
+      "ctrl_frames": 0,
+      "packet_frames": 1,
+      "data_frames": 1,
+      "eapol_frames": 1,
+      "dwell_s": 10.0,
+      "event_span_s": 0.0,
+      "beacons_per_s": 8.4,
+      "new_aps_per_s": 0.0,
+      "packet_yield_per_s": 0.1,
+      "data_yield_per_s": 0.1,
+      "eapol_yield_per_s": 0.1,
+      "rssi_mean": -69.0,
+      "rssi_stddev": 0.0,
+      "unique_tx_mean": 0.0,
+      "unique_rx_mean": 0.0,
+      "window_count": 2
+    }
+  ],
+  "csi_channels": [
+    {
+      "channel": 6,
+      "events": 9,
+      "unique_macs": 4,
+      "rssi_mean": -51.56,
+      "amp_mean": 11.78,
+      "amp_std_mean": 11.08,
+      "csi_len_mean": 270.22,
+      "noise_floor_mean": -93.0,
+      "first_word_invalid_events": 0,
+      "sources": {
+        "passive": 5,
+        "router": 4
+      }
+    }
+  ],
+  "top_aps_by_observations": [],
+  "windows": [
+    {
+      "t": 44687185,
+      "cycle": 1,
+      "mode": "sniff",
+      "ch": 1,
+      "dwell_s": 5.0,
+      "aps_seen": 23,
+      "new_aps": 3,
+      "beacons": 84,
+      "probes": 0,
+      "mgmt_frames": 0,
+      "ctrl_frames": 0,
+      "data_frames": 0,
+      "eapol": 0,
+      "packet_total": 0,
+      "unique_transmitter_count": 0,
+      "unique_receiver_count": 0,
+      "rssi_mean": -69.0,
+      "rssi_min": -89,
+      "rssi_max": -53,
+      "rssi_spread": 36,
+      "beacon_yield_per_s": 16.8,
+      "packet_yield_per_s": 0.0,
+      "data_yield_per_s": 0.0,
+      "eapol_yield_per_s": 0.0,
+      "score": 24.99,
+      "score_x100": 2499,
+      "reason": "stop",
+      "choice_reason": "unvisited-observed",
+      "policy_reason": "",
+      "transport_kind": "passive",
+      "action": "Beacon Sniffer",
+      "strategy": "scheduler-dwell"
+    },
+    {
+      "t": 44719145,
+      "cycle": 1,
+      "mode": "sniff",
+      "ch": 1,
+      "dwell_s": 5.0,
+      "aps_seen": 0,
+      "new_aps": 0,
+      "beacons": 0,
+      "probes": 2,
+      "mgmt_frames": 0,
+      "ctrl_frames": 0,
+      "data_frames": 1,
+      "eapol": 1,
+      "packet_total": 1,
+      "unique_transmitter_count": 0,
+      "unique_receiver_count": 0,
+      "rssi_mean": null,
+      "rssi_min": null,
+      "rssi_max": null,
+      "rssi_spread": null,
+      "beacon_yield_per_s": 0.0,
+      "packet_yield_per_s": 0.2,
+      "data_yield_per_s": 0.2,
+      "eapol_yield_per_s": 0.2,
+      "score": 3.4,
+      "score_x100": 340,
+      "reason": "stop",
+      "choice_reason": "unvisited-observed",
+      "policy_reason": "",
+      "transport_kind": "passive",
+      "action": "Packet Sniffer",
+      "strategy": "activity-counters"
+    }
+  ],
+  "raw_pcaps": [],
+  "stability_runs": [
+    {
+      "run_name": "passive_raw_retained",
+      "action": "Passive CSI Raw",
+      "capture_stream": false,
+      "stream_port": null,
+      "stream_error": null,
+      "wait_seconds": 16.0,
+      "channel": null,
+      "transport_kind": "passive",
+      "output_kind": "csi_raw",
+      "risk_level": "medium",
+      "raw_frame_bytes": 0,
+      "raw_frame_truncated": false,
+      "raw_pcap_total_packets": 0,
+      "raw_pcap_data_frames": 0,
+      "raw_pcap_protected_data_frames": 0,
+      "raw_pcap_eapol_like_frames": 0
+    },
+    {
+      "run_name": "passive_summary_retained",
+      "action": "Passive CSI Summary",
+      "capture_stream": false,
+      "stream_port": null,
+      "stream_error": null,
+      "wait_seconds": 18.0,
+      "channel": null,
+      "transport_kind": "passive",
+      "output_kind": "csi_summary",
+      "risk_level": "low",
+      "raw_frame_bytes": 0,
+      "raw_frame_truncated": false,
+      "raw_pcap_total_packets": 0,
+      "raw_pcap_data_frames": 0,
+      "raw_pcap_protected_data_frames": 0,
+      "raw_pcap_eapol_like_frames": 0
+    },
+    {
+      "run_name": "router_link_primary_2026-06-17",
+      "action": "Router Link Check",
+      "capture_stream": false,
+      "stream_port": null,
+      "stream_error": null,
+      "wait_seconds": 18.0,
+      "channel": null,
+      "transport_kind": "router",
+      "output_kind": "link_rssi",
+      "risk_level": "low",
+      "raw_frame_bytes": 0,
+      "raw_frame_truncated": false,
+      "raw_pcap_total_packets": 0,
+      "raw_pcap_data_frames": 0,
+      "raw_pcap_protected_data_frames": 0,
+      "raw_pcap_eapol_like_frames": 0
+    },
+    {
+      "run_name": "router_raw_primary",
+      "action": "Router CSI Raw",
+      "capture_stream": false,
+      "stream_port": null,
+      "stream_error": null,
+      "wait_seconds": 18.0,
+      "channel": null,
+      "transport_kind": "router",
+      "output_kind": "csi_raw",
+      "risk_level": "medium",
+      "raw_frame_bytes": 0,
+      "raw_frame_truncated": false,
+      "raw_pcap_total_packets": 0,
+      "raw_pcap_data_frames": 0,
+      "raw_pcap_protected_data_frames": 0,
+      "raw_pcap_eapol_like_frames": 0
+    },
+    {
+      "run_name": "router_speed_20a_primary_2026-06-17",
+      "action": "Router Speed Test",
+      "capture_stream": false,
+      "stream_port": null,
+      "stream_error": null,
+      "wait_seconds": 36.0,
+      "channel": null,
+      "transport_kind": "router",
+      "output_kind": "link_perf",
+      "risk_level": "low",
+      "raw_frame_bytes": 0,
+      "raw_frame_truncated": false,
+      "raw_pcap_total_packets": 0,
+      "raw_pcap_data_frames": 0,
+      "raw_pcap_protected_data_frames": 0,
+      "raw_pcap_eapol_like_frames": 0
+    },
+    {
+      "run_name": "router_speed_20b_primary_2026-06-17",
+      "action": "Router Speed Test",
+      "capture_stream": false,
+      "stream_port": null,
+      "stream_error": null,
+      "wait_seconds": 36.0,
+      "channel": null,
+      "transport_kind": "router",
+      "output_kind": "link_perf",
+      "risk_level": "low",
+      "raw_frame_bytes": 0,
+      "raw_frame_truncated": false,
+      "raw_pcap_total_packets": 0,
+      "raw_pcap_data_frames": 0,
+      "raw_pcap_protected_data_frames": 0,
+      "raw_pcap_eapol_like_frames": 0
+    },
+    {
+      "run_name": "router_summary_primary",
+      "action": "Router CSI Summary",
+      "capture_stream": false,
+      "stream_port": null,
+      "stream_error": null,
+      "wait_seconds": 22.0,
+      "channel": null,
+      "transport_kind": "router",
+      "output_kind": "csi_summary",
+      "risk_level": "low",
+      "raw_frame_bytes": 0,
+      "raw_frame_truncated": false,
+      "raw_pcap_total_packets": 0,
+      "raw_pcap_data_frames": 0,
+      "raw_pcap_protected_data_frames": 0,
+      "raw_pcap_eapol_like_frames": 0
+    }
+  ],
+  "recommendation": {
+    "next_channel": 1,
+    "dwell_s": 15,
+    "reason": "exploitation: highest useful-information score"
+  }
+}

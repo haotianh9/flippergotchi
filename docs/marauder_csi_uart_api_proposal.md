@@ -1,6 +1,6 @@
 # Marauder-Compatible FlipperGotchi UART API
 
-This note describes the v0.6 FlipperGotchi-facing UART contract used by the owned
+This note describes the legacy FlipperGotchi-facing UART contract used by the owned
 `esp32_firmware/ESP32Marauder` clone. The design goal is still additive Marauder compatibility:
 existing Marauder commands remain usable, while FlipperGotchi prefers a small capability and
 session API layered on top.
@@ -170,7 +170,7 @@ CSI is intentionally kept local in the raw UART log.
 
 ## Auto-Agent Policy Notes
 
-The v0.6 auto agent uses this same API surface. It:
+The earlier auto agent uses this same API surface. It:
 
 1. probes `fgcap`
 2. bootstraps with `AP Scan`

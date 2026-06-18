@@ -90,7 +90,7 @@ So Lesson 16 is currently:
 | Needed Lesson Artifact | Current Hardware Status | Hardware Update Needed? | What Is Actually Missing |
 | --- | --- | --- | --- |
 | successful known-profile join with `GOT_IP` and gateway | already demonstrated | no | nothing; this is already present in `devrun_2026-06-08_205719_RLink` |
-| `RSSI_LINK`, router-session state, ping/throughput telemetry | supported by current stack | no | more stable successful reruns on updated firmware path |
+| `RSSI_LINK`, router-session state, ping/throughput telemetry | already demonstrated | no | nothing fundamental; this is now present in the accepted `2026-06-17` router-link and router-speed bundles |
 | bounded raw 802.11 frame-byte `.pcap` | already demonstrated | no | nothing fundamental; this already exists in Lesson 17 evidence |
 | canonical raw `EAPOL` frame-byte sample | theoretically reachable on current hardware | no board upgrade required to try | a retained run that actually catches and preserves raw `EAPOL` bytes on the Flipper lesson path |
 | canonical protected/encrypted data-frame sample | theoretically reachable on current hardware | no board upgrade required to try | a retained run that preserves protected frame bytes from the same session |
@@ -119,18 +119,19 @@ What that run proves:
   - `IP address: 192.0.2.1`
   - `Gateway: 192.0.2.1`
 
-Current v0.7 router-session diagnostics:
+Current accepted router-session support:
 
-- `experiments/flipper_sd/devrun_2026-06-08_215425_RSpeed`
-- `experiments/flipper_sd/devrun_2026-06-08_220054_RSpeed`
-- `experiments/flipper_sd/devrun_2026-06-08_221844_RSpeed`
+- `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/router_link_primary_2026-06-17/`
+- `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/router_speed_20a_primary_2026-06-17/`
+- `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/data/router_speed_20b_primary_2026-06-17/`
 
 What those runs add:
 
-- `FGCAP` is now visible on the Flipper product path
-- `link_ping` parsing is live
-- throughput command emission is live
-- the remaining runtime issue is stable router-session bring-up on the updated firmware path
+- a second successful known-profile join on the normal Flipper path
+- retained `RSSI_LINK`
+- retained gateway `link_ping`
+- retained UDP `speed_test` telemetry
+- receiver-side confirmation that the current stack really moved payload after association
 
 ## Current Lesson Reading
 

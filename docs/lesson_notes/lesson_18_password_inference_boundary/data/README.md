@@ -8,6 +8,12 @@ Known-profile validation:
   - source:
     - `experiments/flipper_sd/devrun_2026-06-08_205719_RLink`
 
+Manual reconnect EAPOL evidence:
+
+- `manual_reconnect_primary_2026-06-17/`
+  - retained bounded raw `.pcap`
+  - retained `EAPOL` summary and raw-frame support
+
 Supporting passive packet evidence:
 
 - `experiments/flipper_sd/devrun_2026-06-08_215129_Packet`
@@ -18,16 +24,21 @@ Supporting passive packet evidence:
     - no raw `EAPOL` exemplar yet
     - no protected/encrypted data-frame exemplar yet
 
-Supporting router-speed diagnostics:
+Supporting accepted authorized-link measurements:
 
-- `experiments/flipper_sd/devrun_2026-06-08_221844_RSpeed`
+- `router_link_primary_2026-06-17/`
+- `router_speed_20b_primary_2026-06-17/`
+  - successful gateway ping
+  - successful retained UDP `speed_test`
+  - receiver confirmation in the copied bundle
 
 ## Lesson 18 Teaching Point
 
 The current artifacts already let you compare:
 
 - passive packet evidence
+- reconnect-related `EAPOL` evidence
 - known-profile validation
-- active link diagnostics
+- active link measurements
 
 That is the important current-hardware security lesson.

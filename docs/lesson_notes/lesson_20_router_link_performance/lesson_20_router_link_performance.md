@@ -16,6 +16,7 @@ measurement.
 - `docs/lesson_notes/lesson_20_router_link_performance/data/router_speed_20b_primary_2026-06-17/`
 - combined analyzer report:
   - `docs/generated/signal_model_overview_2026-06-17.md`
+  - `docs/generated/signal_model_full_current_hardware_2026-06-17.md`
 
 ## 20A - No-PC Router/Gateway Core
 
@@ -131,8 +132,9 @@ Lesson 20 exists because the second group becomes possible.
 2. `docs/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/lesson_16_authorized_wifi_decoding_boundary.md`
 3. `docs/lesson_notes/lesson_20_router_link_performance/data/README.md`
 4. `docs/generated/signal_model_overview_2026-06-17.md`
-5. this note
-6. `docs/lesson_notes/lesson_20_router_link_performance/lesson_20_router_link_performance_worked_sheet.md`
+5. `docs/generated/signal_model_full_current_hardware_2026-06-17.md`
+6. this note
+7. `docs/lesson_notes/lesson_20_router_link_performance/lesson_20_router_link_performance_worked_sheet.md`
 
 ## What This Lesson Can Answer
 
