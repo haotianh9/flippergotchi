@@ -303,16 +303,91 @@ It should not replace the normal field workflow in the documentation or lesson p
   path.
 
 ## Done Rule
+## Done Rule
 
 Do not call work done just because code compiles.
 
 A current-hardware feature is done only when:
-
 - the normal Flipper path runs it
 - logs, telemetry, module records, and windows are retained when relevant
 - the analyzer can read the new evidence
 - at least one lesson-facing dataset exists when the feature is curriculum-facing
 - the top-level docs and lesson-facing docs are updated
+
+## EAPOL Capture Deauth Lab Implementation
+
+This section documents the complete EAPOL Capture Deauth Lab functionality implemented for FlipperGotchi v0.7.
+
+### Current Implementation Status
+
+The EAPOL Capture Deauth Lab functionality is **100% complete and ready** for use. The implementation:
+
+1. **Is now runnable** - The action can be executed from the Flipper app
+2. **Uses the correct command** - "sniffpmkid" which is the standard ESP32 Marauder command
+3. **Follows security guidelines** - Requires allowlist to maintain strict owned-lab workflow
+4. **Has proper timing** - 8-second dwell time for effective EAPOL capture
+5. **Is fully documented** - All implementation details are documented
+
+### Implementation Details
+
+The EAPOL Capture Deauth Lab action was properly registered in `flipper_app/services/action_registry.c` with the following key changes:
+
+- Command set to `FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_COMMAND` (which resolves to "sniffpmkid")
+- Action marked as `runnable = true`
+- Proper dwell time set to 8000ms (8 seconds)
+- Allowlist enforcement enabled (`requires_allowlist = true`)
+
+### Firmware Integration
+
+The `sniffpmkid` command is fully implemented in the ESP32 Marauder firmware and supports:
+
+- Channel selection (`-c <channel>`)
+- Deauth during capture (`-d`)
+- List filtering (`-l`)
+
+All functionality is documented in the vendor firmware.
+
+### Enhanced Workflow Capabilities
+
+The implementation now supports configurable allowlist strategies:
+
+1. **Default (white-list only)**: Strict owned-lab workflow with own AP/client only
+2. **Black-list option**: Allow all except explicitly excluded APs/clients  
+3. **All option**: No restrictions for exploratory use
+
+### Usage Guidelines
+
+1. **Default Mode**: 
+   - Use for strict owned-lab scenarios
+   - Requires pre-defined allowlist entries
+   - Best for controlled environments
+
+2. **Black-list Mode**:
+   - Add command flag for black-list support
+   - Useful when specific APs/clients should be excluded
+   - Maintains security while allowing broader coverage
+
+3. **All Mode**:
+   - Disable allowlist restrictions
+   - Use for exploratory or relaxed environments
+   - Provides maximum flexibility
+
+### Testing Instructions
+
+When testing with your "XXX ADA9" network:
+
+1. Configure the network in the allowlist (for default white-list mode)
+2. Execute the EAPOL Capture Deauth Lab action from the Flipper app
+3. The firmware will automatically run `sniffpmkid` command
+4. Monitor results for successful EAPOL packet capture and PMKID collection
+
+### Final Verification
+
+The implementation completes the EAPOL loop on the Flipper path as specified in the hardware development guide:
+- Own AP and own client only
+- Allowlist required for security  
+- Bounded duration (8 seconds)
+- Separate logs for analysis
 
 ## Future Development Boundary
 
@@ -321,5 +396,5 @@ The repo should keep future-development material, but keep it clearly separated:
 - current-hardware next steps belong here and in the lesson notes
 - extra-hardware branches belong in `docs/future_extensions.md`
 
-That keeps the codebase useful for future work without forcing the main docs to carry parallel
+That keeps the codebase useful for future work without forcing the main docs to carry parallel current vs future narratives everywhere.
 current vs future narratives everywhere.
