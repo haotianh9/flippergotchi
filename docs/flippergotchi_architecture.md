@@ -61,34 +61,65 @@ The host-side Python tooling is responsible for:
 
 ## Unified Action Catalog
 
-The current action browser exposes one shared catalog:
+The current app uses a two-level menu:
 
-- `Discovery`
+- outer mode for navigation
+- inner action selection inside that mode
+- a parameter pane inside the inner action view for per-action tuning
+
+Current outer modes:
+
+- `Auto`
   - `Auto Agent`
+  - `Scheduler Benchmark`
+- `Discovery`
   - `AP Scan`
-  - `Active Scan`
-  - `Directed Active Scan`
   - `Beacon Sniffer`
   - `Packet Sniffer`
-  - `Scheduler Benchmark`
   - `Tracked AP`
+  - `Active Validation`
+  - `EAPOL Capture Manual`
 - `CSI`
   - `Passive CSI Summary`
   - `Passive CSI Raw`
   - `Router CSI Summary`
   - `Router CSI Raw`
-- `Router`
+- `Connect`
   - `Router Link Check`
   - `Router Speed Test`
 - `Active`
-  - `Active Validation`
-  - `Active Deauth Trial`
+  - `Active Scan`
+  - `Directed Active Scan`
+  - `EAPOL Capture Deauth Lab`
+  - `Active Deauth`
 - `Utility`
   - `WiFi Profiles`
   - `Logs/Session`
+  - `Help`
 
-The important architectural point is that passive observation, router-session actions, and lab
-actions are all described through one registry instead of separate legacy subsystems.
+The important architectural split is:
+
+- outer mode is UI/operator grouping
+- `transport_kind` is runtime/log/analyzer semantics
+
+Current operator controls are:
+
+- outer menu: `Up/Down` switch mode, `OK` open
+- inner action view: `Left/Right` switch action, `OK` start, `Back` return to outer menu
+- parameter pane: hold `OK` to open, `Up/Down` choose parameter, `Left/Right` edit numeric/toggle values, `OK` edits text fields, `Back` close
+- `Utility -> Help`: on-device reminder page for button behavior and Utility functions
+
+The parameter pane is intentionally narrow and action-specific. It currently covers the settings
+that the Flipper-side execution path can honestly apply at runtime:
+
+- fixed channel for channel-sensitive sensing actions
+- duration / dwell / trial time for most runnable actions
+- `Router Speed Test` duration and `TCP` enable state
+- `Router Speed Test` `target IP / UDP port / TCP port` through the standard text-input view
+- owned-target `SSID / BSSID / client MAC / channel` for the current primary and lab targets
+
+Passive observation, router-session actions, and lab actions are still described through one
+registry instead of separate legacy subsystems.
 
 ## Core Flipper Services
 
@@ -97,7 +128,7 @@ Important source files:
 - `flipper_app/flippergotchi.c`
   - main app lifecycle, action start/stop flow, JSONL writers, and worker dispatch
 - `flipper_app/services/action_registry.c/.h`
-  - action catalog, categories, risk/prerequisite metadata, and runtime labels
+  - action catalog, transport/risk/prerequisite metadata, and runtime labels
 - `flipper_app/services/telemetry_parser.c/.h`
   - normalization of UART lines into structured telemetry
 - `flipper_app/services/channel_scheduler.c/.h`
@@ -133,6 +164,9 @@ The current shared signal model is centered on:
 This lets the analyzer compare passive observation and joined-link behavior inside one retained
 evidence model.
 
+The canonical behavior tag is now `transport_kind`. Whether an action transmits RF is derived from
+that field instead of being stored separately as `active_rf`.
+
 ## ESP32 Command and Telemetry Surface
 
 Important additive command families:
@@ -165,6 +199,12 @@ Important structured UART lines:
 Durable Wi-Fi profiles live on the Flipper SD card. The selected profile is staged into the ESP32
 only for the active router session.
 
+The current app also persists action-adjacent runtime config on SD:
+
+- `wifi_profiles.txt`
+- `router_speed_test.txt`
+- `active_targets.txt`
+
 That design keeps the main product split clear:
 
 - passive actions do not require join state
@@ -179,7 +219,7 @@ These must stay distinct in both code and UI:
   - passive on the air
   - used as bounded ground-truth checking
   - default no allowlist in the current product behavior
-- `Active Deauth Trial`
+- `Active Deauth`
   - packet-injection lab action
   - allowlist still required
   - bounded duration

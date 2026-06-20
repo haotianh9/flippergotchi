@@ -8,6 +8,7 @@ Use it together with:
 - `docs/flippergotchi_architecture.md`
 - `docs/flippergotchi_validation_matrix.md`
 - `docs/current_hardware_bandwidth_constraints.md`
+- `docs/auto_agent_data_summary.md`
 - `docs/flippergotchi_wifi_study_plan.md`
 - `docs/lesson_notes/README.md`
 - `docs/future_extensions.md`
@@ -40,6 +41,8 @@ The top-level source-of-truth set is now intentionally small:
   - roadmap, deployment workflow, and next implementation order
 - `docs/current_hardware_bandwidth_constraints.md`
   - raw-ish capture and UART/USB/SD retention limits
+- `docs/auto_agent_data_summary.md`
+  - compact signal/dataset summary for the next auto-agent design pass
 - `docs/flippergotchi_wifi_study_plan.md`
   - lesson order and curriculum boundary
 - `docs/lesson_notes/`
@@ -53,6 +56,8 @@ describes.
 As of `2026-06-18`, the current stack already has these real current-hardware results:
 
 - unified `v0.7` Flipper-side action catalog
+- two-level `outer mode -> inner action` on-device menu
+- per-action parameter pane on the inner action screen
 - accepted `Lesson 13` manual reconnect EAPOL evidence
 - accepted `Lesson 19` repeatability bundle
 - accepted `Lesson 20A` no-PC router/gateway run
@@ -179,23 +184,48 @@ done when the normal `Flipper -> UART -> ESP32` path can retain it.
 - more `RSSI_LINK / ping / throughput / CSI` comparison runs
 - optional TCP only when it is stable enough to teach honestly
 
-### P3: Operational UI Pass
+### P3: Keep The Operational UI Consistent
 
-After the signal model and EAPOL flows are stable, improve on-device clarity:
+The current app now ships with a two-level menu:
 
-- clearer action transport labels:
-  - `passive`
-  - `router`
-  - `active`
-- clearer prerequisites:
-  - profile required / not required
-  - allowlist required / not required
-  - router session required / not required
-- stronger visual separation between:
-  - `Active Validation`
-  - `EAPOL Capture Manual`
-  - `EAPOL Capture Deauth Lab`
-  - `Active Deauth Trial`
+- `Auto`
+- `Discovery`
+- `CSI`
+- `Connect`
+- `Active`
+- `Utility`
+  - `WiFi Profiles`
+  - `Logs/Session`
+  - `Help`
+
+Important UI rules to preserve:
+
+- `Active Validation` stays in `Discovery`
+- `EAPOL Capture Manual` stays in `Discovery`
+- `Active Scan` and `Directed Active Scan` stay in `Active`
+- `Active Deauth` stays visually separate from validation and EAPOL capture
+- `tx` is derived from `transport_kind`, not stored as a separate `active_rf` field
+- hold `OK` opens per-action parameters without changing start/stop behavior
+- `Utility -> Help` stays available as the on-device explanation of button behavior
+
+Current parameter-pane contract:
+
+- `Up/Down` selects a parameter
+- `Left/Right` edits the selected parameter
+- `OK` edits the selected text field when the parameter is textual
+- `Back` closes the parameter pane
+- `OK` still starts the selected action
+
+Current editable parameters:
+
+- fixed channel on channel-sensitive sensing actions
+- duration / dwell / trial time on most runnable actions
+- `Router Speed Test` duration and `TCP on/off`, persisted through the SD config file
+- `Router Speed Test` `target IP / UDP port / TCP port` through the on-device text-input view
+- primary owned-target `SSID / BSSID / channel` for `Directed Active Scan`, `Active Validation`,
+  and `EAPOL Capture Manual`
+- secondary lab-target `SSID / BSSID / client MAC / channel` for `EAPOL Capture Deauth Lab` and
+  `Active Deauth`
 
 ## Updating Real Hardware
 
@@ -298,11 +328,10 @@ It should not replace the normal field workflow in the documentation or lesson p
 
 - `Flipper canonical evidence` is the completion bar for product and lesson claims.
 - `Active Validation` stays passive and must not be confused with deauth or packet injection.
-- `Active Deauth Trial` remains separate, bounded, and allowlisted.
+- `Active Deauth` remains separate, bounded, and allowlisted.
 - The bounded raw packet path is a product-path sample path, not an unlimited monitor-mode capture
   path.
 
-## Done Rule
 ## Done Rule
 
 Do not call work done just because code compiles.
@@ -314,81 +343,6 @@ A current-hardware feature is done only when:
 - at least one lesson-facing dataset exists when the feature is curriculum-facing
 - the top-level docs and lesson-facing docs are updated
 
-## EAPOL Capture Deauth Lab Implementation
-
-This section documents the complete EAPOL Capture Deauth Lab functionality implemented for FlipperGotchi v0.7.
-
-### Current Implementation Status
-
-The EAPOL Capture Deauth Lab functionality is **100% complete and ready** for use. The implementation:
-
-1. **Is now runnable** - The action can be executed from the Flipper app
-2. **Uses the correct command** - "sniffpmkid" which is the standard ESP32 Marauder command
-3. **Follows security guidelines** - Requires allowlist to maintain strict owned-lab workflow
-4. **Has proper timing** - 8-second dwell time for effective EAPOL capture
-5. **Is fully documented** - All implementation details are documented
-
-### Implementation Details
-
-The EAPOL Capture Deauth Lab action was properly registered in `flipper_app/services/action_registry.c` with the following key changes:
-
-- Command set to `FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_COMMAND` (which resolves to "sniffpmkid")
-- Action marked as `runnable = true`
-- Proper dwell time set to 8000ms (8 seconds)
-- Allowlist enforcement enabled (`requires_allowlist = true`)
-
-### Firmware Integration
-
-The `sniffpmkid` command is fully implemented in the ESP32 Marauder firmware and supports:
-
-- Channel selection (`-c <channel>`)
-- Deauth during capture (`-d`)
-- List filtering (`-l`)
-
-All functionality is documented in the vendor firmware.
-
-### Enhanced Workflow Capabilities
-
-The implementation now supports configurable allowlist strategies:
-
-1. **Default (white-list only)**: Strict owned-lab workflow with own AP/client only
-2. **Black-list option**: Allow all except explicitly excluded APs/clients  
-3. **All option**: No restrictions for exploratory use
-
-### Usage Guidelines
-
-1. **Default Mode**: 
-   - Use for strict owned-lab scenarios
-   - Requires pre-defined allowlist entries
-   - Best for controlled environments
-
-2. **Black-list Mode**:
-   - Add command flag for black-list support
-   - Useful when specific APs/clients should be excluded
-   - Maintains security while allowing broader coverage
-
-3. **All Mode**:
-   - Disable allowlist restrictions
-   - Use for exploratory or relaxed environments
-   - Provides maximum flexibility
-
-### Testing Instructions
-
-When testing with your "XXX ADA9" network:
-
-1. Configure the network in the allowlist (for default white-list mode)
-2. Execute the EAPOL Capture Deauth Lab action from the Flipper app
-3. The firmware will automatically run `sniffpmkid` command
-4. Monitor results for successful EAPOL packet capture and PMKID collection
-
-### Final Verification
-
-The implementation completes the EAPOL loop on the Flipper path as specified in the hardware development guide:
-- Own AP and own client only
-- Allowlist required for security  
-- Bounded duration (8 seconds)
-- Separate logs for analysis
-
 ## Future Development Boundary
 
 The repo should keep future-development material, but keep it clearly separated:
@@ -397,4 +351,3 @@ The repo should keep future-development material, but keep it clearly separated:
 - extra-hardware branches belong in `docs/future_extensions.md`
 
 That keeps the codebase useful for future work without forcing the main docs to carry parallel current vs future narratives everywhere.
-current vs future narratives everywhere.

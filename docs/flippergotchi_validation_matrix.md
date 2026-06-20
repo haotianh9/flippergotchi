@@ -54,7 +54,7 @@ read.
 | `Router CSI Summary` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200502_CSIRSum/` and Lesson 10 data | accepted joined-link CSI summary path |
 | `Router CSI Raw` | smoke | `experiments/flipper_sd/devrun_2026-05-23_205324_CSIRRaw/` | engineering smoke path, not a full retained raw curriculum path |
 | `Active Validation` | accepted | `experiments/flipper_sd/devrun_2026-05-23_180047_Validate/` and Lesson 11 data | passive validation path remains separate from deauth |
-| `Active Deauth Trial` | accepted | `experiments/flipper_sd/devrun_2026-05-23_171120_Deauth/` and Lesson 12 data | bounded owned-lab action with allowlist |
+| `Active Deauth` | accepted | `experiments/flipper_sd/devrun_2026-05-23_171120_Deauth/` and Lesson 12 data | bounded owned-lab action with allowlist |
 | `EAPOL Capture Manual` | accepted | `docs/lesson_notes/lesson_13_eapol_reconnect_observation/data/manual_reconnect_primary_2026-06-17/` | accepted manual reconnect EAPOL evidence |
 | `EAPOL Capture Deauth Lab` | partial | support material under Lesson 13 and Lesson 12 data | workflow boundary is documented, but a standalone accepted closed-loop retained bundle still needs to be recaptured cleanly |
 

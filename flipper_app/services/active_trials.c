@@ -84,11 +84,22 @@ static bool flippergotchi_active_trials_ssid_configured(const char* value) {
 }
 
 static void flippergotchi_active_trials_load_target(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
     size_t index,
     FlipperGotchiConfiguredTarget* target) {
     if(!target) return;
 
-    if(index == 1U) {
+    const FlipperGotchiActiveTargetConfig* source = NULL;
+    if(targets_config) {
+        source = (index == 1U) ? &targets_config->secondary : &targets_config->primary;
+    }
+
+    if(source) {
+        target->ssid = source->ssid;
+        target->bssid = source->bssid;
+        target->client_mac = source->client_mac;
+        target->channel = source->channel;
+    } else if(index == 1U) {
         target->ssid = FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID_2;
         target->bssid = FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID_2;
         target->client_mac = FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_CLIENT_MAC_2;
@@ -102,6 +113,7 @@ static void flippergotchi_active_trials_load_target(
 }
 
 static bool flippergotchi_active_trials_select_target(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
     FlipperGotchiConfiguredTarget* target,
     bool require_ssid,
     bool require_client_mac,
@@ -112,7 +124,7 @@ static bool flippergotchi_active_trials_select_target(
         FlipperGotchiConfiguredTarget candidate;
         uint8_t bssid_bytes[6] = {0};
         uint8_t client_bytes[6] = {0};
-        flippergotchi_active_trials_load_target(order[i], &candidate);
+        flippergotchi_active_trials_load_target(targets_config, order[i], &candidate);
 
         if(require_ssid && !flippergotchi_active_trials_ssid_configured(candidate.ssid)) {
             continue;
@@ -147,6 +159,7 @@ static uint32_t flippergotchi_eapol_manual_capped_ms(void) {
 }
 
 bool flippergotchi_active_trials_build_plan(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
     FlipperGotchiActiveTrialPlan* plan,
     char* reason,
     size_t reason_size) {
@@ -163,7 +176,8 @@ bool flippergotchi_active_trials_build_plan(
     }
 
     FlipperGotchiConfiguredTarget target;
-    if(!flippergotchi_active_trials_select_target(&target, false, false, true)) {
+    if(!flippergotchi_active_trials_select_target(
+           targets_config, &target, false, false, true)) {
         flippergotchi_active_trials_reason(reason, reason_size, "configure owned lab target");
         return false;
     }
@@ -181,13 +195,17 @@ bool flippergotchi_active_trials_build_plan(
     return true;
 }
 
-bool flippergotchi_active_trials_target_configured(char* reason, size_t reason_size) {
+bool flippergotchi_active_trials_target_configured(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
+    char* reason,
+    size_t reason_size) {
     if(!FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED) {
         flippergotchi_active_trials_reason(reason, reason_size, "active modules disabled");
         return false;
     }
 
-    if(!flippergotchi_active_trials_select_target(NULL, false, false, true)) {
+    if(!flippergotchi_active_trials_select_target(
+           targets_config, NULL, false, false, true)) {
         flippergotchi_active_trials_reason(reason, reason_size, "configure owned lab target");
         return false;
     }
@@ -197,6 +215,7 @@ bool flippergotchi_active_trials_target_configured(char* reason, size_t reason_s
 }
 
 bool flippergotchi_active_validation_target_configured(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
     bool require_configured_target,
     char* reason,
     size_t reason_size) {
@@ -210,7 +229,8 @@ bool flippergotchi_active_validation_target_configured(
         return true;
     }
 
-    if(!flippergotchi_active_trials_select_target(NULL, true, false, false)) {
+    if(!flippergotchi_active_trials_select_target(
+           targets_config, NULL, true, false, false)) {
         flippergotchi_active_trials_reason(reason, reason_size, "configure owned AP target");
         return false;
     }
@@ -220,6 +240,7 @@ bool flippergotchi_active_validation_target_configured(
 }
 
 bool flippergotchi_active_validation_build_plan(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
     FlipperGotchiActiveValidationPlan* plan,
     bool require_configured_target,
     uint8_t fallback_channel,
@@ -232,14 +253,15 @@ bool flippergotchi_active_validation_build_plan(
 
     memset(plan, 0, sizeof(FlipperGotchiActiveValidationPlan));
     if(!flippergotchi_active_validation_target_configured(
-           require_configured_target, reason, reason_size)) {
+           targets_config, require_configured_target, reason, reason_size)) {
         return false;
     }
 
     plan->dwell_ms = flippergotchi_active_validation_capped_ms();
     if(require_configured_target) {
         FlipperGotchiConfiguredTarget target;
-        if(!flippergotchi_active_trials_select_target(&target, true, false, false)) {
+        if(!flippergotchi_active_trials_select_target(
+               targets_config, &target, true, false, false)) {
             flippergotchi_active_trials_reason(reason, reason_size, "configure owned AP target");
             return false;
         }
@@ -264,6 +286,7 @@ bool flippergotchi_active_validation_build_plan(
 }
 
 bool flippergotchi_eapol_manual_build_plan(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
     FlipperGotchiEapolCapturePlan* plan,
     uint8_t fallback_channel,
     char* reason,
@@ -279,12 +302,12 @@ bool flippergotchi_eapol_manual_build_plan(
         return false;
     }
 
-    plan->active_rf = false;
     plan->requires_allowlist = false;
     plan->dwell_ms = flippergotchi_eapol_manual_capped_ms();
 
     FlipperGotchiConfiguredTarget target;
-    bool have_target = flippergotchi_active_trials_select_target(&target, true, false, false);
+    bool have_target =
+        flippergotchi_active_trials_select_target(targets_config, &target, true, false, false);
 
     if(have_target) {
         plan->channel =
@@ -326,6 +349,84 @@ bool flippergotchi_eapol_manual_build_plan(
     return true;
 }
 
+bool flippergotchi_eapol_deauth_target_configured(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
+    char* reason,
+    size_t reason_size) {
+    if(!FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_COMMAND[0]) {
+        flippergotchi_active_trials_reason(reason, reason_size, "configure deauth EAPOL command");
+        return false;
+    }
+
+    if(!flippergotchi_active_trials_select_target(
+           targets_config, NULL, false, true, true)) {
+        flippergotchi_active_trials_reason(reason, reason_size, "configure lab AP/client target");
+        return false;
+    }
+
+    flippergotchi_active_trials_reason(reason, reason_size, "ready");
+    return true;
+}
+
+bool flippergotchi_eapol_deauth_build_plan(
+    const FlipperGotchiActiveTargetsConfig* targets_config,
+    FlipperGotchiEapolCapturePlan* plan,
+    char* reason,
+    size_t reason_size) {
+    if(!plan) {
+        flippergotchi_active_trials_reason(reason, reason_size, "missing plan");
+        return false;
+    }
+
+    memset(plan, 0, sizeof(FlipperGotchiEapolCapturePlan));
+    if(!flippergotchi_eapol_deauth_target_configured(targets_config, reason, reason_size)) {
+        return false;
+    }
+
+    FlipperGotchiConfiguredTarget target;
+    if(!flippergotchi_active_trials_select_target(
+           targets_config, &target, false, true, true)) {
+        flippergotchi_active_trials_reason(reason, reason_size, "configure lab AP/client target");
+        return false;
+    }
+
+    plan->requires_allowlist = true;
+    plan->dwell_ms = FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_DWELL_MS;
+    if(plan->dwell_ms == 0U) {
+        plan->dwell_ms = 8000U;
+    }
+    if(plan->dwell_ms > FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS) {
+        plan->dwell_ms = FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS;
+    }
+
+    plan->channel = target.channel;
+    snprintf(plan->ssid, sizeof(plan->ssid), "%s", target.ssid);
+    snprintf(plan->bssid, sizeof(plan->bssid), "%s", target.bssid);
+    snprintf(plan->client_mac, sizeof(plan->client_mac), "%s", target.client_mac);
+    snprintf(plan->channel_command, sizeof(plan->channel_command), "channel -s %u", plan->channel);
+    snprintf(plan->clear_ap_command, sizeof(plan->clear_ap_command), "clearlist -a");
+    snprintf(plan->clear_sta_command, sizeof(plan->clear_sta_command), "clearlist -c");
+    snprintf(
+        plan->add_ap_command,
+        sizeof(plan->add_ap_command),
+        "add -a -b %s -ch %u",
+        plan->bssid,
+        plan->channel);
+    snprintf(
+        plan->add_sta_command,
+        sizeof(plan->add_sta_command),
+        "add -c %s",
+        plan->client_mac);
+    snprintf(
+        plan->capture_command,
+        sizeof(plan->capture_command),
+        "%s -d -l -c %u",
+        FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_COMMAND,
+        plan->channel);
+    flippergotchi_active_trials_reason(reason, reason_size, "ready");
+    return true;
+}
+
 static void flippergotchi_active_trials_json_escape(
     char* dest,
     size_t dest_size,
@@ -364,7 +465,7 @@ void flippergotchi_active_trials_write_log(
     int len = snprintf(
         line,
         sizeof(line),
-        "{\"type\":\"active_deauth_trial\",\"module\":\"Active Deauth Trial\","
+        "{\"type\":\"active_deauth_trial\",\"module\":\"Active Deauth\","
         "\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
         "\"ch\":%u,\"trial_ms\":%lu,\"bssid\":\"%s\",\"note\":\"%s\"}\n",
         phase ? phase : "",
@@ -441,7 +542,7 @@ void flippergotchi_eapol_capture_write_log(
         sizeof(line),
         "{\"type\":\"eapol_capture\",\"module\":\"%s\",\"phase\":\"%s\","
         "\"tick\":%lu,\"cycle\":%lu,\"ch\":%u,\"dwell_ms\":%lu,"
-        "\"active_rf\":%s,\"requires_allowlist\":%s,"
+        "\"requires_allowlist\":%s,"
         "\"bssid\":\"%s\",\"ssid\":\"%s\",\"client_mac\":\"%s\","
         "\"observed_eapol\":%d,\"note\":\"%s\"}\n",
         module_name ? module_name : "EAPOL Capture",
@@ -450,7 +551,6 @@ void flippergotchi_eapol_capture_write_log(
         (unsigned long)cycle,
         plan->channel,
         (unsigned long)plan->dwell_ms,
-        plan->active_rf ? "true" : "false",
         plan->requires_allowlist ? "true" : "false",
         plan->bssid,
         escaped_ssid,

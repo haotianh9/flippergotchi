@@ -15,7 +15,7 @@ Current diagnostic runs:
     - `TX fgscan -type active -ssid "<redacted-target>" -channel 1 -duration 5000`
     - `FGSCAN DONE COUNT:0`
   - `module_28.jsonl`
-    - `active_rf=true`
+    - `transport_kind=active`
     - `requires_allowlist=true`
 
 ## Current Lesson Conclusion

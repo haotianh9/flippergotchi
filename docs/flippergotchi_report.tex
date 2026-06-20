@@ -169,12 +169,12 @@ Phase & Flow \\
 \texttt{Action selection} & The idle UI browses one action catalog. Left/right cycle actions inside the current category filter, up/down change category, OK starts the selected action, and OK while running stops it. \\
 \texttt{Start run} & OK resets per-run counters, records the selected action and strategy, opens raw log, telemetry JSONL, action JSONL, and optional window JSONL files under apps\_data/flippergotchi, then starts the worker. \\
 \texttt{Auto policy loop} & Auto Agent and Scheduler Benchmark probe capabilities with fgcap, bootstrap channel discovery with AP Scan when needed, run scheduler-driven passive observation, inject passive CSI summary periodically, and optionally add router or active actions when prerequisites and policy allow them. \\
-\texttt{Single-action run} & AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Router Link Check, CSI actions, Active Validation, and Active Deauth Trial dispatch one bounded action plan and log action metadata around the run. Cold manual Beacon and Packet runs now self-bootstrap scheduler candidates with a bounded AP Scan before their dwell windows start. \\
+\texttt{Single-action run} & AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Router Link Check, CSI actions, Active Validation, and Active Deauth dispatch one bounded action plan and log action metadata around the run. Cold manual Beacon and Packet runs now self-bootstrap scheduler candidates with a bounded AP Scan before their dwell windows start. \\
 \texttt{UART receive path} & The serial IRQ pushes bytes into a Furi stream buffer. The UART worker drains chunks and calls the app RX callback. \\
 \texttt{Line processing} & The RX callback writes raw bytes to the raw log, assembles newline-terminated text, parses AP/beacon/CSI/router/capability telemetry, updates scheduler observations for AP events, updates the active window, remembers BSSIDs, and writes event JSONL plus host NDJSON. \\
 \texttt{Window finish} & A sniff window is converted into FlipperGotchiDwellWindow, scored with a component breakdown, written to windows\_N.jsonl, and used to select the next channel/dwell. \\
 \texttt{Stop and cleanup} & Stop sends stopscan, joins the worker thread, closes any active window, syncs/closes logs, frees UART/storage/UI resources, restores OTG state, and re-enables expansion. \\
-\texttt{Active actions} & Active Validation and Active Deauth Trial are first-class actions. They require owned-network configuration, remain bounded, and are only auto-selectable when the dedicated auto-allow flags are enabled. \\
+\texttt{Active actions} & Active Validation and Active Deauth are first-class actions. They require owned-network configuration, remain bounded, and are only auto-selectable when the dedicated auto-allow flags are enabled. \\
 \texttt{Offline analysis} & The analyzer merges JSONL telemetry and raw Marauder logs into normalized Observation records, channel summaries, AP summaries, aggregate windows, and a recommendation. \\
 \texttt{Wireshark export} & The exporter serializes telemetry/analysis records as JSON UDP payloads inside pseudo Ethernet/IPv4 packets, preserving tick-derived timing for Wireshark and pyshark workflows. \\
 \bottomrule
@@ -281,7 +281,7 @@ The app writes four primary on-device products: raw UART text, event telemetry J
 \subsection{Module JSONL}
 \begin{verbatim}
 {"type":"module","phase":"start|stop","tick":uint32,"cycle":uint32,
- "module":"name","strategy":"name","active_rf":bool,
+ "module":"name","strategy":"name","transport_kind":"passive|router|active|utility",
  "runnable":bool,"requires_allowlist":bool,"allowlist_ok":bool,
  "raw_log":"path","telemetry_log":"path","windows_log":"path"}
 \end{verbatim}
@@ -321,7 +321,7 @@ recorded in \path{experiments/flipper_sd/validation_snapshot_2026-05-23.md}. New
 lesson-tail datasets are curated under \path{docs/lesson_notes/lesson_XX_topic/data/}.
 
 \begin{itemize}
-\item Verified in the May 23 baseline over the real Flipper UART path: \texttt{AP Scan}, \texttt{Beacon Sniffer}, \texttt{Packet Sniffer}, \texttt{Tracked AP}, \texttt{Passive CSI Summary}, \texttt{Passive CSI Raw}, \texttt{Router Link Check}, \texttt{Router CSI Summary}, \texttt{Router CSI Raw}, \texttt{Active Validation}, \texttt{Scheduler Benchmark}, \texttt{Active Deauth Trial}, and \texttt{Auto Agent}.
+\item Verified in the May 23 baseline over the real Flipper UART path: \texttt{AP Scan}, \texttt{Beacon Sniffer}, \texttt{Packet Sniffer}, \texttt{Tracked AP}, \texttt{Passive CSI Summary}, \texttt{Passive CSI Raw}, \texttt{Router Link Check}, \texttt{Router CSI Summary}, \texttt{Router CSI Raw}, \texttt{Active Validation}, \texttt{Scheduler Benchmark}, \texttt{Active Deauth}, and \texttt{Auto Agent}.
 \item Cold manual scheduler-backed discovery actions are now usable from the host helper: \texttt{Beacon Sniffer} and \texttt{Packet Sniffer} automatically bootstrap channel candidates with a bounded \texttt{scanall} stage before their own dwell windows begin.
 \item \texttt{Packet Sniffer} is now a real configured \texttt{sniffraw} action. Its structured evidence is primarily the on-device window record, which accumulates packet-activity counters such as \texttt{probes}, \texttt{data\_frames}, and \texttt{eapol}.
 \item \texttt{Active Validation} is now a distinct fixed-channel validation workflow. On the air it remains passive: it sets a chosen channel, runs bounded \texttt{sniffbeacon}, and records explicit validation phases plus whether the expected target SSID/BSSID pair was actually observed.
@@ -432,7 +432,7 @@ this report in separate study notes.
 \item Separate lesson notes with both theory focus and exact retained evidence: \path{docs/lesson_notes/}.
 \item Current development guide and roadmap entry point: \path{docs/current_hardware_development_guide.md}.
 \item Future directions such as GPS, ESP32-C5, LoRa, HaLow, and openwifi are explicitly kept out of the current lesson path; see \path{docs/future_extensions.md}.
-\item \texttt{Active Deauth Trial} remains part of the project, but in the course boundary it is treated only as a manual controlled owned-network lab, not as default auto-loop behavior.
+\item \texttt{Active Deauth} remains part of the project, but in the course boundary it is treated only as a manual controlled owned-network lab, not as default auto-loop behavior.
 \end{itemize}
 
 \IfFileExists{generated/flippergotchi_report_analysis.tex}{

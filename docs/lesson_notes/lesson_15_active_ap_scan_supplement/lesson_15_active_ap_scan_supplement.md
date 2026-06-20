@@ -13,7 +13,7 @@ the same current hardware performs an explicit active scan.
 
 - passive AP inventory observes what is already on the air
 - active AP discovery sends probe traffic to elicit responses
-- `active_rf=true` matters because this action is no longer purely observational
+- `transport_kind=active` matters because this action is no longer purely observational
 - directed active scan is most meaningful when tied to a known or allowlisted target
 - active results should stay separate from passive inventory in logs and analysis
 
@@ -23,7 +23,7 @@ The current v0.7 stack now proves all of these on the real Flipper product path:
 
 - `fgscan -type active ...` is emitted from the Flipper app
 - `FGSCAN DONE COUNT:<n>` is returned by the ESP32
-- `Active Scan` and `Directed Active Scan` module metadata are written with `active_rf=true`
+- `Active Scan` and `Directed Active Scan` module metadata are written with `transport_kind=active`
 
 Current diagnostic runs:
 

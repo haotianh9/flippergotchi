@@ -8,7 +8,7 @@
 
 ## Core Action
 
-- `Active Deauth Trial`
+- `Active Deauth`
 
 ## Retained Data
 
@@ -56,12 +56,12 @@ flowchart LR
     B --> C[complete<br/>time limit reached]
 ```
 
-### Deauth Trial Phase Trace
+### Active Deauth Phase Trace
 
 | Phase | Meaning | Retained Value |
 | --- | --- | --- |
 | `armed` | operator explicitly started the lab | yes |
-| `start` | bounded deauth trial began | `trial_ms = 1000` |
+| `start` | bounded active deauth began | `trial_ms = 1000` |
 | `complete` | trial stopped by time cap | `time limit reached` |
 
 ## Suggested Reading Order

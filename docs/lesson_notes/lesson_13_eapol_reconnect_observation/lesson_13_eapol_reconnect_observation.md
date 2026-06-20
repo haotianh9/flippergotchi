@@ -13,7 +13,7 @@
 - `EAPOL Capture Manual`
 - `Packet Sniffer`
 - `Router Link Check`
-- optional controlled comparison with `Active Deauth Trial`
+- optional controlled comparison with `Active Deauth`
 
 ## Retained Data
 
@@ -48,7 +48,7 @@ Supporting retained run:
 - That run succeeded only after correcting the target from stale `channel 6` to actual `channel 11`.
 - The retained `module_87.jsonl` confirms a successful passive manual reconnect observation:
   - `observed_eapol = 8`
-  - `active_rf = false`
+  - `transport_kind = passive`
   - `dwell_ms = 15000`
 - The retained `windows_47.jsonl` shows the same window at packet-summary level:
   - `mgmt_frames = 9829`

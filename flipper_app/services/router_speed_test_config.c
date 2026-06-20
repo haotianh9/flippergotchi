@@ -129,3 +129,43 @@ bool flippergotchi_router_speed_test_config_load(
     storage_file_free(file);
     return ok;
 }
+
+bool flippergotchi_router_speed_test_config_save(
+    Storage* storage,
+    const FlipperGotchiRouterSpeedTestConfig* config) {
+    if(!storage || !config) return false;
+
+    if(!storage_simply_mkdir(storage, EXT_PATH("apps_data"))) return false;
+    if(!storage_simply_mkdir(storage, EXT_PATH("apps_data/flippergotchi"))) return false;
+
+    File* file = storage_file_alloc(storage);
+    if(!file) return false;
+
+    bool ok = false;
+    if(storage_file_open(
+           file,
+           FLIPPERGOTCHI_ROUTER_SPEED_TEST_CONFIG_FILE,
+           FSAM_WRITE,
+           FSOM_CREATE_ALWAYS)) {
+        char text[256];
+        int len = snprintf(
+            text,
+            sizeof(text),
+            "target_ip=%s\nudp_port=%u\ntcp_port=%u\nduration_ms=%lu\ntcp_enabled=%s\n",
+            config->target_ip,
+            (unsigned int)config->udp_port,
+            (unsigned int)config->tcp_port,
+            (unsigned long)config->duration_ms,
+            config->tcp_enabled ? "true" : "false");
+        if(len > 0 && (size_t)len < sizeof(text)) {
+            ok = storage_file_write(file, text, (size_t)len) == (size_t)len;
+            if(ok) {
+                storage_file_sync(file);
+            }
+        }
+        storage_file_close(file);
+    }
+
+    storage_file_free(file);
+    return ok;
+}

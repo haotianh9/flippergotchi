@@ -11,7 +11,7 @@ This is a planning-oriented filled sheet using `docs/flippergotchi_wifi_study_te
 - `passive inventory`: observe APs without transmitting active probe traffic.
 - `active discovery`: send probe traffic to discover AP responses.
 - `directed active scan`: target one SSID or allowlisted discovery scope.
-- `active_rf`: metadata flag showing the action transmitted RF traffic.
+- `transport_kind=active`: canonical metadata signal showing the action is on the active RF path.
 - `allowlist`: explicit permission boundary for targeted active behavior.
 
 ## 2. Retained Runs Used
@@ -35,7 +35,7 @@ This is a planning-oriented filled sheet using `docs/flippergotchi_wifi_study_te
 | ESP32 output | `FGSCAN RESULT ...`, `FGSCAN DONE COUNT:<n>` |
 | Flipper actions | `Active Scan`, `Directed Active Scan` |
 | Telemetry kind | `active_scan_ap` |
-| Module metadata | `active_rf=true`, `requires_allowlist=true` |
+| Module metadata | `transport_kind=active`, `requires_allowlist=true` |
 | Analyzer split | passive inventory vs active discovery |
 
 ## 5. What This Action Actually Observed
@@ -52,7 +52,7 @@ This is a planning-oriented filled sheet using `docs/flippergotchi_wifi_study_te
 ## 7. Signal And Telemetry Notes
 
 - current `kind`: `active_scan_ap`
-- current module field: `active_rf=true`
+- current module field: `transport_kind=active`
 - current log marker: explicit active-scan stage
 - current analyzer split: passive vs active AP results
 

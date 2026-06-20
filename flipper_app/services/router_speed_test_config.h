@@ -23,3 +23,6 @@ bool flippergotchi_router_speed_test_config_load(
     Storage* storage,
     FlipperGotchiRouterSpeedTestConfig* config);
 
+bool flippergotchi_router_speed_test_config_save(
+    Storage* storage,
+    const FlipperGotchiRouterSpeedTestConfig* config);

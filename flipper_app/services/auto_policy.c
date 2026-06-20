@@ -132,7 +132,7 @@ FlipperGotchiAutoDecision flippergotchi_auto_policy_select(
            FLIPPERGOTCHI_AUTO_ACTIVE_DEAUTH_INTERVAL)) {
         return flippergotchi_auto_policy_make(
             FlipperGotchiActionKindActiveDeauthTrial,
-            "active: deauth trial configured, allowlisted, and auto-eligible");
+            "active: deauth configured, allowlisted, and auto-eligible");
     }
 
     if(flippergotchi_auto_policy_action_ready(context, FlipperGotchiActionKindPacketSniffer) &&

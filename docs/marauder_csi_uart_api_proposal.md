@@ -37,7 +37,7 @@ Outside CSI, the same unified action catalog also exposes:
 - `Packet Sniffer`
 - `Tracked AP`
 - `Active Validation`
-- `Active Deauth Trial`
+- `Active Deauth`
 
 ## Preferred Command Surface
 
@@ -112,7 +112,7 @@ Current active mapping:
 
 - `Active Validation` -> fixed-channel validation using `channel -s <n>` plus bounded
   `sniffbeacon`
-- `Active Deauth Trial` -> fixed-channel bounded
+- `Active Deauth` -> fixed-channel bounded
   `attack -t deauth -s <allowlisted-bssid> -d ff:ff:ff:ff:ff:ff`
 
 The Flipper app does not treat `Active Validation` as a generic scan anymore. It now records

@@ -10,7 +10,7 @@
   - `sniffbeacon`
 - Default v0.7 behavior is:
   - `Active Validation`: no allowlist required
-  - `Active Deauth Trial`: allowlist still required
+  - `Active Deauth`: allowlist still required
 
 ## Core Action
 

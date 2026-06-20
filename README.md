@@ -7,13 +7,35 @@ host USB export. The ESP32 side remains a Marauder-compatible command receiver a
 ## FlipperGotchi v0.7
 
 The app now uses one unified action catalog instead of separate `Legacy` and `Sensing` families.
-Every first-class function is exposed through the same action browser and logging path:
+Every first-class function is exposed through the same action browser and logging path. The current
+UI is a two-level menu: outer modes for navigation, then inner action selection inside each mode.
 
-- `Discovery`: Auto Agent, AP Scan, Active Scan, Directed Active Scan, Beacon Sniffer, Packet Sniffer, Scheduler Benchmark, Tracked AP
+- `Auto`: Auto Agent, Scheduler Benchmark
+- `Discovery`: AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Active Validation, EAPOL Capture Manual
 - `CSI`: Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw
-- `Router`: Router Link Check, Router Speed Test
-- `Active`: Active Validation, Active Deauth Trial
-- `Utility`: WiFi Profiles, Logs/Session
+- `Connect`: Router Link Check, Router Speed Test
+- `Active`: Active Scan, Directed Active Scan, EAPOL Capture Deauth Lab, Active Deauth
+- `Utility`: WiFi Profiles, Logs/Session, Help
+
+Current on-device controls:
+
+- outer menu: `Up/Down` change mode, `OK` opens mode
+- inner action view: `Left/Right` change action, `OK` starts, `Back` returns to outer menu
+- parameter pane: hold `OK` to open, `Up/Down` select parameter, `Left/Right` edit numeric/toggle values, `OK` edits text fields, `Back` closes
+- `Utility -> Help`: on-device button/function reminder for the two-level menu
+
+The current parameter pane exposes real per-action controls where they make sense, including:
+
+- fixed channel for channel-sensitive sensing actions such as `Beacon Sniffer`, `Packet Sniffer`,
+  `Passive CSI`, `Active Validation`, `EAPOL Capture Manual`, and `Active Scan`
+- duration / dwell / trial time for most runnable actions
+- `Router Speed Test` duration and `TCP on/off`, persisted through the SD-backed speed-test config
+- `Router Speed Test` `target IP / UDP port / TCP port`, edited on-device through the text-input view
+- owned-target fields for `Directed Active Scan`, `Active Validation`, `EAPOL Capture Manual`,
+  `EAPOL Capture Deauth Lab`, and `Active Deauth`, including `SSID / BSSID / client MAC / channel`
+
+Runtime and analyzer semantics still come from `transport_kind`. RF transmission status is derived
+from `transport_kind` instead of being stored as a separate `active_rf` field.
 
 The integrated auto agent is now a policy engine over that same catalog. It probes capabilities
 with `fgcap`, bootstraps channel discovery with `AP Scan`, runs scheduler-based passive observation,
@@ -34,6 +56,7 @@ configured and explicitly auto-eligible.
     - `docs/flippergotchi_validation_matrix.md`
     - `docs/current_hardware_development_guide.md`
     - `docs/current_hardware_bandwidth_constraints.md`
+    - `docs/auto_agent_data_summary.md`
 
 ## Flipper-Side Services
 
@@ -86,6 +109,11 @@ Durable Wi-Fi profiles live on the Flipper SD card in
 `/ext/apps_data/flippergotchi/wifi_profiles.txt`. The selected profile is staged into the ESP32 only
 for the active router session. Passwords must not be mirrored into raw logs, host NDJSON, UI text,
 or reports.
+
+Owned-target runtime config now also lives on Flipper SD in:
+
+- `/ext/apps_data/flippergotchi/active_targets.txt`
+- `/ext/apps_data/flippergotchi/router_speed_test.txt`
 
 The owned-network active trial defaults now target:
 
@@ -305,7 +333,7 @@ the parser/analyzer plumbing now exist in `v0.7`. What is still missing is the f
 retained dataset that turns Lesson `15` into a fully recaptured current-hardware lesson.
 
 `Active Validation` is part of the current course as an owned-target ground-truth step. `Active
-Deauth Trial` is also documented, but only as a manual controlled lab with allowlist and duration
+Deauth` is also documented, but only as a manual controlled lab with allowlist and duration
 bounds; it is not part of the default auto loop.
 
 ## Current Hardware Priorities

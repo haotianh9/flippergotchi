@@ -63,6 +63,7 @@ typedef enum {
     FlipperGotchiActionKindActiveDeauthTrial,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
+    FlipperGotchiActionKindHelp,
     FlipperGotchiActionKindCount,
 } FlipperGotchiActionKind;
 
@@ -81,7 +82,6 @@ typedef struct {
     bool manual_allowed;
     bool auto_allowed;
     bool runnable;
-    bool active_rf;
     bool requires_profile;
     bool requires_router_session;
     bool requires_allowlist;
@@ -123,6 +123,8 @@ const char* flippergotchi_action_output_name(FlipperGotchiActionOutputKind outpu
 
 const char* flippergotchi_action_risk_name(FlipperGotchiActionRiskLevel risk_level);
 
+bool flippergotchi_action_transport_transmits_rf(FlipperGotchiActionTransportKind transport_kind);
+
 uint32_t flippergotchi_action_dwell_ms(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_is_runnable(FlipperGotchiActionKind kind);
@@ -130,8 +132,6 @@ bool flippergotchi_action_is_runnable(FlipperGotchiActionKind kind);
 bool flippergotchi_action_is_manual_allowed(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_is_auto_allowed(FlipperGotchiActionKind kind);
-
-bool flippergotchi_action_is_active_rf(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_requires_profile(FlipperGotchiActionKind kind);
 
@@ -146,21 +146,6 @@ bool flippergotchi_action_uses_scheduler(FlipperGotchiActionKind kind);
 bool flippergotchi_action_opens_profiles(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_opens_logs(FlipperGotchiActionKind kind);
-
-bool flippergotchi_action_in_category(
-    FlipperGotchiActionKind kind,
-    FlipperGotchiActionCategory category);
-
-FlipperGotchiActionKind flippergotchi_action_next(
-    FlipperGotchiActionKind kind,
-    FlipperGotchiActionCategory category);
-
-FlipperGotchiActionKind flippergotchi_action_previous(
-    FlipperGotchiActionKind kind,
-    FlipperGotchiActionCategory category);
-
-FlipperGotchiActionKind flippergotchi_action_first_in_category(
-    FlipperGotchiActionCategory category);
 
 void flippergotchi_action_config_init(
     FlipperGotchiActionConfig* config,

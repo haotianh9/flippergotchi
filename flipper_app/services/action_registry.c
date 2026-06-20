@@ -20,7 +20,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = true,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -44,7 +43,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = true,
         .runnable = true,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -68,7 +66,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = true,
         .runnable = true,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -92,7 +89,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = FLIPPERGOTCHI_AUTO_ALLOW_PACKET_SNIFFER,
         .runnable = (sizeof(FLIPPERGOTCHI_PACKET_SNIFFER_COMMAND) > 1),
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -116,7 +112,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = true,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -140,7 +135,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = true,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -164,7 +158,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = (sizeof(FLIPPERGOTCHI_ACTIVE_SCAN_COMMAND) > 1),
-        .active_rf = true,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -188,7 +181,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = (sizeof(FLIPPERGOTCHI_DIRECTED_ACTIVE_SCAN_COMMAND) > 1),
-        .active_rf = true,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = true,
@@ -212,7 +204,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = FLIPPERGOTCHI_AUTO_ALLOW_PASSIVE_CSI,
         .runnable = true,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -236,7 +227,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = true,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -260,7 +250,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = FLIPPERGOTCHI_AUTO_ALLOW_ROUTER_ACTIONS,
         .runnable = true,
-        .active_rf = true,
         .requires_profile = true,
         .requires_router_session = true,
         .requires_allowlist = false,
@@ -284,7 +273,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = true,
-        .active_rf = true,
         .requires_profile = true,
         .requires_router_session = true,
         .requires_allowlist = false,
@@ -309,7 +297,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = FLIPPERGOTCHI_AUTO_ALLOW_ROUTER_ACTIONS,
         .runnable = true,
-        .active_rf = true,
         .requires_profile = true,
         .requires_router_session = true,
         .requires_allowlist = false,
@@ -334,7 +321,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = true,
-        .active_rf = true,
         .requires_profile = true,
         .requires_router_session = true,
         .requires_allowlist = false,
@@ -358,7 +344,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_VALIDATION,
         .runnable = true,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = FLIPPERGOTCHI_ACTIVE_VALIDATION_REQUIRE_ALLOWLIST,
@@ -382,7 +367,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = (sizeof(FLIPPERGOTCHI_EAPOL_CAPTURE_MANUAL_COMMAND) > 1),
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -406,7 +390,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = true,
-        .active_rf = true,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = true,
@@ -417,7 +400,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
     },
     {
         .kind = FlipperGotchiActionKindActiveDeauthTrial,
-        .name = "Active Deauth Trial",
+        .name = "Active Deauth",
         .short_name = "Deauth",
         .strategy = "owned-ap-deauth-trial",
         .command = "",
@@ -430,7 +413,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_DEAUTH,
         .runnable = true,
-        .active_rf = true,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = true,
@@ -454,7 +436,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = false,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -478,7 +459,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .manual_allowed = true,
         .auto_allowed = false,
         .runnable = false,
-        .active_rf = false,
         .requires_profile = false,
         .requires_router_session = false,
         .requires_allowlist = false,
@@ -486,6 +466,29 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .uses_scheduler = false,
         .opens_profiles = false,
         .opens_logs = true,
+    },
+    {
+        .kind = FlipperGotchiActionKindHelp,
+        .name = "Help",
+        .short_name = "Help",
+        .strategy = "button-help",
+        .command = "",
+        .category = FlipperGotchiActionCategoryUtility,
+        .transport_kind = FlipperGotchiActionTransportUtility,
+        .output_kind = FlipperGotchiActionOutputNone,
+        .risk_level = FlipperGotchiActionRiskLow,
+        .dwell_ms = 0,
+        .capability_flags = FlipperGotchiActionCapNone,
+        .manual_allowed = true,
+        .auto_allowed = false,
+        .runnable = false,
+        .requires_profile = false,
+        .requires_router_session = false,
+        .requires_allowlist = false,
+        .writes_windows = false,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
     },
 };
 
@@ -568,6 +571,11 @@ const char* flippergotchi_action_risk_name(FlipperGotchiActionRiskLevel risk_lev
     return flippergotchi_action_risk_names[risk_level];
 }
 
+bool flippergotchi_action_transport_transmits_rf(FlipperGotchiActionTransportKind transport_kind) {
+    return transport_kind == FlipperGotchiActionTransportRouter ||
+           transport_kind == FlipperGotchiActionTransportActive;
+}
+
 uint32_t flippergotchi_action_dwell_ms(FlipperGotchiActionKind kind) {
     return flippergotchi_action_descriptor(kind)->dwell_ms;
 }
@@ -582,10 +590,6 @@ bool flippergotchi_action_is_manual_allowed(FlipperGotchiActionKind kind) {
 
 bool flippergotchi_action_is_auto_allowed(FlipperGotchiActionKind kind) {
     return flippergotchi_action_descriptor(kind)->auto_allowed;
-}
-
-bool flippergotchi_action_is_active_rf(FlipperGotchiActionKind kind) {
-    return flippergotchi_action_descriptor(kind)->active_rf;
 }
 
 bool flippergotchi_action_requires_profile(FlipperGotchiActionKind kind) {
@@ -614,50 +618,6 @@ bool flippergotchi_action_opens_profiles(FlipperGotchiActionKind kind) {
 
 bool flippergotchi_action_opens_logs(FlipperGotchiActionKind kind) {
     return flippergotchi_action_descriptor(kind)->opens_logs;
-}
-
-bool flippergotchi_action_in_category(
-    FlipperGotchiActionKind kind,
-    FlipperGotchiActionCategory category) {
-    if(category == FlipperGotchiActionCategoryAll) return true;
-    return flippergotchi_action_descriptor(kind)->category == category;
-}
-
-FlipperGotchiActionKind flippergotchi_action_first_in_category(
-    FlipperGotchiActionCategory category) {
-    for(size_t i = 0; i < COUNT_OF(flippergotchi_actions); i++) {
-        if(flippergotchi_action_in_category(flippergotchi_actions[i].kind, category)) {
-            return flippergotchi_actions[i].kind;
-        }
-    }
-
-    return FlipperGotchiActionKindAutoAgent;
-}
-
-FlipperGotchiActionKind flippergotchi_action_next(
-    FlipperGotchiActionKind kind,
-    FlipperGotchiActionCategory category) {
-    uint8_t next = (uint8_t)kind;
-    for(size_t i = 0; i < FlipperGotchiActionKindCount; i++) {
-        next = (uint8_t)((next + 1U) % FlipperGotchiActionKindCount);
-        if(flippergotchi_action_in_category((FlipperGotchiActionKind)next, category)) {
-            return (FlipperGotchiActionKind)next;
-        }
-    }
-    return flippergotchi_action_first_in_category(category);
-}
-
-FlipperGotchiActionKind flippergotchi_action_previous(
-    FlipperGotchiActionKind kind,
-    FlipperGotchiActionCategory category) {
-    uint8_t previous = (uint8_t)kind;
-    for(size_t i = 0; i < FlipperGotchiActionKindCount; i++) {
-        previous = previous == 0 ? (FlipperGotchiActionKindCount - 1U) : (previous - 1U);
-        if(flippergotchi_action_in_category((FlipperGotchiActionKind)previous, category)) {
-            return (FlipperGotchiActionKind)previous;
-        }
-    }
-    return flippergotchi_action_first_in_category(category);
 }
 
 void flippergotchi_action_config_init(

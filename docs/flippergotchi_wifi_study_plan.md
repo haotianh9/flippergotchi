@@ -41,7 +41,7 @@ In-boundary actions:
 - `Router CSI Summary`
 - `Router CSI Raw`
 - `Active Validation`
-- `Active Deauth Trial`
+- `Active Deauth`
 - `Scheduler Benchmark`
 - `Auto Agent`
 
@@ -96,7 +96,7 @@ Lesson notes live under `docs/lesson_notes/lesson_XX_topic/`.
 | `09` | router link check | `Router Link Check` | accepted |
 | `10` | router CSI | `Router CSI Summary`, `Router CSI Raw` | accepted summary, raw smoke |
 | `11` | active validation | `Active Validation` | accepted |
-| `12` | controlled deauth lab | `Active Deauth Trial` | accepted controlled-lab baseline |
+| `12` | controlled deauth lab | `Active Deauth` | accepted controlled-lab baseline |
 | `13` | EAPOL / reconnect observation | `Packet Sniffer`, `Router Link Check`, optional deauth support | accepted manual reconnect bundle |
 | `14` | pseudo-PCAP vs raw capture | `export_wireshark.py`, `inspect_wireshark.py` | accepted boundary lesson |
 | `15` | active AP scan supplement | `Active Scan`, `Directed Active Scan` | implementation present, accepted dataset still missing |
@@ -146,7 +146,7 @@ Keep these separate:
   - passive on the air
   - no deauth
   - no packet injection
-- `Active Deauth Trial`
+- `Active Deauth`
   - manual owned-lab action
   - allowlist required
   - bounded duration
