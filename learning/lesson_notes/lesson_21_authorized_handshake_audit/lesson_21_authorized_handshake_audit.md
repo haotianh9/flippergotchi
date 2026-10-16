@@ -77,11 +77,16 @@ Audit (PC, offline):
 1. Put your own AP in `active_targets.txt` (SSID, BSSID, channel) - this is the allowlist source.
 2. On the Flipper run `EAPOL Capture Manual` (or the bounded `EAPOL Capture Deauth Lab`) against
    **that** AP.
-3. Retrieve the capture and convert it to hashcat mode 22000 (if you have hcxtools):
+3. Convert the raw capture to hashcat mode 22000. The project ships a converter, so no
+   hcxtools install is needed:
 
    ```bash
-   hcxpcapngtool -o capture.hc22000 capture.pcapng
+   python analysis/extract_handshake.py raw_frames/session_NN.pcap -o capture.hc22000
    ```
+
+   It pulls the SSID from a beacon for the same BSSID, and emits both `WPA*02*` (4-way) and
+   `WPA*01*` (PMKID) records when present. If you prefer hcxtools,
+   `hcxpcapngtool -o capture.hc22000 capture.pcapng` works too.
 
 4. Run the guardrailed audit with your known passphrase:
 
@@ -98,8 +103,21 @@ Audit (PC, offline):
    - `known password validates capture` -> `True` means your capture is real and usable
    - `dictionary hit` -> a passphrase means **WEAK**; `none` means "not in this small dictionary"
 
-## Reading The Result
+## Parsing Gotchas (learned the hard way)
 
+If you write your own extractor, two things silently produce a hash that *never* validates:
+
+1. **The 4-byte 802.11 FCS.** Marauder/FlipperGotchi captures keep the FCS, so a captured EAPOL
+   frame is 4 bytes longer than its declared length. Feeding those bytes into the MIC computation
+   breaks it. Always truncate to `4 + <EAPOL length field>`.
+   *Symptom:* the computed MIC differs from the captured MIC even with the correct passphrase.
+2. **QoS data frames.** EAPOL rides inside QoS data frames (subtype 8), which carry a 2-byte QoS
+   control field after the addresses (+4 more if the Order bit is set). Skip it or you will never
+   find an EAPOL frame at all.
+
+`analysis/extract_handshake.py` handles both.
+
+## Reading The Result
 | known-password validates | dictionary hit | Meaning |
 | --- | --- | --- |
 | `True` | a passphrase | capture is valid **and** your password is weak - rotate it |

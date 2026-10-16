@@ -50,6 +50,7 @@ The learning track's tooling lives in the shared, hardware-free analysis bucket:
 - Log analyzer (`analyze_flippergotchi.py`)
 - Wireshark exporter, inspector, and setup verifier
 - Raw 802.11 PCAP inspector
+- Handshake extractor (`extract_handshake.py`, raw 802.11 pcap -> hashcat mode 22000)
 - LaTeX report writer
 - Own-network handshake audit (`audit_handshake.py`, allowlist-gated, offline-only)
 
