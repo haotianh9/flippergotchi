@@ -75,13 +75,13 @@ Once both devices are connected and the FlipperGotchi app is running:
 ## Start USB CDC Live Stream
 
 ```bash
-python pentest/tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/flipper_stream.ndjson --tee
+python tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/flipper_stream.ndjson --tee
 ```
 
 ## Provision WiFi on ESP32 (direct USB mode)
 
 ```bash
-python pentest/tools/provision_marauder_wifi.py --port COM7 --ssid "YourSSID" --password "YourPassword"
+python tools/provision_marauder_wifi.py --port COM7 --ssid "YourSSID" --password "YourPassword"
 ```
 
 ## Troubleshooting

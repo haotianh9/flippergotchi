@@ -1,63 +1,100 @@
-# FlipperGotchi — Dual-Track Project Structure
+# FlipperGotchi — Project Structure
 
-FlipperGotchi is organized into two complementary tracks, sharing common firmware and hardware infrastructure.
+FlipperGotchi separates code by **where it runs**, and keeps study content in two tracks.
 
-## Track 1: `pentest/` — Autonomous Penetration Testing Tools
+## Code Buckets
 
-Tools for autonomous WiFi assessment: auto-agent, active scanning, EAPOL capture,
-deauth trials, and directed active operations against owned/targeted networks.
+### 1. `firmware/` — device-side code
 
-Key features:
-- Auto-agent policy engine over the unified action catalog
-- Active Scan / Directed Active Scan with `fgscan`
-- EAPOL Capture (manual + deauth lab)
-- Active Deauth trials
-- Allowlist/target management for scoped operations
+Everything that runs on hardware.
+
+- `firmware/flipper_app/` — Flipper Zero app (unified action catalog, services, UI)
+- `firmware/esp32_firmware/` — owned Marauder-compatible ESP32 firmware
+- `firmware/usb_cdc_probe/`, `firmware/usb_csi_probe/` — ESP32 probe sketches used during bring-up
+
+### 2. `tools/` — host ↔ hardware
+
+Scripts that talk to the Flipper or the ESP32 over USB/serial. They build, flash, push, pull, and
+drive actions, but they do not analyse data.
+
+- `build_v08_release.ps1` — one-pass Flipper + ESP32 release build
+- `push_flippergotchi_fap.py`, `push_v08_release_to_flipper.py`, `blind_flash_v08_via_flipper.py`
+- `package_esp_flasher_bundle.py` — build the ESP Flasher bundle
+- `pull_flippergotchi_logs.ps1` — pull logs from the Flipper SD
+- `clean_flippergotchi_logs.ps1`
+- `run_flippergotchi_action.py`, `run_packet_repeatability.py` — drive actions on the Flipper
+- `listen_flippergotchi_stream.py` — read the live USB CDC stream
+- `provision_marauder_wifi.py` — provision Wi-Fi on the ESP32 over serial
+- `write_router_speed_test_config.py`, `router_speed_test_receiver.py` — router speed-test rig
+
+### 3. `analysis/` — on-computer analysis (no hardware)
+
+Pure offline processing of captured data.
+
+- `analyze_flippergotchi.py` — parse logs/telemetry/windows into summaries
+- `export_wireshark.py`, `inspect_wireshark.py`, `verify_wireshark_setup.py` — pseudo-PCAP tooling
+- `inspect_raw_80211_pcap.py` — raw 802.11 PCAP inspector
+- `write_flippergotchi_latex_report.py` — LaTeX report writer
+- `clean_flippergotchi_report.ps1`
+- `audit_handshake.py` — guardrailed own-network handshake audit (Lesson 21)
+
+## Content Tracks
+
+### Track 1: `pentest/` — Autonomous Penetration Testing
+
+Content for autonomous WiFi assessment: auto-agent, active scanning, EAPOL capture, deauth trials,
+and directed active operations against owned/targeted networks.
+
+- `pentest/docs/` — auto-agent policy/data summary, Marauder CSI UART API proposal
+- `pentest/experiments/EXPERIMENT_INDEX.md` — classifies devrun baselines by pentest relevance
 
 See `pentest/README.md` for details.
 
-## Track 2: `learning/` — Educational and Learning Tools
+### Track 2: `learning/` — Educational
 
-A theory-first WiFi learning path built around retained current-hardware evidence,
-lesson notes, study guides, Wireshark pseudo-PCAP exports, and validation baselines.
+A theory-first WiFi learning path built around retained current-hardware evidence.
 
-Key features:
-- 22 lesson notes (Lesson 00 through Lesson 21) with retained data bundles
-- WiFi study plan and template
-- Wireshark pseudo-PCAP export and inspection tools
-- Experiment baselines and validation snapshots
+- `learning/lesson_notes/` — 22 lesson notes (Lesson 00 through Lesson 21) with data bundles
+- `learning/study_guides/` — WiFi study plan and template, future extensions
+- `learning/docs/` — Marauder bring-up notes, vendor notes
+- `learning/experiments/EXPERIMENT_INDEX.md` — classifies devrun baselines by lesson relevance
 
 See `learning/README.md` for details.
 
-## Shared Infrastructure (root level)
+## Shared (root level)
 
-- `flipper_app/` — Flipper Zero app source (unified action catalog, services)
-- `esp32_firmware/` — Owned Marauder-compatible ESP32 firmware
-- `vendor/` — Upstream reference repos (read-only)
-- `tools/` — Shared host-side build/flash/pull/release scripts
-- `docs/` — Shared cross-cutting docs (architecture, validation matrix, hardware guide)
-- `experiments/` — Retained experiment data referenced by both tracks
-- `shared/` — Shared protocol definitions and schemas
-- `release/` — Release artifacts
-- `out/` — Build output and logs
+- `vendor/` — upstream reference repos (read-only submodules)
+- `docs/` — shared cross-cutting docs (architecture, validation matrix, hardware guide, report)
+- `experiments/` — retained experiment data referenced by both tracks
+- `shared/` — protocol definitions and schemas
+- `release/` — release artifacts
+- `out/` — build output and logs
 
 ## Build
 
 Build the Flipper app:
+
 ```
-cd flipper_app && ufbt
+cd firmware/flipper_app && ufbt
 ```
 
-Build the v0.8 release artifacts:
+Build the v0.8 release artifacts (Flipper app + ESP32 firmware + flasher bundle):
+
 ```
 powershell -ExecutionPolicy Bypass -File tools/build_v08_release.ps1
+```
+
+Analyse a pulled capture directory:
+
+```
+python analysis/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir>
 ```
 
 See the root `README.md` for full build, flash, and analysis instructions.
 
 ## Security Posture
 
-This project supports both authorized penetration testing and educational use.
-Safety constraints that prevent garbage input, runaway durations, and undefined
-behavior are retained. Unnecessarily restrictive defaults that blocked legitimate
-authorized use have been streamlined.
+This project supports both authorized penetration testing and educational use. Safety constraints
+that prevent garbage input, runaway durations, and undefined behavior are retained. Unnecessarily
+restrictive defaults that blocked legitimate authorized use have been streamlined. Lesson 21 adds a
+narrow, code-enforced exception for auditing your **own** access point only.

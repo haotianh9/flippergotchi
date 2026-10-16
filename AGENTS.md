@@ -36,18 +36,18 @@ Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + 
 
 | File | Role |
 |------|------|
-| `flipper_app/flippergotchi.c` | Main app lifecycle, UI, worker dispatch, JSONL writers |
-| `flipper_app/services/action_registry.c/.h` | Unified action catalog with transport/risk/prereq metadata |
-| `flipper_app/services/auto_policy.c/.h` | Auto-agent selection policy engine |
-| `flipper_app/services/active_trials.c/.h` | Owned-lab active action plans (deauth, validation, EAPOL) |
-| `flipper_app/services/telemetry_parser.c/.h` | UART line → structured telemetry normalization |
-| `flipper_app/services/channel_scheduler.c/.h` | Channel candidate scoring and next-window selection |
-| `flipper_app/services/router_session.c/.h` | Wi-Fi profile staging and router-session command building |
-| `flipper_app/services/wifi_profiles.c/.h` | Flipper SD-backed Wi-Fi profile persistence |
-| `flipper_app/services/host_stream.c/.h` | NDJSON mirroring over Flipper USB CDC |
-| `flipper_app/services/uart_link.c/.h` | UART lifecycle and RX worker |
-| `flipper_app/services/storage_log.c/.h` | SD card log file management |
-| `flipper_app/services/app_config.h` | Compile-time action/UART/auto-policy config |
+| `firmware/flipper_app/flippergotchi.c` | Main app lifecycle, UI, worker dispatch, JSONL writers |
+| `firmware/flipper_app/services/action_registry.c/.h` | Unified action catalog with transport/risk/prereq metadata |
+| `firmware/flipper_app/services/auto_policy.c/.h` | Auto-agent selection policy engine |
+| `firmware/flipper_app/services/active_trials.c/.h` | Owned-lab active action plans (deauth, validation, EAPOL) |
+| `firmware/flipper_app/services/telemetry_parser.c/.h` | UART line → structured telemetry normalization |
+| `firmware/flipper_app/services/channel_scheduler.c/.h` | Channel candidate scoring and next-window selection |
+| `firmware/flipper_app/services/router_session.c/.h` | Wi-Fi profile staging and router-session command building |
+| `firmware/flipper_app/services/wifi_profiles.c/.h` | Flipper SD-backed Wi-Fi profile persistence |
+| `firmware/flipper_app/services/host_stream.c/.h` | NDJSON mirroring over Flipper USB CDC |
+| `firmware/flipper_app/services/uart_link.c/.h` | UART lifecycle and RX worker |
+| `firmware/flipper_app/services/storage_log.c/.h` | SD card log file management |
+| `firmware/flipper_app/services/app_config.h` | Compile-time action/UART/auto-policy config |
 
 ## Implementation Rules
 
@@ -65,7 +65,7 @@ Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + 
 ### Build the Flipper app
 
 ```bash
-cd flipper_app
+cd firmware/flipper_app
 ufbt
 ```
 
@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File tools/build_v08_release.ps1
 ### Upload Flipper app to device
 
 ```bash
-cd flipper_app
+cd firmware/flipper_app
 ufbt launch
 ```
 
@@ -95,7 +95,7 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
   --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=default,UploadMode=cdc `
   --build-property "compiler.cpp.extra_flags=-DMARAUDER_FLIPPER -DMARAUDER_DEBUG_USB_BOOT" `
   --build-path C:\fg\b_flipper_uart_dbg `
-  esp32_firmware\ESP32Marauder\esp32_marauder
+  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
 ```
 
 `CDCOnBoot=default` keeps the Marauder console on ESP32 UART pins so the Flipper can talk to it.
@@ -110,7 +110,7 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
   --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=cdc,UploadMode=cdc `
   --build-property compiler.cpp.extra_flags=-DMARAUDER_FLIPPER `
   --build-path C:\fg\b_usb_debug `
-  esp32_firmware\ESP32Marauder\esp32_marauder
+  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
 ```
 
 Use only when ESP32 is connected directly to PC. The Flipper app won't see CLI traffic on GPIO UART while console is on USB CDC.
@@ -152,7 +152,7 @@ This stages:
 ### USB CDC Stream (host-side live monitoring)
 
 ```bash
-python pentest/tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/flipper_stream.ndjson --tee
+python tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/flipper_stream.ndjson --tee
 ```
 
 ### Serial Port Discovery
@@ -240,7 +240,7 @@ The Flipper app sends these to the ESP32:
 ### Unattended action run from PC
 
 ```bash
-python pentest/tools/run_flippergotchi_action.py --action CSIPSum --wait-seconds 20 --capture-stream
+python tools/run_flippergotchi_action.py --action CSIPSum --wait-seconds 20 --capture-stream
 ```
 
 Creates `experiments/flipper_sd/devrun_<timestamp>_<action>/` with:
@@ -251,7 +251,7 @@ Creates `experiments/flipper_sd/devrun_<timestamp>_<action>/` with:
 ### Provision WiFi on ESP32 (direct USB)
 
 ```bash
-python pentest/tools/provision_marauder_wifi.py --port COM7 --ssid "MyNetwork" --password "MyPassword"
+python tools/provision_marauder_wifi.py --port COM7 --ssid "MyNetwork" --password "MyPassword"
 ```
 
 ## Pull & Analyze Logs
@@ -277,19 +277,19 @@ subprocess.run([ufbt_python, storage, '-p', 'auto', 'receive',
 ### Analyze
 
 ```bash
-python learning/tools/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir>
+python analysis/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir>
 ```
 
 ### Export to Wireshark pseudo-PCAP
 
 ```bash
-python learning/tools/export_wireshark.py experiments/flipper_sd/<pull_dir> --out-dir experiments/flipper_sd/<pull_dir>/wireshark
+python analysis/export_wireshark.py experiments/flipper_sd/<pull_dir> --out-dir experiments/flipper_sd/<pull_dir>/wireshark
 ```
 
 ### Generate LaTeX report
 
 ```bash
-python learning/tools/write_flippergotchi_latex_report.py experiments/flipper_sd/<pull_dir> \
+python analysis/write_flippergotchi_latex_report.py experiments/flipper_sd/<pull_dir> \
   --full-summary .../analysis_summary.json \
   --long-summary .../long_run_summary.json
 ```

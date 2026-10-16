@@ -22,8 +22,8 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 - canonical Flipper-side bounded raw-frame evidence:
   - `experiments/flipper_sd/devrun_2026-06-08_224621_Packet`
 - supporting source-path evidence:
-  - `esp32_firmware/ESP32Marauder/esp32_marauder/Buffer.cpp`
-  - `esp32_firmware/ESP32Marauder/esp32_marauder/WiFiScan.cpp`
+  - `firmware/esp32_firmware/ESP32Marauder/esp32_marauder/Buffer.cpp`
+  - `firmware/esp32_firmware/ESP32Marauder/esp32_marauder/WiFiScan.cpp`
 - curated bundle:
   - `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/data`
 

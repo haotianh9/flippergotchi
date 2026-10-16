@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-Push-Location "$PSScriptRoot\..\flipper_app"
+Push-Location "$PSScriptRoot\..\firmware\flipper_app"
 try {
     ufbt
 }
@@ -41,7 +41,7 @@ $compileArgs = @(
     "-e",
     "--build-property", 'compiler.cpp.extra_flags=-DMARAUDER_FLIPPER -DMARAUDER_DEBUG_USB_BOOT',
     "--build-path", $BuildPath,
-    "esp32_firmware\ESP32Marauder\esp32_marauder"
+    "firmware\esp32_firmware\ESP32Marauder\esp32_marauder"
 )
 
 & $ArduinoCli @compileArgs
@@ -55,5 +55,5 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "v0.7 build artifacts ready:"
-Write-Host "  FAP: flipper_app\dist\flippergotchi.fap"
+Write-Host "  FAP: firmware\flipper_app\dist\flippergotchi.fap"
 Write-Host "  Bundle: $BundleOut"

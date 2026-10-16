@@ -73,7 +73,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--fap",
         type=Path,
-        default=Path("flipper_app") / "dist" / "flippergotchi.fap",
+        default=Path("firmware") / "flipper_app" / "dist" / "flippergotchi.fap",
         help="Built Flipper app artifact",
     )
     parser.add_argument(

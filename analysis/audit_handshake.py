@@ -26,7 +26,7 @@ Two checks are always run against every allowlisted hash:
 
 Usage
 -----
-    python learning/tools/audit_handshake.py \
+    python analysis/audit_handshake.py \
         --capture capture.hc22000 \
         --owned-bssid <redacted-bssid> \
         --known-password 'MyKnownPassphrase' \
@@ -35,7 +35,7 @@ Usage
 
 Self-test the implementation (no hardware needed):
 
-    python learning/tools/audit_handshake.py --self-test
+    python analysis/audit_handshake.py --self-test
 """
 
 from __future__ import annotations

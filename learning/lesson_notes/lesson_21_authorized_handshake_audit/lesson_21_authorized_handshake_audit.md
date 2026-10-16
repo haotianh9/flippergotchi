@@ -27,7 +27,7 @@ The earlier boundary is not removed - it is **narrowed and enforced in code**:
 
 This lesson is legal **only** on a network you own or are explicitly authorized in writing to test.
 
-Hard guardrails, all enforced by `learning/tools/audit_handshake.py` *before* any key derivation:
+Hard guardrails, all enforced by `analysis/audit_handshake.py` *before* any key derivation:
 
 | Guardrail | Enforcement |
 | --- | --- |
@@ -70,7 +70,7 @@ Capture (Flipper, owned AP only):
 
 Audit (PC, offline):
 
-- `learning/tools/audit_handshake.py`
+- `analysis/audit_handshake.py`
 
 ## Procedure
 
@@ -86,7 +86,7 @@ Audit (PC, offline):
 4. Run the guardrailed audit with your known passphrase:
 
    ```bash
-   python learning/tools/audit_handshake.py \
+   python analysis/audit_handshake.py \
        --capture capture.hc22000 \
        --targets-file active_targets.txt \
        --known-password 'MyKnownPassphrase' \

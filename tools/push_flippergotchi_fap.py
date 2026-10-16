@@ -23,7 +23,7 @@ sys.path.insert(0, str(UFBT_SCRIPTS))
 from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
 
 
-DEFAULT_LOCAL_FILE = REPO_ROOT / "flipper_app" / "dist" / "flippergotchi.fap"
+DEFAULT_LOCAL_FILE = REPO_ROOT / "firmware" / "flipper_app" / "dist" / "flippergotchi.fap"
 REMOTE_DIR = "/ext/apps/GPIO"
 REMOTE_FILE = f"{REMOTE_DIR}/flippergotchi.fap"
 

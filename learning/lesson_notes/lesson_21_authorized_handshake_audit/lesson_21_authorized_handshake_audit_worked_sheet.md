@@ -19,7 +19,7 @@ Run the built-in known-answer self-test first. This proves your local copy of th
 before you trust any result on real data.
 
 ```bash
-python learning/tools/audit_handshake.py --self-test
+python analysis/audit_handshake.py --self-test
 ```
 
 Expected: `self-test OK: PMKID + EAPOL known-answer vectors recovered correctly`
@@ -40,7 +40,7 @@ Expected: `self-test OK: PMKID + EAPOL known-answer vectors recovered correctly`
 ## Part 3 - Run The Guardrailed Audit
 
 ```bash
-python learning/tools/audit_handshake.py \
+python analysis/audit_handshake.py \
     --capture capture.hc22000 \
     --targets-file active_targets.txt \
     --known-password 'MyKnownPassphrase' \
@@ -86,10 +86,10 @@ Run these two and confirm both are blocked:
 
 ```bash
 # missing consent flag
-python learning/tools/audit_handshake.py --capture capture.hc22000 --owned-bssid <your-bssid>
+python analysis/audit_handshake.py --capture capture.hc22000 --owned-bssid <your-bssid>
 
 # foreign BSSID not on the allowlist
-python learning/tools/audit_handshake.py --capture capture.hc22000 \
+python analysis/audit_handshake.py --capture capture.hc22000 \
     --owned-bssid <redacted-mac> --i-own-this-network
 ```
 

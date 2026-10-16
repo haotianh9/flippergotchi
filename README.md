@@ -11,7 +11,7 @@ This project is organized into two complementary tracks:
 - **`pentest/`** — Autonomous penetration testing tools (auto-agent, active scan, EAPOL capture, deauth, directed scan)
 - **`learning/`** — Educational tools (22 lesson notes, study guides, Wireshark exports, validation baselines)
 
-Shared infrastructure remains at the root: `flipper_app/`, `esp32_firmware/`, `tools/`, `vendor/`.
+Shared infrastructure remains at the root: `firmware/flipper_app/`, `firmware/esp32_firmware/`, `tools/`, `vendor/`.
 See `PROJECT_STRUCTURE.md` for the full layout.
 
 ## FlipperGotchi v0.8
@@ -54,11 +54,17 @@ configured and explicitly auto-eligible.
 
 ## Repo Layout
 
-- `flipper_app`: Flipper Zero app source and services
-- `esp32_firmware/ESP32Marauder`: local Marauder clone based on your fork, with the additive CSI and
-  Wi-Fi session API changes
+Code is separated by **where it runs**:
+
+- `firmware/` — device-side code
+  - `firmware/flipper_app`: Flipper Zero app source and services
+  - `firmware/esp32_firmware/ESP32Marauder`: local Marauder clone based on your fork, with the
+    additive CSI and Wi-Fi session API changes
+  - `firmware/usb_cdc_probe`, `firmware/usb_csi_probe`: ESP32 bring-up probe sketches
+- `tools/` — host ↔ hardware: build, flash, push, pull, run actions, live stream, provisioning
+- `analysis/` — on-computer analysis: log analyzer, Wireshark export/inspect, LaTeX report,
+  own-network handshake audit
 - `vendor/ESP32Marauder`: clean upstream reference submodule
-- `tools`: shared build/flash/pull/release helpers
 - `docs`: shared cross-cutting docs (architecture, validation matrix, hardware guide), the main
   LaTeX report template, and generated report fragments under `docs/generated`
 - current source-of-truth entry points:
@@ -137,7 +143,7 @@ auto-eligible.
 
 ## Main Config
 
-Edit [app_config.h](flipper_app/services/app_config.h) for:
+Edit [app_config.h](firmware/flipper_app/services/app_config.h) for:
 
 - action command strings
 - dwell times
@@ -151,7 +157,7 @@ Edit [app_config.h](flipper_app/services/app_config.h) for:
 Build the Flipper app:
 
 ```powershell
-cd flipper_app
+cd firmware/flipper_app
 ufbt
 ```
 
@@ -170,7 +176,7 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
   --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=default,UploadMode=cdc `
   --build-property "compiler.cpp.extra_flags=-DMARAUDER_FLIPPER -DMARAUDER_DEBUG_USB_BOOT" `
   --build-path C:\fg\b_flipper_uart_dbg `
-  esp32_firmware\ESP32Marauder\esp32_marauder
+  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
 ```
 
 This is the validated Flipper runtime profile for FlipperGotchi. `CDCOnBoot=default` keeps
@@ -218,7 +224,7 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
   --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=cdc,UploadMode=cdc `
   --build-property compiler.cpp.extra_flags=-DMARAUDER_FLIPPER `
   --build-path C:\fg\b_usb_debug `
-  esp32_firmware\ESP32Marauder\esp32_marauder
+  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
 ```
 
 Use the USB-debug profile only when the ESP32 is connected directly to a PC. It is useful for
@@ -230,7 +236,7 @@ the firmware console is bound to USB CDC.
 The Flipper app mirrors structured NDJSON over the host USB CDC side:
 
 ```powershell
-python pentest\tools\listen_flippergotchi_stream.py --port COM5 --out experiments\live\flipper_stream.ndjson --tee
+python tools/listen_flippergotchi_stream.py --port COM5 --out experiments\live\flipper_stream.ndjson --tee
 ```
 
 Raw CSI is not mirrored live. It remains in the Flipper SD raw session log.
@@ -246,7 +252,7 @@ Use the helper below to launch one FlipperGotchi action from the PC, wait for it
 the host NDJSON stream if desired, and then pull just the fresh session artifacts:
 
 ```powershell
-python pentest\tools\run_flippergotchi_action.py `
+python tools/run_flippergotchi_action.py `
   --action CSIPSum `
   --wait-seconds 20 `
   --capture-stream
@@ -317,8 +323,8 @@ extends that into receiver-assisted UDP throughput.
 
 The current codebase now also includes:
 
-- SD-backed router speed-test config via `pentest\tools\write_router_speed_test_config.py`
-- grouped packet-repeatability experiment helper via `learning\tools\run_packet_repeatability.py`
+- SD-backed router speed-test config via `tools/write_router_speed_test_config.py`
+- grouped packet-repeatability experiment helper via `tools/run_packet_repeatability.py`
 - additive `Active Scan / Directed Active Scan` action slots on the Flipper side
 
 Those are v0.8 implementation surfaces. Their current lesson status is now:
@@ -388,7 +394,7 @@ without manual button presses.
 Use a fresh export directory created by `pull_flippergotchi_logs.ps1`, for example:
 
 ```powershell
-python learning\tools\analyze_flippergotchi.py experiments\flipper_sd\<pull_dir>
+python analysis/analyze_flippergotchi.py experiments\flipper_sd\<pull_dir>
 ```
 
 ## Pull Device Logs
@@ -400,7 +406,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\pull_flippergotchi_logs.ps1 -An
 ## Canonical Report
 
 ```powershell
-python learning\tools\write_flippergotchi_latex_report.py `
+python analysis/write_flippergotchi_latex_report.py `
   experiments\flipper_sd\<pull_dir> `
   --full-summary experiments\flipper_sd\<pull_dir>\analysis_summary.json `
   --long-summary experiments\flipper_sd\<pull_dir>\long_run_summary.json

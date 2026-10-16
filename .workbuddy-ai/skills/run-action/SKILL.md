@@ -22,7 +22,7 @@ triggers:
 ## Quick Start
 
 ```bash
-python pentest/tools/run_flippergotchi_action.py --action <TOKEN> [--wait-seconds <n>] [--capture-stream]
+python tools/run_flippergotchi_action.py --action <TOKEN> [--wait-seconds <n>] [--capture-stream]
 ```
 
 This launches one FlipperGotchi action from the PC, waits for it to finish, captures the host
@@ -56,25 +56,25 @@ NDJSON stream if requested, and pulls fresh session artifacts into a timestamped
 ### Run a 20-second CSI summary capture
 
 ```bash
-python pentest/tools/run_flippergotchi_action.py --action CSIPSum --wait-seconds 20 --capture-stream
+python tools/run_flippergotchi_action.py --action CSIPSum --wait-seconds 20 --capture-stream
 ```
 
 ### Run a beacon sniff for 30 seconds
 
 ```bash
-python pentest/tools/run_flippergotchi_action.py --action Beacon --wait-seconds 30
+python tools/run_flippergotchi_action.py --action Beacon --wait-seconds 30
 ```
 
 ### Run an EAPOL manual capture
 
 ```bash
-python pentest/tools/run_flippergotchi_action.py --action EAPMan --wait-seconds 20 --capture-stream
+python tools/run_flippergotchi_action.py --action EAPMan --wait-seconds 20 --capture-stream
 ```
 
 ### Run active deauth trial
 
 ```bash
-python pentest/tools/run_flippergotchi_action.py --action Deauth --wait-seconds 15
+python tools/run_flippergotchi_action.py --action Deauth --wait-seconds 15
 ```
 
 ## Output

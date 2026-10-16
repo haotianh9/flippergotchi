@@ -44,7 +44,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\clean_flippergotchi_logs.ps1 -P
 ## Analyze Pulled Data
 
 ```bash
-python learning/tools/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir> \
+python analysis/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir> \
   --json-out experiments/flipper_sd/<pull_dir>/analysis_summary.json \
   --md-out experiments/flipper_sd/<pull_dir>/analysis_report.md \
   --windows-out experiments/flipper_sd/<pull_dir>/analysis_windows.jsonl
@@ -58,7 +58,7 @@ Outputs:
 ## Wireshark Pseudo-PCAP Export
 
 ```bash
-python learning/tools/export_wireshark.py experiments/flipper_sd/<pull_dir> \
+python analysis/export_wireshark.py experiments/flipper_sd/<pull_dir> \
   --out-dir experiments/flipper_sd/<pull_dir>/wireshark
 ```
 
@@ -85,7 +85,7 @@ Output files:
 ### Inspect from Python
 
 ```bash
-python learning/tools/inspect_wireshark.py experiments/flipper_sd/<pull_dir>/wireshark \
+python analysis/inspect_wireshark.py experiments/flipper_sd/<pull_dir>/wireshark \
   --backend auto \
   --display-filter "udp.dstport == 57770 and ip.src == 10.70.6.1" \
   --jsonl-out .../decoded_packets.jsonl \
@@ -97,7 +97,7 @@ Backends: `auto` (pyshark+tshark if available, else stdlib), `pyshark`, `stdlib`
 ### Verify Wireshark setup
 
 ```bash
-python learning/tools/verify_wireshark_setup.py experiments/flipper_sd/<pull_dir>/wireshark
+python analysis/verify_wireshark_setup.py experiments/flipper_sd/<pull_dir>/wireshark
 ```
 
 If tshark is not on PATH: `--tshark-path "C:\Program Files\Wireshark\tshark.exe"`
@@ -105,7 +105,7 @@ If tshark is not on PATH: `--tshark-path "C:\Program Files\Wireshark\tshark.exe"
 ## Inspect Raw 802.11 PCAP (from external captures)
 
 ```bash
-python learning/tools/inspect_raw_80211_pcap.py <file.pcap> [--jsonl-out <out.jsonl>]
+python analysis/inspect_raw_80211_pcap.py <file.pcap> [--jsonl-out <out.jsonl>]
 ```
 
 This is for real 802.11 monitor-mode captures from Linux USB adapters, not FlipperGotchi pseudo-PCAP.
@@ -113,7 +113,7 @@ This is for real 802.11 monitor-mode captures from Linux USB adapters, not Flipp
 ## Generate LaTeX Report
 
 ```bash
-python learning/tools/write_flippergotchi_latex_report.py experiments/flipper_sd/<pull_dir> \
+python analysis/write_flippergotchi_latex_report.py experiments/flipper_sd/<pull_dir> \
   --full-summary .../analysis_summary.json \
   --long-summary .../long_run_summary.json
 ```

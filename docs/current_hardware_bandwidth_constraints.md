@@ -38,13 +38,13 @@ Current app-side transport facts from the repo:
 
 - Flipper UART baud:
   - `115200`
-  - defined in `flipper_app/flippergotchi.c`
+  - defined in `firmware/flipper_app/flippergotchi.c`
 - Flipper UART RX worker chunk:
   - `256` bytes
   - defined as `FLIPPERGOTCHI_UART_RX_CHUNK_MAX`
 - Flipper UART RX stream buffer:
   - `2048` bytes
-  - defined in `flipper_app/services/uart_link.c`
+  - defined in `firmware/flipper_app/services/uart_link.c`
 - Host stream:
   - optional second CDC interface on the Flipper USB side
   - controlled by `FLIPPERGOTCHI_HOST_STREAM_ENABLED`
@@ -377,10 +377,10 @@ As of this note:
 
 ## Related Files
 
-- `flipper_app/flippergotchi.c`
-- `flipper_app/services/uart_link.c`
-- `flipper_app/services/uart_link.h`
-- `flipper_app/services/app_config.h`
+- `firmware/flipper_app/flippergotchi.c`
+- `firmware/flipper_app/services/uart_link.c`
+- `firmware/flipper_app/services/uart_link.h`
+- `firmware/flipper_app/services/app_config.h`
 - `docs/generated/bandwidth_stability_2026-06-15.md`
 - `docs/generated/signal_model_overview_2026-06-17.md`
 - `docs/current_hardware_development_guide.md`

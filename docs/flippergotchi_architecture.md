@@ -125,21 +125,21 @@ registry instead of separate legacy subsystems.
 
 Important source files:
 
-- `flipper_app/flippergotchi.c`
+- `firmware/flipper_app/flippergotchi.c`
   - main app lifecycle, action start/stop flow, JSONL writers, and worker dispatch
-- `flipper_app/services/action_registry.c/.h`
+- `firmware/flipper_app/services/action_registry.c/.h`
   - action catalog, transport/risk/prerequisite metadata, and runtime labels
-- `flipper_app/services/telemetry_parser.c/.h`
+- `firmware/flipper_app/services/telemetry_parser.c/.h`
   - normalization of UART lines into structured telemetry
-- `flipper_app/services/channel_scheduler.c/.h`
+- `firmware/flipper_app/services/channel_scheduler.c/.h`
   - channel candidate scoring and next-window selection
-- `flipper_app/services/router_session.c/.h`
+- `firmware/flipper_app/services/router_session.c/.h`
   - Wi-Fi profile staging and router-session command building
-- `flipper_app/services/active_trials.c/.h`
+- `firmware/flipper_app/services/active_trials.c/.h`
   - owned-lab guardrails for active actions
-- `flipper_app/services/host_stream.c/.h`
+- `firmware/flipper_app/services/host_stream.c/.h`
   - NDJSON mirroring over Flipper USB CDC
-- `flipper_app/services/wifi_profiles.c/.h`
+- `firmware/flipper_app/services/wifi_profiles.c/.h`
   - Flipper SD-backed Wi-Fi profile persistence
 
 ## Structured Evidence Model

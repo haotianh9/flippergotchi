@@ -133,7 +133,7 @@ collection, but not guaranteed ESP32 recovery/reflash.
     vendor_notes.md
     hardware_notes.md
 
-  flipper_app/
+  firmware/flipper_app/
     application.fam
     flippergotchi_app.c
     flippergotchi_app.h
@@ -159,7 +159,7 @@ collection, but not guaranteed ESP32 recovery/reflash.
       icons/
       faces/
 
-  esp32_firmware/
+  firmware/esp32_firmware/
     CMakeLists.txt
     sdkconfig.defaults
     partitions.csv
@@ -235,7 +235,7 @@ Use those repos for reading, grepping, API examples, and comparison.
 ```
 
 For Marauder-specific custom firmware work, keep `vendor/ESP32Marauder` clean as the upstream
-reference and work in a real clone under `esp32_firmware/ESP32Marauder`.
+reference and work in a real clone under `firmware/esp32_firmware/ESP32Marauder`.
 
 ---
 
@@ -278,7 +278,7 @@ Recommended split:
 
 ```text
 Windows native:
-  flipper_app builds
+  firmware/flipper_app builds
   ESP32 flashing
   serial debugging
 
@@ -987,7 +987,7 @@ From the current starting point, the next concrete tasks are:
 A. Initialize the Git repo.
 B. Add vendor submodules.
 C. Add README and docs/vendor_notes.md.
-D. Create flipper_app/ with uFBT.
+D. Create firmware/flipper_app/ with uFBT.
 E. Build and launch hello-world app.
 F. Add UART ping/pong skeleton.
 G. Set up ESP32 hello-world firmware.

@@ -7,4 +7,4 @@
 - vendor/blackmagic-esp32-s2: official Wi-Fi Dev Board firmware
 
 Owned ESP32 Marauder customizations belong in the local clone at
-`esp32_firmware/ESP32Marauder`, not inside the vendor submodule.
+`firmware/esp32_firmware/ESP32Marauder`, not inside the vendor submodule.

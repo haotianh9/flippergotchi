@@ -34,9 +34,9 @@
 
 Confirmed in firmware source:
 
-- `esp32_firmware/ESP32Marauder/esp32_marauder/Buffer.cpp`
+- `firmware/esp32_firmware/ESP32Marauder/esp32_marauder/Buffer.cpp`
   - `saveSerial()` emits `[BUF/BEGIN]...[BUF/CLOSE]`
-- `esp32_firmware/ESP32Marauder/esp32_marauder/WiFiScan.cpp`
+- `firmware/esp32_firmware/ESP32Marauder/esp32_marauder/WiFiScan.cpp`
   - multiple sniffer paths append packet bytes into the buffer
 
 ## Current Lesson Conclusion

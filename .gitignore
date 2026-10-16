@@ -21,11 +21,11 @@ dist/
 *.map
 
 # ESP32 build artifacts
-esp32_firmware/build/
-esp32_firmware/managed_components/
-esp32_firmware/sdkconfig
-esp32_firmware/sdkconfig.old
-esp32_firmware/ESP32Marauder/
+firmware/esp32_firmware/build/
+firmware/esp32_firmware/managed_components/
+firmware/esp32_firmware/sdkconfig
+firmware/esp32_firmware/sdkconfig.old
+firmware/esp32_firmware/ESP32Marauder/
 
 # Generated report artifacts
 docs/*.aux

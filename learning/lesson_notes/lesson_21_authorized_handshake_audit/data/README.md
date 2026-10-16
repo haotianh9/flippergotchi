@@ -20,13 +20,13 @@ SSID used by all three records: `Lesson21-Lab`. Client MAC: `aa:bb:cc:dd:ee:ff`.
 Prove the implementation first (no hardware):
 
 ```bash
-python learning/tools/audit_handshake.py --self-test
+python analysis/audit_handshake.py --self-test
 ```
 
 Then audit the fixture with the owned BSSID allowlisted:
 
 ```bash
-python learning/tools/audit_handshake.py \
+python analysis/audit_handshake.py \
     --capture learning/lesson_notes/lesson_21_authorized_handshake_audit/data/selfcheck.hc22000 \
     --owned-bssid <redacted-bssid> \
     --known-password 'correct horse battery staple' \

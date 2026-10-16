@@ -19,14 +19,14 @@ triggers:
 ## Build the Flipper App
 
 ```bash
-cd flipper_app
+cd firmware/flipper_app
 ufbt
 ```
 
 ### Upload to Flipper
 
 ```bash
-cd flipper_app
+cd firmware/flipper_app
 ufbt launch
 ```
 
@@ -45,7 +45,7 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
   --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=default,UploadMode=cdc `
   --build-property "compiler.cpp.extra_flags=-DMARAUDER_FLIPPER -DMARAUDER_DEBUG_USB_BOOT" `
   --build-path C:\fg\b_flipper_uart_dbg `
-  esp32_firmware\ESP32Marauder\esp32_marauder
+  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
 ```
 
 Key flags:
@@ -63,7 +63,7 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
   --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=cdc,UploadMode=cdc `
   --build-property compiler.cpp.extra_flags=-DMARAUDER_FLIPPER `
   --build-path C:\fg\b_usb_debug `
-  esp32_firmware\ESP32Marauder\esp32_marauder
+  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
 ```
 
 **Warning**: The flagless experimental build at `C:\fg\b_flipper_uart\` hits `BROWN_OUT_RST` loops

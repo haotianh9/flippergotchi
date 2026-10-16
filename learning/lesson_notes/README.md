@@ -50,7 +50,7 @@ include copied support bundles from the accepted `2026-06-17` current-hardware e
 
 Lesson `21` narrows that boundary rather than removing it. It adds the course's first offline
 passphrase-strength audit, but **only for your own access point**: a capture is audited against a
-small bounded dictionary, and `learning/tools/audit_handshake.py` refuses to run unless the target
+small bounded dictionary, and `analysis/audit_handshake.py` refuses to run unless the target
 BSSID is on your owned-network allowlist and you pass `--i-own-this-network`. Arbitrary-target
 password work remains out of scope, and the tool is offline-only (it never captures or transmits).
 

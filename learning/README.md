@@ -44,14 +44,16 @@ development guide, bandwidth constraints) live at the repo root under `docs/`.
 by lesson relevance. The retained data itself lives under root `experiments/`
 (Flipper SD pulls, validation snapshots, Wireshark pseudo-PCAP exports, ESP32 USB).
 
-### Learning Tools (`learning/tools/`)
-- Log analyzer
-- Wireshark exporter and inspector
-- Wireshark setup verifier
+### Analysis Tools (`analysis/`)
+The learning track's tooling lives in the shared, hardware-free analysis bucket:
+
+- Log analyzer (`analyze_flippergotchi.py`)
+- Wireshark exporter, inspector, and setup verifier
 - Raw 802.11 PCAP inspector
-- Packet repeatability helper
 - LaTeX report writer
 - Own-network handshake audit (`audit_handshake.py`, allowlist-gated, offline-only)
+
+Hardware-driving helpers (run an action, live stream, pull logs) live in `tools/`.
 
 ## Security Boundary
 
@@ -61,7 +63,7 @@ The learning track maintains a strict, code-enforced boundary:
 - It explains why Wi-Fi passwords are not directly present in retained packet evidence
 - It **does not** provide any password-recovery workflow for networks you do not own
 - Lesson 21 adds one narrow, opt-in exception: an **offline strength audit of your own AP**.
-  `learning/tools/audit_handshake.py` refuses to run without an explicit authorization flag and an
+  `analysis/audit_handshake.py` refuses to run without an explicit authorization flag and an
   owned-BSSID allowlist match, is offline-only (never captures or transmits), and searches only a
   small bounded dictionary. Arbitrary-target password work remains out of scope.
 

@@ -29,7 +29,7 @@ $windowsJsonl = Join-Path $pullRoot "analysis_windows.jsonl"
 $longSummaryJson = Join-Path $pullRoot "long_run_summary.json"
 
 if($Analyze -or $Report) {
-    python .\learning\tools\analyze_flippergotchi.py `
+    python .\analysis/analyze_flippergotchi.py `
         $localAppDir `
         --json-out $summaryJson `
         --md-out $reportMd `
@@ -43,7 +43,7 @@ if($Analyze -or $Report) {
 }
 
 if($Report) {
-    python .\learning\tools\write_flippergotchi_latex_report.py `
+    python .\analysis/write_flippergotchi_latex_report.py `
         $pullRoot `
         --full-summary $summaryJson `
         --long-summary $longSummaryJson `
@@ -67,7 +67,7 @@ if($Report) {
     }
 
     if($CleanReportIntermediates) {
-        powershell -ExecutionPolicy Bypass -File .\tools\clean_flippergotchi_report.ps1
+        powershell -ExecutionPolicy Bypass -File .\analysis\clean_flippergotchi_report.ps1
 
         if($LASTEXITCODE -ne 0) {
             throw "Report generation worked, but intermediate cleanup failed."
