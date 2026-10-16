@@ -84,6 +84,34 @@ python tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/f
 python tools/provision_marauder_wifi.py --port COM7 --ssid "YourSSID" --password "YourPassword"
 ```
 
+## Driving the Flipper UI over the CLI
+
+`input send <key> <type>` injects an event into the input pubsub, but the GUI **discards** a
+`short`/`long` event unless that key is already "ongoing" (see `gui_input()`'s non-complementary
+input check in the firmware). A bare `input send ok short` is therefore **silently dropped**.
+
+Always frame a synthetic press as press -> short -> release:
+
+```
+input send ok press
+input send ok short
+input send ok release
+```
+
+Keys: `up`, `down`, `left`, `right`, `back`, `ok`. Types: `press`, `release`, `short`, `long`.
+
+FlipperGotchi UI flow: the app opens with the outer mode menu visible; `ok` closes it, then `ok`
+again starts the selected action. While an action runs, `ok` stops it; `back` returns to the mode
+menu; `back` again exits the app.
+
+Notes:
+- `loader open <path>` fails with "Loader is locked" while an app is running.
+- `loader close` cannot close built-in system apps ("has to be closed manually") — reboot instead.
+- Launching/exiting the FlipperGotchi app can re-enumerate the USB CDC; reconnect after a few
+  seconds.
+- If the GUI is unresponsive but the CLI still answers, the firmware is fine — just reboot
+  (`power reboot`) rather than reflashing.
+
 ## Troubleshooting
 
 | Symptom | Likely Cause | Fix |

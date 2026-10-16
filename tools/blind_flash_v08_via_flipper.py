@@ -65,7 +65,19 @@ def send_cli(storage: FlipperStorage, command: str, pause_s: float = 0.3) -> str
 
 
 def send_key(storage: FlipperStorage, key: str, press_type: str = "short", pause_s: float = 0.35) -> None:
-    send_cli(storage, f"input send {key} {press_type}", pause_s)
+    """Inject a key press.
+
+    The Flipper GUI discards a Short/Long event unless that key is already
+    "ongoing" (see gui_input()'s non-complementary input check in the firmware),
+    so a synthetic short press must be framed as press -> short -> release.
+    Sending only "short" is silently dropped.
+    """
+    if press_type in ("short", "long"):
+        send_cli(storage, f"input send {key} press", 0.05)
+        send_cli(storage, f"input send {key} {press_type}", 0.05)
+        send_cli(storage, f"input send {key} release", pause_s)
+    else:
+        send_cli(storage, f"input send {key} {press_type}", pause_s)
 
 
 def send_down(storage: FlipperStorage, count: int, pause_s: float = 0.35) -> None:
