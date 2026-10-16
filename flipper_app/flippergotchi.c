@@ -34,6 +34,10 @@
 
 #define TAG "FlipperGotchi"
 
+/* --- Helpers --- */
+
+#define bool_str(b) ((b) ? "true" : "false")
+
 #define FLIPPERGOTCHI_UART_BAUD (115200)
 #define FLIPPERGOTCHI_RAW_PREFIX "session"
 #define FLIPPERGOTCHI_TELEMETRY_PREFIX "session"
@@ -801,59 +805,34 @@ static bool flippergotchi_action_supports_duration_param(FlipperGotchiActionKind
     }
 }
 
-static bool flippergotchi_action_supports_tcp_param(FlipperGotchiActionKind action) {
+static bool flippergotchi_action_is_router_speed_test(FlipperGotchiActionKind action) {
     return action == FlipperGotchiActionKindRouterSpeedTest;
 }
 
-static bool flippergotchi_action_supports_target_ip_param(FlipperGotchiActionKind action) {
-    return action == FlipperGotchiActionKindRouterSpeedTest;
-}
+#define flippergotchi_action_supports_tcp_param(a)        flippergotchi_action_is_router_speed_test(a)
+#define flippergotchi_action_supports_target_ip_param(a)  flippergotchi_action_is_router_speed_test(a)
+#define flippergotchi_action_supports_udp_port_param(a)   flippergotchi_action_is_router_speed_test(a)
+#define flippergotchi_action_supports_tcp_port_param(a)   flippergotchi_action_is_router_speed_test(a)
 
-static bool flippergotchi_action_supports_udp_port_param(FlipperGotchiActionKind action) {
-    return action == FlipperGotchiActionKindRouterSpeedTest;
-}
-
-static bool flippergotchi_action_supports_tcp_port_param(FlipperGotchiActionKind action) {
-    return action == FlipperGotchiActionKindRouterSpeedTest;
-}
-
-static bool flippergotchi_action_supports_primary_ssid_param(FlipperGotchiActionKind action) {
+static bool flippergotchi_action_uses_primary_target(FlipperGotchiActionKind action) {
     return action == FlipperGotchiActionKindDirectedActiveScan ||
            action == FlipperGotchiActionKindActiveValidation ||
            action == FlipperGotchiActionKindEapolCaptureManual;
 }
 
-static bool flippergotchi_action_supports_primary_bssid_param(FlipperGotchiActionKind action) {
-    return action == FlipperGotchiActionKindDirectedActiveScan ||
-           action == FlipperGotchiActionKindActiveValidation ||
-           action == FlipperGotchiActionKindEapolCaptureManual;
-}
+#define flippergotchi_action_supports_primary_ssid_param(a)      flippergotchi_action_uses_primary_target(a)
+#define flippergotchi_action_supports_primary_bssid_param(a)     flippergotchi_action_uses_primary_target(a)
+#define flippergotchi_action_uses_primary_target_channel(a)       flippergotchi_action_uses_primary_target(a)
 
-static bool flippergotchi_action_supports_secondary_ssid_param(FlipperGotchiActionKind action) {
+static bool flippergotchi_action_uses_secondary_target(FlipperGotchiActionKind action) {
     return action == FlipperGotchiActionKindEapolCaptureDeauthLab ||
            action == FlipperGotchiActionKindActiveDeauthTrial;
 }
 
-static bool flippergotchi_action_supports_secondary_bssid_param(FlipperGotchiActionKind action) {
-    return action == FlipperGotchiActionKindEapolCaptureDeauthLab ||
-           action == FlipperGotchiActionKindActiveDeauthTrial;
-}
-
-static bool flippergotchi_action_supports_secondary_client_mac_param(FlipperGotchiActionKind action) {
-    return action == FlipperGotchiActionKindEapolCaptureDeauthLab ||
-           action == FlipperGotchiActionKindActiveDeauthTrial;
-}
-
-static bool flippergotchi_action_uses_primary_target_channel(FlipperGotchiActionKind action) {
-    return action == FlipperGotchiActionKindDirectedActiveScan ||
-           action == FlipperGotchiActionKindActiveValidation ||
-           action == FlipperGotchiActionKindEapolCaptureManual;
-}
-
-static bool flippergotchi_action_uses_secondary_target_channel(FlipperGotchiActionKind action) {
-    return action == FlipperGotchiActionKindEapolCaptureDeauthLab ||
-           action == FlipperGotchiActionKindActiveDeauthTrial;
-}
+#define flippergotchi_action_supports_secondary_ssid_param(a)           flippergotchi_action_uses_secondary_target(a)
+#define flippergotchi_action_supports_secondary_bssid_param(a)           flippergotchi_action_uses_secondary_target(a)
+#define flippergotchi_action_supports_secondary_client_mac_param(a)      flippergotchi_action_uses_secondary_target(a)
+#define flippergotchi_action_uses_secondary_target_channel(a)           flippergotchi_action_uses_secondary_target(a)
 
 static bool flippergotchi_parameter_kind_is_text(FlipperGotchiUiParamKind kind) {
     return kind == FlipperGotchiUiParamPrimarySsid ||
@@ -1511,6 +1490,30 @@ static void flippergotchi_host_stream_send_locked(FlipperGotchiApp* app, const c
     flippergotchi_host_stream_send_line(app->host_stream, line);
 }
 
+/* Write a formatted JSON line to a storage log and mirror it to the host stream.
+ * Used by telemetry, window, and module-metadata writers. */
+static void flippergotchi_write_json_and_stream(
+    FlipperGotchiApp* app,
+    FlipperGotchiStorageLog* log,
+    char* buf,
+    size_t buf_size,
+    const char* fmt,
+    ...) {
+    if(!log || !flippergotchi_storage_log_is_open(log)) return;
+
+    va_list args;
+    va_start(args, fmt);
+    int len = vsnprintf(buf, buf_size, fmt, args);
+    va_end(args);
+
+    if(len <= 0) return;
+
+    size_t to_write = (size_t)len;
+    if(to_write >= buf_size) to_write = buf_size - 1;
+    flippergotchi_storage_log_write(log, (const uint8_t*)buf, to_write);
+    flippergotchi_host_stream_send_locked(app, buf);
+}
+
 static const char* flippergotchi_idle_default_status(const FlipperGotchiApp* app) {
     if(!app) {
         return "";
@@ -1728,31 +1731,33 @@ static const char*
 
 static bool flippergotchi_telemetry_is_ap_event(const FlipperGotchiTelemetry* telemetry) {
     if(!telemetry) return false;
-
-    return telemetry->kind == FlipperGotchiTelemetryKindBeacon ||
-           telemetry->kind == FlipperGotchiTelemetryKindScanAp ||
-           telemetry->kind == FlipperGotchiTelemetryKindActiveScanAp;
+    switch(telemetry->kind) {
+    case FlipperGotchiTelemetryKindBeacon:
+    case FlipperGotchiTelemetryKindScanAp:
+    case FlipperGotchiTelemetryKindActiveScanAp:
+        return true;
+    default:
+        return false;
+    }
 }
 
 static const char* flippergotchi_telemetry_rssi_kind(const FlipperGotchiTelemetry* telemetry) {
     if(!telemetry) return "none";
 
-    if(telemetry->kind == FlipperGotchiTelemetryKindLinkRssi) {
+    switch(telemetry->kind) {
+    case FlipperGotchiTelemetryKindLinkRssi:
+    case FlipperGotchiTelemetryKindLinkPing:
+    case FlipperGotchiTelemetryKindSpeedTest:
         return "link";
-    }
-    if(telemetry->kind == FlipperGotchiTelemetryKindLinkPing ||
-       telemetry->kind == FlipperGotchiTelemetryKindSpeedTest) {
-        return "link";
-    }
-    if(telemetry->kind == FlipperGotchiTelemetryKindBeacon ||
-       telemetry->kind == FlipperGotchiTelemetryKindScanAp ||
-       telemetry->kind == FlipperGotchiTelemetryKindActiveScanAp ||
-       telemetry->kind == FlipperGotchiTelemetryKindPacketSummary ||
-       telemetry->kind == FlipperGotchiTelemetryKindCsiSummary) {
+    case FlipperGotchiTelemetryKindBeacon:
+    case FlipperGotchiTelemetryKindScanAp:
+    case FlipperGotchiTelemetryKindActiveScanAp:
+    case FlipperGotchiTelemetryKindPacketSummary:
+    case FlipperGotchiTelemetryKindCsiSummary:
         return "observed";
+    default:
+        return "none";
     }
-
-    return "none";
 }
 
 static char flippergotchi_ascii_lower(char c) {
@@ -1777,17 +1782,16 @@ static bool flippergotchi_contains_case_insensitive(const char* text, const char
 }
 
 static bool flippergotchi_should_mirror_start_debug_line(const char* line) {
+    static const char* const markers[] = {
+        "FGCAP ", "CSI_DEBUG", "CSI_STATUS", "CSI_ROUTER STATUS:",
+        "WIFI_STATUS ", "WIFI_EVENT ", "RSSI_LINK ",
+        "Starting passive CSI capture", "Starting router CSI capture",
+    };
     if(!line || line[0] == '\0') return false;
-
-    return flippergotchi_contains_case_insensitive(line, "FGCAP ") ||
-           flippergotchi_contains_case_insensitive(line, "CSI_DEBUG") ||
-           flippergotchi_contains_case_insensitive(line, "CSI_STATUS") ||
-           flippergotchi_contains_case_insensitive(line, "CSI_ROUTER STATUS:") ||
-           flippergotchi_contains_case_insensitive(line, "WIFI_STATUS ") ||
-           flippergotchi_contains_case_insensitive(line, "WIFI_EVENT ") ||
-           flippergotchi_contains_case_insensitive(line, "RSSI_LINK ") ||
-           flippergotchi_contains_case_insensitive(line, "Starting passive CSI capture") ||
-           flippergotchi_contains_case_insensitive(line, "Starting router CSI capture");
+    for(size_t i = 0; i < COUNT_OF(markers); i++) {
+        if(flippergotchi_contains_case_insensitive(line, markers[i])) return true;
+    }
+    return false;
 }
 
 static void flippergotchi_router_link_state_reset_locked(FlipperGotchiApp* app) {
@@ -2413,7 +2417,9 @@ static void flippergotchi_write_telemetry_locked(
     flippergotchi_json_escape(
         app->escaped_gateway, sizeof(app->escaped_gateway), telemetry->gateway);
 
-    int len = snprintf(
+    flippergotchi_write_json_and_stream(
+        app,
+        app->telemetry_log,
         app->telemetry_json,
         sizeof(app->telemetry_json),
         "{\"type\":\"event\",\"record_type\":\"%s\",\"kind\":\"%s\",\"category\":\"%s\","
@@ -2466,7 +2472,7 @@ static void flippergotchi_write_telemetry_locked(
         telemetry->csi_amp_mean_x100,
         telemetry->csi_amp_std_x100,
         telemetry->noise_floor,
-        telemetry->csi_first_word_invalid ? "true" : "false",
+        bool_str(telemetry->csi_first_word_invalid),
         app->escaped_source,
         flippergotchi_telemetry_rssi_kind(telemetry),
         app->escaped_status,
@@ -2488,19 +2494,11 @@ static void flippergotchi_write_telemetry_locked(
         (unsigned long)telemetry->bytes,
         telemetry->rtt_ms,
         telemetry->loss_pct,
-        telemetry->session_active ? "true" : "false",
-        telemetry->capability_csi ? "true" : "false",
-        telemetry->capability_wifi_session ? "true" : "false",
-        telemetry->capability_link_rssi ? "true" : "false",
-        telemetry->capability_raw_csi ? "true" : "false");
-
-    if(len > 0) {
-        size_t to_write = (size_t)len;
-        if(to_write >= sizeof(app->telemetry_json)) to_write = sizeof(app->telemetry_json) - 1;
-        flippergotchi_storage_log_write(
-            app->telemetry_log, (const uint8_t*)app->telemetry_json, to_write);
-        flippergotchi_host_stream_send_locked(app, app->telemetry_json);
-    }
+        bool_str(telemetry->session_active),
+        bool_str(telemetry->capability_csi),
+        bool_str(telemetry->capability_wifi_session),
+        bool_str(telemetry->capability_link_rssi),
+        bool_str(telemetry->capability_raw_csi));
 }
 
 static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char* reason) {
@@ -2540,7 +2538,9 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
         uint32_t dwell_s = window.dwell_ms / 1000U;
         if(dwell_s == 0) dwell_s = 1;
 
-        int len = snprintf(
+        flippergotchi_write_json_and_stream(
+            app,
+            app->windows_log,
             app->window_json,
             sizeof(app->window_json),
             "{\"type\":\"window\",\"category\":\"%s\",\"transport_kind\":\"%s\","
@@ -2601,14 +2601,6 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
             reason ? reason : "complete",
             flippergotchi_channel_scheduler_choice_reason(&app->scheduler),
             app->active_policy_reason);
-
-        if(len > 0) {
-            size_t to_write = (size_t)len;
-            if(to_write >= sizeof(app->window_json)) to_write = sizeof(app->window_json) - 1;
-            flippergotchi_storage_log_write(
-                app->windows_log, (const uint8_t*)app->window_json, to_write);
-            flippergotchi_host_stream_send_locked(app, app->window_json);
-        }
     }
 
     flippergotchi_window_reset_locked(app);
@@ -2853,88 +2845,63 @@ static bool flippergotchi_wait_for_capabilities(FlipperGotchiApp* app, uint32_t 
 
 static bool flippergotchi_contains_quote(const char* text) {
     if(!text) return false;
-    while(*text) {
-        if(*text == '"') return true;
-        text++;
-    }
-    return false;
+    return strchr(text, '"') != NULL;
 }
 
+/* Append src to a NUL-terminated dst without using strncat (disabled by the
+ * Flipper firmware API). Always leaves dst NUL-terminated and within dst_size. */
+static void flippergotchi_str_append(char* dst, size_t dst_size, const char* src) {
+    if(!dst || dst_size == 0 || !src) return;
+    size_t used = strlen(dst);
+    if(used >= dst_size - 1) return;
+    snprintf(dst + used, dst_size - used, "%s", src);
+}
+
+/* Redact -p <password> and -p=<password> in a command string for logging. */
 static void flippergotchi_redact_command(const char* line, char* out, size_t out_size) {
     if(!out || out_size == 0) return;
-
     out[0] = '\0';
     if(!line) return;
 
-    const char* redacted = "<redacted>";
-    size_t out_len = 0;
-    const char* cursor = line;
+    /* Find " -p " or command starting with "-p " or "-p=" */
+    const char* p = strstr(line, "-p");
+    if(!p) { snprintf(out, out_size, "%s", line); return; }
 
-    while(*cursor != '\0' && out_len + 1 < out_size) {
-        while((*cursor == ' ' || *cursor == '\t') && out_len + 1 < out_size) {
-            out[out_len++] = *cursor++;
-        }
-        if(*cursor == '\0') break;
+    /* Check context: must be at start or preceded by space */
+    bool at_boundary = (p == line) || (p > line && p[-1] == ' ');
+    if(!at_boundary) { snprintf(out, out_size, "%s", line); return; }
 
-        const char* token_start = cursor;
-        while(*cursor != '\0' && *cursor != ' ' && *cursor != '\t') {
-            cursor++;
-        }
+    /* Copy everything before the -p */
+    size_t prefix_len = (size_t)(p - line);
+    if(prefix_len >= out_size) prefix_len = out_size - 1;
+    memcpy(out, line, prefix_len);
+    out[prefix_len] = '\0';
 
-        size_t token_len = (size_t)(cursor - token_start);
-        bool redact_next =
-            token_len == 2 && token_start[0] == '-' && token_start[1] == 'p';
-        bool inline_password =
-            token_len > 3 && token_start[0] == '-' && token_start[1] == 'p' &&
-            token_start[2] == '=';
-
-        if(inline_password) {
-            const char prefix[] = "-p=";
-            size_t prefix_len = sizeof(prefix) - 1;
-            if(out_len + prefix_len >= out_size) prefix_len = out_size - out_len - 1;
-            memcpy(out + out_len, prefix, prefix_len);
-            out_len += prefix_len;
-
-            size_t redact_len = strlen(redacted);
-            if(out_len + redact_len >= out_size) redact_len = out_size - out_len - 1;
-            memcpy(out + out_len, redacted, redact_len);
-            out_len += redact_len;
-            continue;
-        }
-
-        size_t to_copy = token_len;
-        if(out_len + to_copy >= out_size) to_copy = out_size - out_len - 1;
-        memcpy(out + out_len, token_start, to_copy);
-        out_len += to_copy;
-
-        if(!redact_next) continue;
-
-        while((*cursor == ' ' || *cursor == '\t') && out_len + 1 < out_size) {
-            out[out_len++] = *cursor++;
-        }
-        if(*cursor == '\0') break;
-
-        const char* value_end = cursor;
-        if(*value_end == '"') {
-            value_end++;
-            while(*value_end != '\0' && *value_end != '"') {
-                value_end++;
-            }
-            if(*value_end == '"') value_end++;
-        } else {
-            while(*value_end != '\0' && *value_end != ' ' && *value_end != '\t') {
-                value_end++;
-            }
-        }
-
-        size_t redact_len = strlen(redacted);
-        if(out_len + redact_len >= out_size) redact_len = out_size - out_len - 1;
-        memcpy(out + out_len, redacted, redact_len);
-        out_len += redact_len;
-        cursor = value_end;
+    /* Check for -p= inline form */
+    if(p[2] == '=') {
+        flippergotchi_str_append(out, out_size, "-p=<redacted>");
+        return;
     }
 
-    out[out_len] = '\0';
+    /* -p <value> form: skip to next token */
+    const char* after = p + 2;
+    while(*after == ' ') after++;
+
+    if(*after == '"') {
+        /* Quoted value: skip to closing quote */
+        const char* end = strchr(after + 1, '"');
+        if(end) end++;
+        else end = after + strlen(after);
+        flippergotchi_str_append(out, out_size, "-p <redacted>");
+        /* Append anything after the value */
+        flippergotchi_str_append(out, out_size, end);
+    } else {
+        /* Unquoted value: skip to next space */
+        const char* end = strchr(after, ' ');
+        if(!end) end = after + strlen(after);
+        flippergotchi_str_append(out, out_size, "-p <redacted>");
+        flippergotchi_str_append(out, out_size, end);
+    }
 }
 
 static void flippergotchi_log_tx_locked(
@@ -2988,13 +2955,15 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
 
     const FlipperGotchiActionDescriptor* descriptor =
         flippergotchi_action_descriptor(app->running_action);
-    int len = snprintf(
+    flippergotchi_write_json_and_stream(
+        app,
+        app->action_log,
         app->module_json,
         sizeof(app->module_json),
         "{\"type\":\"action\",\"category\":\"%s\",\"transport_kind\":\"%s\","
         "\"output_kind\":\"%s\",\"risk_level\":\"%s\",\"session_id\":\"%s\","
         "\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
-        "\"action\":\"%s\",\"strategy\":\"%s\",\"manual_allowed\":%s,\"auto_allowed\":%s,"
+        "\"action\":\"%s\",\"strategy\":\"%s\",\"manual_allowed\":%s,"
         "\"runnable\":%s,\"requires_profile\":%s,"
         "\"requires_router_session\":%s,\"requires_allowlist\":%s,\"allowlist_ok\":%s,"
         "\"policy_reason\":\"%s\","
@@ -3010,16 +2979,15 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         (unsigned long)app->cycle_count,
         flippergotchi_running_name(app),
         app->active_strategy,
-        descriptor->manual_allowed ? "true" : "false",
-        descriptor->auto_allowed ? "true" : "false",
-        descriptor->runnable ? "true" : "false",
-        descriptor->requires_profile ? "true" : "false",
-        descriptor->requires_router_session ? "true" : "false",
-        descriptor->requires_allowlist ? "true" : "false",
-        app->action_config.allowlist_ok ? "true" : "false",
+        bool_str(descriptor->manual_allowed),
+        bool_str(descriptor->runnable),
+        bool_str(descriptor->requires_profile),
+        bool_str(descriptor->requires_router_session),
+        bool_str(descriptor->requires_allowlist),
+        bool_str(app->action_config.allowlist_ok),
         app->active_policy_reason,
         (unsigned long)flippergotchi_storage_log_bytes_written(app->raw_frame_log),
-        app->raw_frame_truncated ? "true" : "false",
+        bool_str(app->raw_frame_truncated),
         flippergotchi_storage_log_is_open(app->raw_log) ?
             flippergotchi_storage_log_path(app->raw_log) :
             "",
@@ -3032,13 +3000,6 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         flippergotchi_storage_log_is_open(app->windows_log) ?
             flippergotchi_storage_log_path(app->windows_log) :
             "");
-
-    if(len <= 0) return;
-
-    size_t to_write = (size_t)len;
-    if(to_write >= sizeof(app->module_json)) to_write = sizeof(app->module_json) - 1;
-    flippergotchi_storage_log_write(app->action_log, (const uint8_t*)app->module_json, to_write);
-    flippergotchi_host_stream_send_locked(app, app->module_json);
 }
 
 static bool flippergotchi_wait_or_stop(FlipperGotchiApp* app, uint32_t delay_ms) {
@@ -3586,7 +3547,7 @@ static int32_t flippergotchi_active_validation_worker(void* context) {
     if(!flippergotchi_active_validation_build_plan(
            &app->active_targets_config,
            &plan,
-           FLIPPERGOTCHI_ACTIVE_VALIDATION_REQUIRE_ALLOWLIST,
+           false,
            fallback_channel,
            reason,
            sizeof(reason))) {

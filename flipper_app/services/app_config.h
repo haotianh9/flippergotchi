@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * FlipperGotchi v0.7 compile-time action, UART, and auto-policy config.
+ * FlipperGotchi v0.8 compile-time action, UART, and auto-policy config.
  *
  * This file configures only the Flipper-side UART command sender/receiver layer.
  * It does not change ESP32 Marauder internals; it only changes which text commands
@@ -10,7 +10,7 @@
  */
 
 #ifndef FLIPPERGOTCHI_APP_VERSION
-#define FLIPPERGOTCHI_APP_VERSION "0.7"
+#define FLIPPERGOTCHI_APP_VERSION "0.8"
 #endif
 
 #ifndef FLIPPERGOTCHI_STOP_COMMAND
@@ -197,26 +197,6 @@
 #define FLIPPERGOTCHI_SENSING_LINK_RSSI_HZ (2)
 #endif
 
-#ifndef FLIPPERGOTCHI_AUTO_ALLOW_PASSIVE_CSI
-#define FLIPPERGOTCHI_AUTO_ALLOW_PASSIVE_CSI (1)
-#endif
-
-#ifndef FLIPPERGOTCHI_AUTO_ALLOW_ROUTER_ACTIONS
-#define FLIPPERGOTCHI_AUTO_ALLOW_ROUTER_ACTIONS (1)
-#endif
-
-#ifndef FLIPPERGOTCHI_AUTO_ALLOW_PACKET_SNIFFER
-#define FLIPPERGOTCHI_AUTO_ALLOW_PACKET_SNIFFER (0)
-#endif
-
-#ifndef FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_VALIDATION
-#define FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_VALIDATION (0)
-#endif
-
-#ifndef FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_DEAUTH
-#define FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_DEAUTH (0)
-#endif
-
 #ifndef FLIPPERGOTCHI_AUTO_PASSIVE_CSI_INTERVAL
 #define FLIPPERGOTCHI_AUTO_PASSIVE_CSI_INTERVAL (4)
 #endif
@@ -246,17 +226,10 @@
 #endif
 
 /*
- * Owned-network active-trial gating. These values are still only used by the
- * first-class Active actions. Automatic use still requires the explicit
- * FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_* toggles above.
+ * Owned-network active-trial default targets.
+ * These are used by the first-class Active actions.
+ * Override at compile time if targeting different owned lab APs.
  */
-#ifndef FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED
-#define FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED (1)
-#endif
-
-#ifndef FLIPPERGOTCHI_ACTIVE_VALIDATION_REQUIRE_ALLOWLIST
-#define FLIPPERGOTCHI_ACTIVE_VALIDATION_REQUIRE_ALLOWLIST (0)
-#endif
 
 #ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID "<redacted-target>"

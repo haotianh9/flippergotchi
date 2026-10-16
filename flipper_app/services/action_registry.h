@@ -80,7 +80,6 @@ typedef struct {
     uint32_t dwell_ms;
     uint32_t capability_flags;
     bool manual_allowed;
-    bool auto_allowed;
     bool runnable;
     bool requires_profile;
     bool requires_router_session;
@@ -130,8 +129,6 @@ uint32_t flippergotchi_action_dwell_ms(FlipperGotchiActionKind kind);
 bool flippergotchi_action_is_runnable(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_is_manual_allowed(FlipperGotchiActionKind kind);
-
-bool flippergotchi_action_is_auto_allowed(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_requires_profile(FlipperGotchiActionKind kind);
 

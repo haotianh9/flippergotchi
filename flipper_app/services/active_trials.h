@@ -8,20 +8,17 @@
 #include "telemetry_parser.h"
 
 /*
- * Active lab trials are intentionally disabled and unconfigured by default.
+ * Active lab trials are enabled by default. Configure your owned lab AP
+ * targets via the Flipper SD active_targets.txt file or compile-time overrides.
  *
- * To run a trial on your own lab AP, set these values in app_config.h:
- *   FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED = 1
+ * To customize targets, set these in app_config.h:
  *   FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID = "aa:bb:cc:dd:ee:ff"
  *   FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL = that AP's channel
  * Optional second owned target:
  *   FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID_2 = "<redacted-mac>"
  *   FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL_2 = that AP's channel
- *
- * The app exposes Active Deauth as a first-class action. Automatic use is
- * still gated separately by FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_DEAUTH.
  */
-#define FLIPPERGOTCHI_ACTIVE_TRIAL_MAX_MS (2000)
+#define FLIPPERGOTCHI_ACTIVE_TRIAL_MAX_MS (10000)
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE (64)
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_COMMAND_SIZE (96)
 #define FLIPPERGOTCHI_ACTIVE_VALIDATION_MAX_MS (20000)

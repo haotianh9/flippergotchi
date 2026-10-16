@@ -20,7 +20,6 @@ static bool flippergotchi_auto_policy_action_ready(
     if(!context) return false;
     const FlipperGotchiActionDescriptor* descriptor = flippergotchi_action_descriptor(action);
 
-    if(!descriptor->auto_allowed) return false;
     if(descriptor->requires_profile && !context->has_selected_profile) return false;
     if(descriptor->requires_allowlist) {
         if(action == FlipperGotchiActionKindActiveValidation && !context->active_validation_ready) {

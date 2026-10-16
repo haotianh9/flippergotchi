@@ -170,11 +170,6 @@ bool flippergotchi_active_trials_build_plan(
 
     memset(plan, 0, sizeof(FlipperGotchiActiveTrialPlan));
 
-    if(!FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED) {
-        flippergotchi_active_trials_reason(reason, reason_size, "active trials disabled");
-        return false;
-    }
-
     FlipperGotchiConfiguredTarget target;
     if(!flippergotchi_active_trials_select_target(
            targets_config, &target, false, false, true)) {
@@ -199,11 +194,6 @@ bool flippergotchi_active_trials_target_configured(
     const FlipperGotchiActiveTargetsConfig* targets_config,
     char* reason,
     size_t reason_size) {
-    if(!FLIPPERGOTCHI_ACTIVE_TRIALS_ENABLED) {
-        flippergotchi_active_trials_reason(reason, reason_size, "active modules disabled");
-        return false;
-    }
-
     if(!flippergotchi_active_trials_select_target(
            targets_config, NULL, false, false, true)) {
         flippergotchi_active_trials_reason(reason, reason_size, "configure owned lab target");
