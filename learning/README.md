@@ -6,7 +6,7 @@ evidence and the FlipperGotchi toolset.
 ## What's Here
 
 ### Lesson Notes (`learning/lesson_notes/`)
-21 lessons (Lesson 00 through Lesson 20) covering:
+22 lessons (Lesson 00 through Lesson 21) covering:
 - System structure and logs
 - AP inventory, beacon/AP presence, AP scan vs beacon
 - Frame basics, station passive observation, RSSI observability
@@ -23,11 +23,12 @@ evidence and the FlipperGotchi toolset.
 - Password inference boundary
 - Client evidence repeatability
 - Router link performance
+- Authorized own-network handshake audit (Lesson 21)
 
 Each lesson note includes theory focus and exact retained files.
 
 ### Study Guides (`learning/study_guides/`)
-- WiFi study plan (21-lesson sequence)
+- WiFi study plan (22-lesson sequence)
 - WiFi study template
 - Future extensions document
 
@@ -50,14 +51,19 @@ by lesson relevance. The retained data itself lives under root `experiments/`
 - Raw 802.11 PCAP inspector
 - Packet repeatability helper
 - LaTeX report writer
+- Own-network handshake audit (`audit_handshake.py`, allowlist-gated, offline-only)
 
 ## Security Boundary
 
-The learning track maintains a strict security boundary:
+The learning track maintains a strict, code-enforced boundary:
+
 - It documents how to interpret retained authorized WiFi evidence
-- It does not teach recovering, guessing, or deriving WiFi passwords
 - It explains why Wi-Fi passwords are not directly present in retained packet evidence
-- It stops at protocol intuition rather than password testing workflows
+- It **does not** provide any password-recovery workflow for networks you do not own
+- Lesson 21 adds one narrow, opt-in exception: an **offline strength audit of your own AP**.
+  `learning/tools/audit_handshake.py` refuses to run without an explicit authorization flag and an
+  owned-BSSID allowlist match, is offline-only (never captures or transmits), and searches only a
+  small bounded dictionary. Arbitrary-target password work remains out of scope.
 
 ## How to Use
 

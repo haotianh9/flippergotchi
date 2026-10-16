@@ -22,7 +22,7 @@ A theory-first WiFi learning path built around retained current-hardware evidenc
 lesson notes, study guides, Wireshark pseudo-PCAP exports, and validation baselines.
 
 Key features:
-- 21 lesson notes (Lesson 00 through Lesson 20) with retained data bundles
+- 22 lesson notes (Lesson 00 through Lesson 21) with retained data bundles
 - WiFi study plan and template
 - Wireshark pseudo-PCAP export and inspection tools
 - Experiment baselines and validation snapshots

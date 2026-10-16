@@ -9,7 +9,7 @@ host USB export. The ESP32 side remains a Marauder-compatible command receiver a
 This project is organized into two complementary tracks:
 
 - **`pentest/`** — Autonomous penetration testing tools (auto-agent, active scan, EAPOL capture, deauth, directed scan)
-- **`learning/`** — Educational tools (21 lesson notes, study guides, Wireshark exports, validation baselines)
+- **`learning/`** — Educational tools (22 lesson notes, study guides, Wireshark exports, validation baselines)
 
 Shared infrastructure remains at the root: `flipper_app/`, `esp32_firmware/`, `tools/`, `vendor/`.
 See `PROJECT_STRUCTURE.md` for the full layout.
