@@ -130,6 +130,21 @@ own AP only.**
 | **Hashtopolis** | Distributed multi-agent cracking across machines/GPUs | github.com/hashtopolis/server |
 | **Wifite2 / WiFiBroot** | All-in-one capture + crack orchestration (Wifite2 also has a WPA3 downgrade path) | github.com/derv82/wifite2 |
 
+### Driving hashcat From The Tool
+
+The tool can delegate to hashcat for you while keeping the same guardrails:
+
+```bash
+python analysis/audit_handshake.py --capture capture.hc22000 \
+    --owned-bssid <redacted-bssid> --known-password 'MyPassphrase' \
+    --i-own-this-network --use-hashcat --hashcat-rules best64.rule
+```
+
+Only the allowlisted records are written to the temporary hash file, so the GPU engine never sees
+anything outside your owned-BSSID scope. Extra flags (`--hashcat-args "--force -w 3"`) and a custom
+binary (`--hashcat-bin`) are supported. Without `--use-hashcat` the small built-in engine is used,
+and `--use-hashcat` errors clearly if hashcat is not installed.
+
 ### Attack types, weakest to strongest
 
 1. **Dictionary** - what this lesson does. Fastest, catches only common passwords.

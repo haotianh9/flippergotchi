@@ -24,6 +24,12 @@ Two checks are always run against every allowlisted hash:
   * dictionary check      -> reports whether the passphrase is a weak,
                              dictionary-recoverable one
 
+The dictionary check uses a small built-in engine by default. Pass
+``--use-hashcat`` to delegate it to the hashcat GPU engine instead (mode 22000,
+attack mode 0); add ``--hashcat-rules best64.rule`` and ``--hashcat-args`` for
+rule/mask/hybrid attacks. Only allowlisted records are written out for hashcat,
+so the GPU engine never sees anything outside your owned-BSSID scope.
+
 Usage
 -----
     python analysis/audit_handshake.py \
@@ -32,6 +38,11 @@ Usage
         --known-password 'MyKnownPassphrase' \
         --i-own-this-network \
         --audit-log audit.json
+
+    # GPU engine with a rules file
+    python analysis/audit_handshake.py --capture capture.hc22000 \
+        --owned-bssid <redacted-bssid> --known-password 'MyKnownPassphrase' \
+        --i-own-this-network --use-hashcat --hashcat-rules best64.rule
 
 Self-test the implementation (no hardware needed):
 
@@ -44,7 +55,11 @@ import argparse
 import hashlib
 import hmac
 import json
+import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -213,6 +228,61 @@ def die(message: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Optional hashcat delegation (GPU engine)
+# ---------------------------------------------------------------------------
+def find_hashcat(explicit: str | None) -> str | None:
+    if explicit:
+        return explicit if (Path(explicit).exists() or shutil.which(explicit)) else None
+    return shutil.which("hashcat")
+
+
+def run_hashcat(
+    hashcat: str,
+    hashes: list[Handshake],
+    wordlist: list[str],
+    rules: str | None,
+    extra: str | None,
+    workdir: Path,
+) -> dict[str, str]:
+    """Run hashcat mode 22000 over the allowlisted records; return raw->password.
+
+    Only the allowlisted records are written out, so the GPU engine never sees
+    anything outside your owned-BSSID scope.
+    """
+    hashfile = workdir / "allowlisted.hc22000"
+    hashfile.write_text("\n".join(h.raw for h in hashes) + "\n", encoding="utf-8")
+
+    wl = workdir / "wordlist.txt"
+    wl.write_text("\n".join(wordlist) + "\n", encoding="utf-8")
+
+    pot = workdir / "hashcat.potfile"
+
+    cmd = [hashcat, "-m", "22000", "-a", "0", "--potfile-path", str(pot),
+           "--quiet", str(hashfile), str(wl)]
+    if rules:
+        cmd += ["-r", rules]
+    if extra:
+        cmd += shlex.split(extra)
+
+    print(f"[hashcat] {' '.join(cmd)}")
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode not in (0, 1):  # 1 == exhausted, still fine
+        print(proc.stdout[-2000:])
+        print(proc.stderr[-2000:], file=sys.stderr)
+        die(f"hashcat failed with exit code {proc.returncode}")
+
+    show = subprocess.run(
+        [hashcat, "-m", "22000", "--potfile-path", str(pot), "--show", str(hashfile)],
+        capture_output=True, text=True)
+    recovered: dict[str, str] = {}
+    for line in show.stdout.splitlines():
+        if ":" in line:
+            h, _, pw = line.rpartition(":")
+            recovered[h.strip()] = pw
+    return recovered
+
+
+# ---------------------------------------------------------------------------
 # Audit
 # ---------------------------------------------------------------------------
 def audit(args) -> int:
@@ -236,14 +306,33 @@ def audit(args) -> int:
         extra = Path(args.wordlist).read_text(encoding="utf-8", errors="ignore").splitlines()
         wordlist = [w.strip() for w in extra if w.strip()] or wordlist
 
+    engine = "builtin"
+    hashcat_recovered: dict[str, str] = {}
+    if args.use_hashcat:
+        hashcat = find_hashcat(args.hashcat_bin)
+        if not hashcat:
+            die("--use-hashcat requested but hashcat was not found "
+                "(install it or pass --hashcat-bin <path>).")
+        engine = "hashcat"
+        with tempfile.TemporaryDirectory(prefix="fg_audit_") as tmp:
+            hashcat_recovered = run_hashcat(
+                hashcat, allowed, wordlist, args.hashcat_rules,
+                args.hashcat_args, Path(tmp))
+
     report = {
         "tool": "audit_handshake",
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "capture": str(capture),
+        "engine": engine,
         "owned_bssids": sorted({h.ap_mac.hex() for h in allowed}),
         "wordlist_size": len(wordlist),
         "records": [],
     }
+
+    print(f"[engine] {engine} "
+          f"({len(wordlist)} wordlist entries"
+          + (f", rules={args.hashcat_rules}" if engine == "hashcat" and args.hashcat_rules else "")
+          + ")")
 
     for i, hs in enumerate(allowed):
         rec = {"index": i, "kind": hs.kind, "ap_mac": hs.ap_mac.hex(),
@@ -258,15 +347,18 @@ def audit(args) -> int:
                 rec["known_password_validates"] = None
                 rec["note"] = str(exc)
 
-        # 2) bounded dictionary check
+        # 2) bounded dictionary check (hashcat when requested, else built-in)
         found = None
-        for cand in wordlist:
-            try:
-                if hs.matches_password(cand):
-                    found = cand
+        if engine == "hashcat":
+            found = hashcat_recovered.get(hs.raw.strip())
+        else:
+            for cand in wordlist:
+                try:
+                    if hs.matches_password(cand):
+                        found = cand
+                        break
+                except ValueError:
                     break
-            except ValueError:
-                break
         rec["dictionary_hit"] = found
         rec["verdict"] = (
             "WEAK: passphrase is in the small dictionary" if found
@@ -329,6 +421,11 @@ def main() -> int:
                     help="active_targets.txt to read owned BSSIDs from")
     ap.add_argument("--known-password", help="your known passphrase (validates the capture)")
     ap.add_argument("--wordlist", help="extra wordlist to append to the built-in one")
+    ap.add_argument("--use-hashcat", action="store_true",
+                    help="delegate the dictionary check to the hashcat GPU engine")
+    ap.add_argument("--hashcat-bin", help="path to the hashcat binary (default: PATH)")
+    ap.add_argument("--hashcat-rules", help="hashcat rules file (-r), e.g. best64.rule")
+    ap.add_argument("--hashcat-args", help="extra hashcat args, e.g. '--force -w 3'")
     ap.add_argument("--audit-log", help="write a JSON audit record here")
     ap.add_argument("--i-own-this-network", action="store_true",
                     help="REQUIRED: confirm the target network is yours")
