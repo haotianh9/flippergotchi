@@ -35,6 +35,7 @@ Pure offline processing of captured data.
 - `export_wireshark.py`, `inspect_wireshark.py`, `verify_wireshark_setup.py` — pseudo-PCAP tooling
 - `inspect_raw_80211_pcap.py` — raw 802.11 PCAP inspector
 - `extract_handshake.py` — raw 802.11 pcap → hashcat mode 22000 (FCS + QoS aware)
+- `calibrate_scheduler.py` — Phase-1 scheduler calibration from retained windows JSONL
 - `write_flippergotchi_latex_report.py` — LaTeX report writer
 - `clean_flippergotchi_report.ps1`
 - `audit_handshake.py` — guardrailed own-network handshake audit (Lesson 21)
