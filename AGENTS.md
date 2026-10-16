@@ -13,9 +13,20 @@
 | How to run an action | [Run Actions](#run-actions) |
 | How to pull and analyze logs | [Pull & Analyze](#pull--analyze-logs) |
 | What actions exist | [Action Catalog](#action-catalog) |
+| Autonomous agent scope | [AUTONOMOUS_AGENT.md](AUTONOMOUS_AGENT.md) |
 | Project structure | [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) |
 | Architecture details | `docs/flippergotchi_architecture.md` |
 | Lesson curriculum | `learning/lesson_notes/README.md` |
+
+## Skills (`.workbuddy-ai/skills/`)
+
+| Skill | Use when |
+|---|---|
+| `hardware-connect` | port detection, wiring, CLI key injection, troubleshooting |
+| `run-action` | run any action unattended and capture the live stream |
+| `analyze-logs` | pull, analyze, Wireshark export/inspect, LaTeX report |
+| `build-firmware` | Flipper build, ESP32 build, release packaging, flashing |
+| `audit-own-network` | Lesson 21 own-AP handshake audit (guardrailed) |
 
 ## Project State: v0.8
 
