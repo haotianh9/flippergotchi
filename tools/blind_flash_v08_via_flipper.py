@@ -10,7 +10,7 @@ This script assumes:
    - 01_flippergotchi_partitions.bin
    - 02_flippergotchi_firmware.bin
    Use:
-   `python tools/push_v07_release_to_flipper.py --stage-blind-root`
+   `python tools/push_v08_release_to_flipper.py --stage-blind-root`
    to prepare that layout.
 4. The browse scene starts from its default top item.
 

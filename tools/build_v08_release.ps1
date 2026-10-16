@@ -5,7 +5,7 @@ param(
     [string]$UserLibraries = "C:\fg\arduino-user\libraries",
     [string]$SoftwareSerialLibrary = "C:\fg\arduino-user\libraries\EspSoftwareSerial",
     [string]$BuildPath = "C:\fg\b_flipper_uart_dbg",
-    [string]$BundleOut = "release\esp_flasher\flippergotchi_v0_7",
+    [string]$BundleOut = "release\esp_flasher\flippergotchi_v0_8",
     [string]$Fqbn = "esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=default,UploadMode=cdc"
 )
 

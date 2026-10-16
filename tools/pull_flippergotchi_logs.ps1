@@ -29,7 +29,7 @@ $windowsJsonl = Join-Path $pullRoot "analysis_windows.jsonl"
 $longSummaryJson = Join-Path $pullRoot "long_run_summary.json"
 
 if($Analyze -or $Report) {
-    python .\tools\analyze_flippergotchi.py `
+    python .\learning\tools\analyze_flippergotchi.py `
         $localAppDir `
         --json-out $summaryJson `
         --md-out $reportMd `
@@ -43,7 +43,7 @@ if($Analyze -or $Report) {
 }
 
 if($Report) {
-    python .\tools\write_flippergotchi_latex_report.py `
+    python .\learning\tools\write_flippergotchi_latex_report.py `
         $pullRoot `
         --full-summary $summaryJson `
         --long-summary $longSummaryJson `

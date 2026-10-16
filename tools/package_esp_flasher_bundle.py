@@ -21,7 +21,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=Path("release") / "esp_flasher" / "flippergotchi_v0_7",
+        default=Path("release") / "esp_flasher" / "flippergotchi_v0_8",
         help="Output bundle directory",
     )
     parser.add_argument(

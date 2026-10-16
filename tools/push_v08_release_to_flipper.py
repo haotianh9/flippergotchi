@@ -25,7 +25,7 @@ from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
 REMOTE_APP_DIR = "/ext/apps/GPIO"
 REMOTE_APP = f"{REMOTE_APP_DIR}/flippergotchi.fap"
 REMOTE_FLASHER_ROOT = "/ext/apps_data/esp_flasher"
-REMOTE_BUNDLE_DIR = "/ext/apps_data/esp_flasher/flippergotchi_v0_7"
+REMOTE_BUNDLE_DIR = "/ext/apps_data/esp_flasher/flippergotchi_v0_8"
 REMOTE_BLIND_BOOT = f"{REMOTE_FLASHER_ROOT}/00_flippergotchi_boot.bin"
 REMOTE_BLIND_PART = f"{REMOTE_FLASHER_ROOT}/01_flippergotchi_partitions.bin"
 REMOTE_BLIND_FW = f"{REMOTE_FLASHER_ROOT}/02_flippergotchi_firmware.bin"
@@ -79,7 +79,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--bundle-dir",
         type=Path,
-        default=Path("release") / "esp_flasher" / "flippergotchi_v0_7",
+        default=Path("release") / "esp_flasher" / "flippergotchi_v0_8",
         help="Local ESP flasher bundle directory",
     )
     parser.add_argument(
