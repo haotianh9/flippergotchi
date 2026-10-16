@@ -4,7 +4,7 @@ This study path uses only the current validated stack:
 
 - `Flipper Zero`
 - `current ESP32 Wi-Fi board`
-- `current v0.7 FlipperGotchi app`
+- `current v0.8 FlipperGotchi app`
 - `current owned Marauder-compatible firmware`
 - `Flipper SD`
 - `Windows Python / Wireshark tools`

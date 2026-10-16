@@ -1,6 +1,6 @@
 # FlipperGotchi Validation Matrix
 
-This is the current-hardware validation map for `v0.7`.
+This is the current-hardware validation map for `v0.8`.
 
 Status labels used here:
 
@@ -18,7 +18,7 @@ Use it together with:
 - `docs/flippergotchi_architecture.md`
 - `docs/current_hardware_development_guide.md`
 - `docs/current_hardware_bandwidth_constraints.md`
-- `docs/lesson_notes/`
+- `learning/lesson_notes/`
 
 ## Evidence Organization
 
@@ -29,7 +29,7 @@ Keep evidence in three layers:
 - grouped supplemental passes:
   - `experiments/flipper_sd/supplemental/`
 - canonical lesson-facing copies:
-  - `docs/lesson_notes/lesson_XX_topic/data/`
+  - `learning/lesson_notes/lesson_XX_topic/data/`
 
 When a lesson already has a curated `data/` copy, that lesson-local copy is the first place to
 read.
@@ -49,13 +49,13 @@ read.
 | `Passive CSI Summary` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200435_CSIPSum/` and Lesson 7 data | accepted passive CSI summary path |
 | `Passive CSI Raw` | smoke | `experiments/flipper_sd/devrun_2026-05-23_200535_CSIPRaw/` | engineering smoke path, not a heavy retained raw export workflow |
 | `Router Link Check` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200406_RLink/`, `experiments/flipper_sd/devrun_2026-06-08_205719_RLink/`, Lesson 9 data | accepted known-profile join and `GOT_IP` evidence |
-| `Router Speed Test 20A` | accepted | `docs/lesson_notes/lesson_20_router_link_performance/data/router_speed_20a_primary_2026-06-17/` | accepted `GOT_IP + LINK_PING + RSSI_LINK` lesson bundle |
-| `Router Speed Test 20B` | accepted | `docs/lesson_notes/lesson_20_router_link_performance/data/router_speed_20b_primary_2026-06-17/` | accepted UDP throughput lesson bundle with receiver confirmation |
+| `Router Speed Test 20A` | accepted | `learning/lesson_notes/lesson_20_router_link_performance/data/router_speed_20a_primary_2026-06-17/` | accepted `GOT_IP + LINK_PING + RSSI_LINK` lesson bundle |
+| `Router Speed Test 20B` | accepted | `learning/lesson_notes/lesson_20_router_link_performance/data/router_speed_20b_primary_2026-06-17/` | accepted UDP throughput lesson bundle with receiver confirmation |
 | `Router CSI Summary` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200502_CSIRSum/` and Lesson 10 data | accepted joined-link CSI summary path |
 | `Router CSI Raw` | smoke | `experiments/flipper_sd/devrun_2026-05-23_205324_CSIRRaw/` | engineering smoke path, not a full retained raw curriculum path |
 | `Active Validation` | accepted | `experiments/flipper_sd/devrun_2026-05-23_180047_Validate/` and Lesson 11 data | passive validation path remains separate from deauth |
 | `Active Deauth` | accepted | `experiments/flipper_sd/devrun_2026-05-23_171120_Deauth/` and Lesson 12 data | bounded owned-lab action with allowlist |
-| `EAPOL Capture Manual` | accepted | `docs/lesson_notes/lesson_13_eapol_reconnect_observation/data/manual_reconnect_primary_2026-06-17/` | accepted manual reconnect EAPOL evidence |
+| `EAPOL Capture Manual` | accepted | `learning/lesson_notes/lesson_13_eapol_reconnect_observation/data/manual_reconnect_primary_2026-06-17/` | accepted manual reconnect EAPOL evidence |
 | `EAPOL Capture Deauth Lab` | partial | support material under Lesson 13 and Lesson 12 data | workflow boundary is documented, but a standalone accepted closed-loop retained bundle still needs to be recaptured cleanly |
 
 ## Raw-Ish Retention Matrix

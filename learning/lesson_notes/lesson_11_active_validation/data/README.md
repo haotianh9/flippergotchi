@@ -14,7 +14,7 @@ Key semantic note:
 - `Active Validation` is the lesson name, but the retained on-air workflow is:
   - `channel -s <n>`
   - `sniffbeacon`
-- In v0.7 this remains separate from `Active Deauth`:
+- In v0.8 this remains separate from `Active Deauth`:
   - validation defaults to no allowlist
   - deauth keeps the allowlist
 

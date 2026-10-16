@@ -10,7 +10,7 @@ Folder naming rule:
 
 Course boundary:
 
-- current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.7 app + current owned Marauder-compatible firmware + Flipper SD + Windows analysis tools`
+- current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.8 app + current owned Marauder-compatible firmware + Flipper SD + Windows analysis tools`
 - no new hardware is required for the current lessons
 - `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, `openwifi`, multi-node sync, and similar topics are future extensions only
 

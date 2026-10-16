@@ -19,7 +19,7 @@ the same current hardware performs an explicit active scan.
 
 ## What The Current Hardware Already Proves
 
-The current v0.7 stack now proves all of these on the real Flipper product path:
+The current v0.8 stack now proves all of these on the real Flipper product path:
 
 - `fgscan -type active ...` is emitted from the Flipper app
 - `FGSCAN DONE COUNT:<n>` is returned by the ESP32

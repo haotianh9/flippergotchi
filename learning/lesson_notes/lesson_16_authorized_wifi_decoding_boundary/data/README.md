@@ -20,7 +20,7 @@
 - `router_speed_20a_primary_2026-06-17/`
 - `router_speed_20b_primary_2026-06-17/`
 
-These retained bundles are useful because they now show the richer v0.7 router-session path as
+These retained bundles are useful because they now show the richer v0.8 router-session path as
 successful current-hardware evidence:
 
 - `FGCAP`

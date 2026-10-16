@@ -8,10 +8,10 @@ Use it together with:
 - `docs/flippergotchi_architecture.md`
 - `docs/flippergotchi_validation_matrix.md`
 - `docs/current_hardware_bandwidth_constraints.md`
-- `docs/auto_agent_data_summary.md`
-- `docs/flippergotchi_wifi_study_plan.md`
-- `docs/lesson_notes/README.md`
-- `docs/future_extensions.md`
+- `pentest/docs/auto_agent_data_summary.md`
+- `learning/study_guides/flippergotchi_wifi_study_plan.md`
+- `learning/lesson_notes/README.md`
+- `learning/study_guides/future_extensions.md`
 
 ## Current Hardware Boundary
 
@@ -19,13 +19,13 @@ The current product and curriculum stay inside this stack:
 
 - `Flipper Zero`
 - `current ESP32 Wi-Fi board`
-- `current v0.7 FlipperGotchi app`
+- `current v0.8 FlipperGotchi app`
 - `current owned Marauder-compatible firmware`
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
 
 Anything requiring Linux monitor-mode adapters, GPS, ESP32-C5, LoRa, HaLow, or other new boards is
-out of scope for the current-hardware completion line and belongs in `docs/future_extensions.md`.
+out of scope for the current-hardware completion line and belongs in `learning/study_guides/future_extensions.md`.
 
 ## Keep This Doc Set Small
 
@@ -41,11 +41,11 @@ The top-level source-of-truth set is now intentionally small:
   - roadmap, deployment workflow, and next implementation order
 - `docs/current_hardware_bandwidth_constraints.md`
   - raw-ish capture and UART/USB/SD retention limits
-- `docs/auto_agent_data_summary.md`
+- `pentest/docs/auto_agent_data_summary.md`
   - compact signal/dataset summary for the next auto-agent design pass
-- `docs/flippergotchi_wifi_study_plan.md`
+- `learning/study_guides/flippergotchi_wifi_study_plan.md`
   - lesson order and curriculum boundary
-- `docs/lesson_notes/`
+- `learning/lesson_notes/`
   - lesson-by-lesson theory plus curated retained data
 
 Everything else should either support one of those files or stay close to the lesson/data it
@@ -55,7 +55,7 @@ describes.
 
 As of `2026-06-18`, the current stack already has these real current-hardware results:
 
-- unified `v0.7` Flipper-side action catalog
+- unified `v0.8` Flipper-side action catalog
 - two-level `outer mode -> inner action` on-device menu
 - per-action parameter pane on the inner action screen
 - accepted `Lesson 13` manual reconnect EAPOL evidence
@@ -292,7 +292,7 @@ The push helper already uses the safer app-replacement flow:
 
 On the Flipper:
 
-1. confirm the app title shows `v0.7`
+1. confirm the app title shows `v0.8`
 2. open `ESP Flasher`
 3. choose `flippergotchi_v0_7`
 4. flash:
@@ -348,6 +348,6 @@ A current-hardware feature is done only when:
 The repo should keep future-development material, but keep it clearly separated:
 
 - current-hardware next steps belong here and in the lesson notes
-- extra-hardware branches belong in `docs/future_extensions.md`
+- extra-hardware branches belong in `learning/study_guides/future_extensions.md`
 
 That keeps the codebase useful for future work without forcing the main docs to carry parallel current vs future narratives everywhere.

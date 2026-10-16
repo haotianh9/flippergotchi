@@ -29,7 +29,7 @@ This is a planning-oriented filled sheet using `docs/flippergotchi_wifi_study_te
 
 ## 4. Key Table Or Diagram
 
-| Layer | Current v0.7 Surface |
+| Layer | Current v0.8 Surface |
 | --- | --- |
 | ESP32 command | `fgscan -type active -ssid <own_ssid> -channel <n> -duration <ms>` |
 | ESP32 output | `FGSCAN RESULT ...`, `FGSCAN DONE COUNT:<n>` |
@@ -65,7 +65,7 @@ telemetry, and analysis.
 
 ## 9. Bridge To The Next Lesson
 
-`This supplement is useful because it shows how to extend AP inventory work, and in v0.7 the code surface now exists. The remaining work is current-hardware validation and a clean retained lesson bundle.`
+`This supplement is useful because it shows how to extend AP inventory work, and in v0.8 the code surface now exists. The remaining work is current-hardware validation and a clean retained lesson bundle.`
 
 ## 10. Completion Check
 

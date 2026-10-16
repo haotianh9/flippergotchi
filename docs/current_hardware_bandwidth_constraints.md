@@ -384,4 +384,4 @@ As of this note:
 - `docs/generated/bandwidth_stability_2026-06-15.md`
 - `docs/generated/signal_model_overview_2026-06-17.md`
 - `docs/current_hardware_development_guide.md`
-- `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md`
+- `learning/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md`

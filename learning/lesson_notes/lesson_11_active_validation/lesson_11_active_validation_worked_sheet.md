@@ -10,7 +10,7 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 
 - `ground truth`: checking whether a passive belief is actually correct.
 - `passive validation dwell`: fixed-channel `sniffbeacon` check with no packet injection.
-- `allowlist`: default deauth boundary, not the default validation boundary in v0.7.
+- `allowlist`: default deauth boundary, not the default validation boundary in v0.8.
 - `bounded dwell`: fixed, limited observation window.
 - `auditable metadata`: phase records that explain what happened.
 - `chosen target`: the AP belief you want to verify on a fixed channel.
@@ -62,7 +62,7 @@ This is one filled example using `docs/flippergotchi_wifi_study_template.md`.
 ## 8. My Conclusion
 
 Lesson 11 makes the role of active behavior much clearer. The point is not to turn the project into
-an unrestricted active lab. In v0.7 the validation dwell itself stays passive on the air, and that
+an unrestricted active lab. In v0.8 the validation dwell itself stays passive on the air, and that
 is exactly why it should stay clearly separate from deauth. Validation can default to no
 allowlist; deauth must keep the allowlist. That separation is what keeps the project logic clear.
 

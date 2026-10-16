@@ -4,7 +4,17 @@ FlipperGotchi is a Flipper Zero external app that orchestrates UART workflows fo
 board. The Flipper side owns the action catalog, Wi-Fi profiles, logging, structured telemetry, and
 host USB export. The ESP32 side remains a Marauder-compatible command receiver and sensor.
 
-## FlipperGotchi v0.7
+## Dual-Track Structure
+
+This project is organized into two complementary tracks:
+
+- **`pentest/`** — Autonomous penetration testing tools (auto-agent, active scan, EAPOL capture, deauth, directed scan)
+- **`learning/`** — Educational tools (21 lesson notes, study guides, Wireshark exports, validation baselines)
+
+Shared infrastructure remains at the root: `flipper_app/`, `esp32_firmware/`, `tools/`, `vendor/`.
+See `PROJECT_STRUCTURE.md` for the full layout.
+
+## FlipperGotchi v0.8
 
 The app now uses one unified action catalog instead of separate `Legacy` and `Sensing` families.
 Every first-class function is exposed through the same action browser and logging path. The current
@@ -48,22 +58,22 @@ configured and explicitly auto-eligible.
 - `esp32_firmware/ESP32Marauder`: local Marauder clone based on your fork, with the additive CSI and
   Wi-Fi session API changes
 - `vendor/ESP32Marauder`: clean upstream reference submodule
-- `tools`: log pull/analyze/report/build helpers
-  - `docs`: architecture, experiments, API notes, the main LaTeX report template, and generated
-  report fragments under `docs/generated`
-  - current source-of-truth entry points:
-    - `docs/flippergotchi_architecture.md`
-    - `docs/flippergotchi_validation_matrix.md`
-    - `docs/current_hardware_development_guide.md`
-    - `docs/current_hardware_bandwidth_constraints.md`
-    - `docs/auto_agent_data_summary.md`
+- `tools`: shared build/flash/pull/release helpers
+- `docs`: shared cross-cutting docs (architecture, validation matrix, hardware guide), the main
+  LaTeX report template, and generated report fragments under `docs/generated`
+- current source-of-truth entry points:
+  - `docs/flippergotchi_architecture.md`
+  - `docs/flippergotchi_validation_matrix.md`
+  - `docs/current_hardware_development_guide.md`
+  - `docs/current_hardware_bandwidth_constraints.md`
+  - `pentest/docs/auto_agent_data_summary.md`
 
 ## Flipper-Side Services
 
-The v0.7 app is organized around explicit subsystems:
+The v0.8 app is organized around explicit subsystems:
 
 - `action_registry.c/.h`: unified action catalog, category metadata, transport/output kind, risk,
-  auto/manual eligibility, profile/allowlist requirements
+  manual eligibility, profile/allowlist requirements
 - `auto_policy.c/.h`: integrated auto-agent selection policy
 - `capability_state.c/.h`: `fgcap` feature tracking
 - `router_session.c/.h`: staged Wi-Fi session command builder for router actions
@@ -121,8 +131,9 @@ The owned-network active trial defaults now target:
 - BSSID: `<redacted-bssid>`
 - channel: `1`
 
-Automatic active use remains opt-in through the compile-time `FLIPPERGOTCHI_AUTO_ALLOW_ACTIVE_*`
-flags.
+Active use in the auto-agent is governed by runtime readiness (selected profile, router
+session, allowlist, capabilities) rather than compile-time gates; every action is
+auto-eligible.
 
 ## Main Config
 
@@ -131,7 +142,7 @@ Edit [app_config.h](flipper_app/services/app_config.h) for:
 - action command strings
 - dwell times
 - passive CSI channel default
-- auto-agent action toggles and intervals
+- auto-agent scheduling intervals
 - owned-network active trial BSSID/channel/duration
 - canonical report basename
 
@@ -144,10 +155,10 @@ cd flipper_app
 ufbt
 ```
 
-Or build the intended v0.7 release artifacts in one pass:
+Or build the intended v0.8 release artifacts in one pass:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\build_v07_release.ps1
+powershell -ExecutionPolicy Bypass -File tools\build_v08_release.ps1
 ```
 
 Build the owned Marauder clone for Flipper runtime:
@@ -174,7 +185,7 @@ profile at this time.
 
 ## Default Update Path
 
-The default v0.7 field update path is now:
+The default v0.8 field update path is now:
 
 - `computer USB -> Flipper`
 - `Flipper UART/GPIO -> ESP32`
@@ -185,16 +196,16 @@ The helper flow is:
 
 ```powershell
 python tools\package_esp_flasher_bundle.py --build-dir C:\fg\b_flipper_uart_dbg
-python tools\push_v07_release_to_flipper.py
+python tools\push_v08_release_to_flipper.py
 ```
 
 That stages:
 
 - `/ext/apps/GPIO/flippergotchi.fap`
-- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/esp32_marauder.ino.bootloader.bin`
-- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/esp32_marauder.ino.partitions.bin`
-- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/Firmware.bin`
-- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/README.txt`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_8/esp32_marauder.ino.bootloader.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_8/esp32_marauder.ino.partitions.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_8/Firmware.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_8/README.txt`
 
 Direct `computer USB -> ESP32` flashing remains a development fallback only.
 
@@ -219,7 +230,7 @@ the firmware console is bound to USB CDC.
 The Flipper app mirrors structured NDJSON over the host USB CDC side:
 
 ```powershell
-python tools\listen_flippergotchi_stream.py --port COM5 --out experiments\live\flipper_stream.ndjson --tee
+python pentest\tools\listen_flippergotchi_stream.py --port COM5 --out experiments\live\flipper_stream.ndjson --tee
 ```
 
 Raw CSI is not mirrored live. It remains in the Flipper SD raw session log.
@@ -235,7 +246,7 @@ Use the helper below to launch one FlipperGotchi action from the PC, wait for it
 the host NDJSON stream if desired, and then pull just the fresh session artifacts:
 
 ```powershell
-python tools\run_flippergotchi_action.py `
+python pentest\tools\run_flippergotchi_action.py `
   --action CSIPSum `
   --wait-seconds 20 `
   --capture-stream
@@ -255,7 +266,7 @@ This is the recommended path for unattended `computer -> Flipper -> ESP32` valid
 
 The historical action-by-action baseline snapshot is tracked in
 `experiments/flipper_sd/validation_snapshot_2026-05-23.md`. Newer accepted lesson-tail captures now
-also live beside the corresponding lesson notes under `docs/lesson_notes/lesson_XX_topic/data/`,
+also live beside the corresponding lesson notes under `learning/lesson_notes/lesson_XX_topic/data/`,
 including the accepted manual reconnect EAPOL path and accepted `Lesson 20A/20B` router-link
 performance bundles from `2026-06-17`.
 
@@ -264,23 +275,23 @@ performance bundles from `2026-06-17`.
 If you want to use the retained current-hardware evidence as a theory-first Wi-Fi learning path,
 start with:
 
-- `docs/flippergotchi_wifi_study_plan.md`
-- `docs/flippergotchi_wifi_study_template.md`
+- `learning/study_guides/flippergotchi_wifi_study_plan.md`
+- `learning/study_guides/flippergotchi_wifi_study_template.md`
 - `docs/current_hardware_development_guide.md`
 - `docs/current_hardware_bandwidth_constraints.md`
-- `docs/future_extensions.md`
-- `docs/lesson_notes/README.md`
+- `learning/study_guides/future_extensions.md`
+- `learning/lesson_notes/README.md`
 - `experiments/flipper_sd/README.md`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md`
 
 The study guide is designed around the retained `devrun_*` folders, copied lesson data bundles, and
 historical validation baselines, so you can learn from the already-validated data before deciding
 whether any fresh capture is necessary. The
-`docs/lesson_notes/` folder further organizes that retained evidence into one separate lesson note
+`learning/lesson_notes/` folder further organizes that retained evidence into one separate lesson note
 per lesson, with both theory focus and exact retained files.
 
 The current course boundary is intentionally narrow: it uses only the current `Flipper Zero`,
-current ESP32 Wi-Fi board, current v0.7 app, current owned Marauder-compatible firmware, Flipper
+current ESP32 Wi-Fi board, current v0.8 app, current owned Marauder-compatible firmware, Flipper
 SD, and the Windows analysis tools. Topics such as `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, and
 `openwifi` are future extensions, not part of the current lesson sequence.
 
@@ -306,11 +317,11 @@ extends that into receiver-assisted UDP throughput.
 
 The current codebase now also includes:
 
-- SD-backed router speed-test config via `tools\write_router_speed_test_config.py`
-- grouped packet-repeatability experiment helper via `tools\run_packet_repeatability.py`
+- SD-backed router speed-test config via `pentest\tools\write_router_speed_test_config.py`
+- grouped packet-repeatability experiment helper via `learning\tools\run_packet_repeatability.py`
 - additive `Active Scan / Directed Active Scan` action slots on the Flipper side
 
-Those are v0.7 implementation surfaces. Their current lesson status is now:
+Those are v0.8 implementation surfaces. Their current lesson status is now:
 
 - `Lesson 15`: command path implemented, but still missing an accepted retained run with real
   `FGSCAN RESULT`
@@ -326,10 +337,10 @@ kept outside the current Flipper/ESP32 hardware course.
 
 One in-boundary supplement now exists as an implemented-but-not-yet-recaptured feature:
 
-- `docs/lesson_notes/lesson_15_active_ap_scan_supplement/`
+- `learning/lesson_notes/lesson_15_active_ap_scan_supplement/`
 
 The `fgscan` ESP32 command surface, the Flipper `Active Scan / Directed Active Scan` actions, and
-the parser/analyzer plumbing now exist in `v0.7`. What is still missing is the fresh canonical
+the parser/analyzer plumbing now exist in `v0.8`. What is still missing is the fresh canonical
 retained dataset that turns Lesson `15` into a fully recaptured current-hardware lesson.
 
 `Active Validation` is part of the current course as an owned-target ground-truth step. `Active
@@ -377,7 +388,7 @@ without manual button presses.
 Use a fresh export directory created by `pull_flippergotchi_logs.ps1`, for example:
 
 ```powershell
-python tools\analyze_flippergotchi.py experiments\flipper_sd\<pull_dir>
+python learning\tools\analyze_flippergotchi.py experiments\flipper_sd\<pull_dir>
 ```
 
 ## Pull Device Logs
@@ -389,7 +400,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\pull_flippergotchi_logs.ps1 -An
 ## Canonical Report
 
 ```powershell
-python tools\write_flippergotchi_latex_report.py `
+python learning\tools\write_flippergotchi_latex_report.py `
   experiments\flipper_sd\<pull_dir> `
   --full-summary experiments\flipper_sd\<pull_dir>\analysis_summary.json `
   --long-summary experiments\flipper_sd\<pull_dir>\long_run_summary.json

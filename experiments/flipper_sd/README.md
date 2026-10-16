@@ -23,7 +23,7 @@ Use `supplemental/` for:
 
 Curated lesson-oriented study copies are now stored beside the corresponding lesson note under:
 
-- `docs/lesson_notes/lesson_XX_topic/data/`
+- `learning/lesson_notes/lesson_XX_topic/data/`
 
 That is now the preferred place for accepted teaching bundles such as:
 

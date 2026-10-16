@@ -8,7 +8,7 @@
 - The retained workflow is passive on the air:
   - `channel -s <n>`
   - `sniffbeacon`
-- Default v0.7 behavior is:
+- Default v0.8 behavior is:
   - `Active Validation`: no allowlist required
   - `Active Deauth`: allowlist still required
 
@@ -78,7 +78,7 @@ flowchart LR
 
 - Passive discovery can suggest that an AP is present.
 - Active validation checks that belief on a chosen channel and chosen target.
-- In v0.7 this action is passive-on-air even though it remains a distinct validation module.
+- In v0.8 this action is passive-on-air even though it remains a distinct validation module.
 - The point is auditability and ground truth.
 
 ## Suggested Reading Order

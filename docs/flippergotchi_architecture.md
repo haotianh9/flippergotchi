@@ -1,6 +1,6 @@
 # FlipperGotchi Architecture
 
-This note describes the current `v0.7` architecture of the FlipperGotchi stack.
+This note describes the current `v0.8` architecture of the FlipperGotchi stack.
 
 Use it together with:
 
