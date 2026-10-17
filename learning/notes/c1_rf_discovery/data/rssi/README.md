@@ -22,7 +22,6 @@ Open these first:
 
 ## Shared Evidence
 
-These bundles are retained once in `learning/evidence/` and referenced by several lessons, so this
-topic does not carry its own copy:
+Bundles shared with other topics are retained once in `learning/evidence/` rather than copied here:
 
-- [`validated_apscan_baseline`](../../../../evidence/validated_apscan_baseline/) — used by Lesson 01, Lesson 03, Lesson 06
+- [`validated_apscan_baseline`](../../../../evidence/validated_apscan_baseline/) — used by the AP discovery and RSSI topics

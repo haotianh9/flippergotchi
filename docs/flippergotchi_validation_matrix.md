@@ -64,7 +64,7 @@ read.
 | --- | --- | --- | --- |
 | bounded retained frame bytes on Flipper path | accepted | `experiments/flipper_sd/devrun_2026-06-08_224621_Packet/` and Lesson 17 data | proves retained `.pcap` sample path is real |
 | bandwidth-stable post-fix retained raw sample | accepted | `experiments/flipper_sd/devrun_2026-06-15_230559_Packet/` | proves app stays responsive with capped raw export |
-| canonical raw `EAPOL` frame-byte sample | partial | Lesson 13 and Lesson 18 support bundles | packet-summary EAPOL evidence exists; canonical retained raw sample still needs a cleaner accepted capture |
+| canonical raw `EAPOL` frame-byte sample | partial | EAPOL topic + shared `packet_primary` | packet-summary EAPOL evidence exists; canonical retained raw sample still needs a cleaner accepted capture |
 | canonical protected/encrypted data-frame sample | partial | Lesson 17 support bundles | protected-frame retention remains an upper-bound validation target |
 
 ## Analyzer Validation

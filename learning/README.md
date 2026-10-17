@@ -6,29 +6,22 @@ evidence and the FlipperGotchi toolset.
 ## What's Here
 
 ### Lesson Notes (`learning/notes/`)
-22 lessons (Lesson 00 through Lesson 21) covering:
-- System structure and logs
-- AP inventory, beacon/AP presence, AP scan vs beacon
-- Frame basics, station passive observation, RSSI observability
-- CSI (passive and router)
-- Scheduler policy
-- Router link check and CSI
-- Active validation
-- Controlled deauth lab
-- EAPOL reconnect observation
-- Wireshark pseudo-PCAP
-- Active AP scan supplement
-- Authorized WiFi decoding boundary
-- Raw 802.11 monitor mode capture
-- Password inference boundary
-- Client evidence repeatability
-- Router link performance
-- Authorized own-network handshake audit (Lesson 21)
 
-Each lesson note includes theory focus and exact retained files.
+Three merged cluster documents — not one folder per lesson. Each cluster states its
+authorization boundary once and then walks its topics in a deliberate order.
+
+| Cluster | Note | Topics |
+|---|---|---|
+| RF & Packet Discovery | `c1_rf_discovery/rf_discovery.md` | system logs, AP discovery (incl. Targeted Beacon Sniffer), frame basics, RSSI, CSI, station observation, repeatability, Wireshark, raw 802.11 boundary |
+| Owned Link & Security Audit | `c2_owned_link/owned_link.md` | router link, controlled deauth lab, EAPOL/reconnect, handshake audit, WPA3/SAE boundary |
+| Scheduler & Automation | `c3_scheduler/scheduler.md` | scheduler policy, auto agent, selection order |
+
+Retained evidence sits beside each note under `<cluster>/data/<topic>/`; the counted index is
+`learning/notes/DATA_MANIFEST.md`. Former lessons 16 and 18 were boundary-only notes and are now
+the Scope sections of Clusters 1 and 2.
 
 ### Study Guides (`learning/study_guides/`)
-- WiFi study plan (22-lesson sequence)
+- WiFi study plan (keeps the historical lesson numbering as a map onto the clusters)
 - WiFi study template
 - Future extensions document
 
@@ -53,6 +46,7 @@ The learning track's tooling lives in the shared, hardware-free analysis bucket:
 - Handshake extractor (`extract_handshake.py`, raw 802.11 pcap -> hashcat mode 22000)
 - LaTeX report writer
 - Own-network handshake audit (`audit_handshake.py`, allowlist-gated, offline-only)
+- PMK benchmark (`bench_pmk.py`, measures real KDF implementations against the 802.11i vector)
 
 Hardware-driving helpers (run an action, live stream, pull logs) live in `tools/`.
 
@@ -70,6 +64,6 @@ The learning track maintains a strict, code-enforced boundary:
 
 ## How to Use
 
-Start with `learning/study_guides/flippergotchi_wifi_study_plan.md` and follow the
-lesson sequence. Each lesson references retained data in `learning/experiments/`
-that you can analyze without needing fresh captures.
+Start with `learning/study_guides/flippergotchi_wifi_study_plan.md`, then read the three cluster
+notes in order (Cluster 1 → 2 → 3). Each topic points at retained data under its cluster's `data/`
+folder, so you can analyze real runs without needing fresh captures.

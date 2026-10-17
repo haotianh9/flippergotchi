@@ -58,6 +58,7 @@ Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + 
 | `firmware/flipper_app/services/host_stream.c/.h` | NDJSON mirroring over Flipper USB CDC |
 | `firmware/flipper_app/services/uart_link.c/.h` | UART lifecycle and RX worker |
 | `firmware/flipper_app/services/storage_log.c/.h` | SD card log file management |
+| `firmware/flipper_app/services/text_util.c/.h` | JSON string escaping + `key=value` line trimming, shared by the telemetry writers and both config readers |
 | `firmware/flipper_app/services/app_config.h` | Compile-time action/UART/auto-policy config |
 
 ## Implementation Rules

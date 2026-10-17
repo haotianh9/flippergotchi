@@ -22,9 +22,8 @@ Open these first:
 - `deauth_support/flippergotchi/logs/session_79.log`
 ## Shared Evidence
 
-These bundles are retained once in `learning/evidence/` and referenced by several
-lessons, so this lesson does not carry its own copy:
+Bundles shared with other topics are retained once in `learning/evidence/` rather than copied here:
 
-- [`manual_reconnect_primary_2026-06-17`](../../../../evidence/manual_reconnect_primary_2026-06-17/) — used by Lesson 13, Lesson 18
-- [`packet_primary`](../../../../evidence/packet_primary/) — used by Lesson 04, Lesson 05, Lesson 13
-- [`router_link_primary`](../../../../evidence/router_link_primary/) — used by Lesson 09, Lesson 13
+- [`manual_reconnect_primary_2026-06-17`](../../../../evidence/manual_reconnect_primary_2026-06-17/) — used by the EAPOL topic
+- [`packet_primary`](../../../../evidence/packet_primary/) — used by the frame basics, station observation and EAPOL topics
+- [`router_link_primary`](../../../../evidence/router_link_primary/) — used by the router link and EAPOL topics

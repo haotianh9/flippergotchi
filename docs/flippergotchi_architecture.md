@@ -136,11 +136,13 @@ Important source files:
 - `firmware/flipper_app/services/router_session.c/.h`
   - Wi-Fi profile staging and router-session command building
 - `firmware/flipper_app/services/active_trials.c/.h`
-  - owned-lab guardrails for active actions
+  - owned-lab plans: deauth trial, targeted beacon sniff, EAPOL capture
 - `firmware/flipper_app/services/host_stream.c/.h`
   - NDJSON mirroring over Flipper USB CDC
 - `firmware/flipper_app/services/wifi_profiles.c/.h`
   - Flipper SD-backed Wi-Fi profile persistence
+- `firmware/flipper_app/services/text_util.c/.h`
+  - JSON string escaping and `key=value` trimming shared by the telemetry writers and config readers
 
 ## Structured Evidence Model
 
@@ -216,9 +218,10 @@ That design keeps the main product split clear:
 These must stay distinct in both code and UI:
 
 - `Targeted Beacon Sniffer`
-  - passive on the air
-  - used as bounded ground-truth checking
-  - default no allowlist in the current product behavior
+  - passive on the air — same `sniffbeacon` transport as `Beacon Sniffer`
+  - the only difference is a `channel -s <n>` lock onto one configured AP
+  - **never** allowlist-gated (`requires_allowlist = false`)
+  - falls back to the preview channel when no target is configured
 - `Active Deauth`
   - packet-injection lab action
   - allowlist still required

@@ -11,7 +11,7 @@ stated **once** in the Guardrails section and is not repeated in every topic bel
 > because it is passive on the air. It is no longer an owned-network topic here.
 
 Evidence bundles for this cluster live under `./data/<topic>/<bundle>/`. Shared-evidence bundles
-that several lessons use are referenced from `../../evidence/` (relative to this file).
+that several topics use are referenced from `../../evidence/` (relative to this file).
 
 ---
 

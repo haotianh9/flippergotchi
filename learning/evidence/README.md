@@ -1,24 +1,31 @@
 # Shared Evidence Store
 
-Bundles that several lessons reference are retained **once** here instead of being
-copied into every lesson. A lesson that needs one points at it from its
-`data/README.md` under *Shared Evidence*; anything used by a single lesson stays
-local to that lesson under `learning/notes/<lesson>/data/`.
+Bundles that several topics reference are retained **once** here instead of being copied into every
+topic. A topic that needs one points at it from its `data/README.md` under *Shared Evidence*; anything
+used by a single topic stays local under `learning/notes/<cluster>/data/<topic>/`.
 
 | Bundle | Files | Referenced by |
 |---|---:|---|
-| [`authorized_profile_validation_2026-06-08`](authorized_profile_validation_2026-06-08/) | 5 | Lesson 16, Lesson 18 |
-| [`auto_primary`](auto_primary/) | 6 | Lesson 00, Lesson 08 |
-| [`bench_support`](bench_support/) | 1 |  |
-| [`manual_reconnect_primary_2026-06-17`](manual_reconnect_primary_2026-06-17/) | 8 | Lesson 13, Lesson 18 |
-| [`packet_primary`](packet_primary/) | 5 | Lesson 04, Lesson 05, Lesson 13 |
-| [`router_link_primary`](router_link_primary/) | 4 | Lesson 09, Lesson 13 |
-| [`router_link_primary_2026-06-17`](router_link_primary_2026-06-17/) | 5 | Lesson 16, Lesson 18, Lesson 20 |
-| [`router_speed_20a_primary_2026-06-17`](router_speed_20a_primary_2026-06-17/) | 5 | Lesson 16, Lesson 20 |
-| [`router_speed_20b_primary_2026-06-17`](router_speed_20b_primary_2026-06-17/) | 6 | Lesson 16, Lesson 18, Lesson 20 |
-| [`structured_teaching_apscan`](structured_teaching_apscan/) | 5 | Lesson 01, Lesson 03 |
-| [`validated_apscan_baseline`](validated_apscan_baseline/) | 5 | Lesson 01, Lesson 03, Lesson 06 |
+| [`authorized_profile_validation_2026-06-08`](authorized_profile_validation_2026-06-08/) | 5 | — (see note below) |
+| [`auto_primary`](auto_primary/) | 6 | C1 system logs; C3 scheduler |
+| [`manual_reconnect_primary_2026-06-17`](manual_reconnect_primary_2026-06-17/) | 8 | C2 EAPOL |
+| [`packet_primary`](packet_primary/) | 5 | C1 frame basics; C1 station observation; C2 EAPOL |
+| [`router_link_primary`](router_link_primary/) | 4 | C2 EAPOL |
+| [`router_link_primary_2026-06-17`](router_link_primary_2026-06-17/) | 5 | C2 router link |
+| [`router_speed_20a_primary_2026-06-17`](router_speed_20a_primary_2026-06-17/) | 5 | C2 router link |
+| [`router_speed_20b_primary_2026-06-17`](router_speed_20b_primary_2026-06-17/) | 6 | C2 router link |
+| [`structured_teaching_apscan`](structured_teaching_apscan/) | 5 | C1 AP discovery |
+| [`validated_apscan_baseline`](validated_apscan_baseline/) | 5 | C1 AP discovery; C1 RSSI |
+
+`C1` = `c1_rf_discovery`, `C2` = `c2_owned_link`, `C3` = `c3_scheduler`. Former lesson numbers were
+retired when the notes were merged into those three clusters, so this table names the cluster topic
+instead.
+
+**Note on `authorized_profile_validation_2026-06-08`:** it backed the two boundary notes that no longer
+exist as separate documents (formerly Lessons 16 and 18). It is kept as provenance rather than deleted,
+but no current topic cites it — the boundary argument it supported now lives in the Scope sections of
+Clusters 1 and 2.
 
 Provenance: every bundle is a copy of a real Flipper run from the experiment store
-(`experiments/flipper_sd/`). Check each lesson's `data/README.md` for the original
-run it was curated from.
+(`experiments/flipper_sd/`). Check each topic's `data/README.md` for the original run it was curated
+from.

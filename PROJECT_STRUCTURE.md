@@ -84,7 +84,9 @@ See `pentest/README.md` for details.
 
 A theory-first WiFi learning path built around retained current-hardware evidence.
 
-- `learning/notes/` — 22 lesson notes (Lesson 00 through Lesson 21) with data bundles
+- `learning/notes/` — three merged cluster notes (`c1_rf_discovery`, `c2_owned_link`,
+  `c3_scheduler`) plus per-topic data packs under `<cluster>/data/<topic>/`
+- `learning/evidence/` — evidence bundles shared by more than one cluster, stored once
 - `learning/study_guides/` — WiFi study plan and template, future extensions
 - `learning/docs/` — Marauder bring-up notes, vendor notes
 - `learning/experiments/EXPERIMENT_INDEX.md` — classifies devrun baselines by lesson relevance

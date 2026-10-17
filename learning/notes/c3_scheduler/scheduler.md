@@ -33,7 +33,7 @@ not prove.
 - `./data/scheduler/v08_2026-10-17/` — the first real-hardware `Auto Agent` run of
   the v0.8 refactor (session `103`).
 - `../../evidence/auto_primary/` — the shared bounded auto-policy run used by several clusters
-  (session `118`); kept once in the shared evidence store rather than copied per lesson.
+  (session `118`); kept once in the shared evidence store rather than copied per topic.
 
 Each bundle is a raw pull: `run_info.json`, `flippergotchi/logs/`, `telemetry/`, `windows/`, `modules/`.
 

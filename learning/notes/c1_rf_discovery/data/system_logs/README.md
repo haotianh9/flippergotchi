@@ -20,7 +20,6 @@ Open these first:
 - `auto_primary/flippergotchi/modules/module_112.jsonl`
 ## Shared Evidence
 
-These bundles are retained once in `learning/evidence/` and referenced by several
-lessons, so this lesson does not carry its own copy:
+Bundles shared with other topics are retained once in `learning/evidence/` rather than copied here:
 
-- [`auto_primary`](../../../../evidence/auto_primary/) — used by Lesson 00, Lesson 08
+- [`auto_primary`](../../../../evidence/auto_primary/) — used by the system logs and scheduler topics

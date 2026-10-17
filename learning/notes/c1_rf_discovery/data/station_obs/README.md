@@ -18,7 +18,6 @@ Open these first:
 - `tracked_support/flippergotchi/logs/session_77.log`
 ## Shared Evidence
 
-These bundles are retained once in `learning/evidence/` and referenced by several
-lessons, so this lesson does not carry its own copy:
+Bundles shared with other topics are retained once in `learning/evidence/` rather than copied here:
 
-- [`packet_primary`](../../../../evidence/packet_primary/) — used by Lesson 04, Lesson 05, Lesson 13
+- [`packet_primary`](../../../../evidence/packet_primary/) — used by the frame basics, station observation and EAPOL topics

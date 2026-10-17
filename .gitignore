@@ -53,4 +53,4 @@ release/
 *.un~
 tmp_*.fap
 tmp_wifi_profiles.txt
-docs/lesson_notes/*.zip
+learning/notes/**/*.zip
