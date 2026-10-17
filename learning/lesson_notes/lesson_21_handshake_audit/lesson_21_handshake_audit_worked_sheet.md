@@ -1,17 +1,6 @@
-# Lesson 21 Worked Sheet - Authorized Own-Network Handshake Audit
+# Lesson 21 Worked Sheet - andshake Audit
 
-This sheet walks the audit end to end. Fill one copy per audit run. Keep it with your retained
-evidence. **Only ever run this against your own AP.**
 
-## Part 0 - Authorization Check
-
-Answer all three before touching the tool. Any "no" means stop.
-
-| Question | Answer |
-| --- | --- |
-| Do I own this AP, or have written authorization to test it? | |
-| Is its BSSID in my `active_targets.txt` allowlist? | |
-| Am I running fully offline (no capture, no transmit, no third-party target)? | |
 
 ## Part 1 - Reproduce The Implementation (no hardware needed)
 

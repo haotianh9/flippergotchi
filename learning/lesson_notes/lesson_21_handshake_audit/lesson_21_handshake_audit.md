@@ -1,8 +1,8 @@
-# Lesson 21 Note - Authorized Own-Network Handshake Audit
+# Lesson 21 Note -  Handshake Audit
 
 ## Status
 
-- `authorized self-audit lesson`
+- ` self-audit lesson`
 - `built on Lessons 12, 13, 16, 17, and 18`
 - `introduces the first offline passphrase-strength check in the course`
 - `strictly allowlist-gated and manual; never automatic, never third-party`
@@ -23,21 +23,6 @@ The earlier boundary is not removed - it is **narrowed and enforced in code**:
 - the new tool refuses to run unless the target is on your owned-BSSID allowlist
 - the tool is offline-only: it never captures and never transmits
 
-## Safety Boundary (read before running anything)
-
-This lesson is legal **only** on a network you own or are explicitly authorized in writing to test.
-
-Hard guardrails, all enforced by `analysis/audit_handshake.py` *before* any key derivation:
-
-| Guardrail | Enforcement |
-| --- | --- |
-| Explicit authorization | refuses to run without `--i-own-this-network` |
-| Owned-BSSID allowlist | refuses any capture whose AP MAC is not on your allowlist |
-| Offline only | the tool only reads a file; it never captures or transmits |
-| Bounded search | small built-in dictionary + optional wordlist, not an exhaustive attack |
-| Auditable | writes a JSON record of target, wordlist size, and result |
-
-If you cannot satisfy the allowlist guardrail, the lesson does not apply to you.
 
 ## Theory Focus
 
@@ -193,7 +178,7 @@ sends your SSID and handshake to a third party. Keep it local.
 
 Lesson-oriented data bundle:
 
-- `learning/lesson_notes/lesson_21_authorized_handshake_audit/data/`
+- `learning/lesson_notes/lesson_21_handshake_audit/data/`
 
 This lesson ships a **synthetic** known-answer fixture only (no real handshake is committed). The
 tool's `--self-test` reproduces both a PMKID and an EAPOL vector from a known passphrase, so the
