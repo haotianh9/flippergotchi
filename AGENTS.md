@@ -291,6 +291,26 @@ subprocess.run([ufbt_python, storage, '-p', 'auto', 'receive',
 python analysis/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir>
 ```
 
+### Calibrate the channel scheduler (offline)
+
+```bash
+python analysis/calibrate_scheduler.py experiments/flipper_sd/<pull_dir>
+```
+
+### Replay / compare scheduler policies (offline)
+
+```bash
+# what the device actually chose, and what a candidate policy would choose
+python analysis/replay_scheduler.py experiments/flipper_sd/<pull_dir>
+
+# compare candidate reward compositions against information proxies
+python analysis/replay_scheduler.py --validate-reward experiments/flipper_sd/<pull_dir>
+```
+
+`replay_scheduler.py` carries a line-cited Python port of `channel_scheduler.c` (there is no host C
+compiler or ARM emulator on the dev machine). Progress and the open blocker are recorded in
+`experiments/scheduler_optimization/README.md`.
+
 ### Export to Wireshark pseudo-PCAP
 
 ```bash

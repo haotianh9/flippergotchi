@@ -56,6 +56,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fgutil
 ```
 
+### 4. `experiments/` — retained run data
+
+- `flipper_sd/` — dated `devrun_*` bundles plus `supplemental/`
+- `scheduler_optimization/` — the auto-agent improvement record: progress table, the offline
+  reward validation, and the hardware verification. Start at `scheduler_optimization/README.md`
+- `flipper_sd/validation_snapshot_2026-05-23.md` — historical baseline map
+
 ## Content Tracks
 
 ### Track 1: `pentest/` — Autonomous Penetration Testing

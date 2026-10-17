@@ -13,19 +13,21 @@ adaptive, (c) defines the time scales, and (d) gives a phased plan. It is ground
 
 ---
 
-## 1. Where we are today: everything is a compile-time constant
+## 1. Where we are today
 
 | Parameter | Current | File |
 |---|---|---|
 | per-action dwell | 3 000 – 25 000 ms (fixed per action) | `app_config.h` |
 | auto intervals | CSI 4, packet 5, router-link 6, router-CSI 8, validation 12, deauth 20 (cycles) | `app_config.h` |
-| channel dwell | fixed `5 000 ms` | `channel_scheduler.c` |
-| score weights | yield `100/100/60/40/100/150/20`, novelty `225/100/25`, rssi `×0.5` | `channel_scheduler.c` |
-| exploration bonus | `150 − 10·spent_s`, capped at 15 s | `channel_scheduler.c` |
+| channel dwell | adaptive `{3 000, 5 000, 10 000} ms` from score/observations | `channel_scheduler.c` |
+| score composition | **information-gain** (see §6) | `channel_scheduler.c` |
+| throughput in score | `0`% — logged as `score_yield_x100`, excluded from the score | `channel_scheduler.c` |
+| exploration bonus | `150 − 10·spent_s` capped at 15 s, plus decaying `SCHEDULER_EXPLORATION_BONUS_X100` | `channel_scheduler.c` |
 | penalties | recent `100`, repeat `10/s`, fcs `5/s` | `channel_scheduler.c` |
-| channel set | discovered at runtime | `channel_scheduler.c` |
+| channel set | discovered at runtime via `observe()` | `channel_scheduler.c` |
 
-Nothing adapts at runtime, and nothing persists across sessions. Every boot re-learns from zero.
+Channel dwell and the score composition became adaptive in Steps 1–2 below. Auto intervals and
+cross-session persistence are still fixed; every boot re-learns priors from zero.
 
 ## 2. What the retained data says (45 windows)
 
@@ -43,11 +45,9 @@ Findings that drive the design:
    A fixed 5 s dwell spends the same budget on a dead channel as on a rich one.
 2. **The reward is high-variance** — mean 153, stdev 166 per window. High variance is exactly where
    adaptive allocation beats a static schedule.
-3. **Novelty saturates almost immediately** — only **3/45** windows had any novelty. The novelty term
-   (weights 225/100/25, the largest in the score) is effectively dead after the first pass.
-4. **Events are rare and valuable** — EAPOL appears in only **4/45** windows, yet carries the highest
+3. **Events are rare and valuable** — EAPOL appears in only **4/45** windows, yet carries the highest
    yield weight (150). Rare ⇒ high surprise ⇒ high information.
-5. **New-in-session is almost never positive** (2/45) — discovery of *new* entities is a small,
+4. **New-in-session is almost never positive** (2/45) — discovery of *new* entities is a small,
    front-loaded part of the budget.
 6. ch 6 has the longest dwell (20 s) and the lowest data rate — the schedule is currently inverted
    relative to information.
@@ -120,13 +120,13 @@ main design error to avoid.
 
 | Parameter | Today | Proposed | Driver |
 |---|---|---|---|
-| per-channel dwell | fixed 5 s | 1.5 – 15 s, `∝ sqrt(estimated variance)` | T0 |
+| per-channel dwell | adaptive `{3,5,10}s` from score/observations | `∝ sqrt(estimated variance)`, bounded 1.5–15 s | T0 |
 | channel selection | greedy on fixed weights | **UCB1**: `mean_info_rate + c·sqrt(ln N / n_c)` | T0 |
-| novelty weights (225/100/25) | fixed, dominant | decay after first pass; renormalize per session | T2 |
-| yield weights | hand-tuned | renormalize so `Σw = 1`; keep EAPOL highest | T2 |
+| information weights | fixed (see §6.1) | decay discovery after first pass; renormalize per session | T2 |
+| throughput in score | 0% (logged only) | keep 0 unless the sweep in `app_config.h` is re-run | — |
 | rssi weight (×0.5) | fixed | raise only while RSSI σ is large | T1/T2 |
 | auto intervals (4/5/6/8/12/20) | fixed | `interval_a ∝ 1/marginal_gain_a` (EMA) | T2 |
-| exploration bonus | `150−10·spent_s` | UCB bonus on *normalized* reward | T0 |
+| exploration bonus | `150−10·spent_s` + decaying bonus | UCB bonus on *normalized* reward | T0 |
 | recent / repeat penalties | fixed 100 / 10·s⁻¹ | keep (anti-thrash), make dwell-relative | T0 |
 | active-action gating | allowlist + interval | **+ marginal-value gate** (skip if no new info) | T1 |
 | channel set | discovered | unchanged — discovery is the point | — |
@@ -141,6 +141,44 @@ searcher.
 ---
 
 ## 6. Algorithms
+
+### 6.1 Information-gain reward (shipped)
+
+The score composition that §1 called "everything is a compile-time constant" is now information-gain
+(rather than throughput) — measured before the change on retained windows with state-free terms:
+
+| reward | corr(new entities/s) | corr(throughput/s) |
+|---|---:|---:|
+| pre-Step-2 (novelty + throughput) | **−0.160** | **+0.993** |
+| shipped (information only) | **+0.534** | **+0.445** |
+
+Composition, all per second of dwell:
+
+| term | weight | source field | meaning |
+|---|---:|---|---|
+| discovery | 1000 | `new_in_session` | APs never seen this session — entropy reduction on the AP set |
+| refinement | 400 | `new_in_window − new_in_session` | known APs newly active here — refines where/when an entity appears |
+| diversity | 60 | `unique_transmitter_count + unique_receiver_count` | distinct stations — the largest single information carrier |
+| coverage | 25 | `aps_seen` | coarse coverage proxy |
+
+`score_novelty_x100` is the aggregate of those four, so the `windows` JSONL schema is unchanged.
+Throughput is still computed at its historical weight and logged as `score_yield_x100`, but it only
+enters the score by `FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_IN_REWARD_PCT`, default **0** — the sweep
+behind that default is in `app_config.h`. Reproduce with:
+
+```
+python analysis/replay_scheduler.py --validate-reward <pull_dir>
+```
+
+### 6.2 Algorithms still to build
+
+The T0/T1/T2/T3 machinery in §5 and above is unchanged from the original design. The one thing worth
+restating: **mean share is not influence.** Novelty is ~0.2% of the mean reward while yield is ~98%,
+yet the terms that decide a channel ranking are the ones with variance. Any future weight change
+must be validated on variance-weighted correlation, not on mean share — see the method note in
+`experiments/scheduler_optimization/README.md`.
+
+## 7. Guardrails (must not regress)
 
 **T0 — channel + dwell.** UCB1 over channels with reward = information per second:
 ```
@@ -195,27 +233,45 @@ The `windows` JSONL already carries the score breakdown, which is most of what i
 
 ---
 
-## 9. Phased plan
+## 9. Progress
 
-**Phase 1 — offline calibration (no firmware change).** ← *started*
-Fit the reward model from retained `windows/*.jsonl`: per-channel info-rate distributions, marginal
-gain vs dwell length, event priors. Produces the initial `c0`, dwell bounds and weight
-renormalization. Tooling: `analysis/` (new `calibrate_scheduler.py`).
+Live record: `experiments/scheduler_optimization/README.md`.
 
-**Phase 2 — runtime-adaptive T0.** Make dwell and channel selection adaptive behind a
-`FLIPPERGOTCHI_SCHEDULER_ADAPTIVE` flag; keep compile-time values as the fallback defaults. Log the
-new fields. Validate by replaying a captured dataset and comparing cumulative `ΔI`.
+| Step | What | Outcome |
+|---|---|---|
+| 1 | Offline calibration | `analysis/calibrate_scheduler.py` — per-channel info rate, marginal gain vs dwell, event priors, `c0 ≈ 1.04`. |
+| 2 | Selection fixes | Deterministic tie-break; removed the `decisions % 3` rotation that bypassed scoring, replaced with a decaying bonus. Moves 13/42 replayed decisions — hygiene, not the fix. |
+| 3 | **Information-gain reward** | Shipped and verified on hardware. See §6. |
+| 4 | Per-channel mean + variance → UCB | Not started. Now the right next step: the reward is correct, so an uncertainty term has something sound to be uncertain about. |
+| 5 | Decision trace in `windows` JSONL | Not started. Needed to measure on-device reachability rather than infer it. |
+| 6 | Make the score branch **reachable** | **Not started — and the prerequisite for everything else.** See §11. |
 
-**Phase 3 — T2 interval adaptation.** EMA-driven intervals, weight renormalization per session.
+## 10. Why this ordering (as revised)
 
-**Phase 4 — T3 persistence + event hunting.** SD-backed prior table; revisit high-event-prior
-channels; warm start.
+Step 1 is pure offline analysis on data we already have, so it de-risks the reward model before any
+firmware change. Steps 2 and 3 fix the reward, which has to be right before an exploration term is
+meaningful. Steps 4–5 add the slow timescales, which only pay off over many sessions, and event
+hunting is last because it depends on the priors accumulated earlier.
 
----
+## 11. The blocker that outranks all of it
 
-## 10. Why this ordering
+On-device, the scheduler reached its **score branch 0 times in 92 retained windows**:
 
-Phase 1 is pure offline analysis on data we already have, so it de-risks the reward model before any
-firmware change. Phase 2 is the highest-leverage change (it fixes the inverted channel allocation seen
-in §2). Phases 3–4 add the slow timescales, which only pay off over many sessions. Event hunting
-(Phase 4) is last because it depends on the priors accumulated in Phase 3.
+```
+no-candidates        67
+unvisited-observed   25
+score-coverage        0
+coverage-rotation     0
+```
+
+So the scoring machinery — yield, novelty, exploration, the EMA — has never influenced a channel
+choice on real data. Two causes:
+
+1. Most scheduler-driven windows have **no candidate channels at all**, because candidates come from
+   `observe()` on telemetry and a fresh session starts empty.
+2. Otherwise the **unvisited branch always wins**: `observe()` adds candidate channels faster than
+   `mark_visit()` retires them.
+
+Steps 3–4 improve the reward and the selection rule, but neither makes the score branch reachable.
+The candidate-population / unvisited-pass fix is the prerequisite; until it lands, a UCB index would
+tune an unreachable code path.
