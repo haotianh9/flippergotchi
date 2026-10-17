@@ -57,11 +57,9 @@ static FlipperGotchiScoreBreakdown flippergotchi_channel_scheduler_window_score(
      * malformed record cannot underflow.
      */
     uint32_t refinement_count = window->new_in_window;
-    if(refinement_count > window->new_in_session) {
-        refinement_count -= window->new_in_session;
-    } else {
-        refinement_count = 0;
-    }
+    refinement_count = refinement_count > window->new_in_session ?
+                            refinement_count - window->new_in_session :
+                            0;
 
     breakdown.discovery_x100 = (1000U * window->new_in_session) / dwell_s;
     breakdown.refinement_x100 = (400U * refinement_count) / dwell_s;
@@ -192,9 +190,7 @@ uint8_t flippergotchi_channel_scheduler_next(FlipperGotchiChannelScheduler* sche
     uint16_t observations = flippergotchi_channel_scheduler_observations(scheduler, channel);
     uint16_t visits = flippergotchi_channel_scheduler_visits(scheduler, channel);
     uint32_t score = flippergotchi_channel_scheduler_score_x100(scheduler, channel);
-    if(visits == 0 && observations >= 5) {
-        scheduler->dwell_ms = 5000;
-    } else if(visits == 0) {
+    if(visits == 0) {
         scheduler->dwell_ms = 5000;
     } else if(score >= 750 || observations >= 8) {
         scheduler->dwell_ms = 10000;
