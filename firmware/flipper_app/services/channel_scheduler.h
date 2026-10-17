@@ -40,7 +40,6 @@ typedef struct {
     uint8_t channels[FLIPPERGOTCHI_SCHEDULER_MAX_CHANNELS];
     uint16_t observations[15];
     uint16_t visits[15];
-    uint16_t windows[15];
     uint32_t score_x100[15];
     uint32_t last_score_x100[15];
     FlipperGotchiScoreBreakdown last_score_breakdown[15];

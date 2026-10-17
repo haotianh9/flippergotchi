@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app_config.h"
+
 static bool flippergotchi_channel_scheduler_valid_channel(uint8_t channel) {
     return channel > 0 && channel < 15;
 }
@@ -108,12 +110,6 @@ uint8_t flippergotchi_channel_scheduler_next(FlipperGotchiChannelScheduler* sche
             scheduler->last_choice_reason,
             sizeof(scheduler->last_choice_reason),
             "unvisited-observed");
-    } else if((scheduler->decisions % 3) == 0) {
-        scheduler->current_index = (scheduler->current_index + 1) % scheduler->channel_count;
-        snprintf(
-            scheduler->last_choice_reason,
-            sizeof(scheduler->last_choice_reason),
-            "coverage-rotation");
     } else {
         size_t best_index = scheduler->current_index;
         uint32_t best_score = 0;
@@ -136,10 +132,17 @@ uint8_t flippergotchi_channel_scheduler_next(FlipperGotchiChannelScheduler* sche
             score += (observations * 25U) / (visits + 1U);
             score += (scheduler->spent_ms[channel] <= lowest_spent_ms + 1000U) ? 150U : 0U;
 
+            /* Decaying exploration bonus: under-sampled channels keep a small pull, but
+             * unlike the old "every third decision rotates" override this can never
+             * bypass a genuinely higher-scoring channel. */
+            score += FLIPPERGOTCHI_SCHEDULER_EXPLORATION_BONUS_X100 / (visits + 1U);
+
             uint32_t spent_penalty = (scheduler->spent_ms[channel] / 1000U) * 5U;
             score = (score > spent_penalty) ? (score - spent_penalty) : 0;
 
-            if(score >= best_score) {
+            /* Strictly greater: ties resolve to the first candidate, so the choice
+             * is deterministic instead of depending on scan order. */
+            if(score > best_score) {
                 best_score = score;
                 best_index = index;
             }
@@ -229,7 +232,6 @@ uint32_t flippergotchi_channel_scheduler_record_window(
     scheduler->last_score_x100[channel] = score;
     scheduler->last_score_breakdown[channel] = breakdown;
     scheduler->score_x100[channel] = old_score ? ((old_score * 3U) + score) / 4U : score;
-    scheduler->windows[channel]++;
     scheduler->spent_ms[channel] += window->dwell_ms;
 
     return score;

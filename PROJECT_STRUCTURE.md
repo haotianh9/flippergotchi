@@ -41,6 +41,8 @@ Pure offline processing of captured data.
 - `inspect_raw_80211_pcap.py` — raw 802.11 PCAP inspector
 - `extract_handshake.py` — raw 802.11 pcap → hashcat mode 22000 (FCS + QoS aware)
 - `calibrate_scheduler.py` — Phase-1 scheduler calibration from retained windows JSONL
+- `replay_scheduler.py` — replay retained windows through the scheduler policy and
+  compare candidate policies (carries a line-cited Python port of `channel_scheduler.c`)
 - `write_flippergotchi_latex_report.py` — LaTeX report writer
 - `clean_flippergotchi_report.ps1`
 - `audit_handshake.py` — guardrailed own-network handshake audit (Lesson 21)

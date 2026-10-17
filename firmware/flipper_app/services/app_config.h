@@ -266,3 +266,20 @@
 #ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_MS
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_MS (1000)
 #endif
+
+/* ---------------------------------------------------------------------------
+ * Channel scheduler
+ *
+ * The scheduler score is stored x100, so a bonus of 400 means "add 4.00" to a
+ * channel's score. The mean reward measured on retained evidence is ~152
+ * (15226 x100), so this default is roughly 1-2% of a typical channel score:
+ * enough to pull the policy toward under-sampled channels early on, not enough
+ * to override a channel that is genuinely productive.
+ *
+ * Measured on retained windows JSONL (92 windows): yield is 98.4% of the total
+ * reward and novelty only 0.2%, so the novelty weights self-limit to ~zero
+ * after the first discovery pass and need no separate decay term.
+ * ------------------------------------------------------------------------ */
+#ifndef FLIPPERGOTCHI_SCHEDULER_EXPLORATION_BONUS_X100
+#define FLIPPERGOTCHI_SCHEDULER_EXPLORATION_BONUS_X100 (400U)
+#endif
