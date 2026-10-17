@@ -5,70 +5,18 @@ from __future__ import annotations
 
 import argparse
 import json
-import struct
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-DLT_IEEE802_11 = 105
-PCAP_MAGIC_LE = 0xA1B2C3D4
-PCAP_MAGIC_BE = 0xD4C3B2A1
-
-
-def read_pcap(path: Path) -> tuple[int, list[bytes]]:
-    raw = path.read_bytes()
-    if len(raw) < 24:
-        raise ValueError(f"{path} is too short to be a PCAP file")
-
-    magic = struct.unpack("<I", raw[:4])[0]
-    if magic == PCAP_MAGIC_LE:
-        endian = "<"
-    else:
-        magic_be = struct.unpack(">I", raw[:4])[0]
-        if magic_be != PCAP_MAGIC_LE:
-            raise ValueError(f"{path} does not have a PCAP header")
-        endian = ">"
-
-    _magic, _vmaj, _vmin, _tz, _sig, _snaplen, linktype = struct.unpack(
-        f"{endian}IHHIIII", raw[:24]
-    )
-
-    offset = 24
-    packets: list[bytes] = []
-    while offset + 16 <= len(raw):
-        _ts_sec, _ts_usec, incl_len, _orig_len = struct.unpack(
-            f"{endian}IIII", raw[offset : offset + 16]
-        )
-        offset += 16
-        if offset + incl_len > len(raw):
-            break
-        packets.append(raw[offset : offset + incl_len])
-        offset += incl_len
-
-    return linktype, packets
-
-
-def is_qos_data_subtype(subtype: int) -> bool:
-    return subtype in {8, 9, 10, 11, 12, 14, 15}
-
-
-def data_header_length(frame: bytes, subtype: int) -> int:
-    if len(frame) < 24:
-        return 24
-
-    flags = frame[1]
-    to_ds = (flags & 0x01) != 0
-    from_ds = (flags & 0x02) != 0
-
-    header_len = 30 if (to_ds and from_ds) else 24
-    if is_qos_data_subtype(subtype):
-        header_len += 2
-    return header_len
+import fgutil  # noqa: E402
 
 
 def summarize_80211_packets(path: Path) -> dict[str, Any]:
-    linktype, packets = read_pcap(path)
+    linktype, packets = fgutil.read_pcap(path)
 
     summary: dict[str, Any] = {
         "path": str(path),
@@ -111,7 +59,7 @@ def summarize_80211_packets(path: Path) -> dict[str, Any]:
             summary["protected_data_frames"] += 1
             continue
 
-        header_len = data_header_length(packet, subtype)
+        header_len = fgutil.data_header_length(packet, subtype)
         if len(packet) < header_len + 8:
             continue
 

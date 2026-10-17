@@ -9,6 +9,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgutil  # noqa: E402
 import inspect_wireshark
 
 
@@ -16,13 +19,6 @@ COMMON_WIRESHARK_PATHS = [
     Path(r"C:\Program Files\Wireshark\Wireshark.exe"),
     Path(r"C:\Program Files (x86)\Wireshark\Wireshark.exe"),
 ]
-
-
-def executable_exists(path: str | Path | None) -> str | None:
-    if not path:
-        return None
-    candidate = Path(path).expanduser()
-    return str(candidate) if candidate.is_file() else None
 
 
 def find_wireshark_gui() -> str | None:
@@ -33,7 +29,7 @@ def find_wireshark_gui() -> str | None:
         return path
 
     for candidate in COMMON_WIRESHARK_PATHS:
-        if found := executable_exists(candidate):
+        if found := fgutil.executable_exists(candidate):
             return found
 
     return None

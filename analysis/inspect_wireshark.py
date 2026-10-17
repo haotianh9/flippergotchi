@@ -24,6 +24,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgutil  # noqa: E402
+
+
 try:
     import pyshark  # type: ignore
 except Exception:
@@ -56,13 +61,6 @@ class PacketView:
     backend: str
 
 
-def executable_exists(path: str | Path | None) -> str | None:
-    if not path:
-        return None
-    candidate = Path(path).expanduser()
-    return str(candidate) if candidate.is_file() else None
-
-
 def registry_app_path(executable: str) -> str | None:
     if sys.platform != "win32":
         return None
@@ -85,7 +83,7 @@ def registry_app_path(executable: str) -> str | None:
                     value, _ = winreg.QueryValueEx(key, None)
             except OSError:
                 continue
-            if found := executable_exists(value):
+            if found := fgutil.executable_exists(value):
                 return found
 
     return None
@@ -93,7 +91,7 @@ def registry_app_path(executable: str) -> str | None:
 
 def find_tshark(explicit_path: str | None = None) -> str | None:
     if explicit_path:
-        return executable_exists(explicit_path)
+        return fgutil.executable_exists(explicit_path)
 
     if path := shutil.which("tshark"):
         return path
@@ -102,7 +100,7 @@ def find_tshark(explicit_path: str | None = None) -> str | None:
         return path
 
     for candidate in COMMON_TSHARK_PATHS:
-        if found := executable_exists(candidate):
+        if found := fgutil.executable_exists(candidate):
             return found
 
     return None

@@ -563,18 +563,6 @@ bool flippergotchi_action_is_runnable(FlipperGotchiActionKind kind) {
     return flippergotchi_action_descriptor(kind)->runnable;
 }
 
-bool flippergotchi_action_is_manual_allowed(FlipperGotchiActionKind kind) {
-    return flippergotchi_action_descriptor(kind)->manual_allowed;
-}
-
-bool flippergotchi_action_requires_profile(FlipperGotchiActionKind kind) {
-    return flippergotchi_action_descriptor(kind)->requires_profile;
-}
-
-bool flippergotchi_action_requires_router_session(FlipperGotchiActionKind kind) {
-    return flippergotchi_action_descriptor(kind)->requires_router_session;
-}
-
 bool flippergotchi_action_requires_allowlist(FlipperGotchiActionKind kind) {
     return flippergotchi_action_descriptor(kind)->requires_allowlist;
 }

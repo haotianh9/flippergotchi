@@ -13,11 +13,16 @@ import json
 import math
 import re
 import statistics
-import struct
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgutil  # noqa: E402
+
 
 
 AP_LINE_RE = re.compile(
@@ -47,9 +52,6 @@ THROUGHPUT_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 HEX_TRAILER_RE = re.compile(r"\s+(?:[0-9a-fA-F]{2}\s+){1,4}$")
-PCAP_MAGIC_LE = 0xA1B2C3D4
-DLT_IEEE802_11 = 105
-
 
 @dataclass
 class Observation:
@@ -268,58 +270,8 @@ def discover_files(
     )
 
 
-def read_pcap(path: Path) -> tuple[int, list[bytes]]:
-    raw = path.read_bytes()
-    if len(raw) < 24:
-        raise ValueError(f"{path} is too short to be a PCAP file")
-
-    magic = struct.unpack("<I", raw[:4])[0]
-    if magic == PCAP_MAGIC_LE:
-        endian = "<"
-    else:
-        magic_be = struct.unpack(">I", raw[:4])[0]
-        if magic_be != PCAP_MAGIC_LE:
-            raise ValueError(f"{path} does not have a valid PCAP header")
-        endian = ">"
-
-    _magic, _vmaj, _vmin, _tz, _sig, _snaplen, linktype = struct.unpack(
-        f"{endian}IHHIIII", raw[:24]
-    )
-
-    offset = 24
-    packets: list[bytes] = []
-    while offset + 16 <= len(raw):
-        _ts_sec, _ts_usec, incl_len, _orig_len = struct.unpack(
-            f"{endian}IIII", raw[offset : offset + 16]
-        )
-        offset += 16
-        if offset + incl_len > len(raw):
-            break
-        packets.append(raw[offset : offset + incl_len])
-        offset += incl_len
-
-    return linktype, packets
-
-
-def is_qos_data_subtype(subtype: int) -> bool:
-    return subtype in {8, 9, 10, 11, 12, 14, 15}
-
-
-def data_header_length(frame: bytes, subtype: int) -> int:
-    if len(frame) < 24:
-        return 24
-
-    flags = frame[1]
-    to_ds = (flags & 0x01) != 0
-    from_ds = (flags & 0x02) != 0
-    header_len = 30 if (to_ds and from_ds) else 24
-    if is_qos_data_subtype(subtype):
-        header_len += 2
-    return header_len
-
-
 def summarize_raw_pcap(path: Path) -> dict[str, Any]:
-    linktype, packets = read_pcap(path)
+    linktype, packets = fgutil.read_pcap(path)
     summary: dict[str, Any] = {
         "path": str(path),
         "linktype": linktype,
@@ -357,7 +309,7 @@ def summarize_raw_pcap(path: Path) -> dict[str, Any]:
             summary["protected_data_frames"] += 1
             continue
 
-        header_len = data_header_length(packet, subtype)
+        header_len = fgutil.data_header_length(packet, subtype)
         if len(packet) < header_len + 8:
             continue
         llc = packet[header_len : header_len + 8]

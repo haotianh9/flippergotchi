@@ -91,11 +91,6 @@ bool flippergotchi_storage_log_open_unique_ext(
     return false;
 }
 
-bool flippergotchi_storage_log_open_unique(FlipperGotchiStorageLog* log, const char* prefix) {
-    return flippergotchi_storage_log_open_unique_ext(
-        log, FLIPPERGOTCHI_LOG_FOLDER, prefix, "log");
-}
-
 size_t flippergotchi_storage_log_write(
     FlipperGotchiStorageLog* log,
     const uint8_t* data,

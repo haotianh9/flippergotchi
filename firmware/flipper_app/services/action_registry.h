@@ -95,8 +95,6 @@ typedef struct {
     const char* strategy;
     const char* target_bssid;
     const char* target_ssid;
-    uint8_t allowed_channels[16];
-    size_t allowed_channel_count;
     uint32_t dwell_ms;
     uint32_t limit_ms;
     bool allowlist_required;
@@ -127,12 +125,6 @@ bool flippergotchi_action_transport_transmits_rf(FlipperGotchiActionTransportKin
 uint32_t flippergotchi_action_dwell_ms(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_is_runnable(FlipperGotchiActionKind kind);
-
-bool flippergotchi_action_is_manual_allowed(FlipperGotchiActionKind kind);
-
-bool flippergotchi_action_requires_profile(FlipperGotchiActionKind kind);
-
-bool flippergotchi_action_requires_router_session(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_requires_allowlist(FlipperGotchiActionKind kind);
 

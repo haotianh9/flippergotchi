@@ -30,9 +30,12 @@ from __future__ import annotations
 
 import argparse
 import glob
-import struct
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgutil  # noqa: E402
 
 LINKTYPE_IEEE802_11 = 105
 LINKTYPE_RADIOTAP = 127
@@ -45,26 +48,16 @@ def mac_hex(b: bytes) -> str:
     return b.hex()
 
 
-def read_pcap(path: Path):
-    """Return (linktype, [frame_bytes])."""
-    data = path.read_bytes()
-    if len(data) < 24:
-        return None, []
-    if data[:4] in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1"):
-        endian = "<"
-    elif data[:4] in (b"\xa1\xb2\xc3\xd4", b"\xa1\xb2\x3c\x4d"):
-        endian = ">"
-    else:
-        return None, []
-    linktype = struct.unpack(endian + "I", data[20:24])[0]
-    off, frames = 24, []
-    while off + 16 <= len(data):
-        _ts, _tu, incl, _orig = struct.unpack(endian + "IIII", data[off:off + 16])
-        off += 16
-        frames.append(data[off:off + incl])
-        off += incl
-    return linktype, frames
+def read_pcap(path: Path) -> tuple[int | None, list[bytes]]:
+    """Return (linktype, [frame_bytes]) or (None, []) for an unreadable file.
 
+    Delegates the actual PCAP parsing to fgutil so the parsing logic stays
+    in one place; this wrapper keeps this script's tolerate-anything contract.
+    """
+    try:
+        return fgutil.read_pcap(path)
+    except ValueError:
+        return None, []
 
 def strip_link_layer(linktype: int, frame: bytes) -> bytes:
     if linktype == LINKTYPE_RADIOTAP:

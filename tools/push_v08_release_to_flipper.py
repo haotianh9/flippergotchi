@@ -5,22 +5,17 @@ from __future__ import annotations
 
 import argparse
 import sys
-import time
 from pathlib import Path
-
-try:
-    from serial.tools import list_ports  # type: ignore
-except ImportError as exc:  # pragma: no cover
-    raise SystemExit("pyserial is required: pip install pyserial") from exc
-
 
 UFBT_SCRIPTS = Path.home() / ".ufbt" / "current" / "scripts"
 if not UFBT_SCRIPTS.exists():
     raise SystemExit(f"UFBT scripts not found at {UFBT_SCRIPTS}")
 sys.path.insert(0, str(UFBT_SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgflipper  # noqa: E402
 
 from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
-
 
 REMOTE_APP_DIR = "/ext/apps/GPIO"
 REMOTE_APP = f"{REMOTE_APP_DIR}/flippergotchi.fap"
@@ -30,33 +25,6 @@ REMOTE_BLIND_BOOT = f"{REMOTE_FLASHER_ROOT}/00_flippergotchi_boot.bin"
 REMOTE_BLIND_PART = f"{REMOTE_FLASHER_ROOT}/01_flippergotchi_partitions.bin"
 REMOTE_BLIND_FW = f"{REMOTE_FLASHER_ROOT}/02_flippergotchi_firmware.bin"
 
-
-def detect_flipper_control_port() -> str | None:
-    for port in list_ports.comports():
-        vid = getattr(port, "vid", None)
-        pid = getattr(port, "pid", None)
-        hwid = (port.hwid or "").upper()
-        location = (port.location or "").upper()
-        if not ((vid == 0x0483 and pid == 0x5740) or ("VID:PID=0483:5740" in hwid)):
-            continue
-        if location.endswith("X.0") or "MI_00" in hwid:
-            return port.device
-    return None
-
-
-def open_storage(port: str) -> FlipperStorage:
-    last_error: Exception | None = None
-    for _ in range(12):
-        try:
-            storage = FlipperStorage(port)
-            storage.start()
-            return storage
-        except Exception as exc:  # pragma: no cover
-            last_error = exc
-            time.sleep(0.5)
-    raise RuntimeError(f"Unable to open Flipper storage on {port}: {last_error}")
-
-
 def ensure_dir(storage: FlipperStorage, path: str) -> None:
     current = ""
     for part in [segment for segment in path.split("/") if segment]:
@@ -65,7 +33,6 @@ def ensure_dir(storage: FlipperStorage, path: str) -> None:
             storage.mkdir(current)
         except Exception:
             pass
-
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -92,10 +59,9 @@ def parse_args() -> argparse.Namespace:
     )
     return parser.parse_args()
 
-
 def main() -> int:
     args = parse_args()
-    port = args.port or detect_flipper_control_port()
+    port = args.port or fgflipper.detect_flipper_control_port()
     if not port:
         raise SystemExit("Unable to detect Flipper control port")
 
@@ -106,7 +72,7 @@ def main() -> int:
     if not bundle_dir.exists():
         raise SystemExit(f"Missing bundle dir: {bundle_dir}")
 
-    storage = open_storage(port)
+    storage = fgflipper.open_storage(port)
     try:
         try:
             storage.send_and_wait_prompt("loader close\r")
@@ -154,7 +120,6 @@ def main() -> int:
     blind_suffix = " with blind-root staging" if args.stage_blind_root else ""
     print(f"Pushed {fap.name} and ESP bundle to Flipper via {port}{blind_suffix}")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

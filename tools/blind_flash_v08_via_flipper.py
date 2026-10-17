@@ -26,35 +26,17 @@ import sys
 import time
 from pathlib import Path
 
-try:
-    from serial.tools import list_ports  # type: ignore
-except ImportError as exc:  # pragma: no cover
-    raise SystemExit("pyserial is required: pip install pyserial") from exc
-
-
 UFBT_SCRIPTS = Path.home() / ".ufbt" / "current" / "scripts"
 if not UFBT_SCRIPTS.exists():
     raise SystemExit(f"UFBT scripts not found at {UFBT_SCRIPTS}")
 sys.path.insert(0, str(UFBT_SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgflipper  # noqa: E402
 
 from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
 
-
 APP_PATH = "/ext/apps/GPIO/esp_flasher.fap"
-
-
-def detect_flipper_control_port() -> str | None:
-    for port in list_ports.comports():
-        vid = getattr(port, "vid", None)
-        pid = getattr(port, "pid", None)
-        hwid = (port.hwid or "").upper()
-        location = (port.location or "").upper()
-        if not ((vid == 0x0483 and pid == 0x5740) or ("VID:PID=0483:5740" in hwid)):
-            continue
-        if location.endswith("X.0") or "MI_00" in hwid:
-            return port.device
-    return None
-
 
 def send_cli(storage: FlipperStorage, command: str, pause_s: float = 0.3) -> str:
     result = storage.send_and_wait_prompt(command + "\r")
@@ -62,7 +44,6 @@ def send_cli(storage: FlipperStorage, command: str, pause_s: float = 0.3) -> str
     if isinstance(result, (bytes, bytearray)):
         return result.decode("utf-8", errors="ignore")
     return str(result)
-
 
 def send_key(storage: FlipperStorage, key: str, press_type: str = "short", pause_s: float = 0.35) -> None:
     """Inject a key press.
@@ -79,11 +60,9 @@ def send_key(storage: FlipperStorage, key: str, press_type: str = "short", pause
     else:
         send_cli(storage, f"input send {key} {press_type}", pause_s)
 
-
 def send_down(storage: FlipperStorage, count: int, pause_s: float = 0.35) -> None:
     for _ in range(max(0, count)):
         send_key(storage, "down", "short", pause_s)
-
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -99,10 +78,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--flash-wait", type=float, default=150.0, help="Seconds to wait after starting flash")
     return parser.parse_args()
 
-
 def main() -> int:
     args = parse_args()
-    port = args.port or detect_flipper_control_port()
+    port = args.port or fgflipper.detect_flipper_control_port()
     if not port:
         raise SystemExit("Unable to detect Flipper control port")
 
@@ -159,7 +137,6 @@ def main() -> int:
         storage.stop()
 
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -42,7 +42,6 @@
 #define FLIPPERGOTCHI_RAW_PREFIX "session"
 #define FLIPPERGOTCHI_TELEMETRY_PREFIX "session"
 #define FLIPPERGOTCHI_WINDOWS_PREFIX "windows"
-#define FLIPPERGOTCHI_ACTIVE_TRIAL_PREFIX "trial"
 #define FLIPPERGOTCHI_MODULE_PREFIX "module"
 #define FLIPPERGOTCHI_START_DEBUG_FILE EXT_PATH("apps_data/flippergotchi/start_debug.txt")
 #define FLIPPERGOTCHI_PREVIEW_SIZE (64)
@@ -504,9 +503,12 @@ static FlipperGotchiActionKind flippergotchi_outer_mode_first_action(FlipperGotc
     return def->action_count > 0 ? def->actions[0] : FlipperGotchiActionKindAutoAgent;
 }
 
-static FlipperGotchiActionKind flippergotchi_outer_mode_next_action(
+/* Step to the adjacent action in the mode's list.
+ * direction = +1 (right) or -1 (left); wraps around in both directions. */
+static FlipperGotchiActionKind flippergotchi_outer_mode_adjacent_action(
     FlipperGotchiOuterMode mode,
-    FlipperGotchiActionKind current) {
+    FlipperGotchiActionKind current,
+    int direction) {
     const FlipperGotchiOuterModeDef* def = flippergotchi_outer_mode_def(mode);
     if(def->action_count == 0) {
         return FlipperGotchiActionKindAutoAgent;
@@ -514,24 +516,9 @@ static FlipperGotchiActionKind flippergotchi_outer_mode_next_action(
 
     for(size_t i = 0; i < def->action_count; i++) {
         if(def->actions[i] == current) {
-            return def->actions[(i + 1U) % def->action_count];
-        }
-    }
-
-    return def->actions[0];
-}
-
-static FlipperGotchiActionKind flippergotchi_outer_mode_previous_action(
-    FlipperGotchiOuterMode mode,
-    FlipperGotchiActionKind current) {
-    const FlipperGotchiOuterModeDef* def = flippergotchi_outer_mode_def(mode);
-    if(def->action_count == 0) {
-        return FlipperGotchiActionKindAutoAgent;
-    }
-
-    for(size_t i = 0; i < def->action_count; i++) {
-        if(def->actions[i] == current) {
-            return def->actions[i == 0 ? (def->action_count - 1U) : (i - 1U)];
+            size_t next = (i + (size_t)(direction > 0 ? 1 : -1) + def->action_count) %
+                          def->action_count;
+            return def->actions[next];
         }
     }
 
@@ -1267,35 +1254,30 @@ static void flippergotchi_active_target_param_ready(void* context) {
     if(!app) return;
 
     if(app->active_target_edit_kind == FlipperGotchiUiParamPrimarySsid) {
-        snprintf(
+        strlcpy(
             app->active_targets_config.primary.ssid,
-            sizeof(app->active_targets_config.primary.ssid),
-            "%s",
-            app->active_target_ssid_buf);
+            app->active_target_ssid_buf,
+            sizeof(app->active_targets_config.primary.ssid));
     } else if(app->active_target_edit_kind == FlipperGotchiUiParamPrimaryBssid) {
-        snprintf(
+        strlcpy(
             app->active_targets_config.primary.bssid,
-            sizeof(app->active_targets_config.primary.bssid),
-            "%s",
-            app->active_target_bssid_buf);
+            app->active_target_bssid_buf,
+            sizeof(app->active_targets_config.primary.bssid));
     } else if(app->active_target_edit_kind == FlipperGotchiUiParamSecondarySsid) {
-        snprintf(
+        strlcpy(
             app->active_targets_config.secondary.ssid,
-            sizeof(app->active_targets_config.secondary.ssid),
-            "%s",
-            app->active_target_ssid_buf);
+            app->active_target_ssid_buf,
+            sizeof(app->active_targets_config.secondary.ssid));
     } else if(app->active_target_edit_kind == FlipperGotchiUiParamSecondaryBssid) {
-        snprintf(
+        strlcpy(
             app->active_targets_config.secondary.bssid,
-            sizeof(app->active_targets_config.secondary.bssid),
-            "%s",
-            app->active_target_bssid_buf);
+            app->active_target_bssid_buf,
+            sizeof(app->active_targets_config.secondary.bssid));
     } else if(app->active_target_edit_kind == FlipperGotchiUiParamSecondaryClientMac) {
-        snprintf(
+        strlcpy(
             app->active_targets_config.secondary.client_mac,
-            sizeof(app->active_targets_config.secondary.client_mac),
-            "%s",
-            app->active_target_client_mac_buf);
+            app->active_target_client_mac_buf,
+            sizeof(app->active_targets_config.secondary.client_mac));
     }
 
     bool ok = flippergotchi_active_targets_config_save(app->storage, &app->active_targets_config);
@@ -1318,11 +1300,10 @@ static void flippergotchi_open_active_target_param_editor(
     app->active_target_edit_kind = kind;
 
     if(kind == FlipperGotchiUiParamPrimarySsid) {
-        snprintf(
+        strlcpy(
             app->active_target_ssid_buf,
-            sizeof(app->active_target_ssid_buf),
-            "%s",
-            app->active_targets_config.primary.ssid);
+            app->active_targets_config.primary.ssid,
+            sizeof(app->active_target_ssid_buf));
         text_input_set_header_text(app->text_input, "Primary SSID");
         text_input_set_result_callback(
             app->text_input,
@@ -1332,11 +1313,10 @@ static void flippergotchi_open_active_target_param_editor(
             sizeof(app->active_target_ssid_buf),
             true);
     } else if(kind == FlipperGotchiUiParamPrimaryBssid) {
-        snprintf(
+        strlcpy(
             app->active_target_bssid_buf,
-            sizeof(app->active_target_bssid_buf),
-            "%s",
-            app->active_targets_config.primary.bssid);
+            app->active_targets_config.primary.bssid,
+            sizeof(app->active_target_bssid_buf));
         text_input_set_header_text(app->text_input, "Primary BSSID");
         text_input_set_result_callback(
             app->text_input,
@@ -1346,11 +1326,10 @@ static void flippergotchi_open_active_target_param_editor(
             sizeof(app->active_target_bssid_buf),
             true);
     } else if(kind == FlipperGotchiUiParamSecondarySsid) {
-        snprintf(
+        strlcpy(
             app->active_target_ssid_buf,
-            sizeof(app->active_target_ssid_buf),
-            "%s",
-            app->active_targets_config.secondary.ssid);
+            app->active_targets_config.secondary.ssid,
+            sizeof(app->active_target_ssid_buf));
         text_input_set_header_text(app->text_input, "Lab SSID");
         text_input_set_result_callback(
             app->text_input,
@@ -1360,11 +1339,10 @@ static void flippergotchi_open_active_target_param_editor(
             sizeof(app->active_target_ssid_buf),
             true);
     } else if(kind == FlipperGotchiUiParamSecondaryBssid) {
-        snprintf(
+        strlcpy(
             app->active_target_bssid_buf,
-            sizeof(app->active_target_bssid_buf),
-            "%s",
-            app->active_targets_config.secondary.bssid);
+            app->active_targets_config.secondary.bssid,
+            sizeof(app->active_target_bssid_buf));
         text_input_set_header_text(app->text_input, "Lab BSSID");
         text_input_set_result_callback(
             app->text_input,
@@ -1374,11 +1352,10 @@ static void flippergotchi_open_active_target_param_editor(
             sizeof(app->active_target_bssid_buf),
             true);
     } else if(kind == FlipperGotchiUiParamSecondaryClientMac) {
-        snprintf(
+        strlcpy(
             app->active_target_client_mac_buf,
-            sizeof(app->active_target_client_mac_buf),
-            "%s",
-            app->active_targets_config.secondary.client_mac);
+            app->active_targets_config.secondary.client_mac,
+            sizeof(app->active_target_client_mac_buf));
         text_input_set_header_text(app->text_input, "Lab Client MAC");
         text_input_set_result_callback(
             app->text_input,
@@ -1399,11 +1376,10 @@ static void flippergotchi_router_speed_param_ready(void* context) {
     if(!app) return;
 
     if(app->profile_edit_stage == FlipperGotchiProfileEditRouterSpeedTargetIp) {
-        snprintf(
+        strlcpy(
             app->speed_test_config.target_ip,
-            sizeof(app->speed_test_config.target_ip),
-            "%s",
-            app->router_speed_target_ip_buf);
+            app->router_speed_target_ip_buf,
+            sizeof(app->speed_test_config.target_ip));
     } else if(app->profile_edit_stage == FlipperGotchiProfileEditRouterSpeedUdpPort) {
         app->speed_test_config.udp_port =
             (uint16_t)strtoul(app->router_speed_udp_port_buf, NULL, 10);
@@ -1432,11 +1408,10 @@ static void flippergotchi_open_router_speed_param_editor(
 
     if(kind == FlipperGotchiUiParamTargetIp) {
         app->profile_edit_stage = FlipperGotchiProfileEditRouterSpeedTargetIp;
-        snprintf(
+        strlcpy(
             app->router_speed_target_ip_buf,
-            sizeof(app->router_speed_target_ip_buf),
-            "%s",
-            app->speed_test_config.target_ip);
+            app->speed_test_config.target_ip,
+            sizeof(app->router_speed_target_ip_buf));
         text_input_set_header_text(app->text_input, "RSpeed Target IP");
         text_input_set_result_callback(
             app->text_input,
@@ -1548,16 +1523,15 @@ static void flippergotchi_model_apply_selection(
     model->outer_menu_visible = app->outer_menu_visible;
     model->selected_action = app->selected_action;
     model->running_action = app->running_action;
-    snprintf(model->mode, sizeof(model->mode), "%s", flippergotchi_selected_outer_mode_name(app));
-    snprintf(model->module, sizeof(model->module), "%s", flippergotchi_selected_short_name(app));
-    snprintf(model->strategy, sizeof(model->strategy), "%s", flippergotchi_selected_strategy(app));
-    snprintf(
-        model->status,
-        sizeof(model->status),
-        "%s",
-        status_override ? status_override : flippergotchi_idle_default_status(app));
+        strlcpy(model->mode, flippergotchi_selected_outer_mode_name(app), sizeof(model->mode));
+        strlcpy(model->module, flippergotchi_selected_short_name(app), sizeof(model->module));
+        strlcpy(model->strategy, flippergotchi_selected_strategy(app), sizeof(model->strategy));
+        strlcpy(
+            model->status,
+            status_override ? status_override : flippergotchi_idle_default_status(app),
+            sizeof(model->status));
     if(profile_preview) {
-        snprintf(model->profile, sizeof(model->profile), "%s", profile_preview);
+        strlcpy(model->profile, profile_preview, sizeof(model->profile));
     }
 }
 
@@ -1592,16 +1566,14 @@ static void flippergotchi_model_set_status(
         {
             model->state = state;
             flippergotchi_model_apply_selection(app, model, profile_preview, status);
-            snprintf(
-                model->raw_label,
-                sizeof(model->raw_label),
-                "%s",
-                flippergotchi_path_label(flippergotchi_storage_log_path(app->raw_log)));
-            snprintf(
-                model->json_label,
-                sizeof(model->json_label),
-                "%s",
-                flippergotchi_path_label(flippergotchi_storage_log_path(app->telemetry_log)));
+        strlcpy(
+            model->raw_label,
+            flippergotchi_path_label(flippergotchi_storage_log_path(app->raw_log)),
+            sizeof(model->raw_label));
+        strlcpy(
+            model->json_label,
+            flippergotchi_path_label(flippergotchi_storage_log_path(app->telemetry_log)),
+            sizeof(model->json_label));
         },
         true);
 }
@@ -1883,13 +1855,12 @@ static void flippergotchi_router_link_observe_telemetry_locked(
     if((telemetry->kind == FlipperGotchiTelemetryKindWifiStatus ||
         telemetry->kind == FlipperGotchiTelemetryKindLinkRssi) &&
        telemetry->ip[0] != '\0') {
-        snprintf(app->router_join_ip, sizeof(app->router_join_ip), "%s", telemetry->ip);
+        strlcpy(app->router_join_ip, telemetry->ip, sizeof(app->router_join_ip));
         app->router_join_ip_seen = true;
     }
 
     if(telemetry->kind == FlipperGotchiTelemetryKindWifiStatus && telemetry->gateway[0] != '\0') {
-        snprintf(
-            app->router_join_gateway, sizeof(app->router_join_gateway), "%s", telemetry->gateway);
+        strlcpy(app->router_join_gateway, telemetry->gateway, sizeof(app->router_join_gateway));
         app->router_join_gateway_seen = true;
     }
 
@@ -1902,11 +1873,7 @@ static void flippergotchi_router_link_observe_telemetry_locked(
         flippergotchi_equals_case_insensitive(telemetry->status, "RECONNECT_FAILED"))) {
         app->router_connect_failed = true;
         if(telemetry->detail[0] != '\0') {
-            snprintf(
-                app->router_connect_detail,
-                sizeof(app->router_connect_detail),
-                "%s",
-                telemetry->detail);
+        strlcpy(app->router_connect_detail, telemetry->detail, sizeof(app->router_connect_detail));
         }
     }
 
@@ -2000,7 +1967,7 @@ static void flippergotchi_log_router_link_snapshot(
     ip_seen = app->router_join_ip_seen;
     gateway_seen = app->router_join_gateway_seen;
     failed = app->router_connect_failed;
-    snprintf(detail, sizeof(detail), "%s", app->router_connect_detail);
+        strlcpy(detail, app->router_connect_detail, sizeof(detail));
     furi_mutex_release(app->io_mutex);
 
     flippergotchi_write_start_debug(
@@ -2052,16 +2019,8 @@ static void flippergotchi_validation_target_arm_locked(
 
     app->validation_target_monitor_active = true;
     app->validation_target_channel = plan->channel;
-    snprintf(
-        app->validation_target_bssid,
-        sizeof(app->validation_target_bssid),
-        "%s",
-        plan->bssid);
-    snprintf(
-        app->validation_target_ssid,
-        sizeof(app->validation_target_ssid),
-        "%s",
-        plan->ssid);
+        strlcpy(app->validation_target_bssid, plan->bssid, sizeof(app->validation_target_bssid));
+        strlcpy(app->validation_target_ssid, plan->ssid, sizeof(app->validation_target_ssid));
 }
 
 static void flippergotchi_validation_target_observe_locked(
@@ -2750,9 +2709,9 @@ static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void
     ping_loss_pct = app->latest_ping_loss_pct;
     throughput_valid = app->latest_speed_test_seen;
     throughput_mbps_x100 = app->latest_speed_test_mbps_x100;
-    snprintf(active_mode, sizeof(active_mode), "%s", app->active_mode);
-    snprintf(active_strategy, sizeof(active_strategy), "%s", app->active_strategy);
-    snprintf(running_label, sizeof(running_label), "%s", flippergotchi_running_short_name(app));
+        strlcpy(active_mode, app->active_mode, sizeof(active_mode));
+        strlcpy(active_strategy, app->active_strategy, sizeof(active_strategy));
+        strlcpy(running_label, flippergotchi_running_short_name(app), sizeof(running_label));
     flippergotchi_profile_preview(app->wifi_profiles, profile_preview, sizeof(profile_preview));
     furi_mutex_release(app->io_mutex);
 
@@ -2791,10 +2750,10 @@ static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void
             model->ping_loss_pct = ping_loss_pct;
             model->throughput_valid = throughput_valid;
             model->throughput_mbps_x100 = throughput_mbps_x100;
-            snprintf(model->mode, sizeof(model->mode), "%s", active_mode);
-            snprintf(model->module, sizeof(model->module), "%s", running_label);
-            snprintf(model->strategy, sizeof(model->strategy), "%s", active_strategy);
-            snprintf(model->profile, sizeof(model->profile), "%s", profile_preview);
+        strlcpy(model->mode, active_mode, sizeof(model->mode));
+        strlcpy(model->module, running_label, sizeof(model->module));
+        strlcpy(model->strategy, active_strategy, sizeof(model->strategy));
+        strlcpy(model->profile, profile_preview, sizeof(model->profile));
             flippergotchi_copy_printable_tail(
                 model->last_rx,
                 sizeof(model->last_rx),
@@ -2934,7 +2893,7 @@ static void flippergotchi_set_stage(
     app->active_channel = channel;
     app->dwell_ms = dwell_ms;
     app->cycle_count = cycle_count;
-    snprintf(app->active_mode, sizeof(app->active_mode), "%s", mode ? mode : "");
+        strlcpy(app->active_mode, mode ? mode : "", sizeof(app->active_mode));
     furi_mutex_release(app->io_mutex);
 
     with_view_model(
@@ -2944,8 +2903,8 @@ static void flippergotchi_set_stage(
             model->active_channel = channel;
             model->dwell_ms = dwell_ms;
             model->cycle_count = cycle_count;
-            snprintf(model->mode, sizeof(model->mode), "%s", mode ? mode : "");
-            snprintf(model->status, sizeof(model->status), "%s", status ? status : "");
+        strlcpy(model->mode, mode ? mode : "", sizeof(model->mode));
+        strlcpy(model->status, status ? status : "", sizeof(model->status));
         },
         true);
 }
@@ -4163,11 +4122,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
             (decision.action == FlipperGotchiActionKindActiveValidation ?
                  policy_context.active_validation_ready :
                  policy_context.active_deauth_ready);
-        snprintf(
-            app->active_policy_reason,
-            sizeof(app->active_policy_reason),
-            "%s",
-            decision.reason);
+        strlcpy(app->active_policy_reason, decision.reason, sizeof(app->active_policy_reason));
         flippergotchi_write_module_metadata_locked(app, "cycle");
         furi_mutex_release(app->io_mutex);
 
@@ -4310,11 +4265,7 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
         flippergotchi_action_preview_channel(app, action);
     app->dwell_ms = flippergotchi_action_effective_duration_ms(app, action);
     snprintf(app->active_mode, sizeof(app->active_mode), "starting");
-    snprintf(
-        app->active_strategy,
-        sizeof(app->active_strategy),
-        "%s",
-        flippergotchi_action_strategy(action));
+        strlcpy(app->active_strategy, flippergotchi_action_strategy(action), sizeof(app->active_strategy));
     app->active_policy_reason[0] = '\0';
     flippergotchi_session_id_new(app);
 
@@ -4673,12 +4624,8 @@ static void flippergotchi_profiles_menu_callback(void* context, uint32_t index) 
 
     if(index == FLIPPERGOTCHI_PROFILE_MENU_EDIT) {
         app->profile_edit_index = (size_t)selected_index;
-        snprintf(app->profile_ssid_buf, sizeof(app->profile_ssid_buf), "%s", selected_profile->ssid);
-        snprintf(
-            app->profile_password_buf,
-            sizeof(app->profile_password_buf),
-            "%s",
-            selected_profile->password);
+        strlcpy(app->profile_ssid_buf, selected_profile->ssid, sizeof(app->profile_ssid_buf));
+        strlcpy(app->profile_password_buf, selected_profile->password, sizeof(app->profile_password_buf));
         app->profile_edit_stage = FlipperGotchiProfileEditEditSsid;
         text_input_reset(app->text_input);
         text_input_set_header_text(app->text_input, "WiFi SSID");
@@ -4882,7 +4829,7 @@ static void flippergotchi_draw_callback(Canvas* canvas, void* context) {
         !model->params_visible &&
         (descriptor->requires_profile || descriptor->transport_kind == FlipperGotchiActionTransportRouter ||
          action == FlipperGotchiActionKindWiFiProfiles)) {
-        snprintf(line, sizeof(line), "%s", model->profile);
+        strlcpy(line, model->profile, sizeof(line));
         canvas_draw_str(canvas, 2, 54, line);
     }
 
@@ -5121,8 +5068,8 @@ static bool flippergotchi_input_callback(InputEvent* event, void* context) {
         } else if(!app->outer_menu_visible) {
             flippergotchi_select_action(
                 app,
-                flippergotchi_outer_mode_next_action(
-                    app->selected_outer_mode, app->selected_action));
+                flippergotchi_outer_mode_adjacent_action(
+                    app->selected_outer_mode, app->selected_action, 1));
         }
         return true;
     }
@@ -5135,8 +5082,8 @@ static bool flippergotchi_input_callback(InputEvent* event, void* context) {
         } else if(!app->outer_menu_visible) {
             flippergotchi_select_action(
                 app,
-                flippergotchi_outer_mode_previous_action(
-                    app->selected_outer_mode, app->selected_action));
+                flippergotchi_outer_mode_adjacent_action(
+                    app->selected_outer_mode, app->selected_action, -1));
         }
         return true;
     }
@@ -5219,16 +5166,11 @@ static FlipperGotchiApp* flippergotchi_app_alloc(void) {
     flippergotchi_router_speed_test_config_load(app->storage, &app->speed_test_config);
     app->active_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
     app->dwell_ms = flippergotchi_channel_scheduler_dwell_ms(&app->scheduler);
-    snprintf(
-        app->active_mode,
-        sizeof(app->active_mode),
-        "%s",
-        flippergotchi_outer_mode_name(app->selected_outer_mode));
-    snprintf(
-        app->active_strategy,
-        sizeof(app->active_strategy),
-        "%s",
-        flippergotchi_action_strategy(app->selected_action));
+        strlcpy(app->active_mode, flippergotchi_outer_mode_name(app->selected_outer_mode), sizeof(app->active_mode));
+        strlcpy(
+            app->active_strategy,
+            flippergotchi_action_strategy(app->selected_action),
+            sizeof(app->active_strategy));
     app->active_policy_reason[0] = '\0';
 
     view_set_draw_callback(app->view, flippergotchi_draw_callback);

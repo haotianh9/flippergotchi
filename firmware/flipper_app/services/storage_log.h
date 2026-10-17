@@ -19,8 +19,6 @@ void flippergotchi_storage_log_free(FlipperGotchiStorageLog* log);
 
 bool flippergotchi_storage_log_ensure_dirs(FlipperGotchiStorageLog* log);
 
-bool flippergotchi_storage_log_open_unique(FlipperGotchiStorageLog* log, const char* prefix);
-
 bool flippergotchi_storage_log_open_unique_ext(
     FlipperGotchiStorageLog* log,
     const char* folder,
