@@ -40,15 +40,48 @@ static FlipperGotchiScoreBreakdown flippergotchi_channel_scheduler_window_score(
     }
 
     breakdown.rssi_x100 = ((uint32_t)rssi_strength * 100U) / 60U;
-    breakdown.novelty_x100 =
-        (225U * window->new_in_session + 100U * window->new_in_window +
-         25U * window->aps_seen) /
+
+    /* Information gain, expressed per second of dwell.
+     *
+     * discovery  - APs never seen before this session: entropy reduction on the
+     *               AP set, the rarest and most valuable term
+     * refinement - APs known to the session but newly active in this window: they
+     *               refine where and when an entity appears, so they carry
+     *               information even though the AP itself is not new
+     * diversity  - distinct stations seen in the window. Station-level entities are
+     *               the most numerous and, on the retained evidence, the largest
+     *               single information carrier
+     * coverage   - distinct APs observed in the window, a coarse coverage proxy
+     *
+     * new_in_session <= new_in_window by construction, but clamp anyway so a
+     * malformed record cannot underflow.
+     */
+    uint32_t refinement_count = window->new_in_window;
+    if(refinement_count > window->new_in_session) {
+        refinement_count -= window->new_in_session;
+    } else {
+        refinement_count = 0;
+    }
+
+    breakdown.discovery_x100 = (1000U * window->new_in_session) / dwell_s;
+    breakdown.refinement_x100 = (400U * refinement_count) / dwell_s;
+    breakdown.diversity_x100 =
+        (60U * (window->unique_transmitter_count + window->unique_receiver_count)) /
         dwell_s;
+    breakdown.coverage_info_x100 = (25U * window->aps_seen) / dwell_s;
+    breakdown.novelty_x100 = breakdown.discovery_x100 + breakdown.refinement_x100 +
+                             breakdown.diversity_x100 + breakdown.coverage_info_x100;
+
+    /* Throughput is still computed at its historical weight so the window log keeps
+     * an unchanged, comparable yield figure, but it only enters the score by
+     * FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_IN_REWARD_PCT (default 0). See that
+     * constant in app_config.h for the measurement behind the default. */
     breakdown.yield_x100 =
         (100U * window->beacons + 100U * window->probes + 60U * window->mgmt_frames +
-         40U * window->ctrl_frames + 100U * window->data_frames + 150U * window->eapol +
-         20U * (window->unique_transmitter_count + window->unique_receiver_count)) /
+         40U * window->ctrl_frames + 100U * window->data_frames + 150U * window->eapol) /
         dwell_s;
+    uint32_t throughput_in_reward_x100 =
+        (breakdown.yield_x100 * FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_IN_REWARD_PCT) / 100U;
     breakdown.repeat_penalty_x100 = (window->known_repeat * 10U) / dwell_s;
     breakdown.repeat_penalty_x100 += (window->fcs_fail_reported * 5U) / dwell_s;
 
@@ -59,7 +92,7 @@ static FlipperGotchiScoreBreakdown flippergotchi_channel_scheduler_window_score(
         breakdown.recent_penalty_x100 = scheduler->previous_channel == window->channel ? 100U : 0U;
     }
 
-    breakdown.total_x100 = breakdown.yield_x100 + breakdown.novelty_x100 +
+    breakdown.total_x100 = breakdown.novelty_x100 + throughput_in_reward_x100 +
                            ((50U * breakdown.rssi_x100) / 100U) +
                            breakdown.exploration_x100 + breakdown.coverage_x100;
     uint32_t penalties = breakdown.recent_penalty_x100 + breakdown.repeat_penalty_x100;

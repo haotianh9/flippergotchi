@@ -1,0 +1,22 @@
+{
+  "v1 (pre-Step-2: novelty + throughput)": {
+    "corr_new_entities": -0.16,
+    "corr_stations": 0.753,
+    "corr_throughput": 0.993
+  },
+  "v2 (current C: information only)": {
+    "corr_new_entities": 0.534,
+    "corr_stations": 0.745,
+    "corr_throughput": 0.445
+  },
+  "v1 novelty + 0.5 diversity": {
+    "corr_new_entities": 0.329,
+    "corr_stations": 0.877,
+    "corr_throughput": 0.556
+  },
+  "v1 novelty only": {
+    "corr_new_entities": 0.999,
+    "corr_stations": -0.164,
+    "corr_throughput": -0.221
+  }
+}

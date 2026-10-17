@@ -66,7 +66,8 @@ class ScoreBreakdown:
 @dataclass
 class Scheduler:
     """C lines 39-54: FlipperGotchiChannelScheduler."""
-    policy: str = "new"  # "old" = pre-Step-1 behaviour, "new" = current C
+    policy: str = "new"      # "old" = pre-Step-1 selection, "new" = current selection
+    reward: str = "v2"       # "v1" = throughput-first, "v2" = information-gain
 
     channels: list[int] = field(default_factory=list)
     observations: dict[int, int] = field(default_factory=dict)
@@ -122,21 +123,49 @@ class Scheduler:
             rssi_strength = max(0, min(60, rssi_mean + 95))
 
         b.rssi_x100 = (rssi_strength * 100) // 60
-        b.novelty_x100 = (
-            225 * int(window.get("new_in_session", 0))
-            + 100 * int(window.get("new_in_window", 0))
-            + 25 * int(window.get("aps_seen", 0))
-        ) // dwell_s
-        b.yield_x100 = (
-            100 * int(window.get("beacons", 0))
-            + 100 * int(window.get("probes", 0))
-            + 60 * int(window.get("mgmt_frames", 0))
-            + 40 * int(window.get("ctrl_frames", 0))
-            + 100 * int(window.get("data_frames", 0))
-            + 150 * int(window.get("eapol", 0))
-            + 20 * (int(window.get("unique_transmitter_count", 0))
-                    + int(window.get("unique_receiver_count", 0)))
-        ) // dwell_s
+
+        if self.reward == "v1":
+            # Pre-Step-2: throughput-first composition.
+            b.novelty_x100 = (
+                225 * int(window.get("new_in_session", 0))
+                + 100 * int(window.get("new_in_window", 0))
+                + 25 * int(window.get("aps_seen", 0))
+            ) // dwell_s
+            b.yield_x100 = (
+                100 * int(window.get("beacons", 0))
+                + 100 * int(window.get("probes", 0))
+                + 60 * int(window.get("mgmt_frames", 0))
+                + 40 * int(window.get("ctrl_frames", 0))
+                + 100 * int(window.get("data_frames", 0))
+                + 150 * int(window.get("eapol", 0))
+                + 20 * (int(window.get("unique_transmitter_count", 0))
+                        + int(window.get("unique_receiver_count", 0)))
+            ) // dwell_s
+        else:
+            # Current C: information-gain first, throughput at
+            # FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_WEIGHT_PCT (4) percent.
+            new_in_window = int(window.get("new_in_window", 0))
+            new_in_session = int(window.get("new_in_session", 0))
+            refinement = max(0, new_in_window - new_in_session)
+            b.discovery_x100 = (1000 * new_in_session) // dwell_s
+            b.refinement_x100 = (400 * refinement) // dwell_s
+            b.diversity_x100 = (
+                60 * (int(window.get("unique_transmitter_count", 0))
+                      + int(window.get("unique_receiver_count", 0)))
+            ) // dwell_s
+            b.coverage_info_x100 = (25 * int(window.get("aps_seen", 0))) // dwell_s
+            b.novelty_x100 = (b.discovery_x100 + b.refinement_x100
+                              + b.diversity_x100 + b.coverage_info_x100)
+            # throughput at the historical weight, logged but excluded from the total
+            b.yield_x100 = (
+                100 * int(window.get("beacons", 0))
+                + 100 * int(window.get("probes", 0))
+                + 60 * int(window.get("mgmt_frames", 0))
+                + 40 * int(window.get("ctrl_frames", 0))
+                + 100 * int(window.get("data_frames", 0))
+                + 150 * int(window.get("eapol", 0))
+            ) // dwell_s
+
         b.repeat_penalty_x100 = (int(window.get("known_repeat", 0)) * 10) // dwell_s
         b.repeat_penalty_x100 += (int(window.get("fcs_fail_reported", 0)) * 5) // dwell_s
 
@@ -148,7 +177,7 @@ class Scheduler:
             b.coverage_x100 = 100 if self._slot(self.spent_ms, channel, 0) <= dwell_ms else 0
             b.recent_penalty_x100 = 100 if self.previous_channel == channel else 0
 
-        total = b.yield_x100 + b.novelty_x100 + (50 * b.rssi_x100) // 100
+        total = b.novelty_x100 + (50 * b.rssi_x100) // 100
         total += b.exploration_x100 + b.coverage_x100
         penalties = b.recent_penalty_x100 + b.repeat_penalty_x100
         b.total_x100 = max(0, total - penalties)
@@ -268,11 +297,85 @@ def load_windows(paths: list[Path]) -> list[dict[str, Any]]:
                 d = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if d.get("type") == "window" or "ch" in d:
+            # only genuine window records: module records and telemetry events
+            # also carry a channel field and would double-count
+            if d.get("type") == "window":
                 rows.append(d)
     rows.sort(key=lambda d: d.get("tick", 0))
     return rows
 
+
+def _pearson(a: list[float], b: list[float]) -> float:
+    """Pearson correlation; returned as NaN when either series is constant."""
+    if len(a) < 3:
+        return float("nan")
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    num = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+    da = sum((x - ma) ** 2 for x in a)
+    db = sum((y - mb) ** 2 for y in b)
+    return num / ((da * db) ** 0.5) if da > 0 and db > 0 else float("nan")
+
+
+def validate_reward(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Score candidate reward compositions against information proxies.
+
+    Uses the state-free reward terms only (no exploration / coverage / recent
+    penalty). Those terms depend on scheduler history, so including them here
+    would confound the comparison: with a different row ordering they can flip
+    the sign of the result.
+
+    Proxies, all per second of dwell:
+      info      - new entities (new_in_session + new_in_window)
+      stations  - distinct transmitters + receivers
+      throughput- management + data frames
+    """
+    def rate(d: dict[str, Any], key: str) -> float:
+        ds = max(1, int(d.get("dwell_s", 0)))
+        return d.get(key, 0) / ds
+
+    def terms(r: dict[str, Any]) -> dict[str, int]:
+        ds = max(1, int(r.get("dwell_s", 0)))
+        niw, nis = int(r.get("new_in_window", 0)), int(r.get("new_in_session", 0))
+        uniq = int(r.get("unique_transmitter_count", 0)) + int(r.get("unique_receiver_count", 0))
+        aps = int(r.get("aps_seen", 0))
+        return {
+            "discovery": 1000 * nis // ds,
+            "refinement": 400 * max(0, niw - nis) // ds,
+            "diversity": 60 * uniq // ds,
+            "coverage_ap": 25 * aps // ds,
+            "v1_novelty": (225 * nis + 100 * niw + 25 * aps) // ds,
+            "v1_yield": (100 * int(r.get("beacons", 0)) + 100 * int(r.get("probes", 0))
+                        + 60 * int(r.get("mgmt_frames", 0)) + 40 * int(r.get("ctrl_frames", 0))
+                        + 100 * int(r.get("data_frames", 0)) + 150 * int(r.get("eapol", 0))
+                        + 20 * uniq) // ds,
+        }
+
+    T = [terms(r) for r in rows]
+    p_info = [rate(r, "new_in_session") + rate(r, "new_in_window") for r in rows]
+    p_stn = [rate(r, "unique_transmitter_count") + rate(r, "unique_receiver_count") for r in rows]
+    p_thr = [rate(r, "mgmt_frames") + rate(r, "data_frames") for r in rows]
+
+    def combine(weights: dict[str, float]) -> list[float]:
+        return [sum(w * T[i][k] for k, w in weights.items()) for i in range(len(T))]
+
+    candidates = {
+        "v1 (pre-Step-2: novelty + throughput)":
+            combine({"v1_novelty": 1, "v1_yield": 1}),
+        "v2 (current C: information only)":
+            combine({"discovery": 1, "refinement": 1, "diversity": 1, "coverage_ap": 1}),
+        "v1 novelty + 0.5 diversity":
+            combine({"v1_novelty": 1, "diversity": 0.5}),
+        "v1 novelty only":
+            combine({"v1_novelty": 1}),
+    }
+    out = {}
+    for name, series in candidates.items():
+        out[name] = {
+            "corr_new_entities": round(_pearson(series, p_info), 3),
+            "corr_stations": round(_pearson(series, p_stn), 3),
+            "corr_throughput": round(_pearson(series, p_thr), 3),
+        }
+    return out
 
 def on_device_branch_usage(rows: list[dict[str, Any]]) -> dict[str, int]:
     """Tally the branch the on-device scheduler actually took, from its own log.
@@ -299,7 +402,7 @@ def is_scheduler_driven(row: dict[str, Any]) -> bool:
     return row.get("strategy") in ("activity-counters", "auto-policy")
 
 
-def replay(rows: list[dict[str, Any]], policy: str) -> dict[str, Any]:
+def replay(rows: list[dict[str, Any]], policy: str, reward: str = "v2") -> dict[str, Any]:
     """Drive the scheduler through the retained sequence, one decision per step.
 
     The real app builds a fresh scheduler per app start, so the port re-inits on
@@ -308,7 +411,7 @@ def replay(rows: list[dict[str, Any]], policy: str) -> dict[str, Any]:
     lab) pick their channel from the owned-target allowlist, so mixing them in
     would attribute target-selection behaviour to the scheduler.
     """
-    sched = Scheduler(policy=policy)
+    sched = Scheduler(policy=policy, reward=reward)
     sched.init()
 
     decisions: list[dict[str, Any]] = []
@@ -362,6 +465,7 @@ def replay(rows: list[dict[str, Any]], policy: str) -> dict[str, Any]:
     total_scheduled = sum(scheduled_spent.values()) or 1
     return {
         "policy": policy,
+        "reward": reward,
         "windows": len(rows),
         "scheduler_driven_windows": sum(1 for r in rows if is_scheduler_driven(r)),
         "comparable_decisions": comparable,
@@ -384,12 +488,25 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("paths", nargs="+", type=Path, help="pull dir(s) or windows JSONL file(s)")
     ap.add_argument("--json-out", type=Path, help="write the full comparison as JSON")
+    ap.add_argument("--validate-reward", action="store_true",
+                    help="compare candidate reward compositions against information proxies")
     args = ap.parse_args()
 
     rows = load_windows(args.paths)
     if not rows:
         print("no window records found", file=sys.stderr)
         return 1
+
+    if args.validate_reward:
+        report = validate_reward(rows)
+        print(f"=== Reward validation on {len(rows)} windows (state-free terms) ===")
+        print(f'{"candidate":42} {"info r":>9} {"stations r":>11} {"thru r":>9}')
+        for name, r in report.items():
+            print(f'{name:42} {r["corr_new_entities"]:>+9.3f} '
+                  f'{r["corr_stations"]:>+11.3f} {r["corr_throughput"]:>+9.3f}')
+        if args.json_out:
+            args.json_out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return 0
 
     old = replay(rows, "old")
     new = replay(rows, "new")

@@ -27,6 +27,12 @@ typedef struct {
 
 typedef struct {
     uint32_t yield_x100;
+    /* Information terms. novelty_x100 is their aggregate; the parts are
+     * kept separate so the window log shows where a score came from. */
+    uint32_t discovery_x100;
+    uint32_t refinement_x100;
+    uint32_t diversity_x100;
+    uint32_t coverage_info_x100;
     uint32_t novelty_x100;
     uint32_t rssi_x100;
     uint32_t exploration_x100;

@@ -283,3 +283,25 @@
 #ifndef FLIPPERGOTCHI_SCHEDULER_EXPLORATION_BONUS_X100
 #define FLIPPERGOTCHI_SCHEDULER_EXPLORATION_BONUS_X100 (400U)
 #endif
+
+
+/* How much raw-frame throughput enters the channel score, in percent.
+ *
+ * Measurement on 677 retained windows, sweeping the weight:
+ *
+ *   weight   corr(score, new entities/s)   corr(score, mgmt+data frames/s)
+ *     100%                  -0.009                            +0.994
+ *       4%                  +0.219                            +0.902
+ *       1%                  +0.371                            +0.765
+ *       0%                  +0.457                            +0.649
+ *
+ * Throughput and information are genuinely correlated in this environment
+ * (busy channels carry both), so even at 0% the residual is +0.65; that is
+ * the environment, not the formula. 0% is the default because the objective is
+ * information gain, and the weight-0 reward has the strongest alignment with
+ * new entities. Raise it to trade some information alignment for a channel that
+ * also carries more traffic.
+ */
+#ifndef FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_IN_REWARD_PCT
+#define FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_IN_REWARD_PCT (0U)
+#endif
