@@ -27,6 +27,11 @@ drive actions, but they do not analyse data.
 - `provision_marauder_wifi.py` — provision Wi-Fi on the ESP32 over serial
 - `write_router_speed_test_config.py`, `router_speed_test_receiver.py` — router speed-test rig
 
+**`fgflipper.py`** is the shared helper for this folder. `detect_flipper_control_port()` and
+`open_storage()` live there once instead of being copied into four scripts; `ensure_ufbt_scripts()`
+puts the uFBT CLI scripts on `sys.path` idempotently. Every script here adds its own directory to
+`sys.path` and then imports it.
+
 ### 3. `analysis/` — on-computer analysis (no hardware)
 
 Pure offline processing of captured data.
@@ -39,6 +44,15 @@ Pure offline processing of captured data.
 - `write_flippergotchi_latex_report.py` — LaTeX report writer
 - `clean_flippergotchi_report.ps1`
 - `audit_handshake.py` — guardrailed own-network handshake audit (Lesson 21)
+
+**`fgutil.py`** is the shared helper for this folder, holding the single implementation of the PCAP
+reader (`read_pcap`) and the 802.11 frame helpers (`data_header_length`, `is_qos_data_subtype`,
+`executable_exists`). Import it the same way:
+
+```python
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fgutil
+```
 
 ## Content Tracks
 
