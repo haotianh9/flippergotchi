@@ -1,6 +1,6 @@
 # FlipperGotchi Wi-Fi Study Template
 
-Use this for every lesson in `docs/flippergotchi_wifi_study_plan.md`.
+Use this for every lesson in `learning/study_guides/flippergotchi_wifi_study_plan.md`.
 
 ---
 

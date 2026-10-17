@@ -1,20 +1,72 @@
 # FlipperGotchi Lesson Notes
 
-This folder organizes the current retained evidence into one separate study note per lesson.
+This folder holds the retained-evidence study material for FlipperGotchi, organised into **three
+clusters**. Each cluster is **one merged document** plus a `data/` tree of curated real-hardware
+bundles — not one folder per lesson.
 
-Folder naming rule:
+The per-lesson folders (`lesson_XX_<topic>/`) were folded into these three documents. A topic that
+used to be its own folder is now a numbered section inside its cluster, so a reader follows one
+narrative per cluster instead of re-reading the same authorization boilerplate 17 times.
 
-- each lesson now lives in its own folder named `lesson_XX_topic`
-- the zero-padded lesson number is part of the folder name on purpose, so lesson order is obvious
-- the main note, worked sheet, and any curated teaching data live inside the same numbered folder
+## The Three Clusters
 
-Course boundary:
+| # | Cluster | Note | Topics merged in |
+|---:|---|---|---|
+| 1 | RF & Packet Discovery | [`cluster_1_rf_and_packet_discovery/rf_and_packet_discovery.md`](cluster_1_rf_and_packet_discovery/rf_and_packet_discovery.md) | system structure & log flow (0), AP discovery (1, 2, 3, 15), frame basics (4), RSSI & channel observability (6), passive station observation (5), client evidence repeatability (19), CSI passive vs router (7, 10), Wireshark pseudo-PCAP (14), raw 802.11 / monitor-mode boundary (17), targeted beacon sniffer (11) |
+| 2 | Owned Link & Security Audit | [`cluster_2_owned_link_and_security_audit/owned_link_and_security_audit.md`](cluster_2_owned_link_and_security_audit/owned_link_and_security_audit.md) | router link check & performance (9, 20), controlled deauth lab (12), EAPOL / WPA reconnect observation (13), handshake audit (21) |
+| 3 | Scheduler & Automation | [`cluster_3_scheduler_and_automation/scheduler_and_automation.md`](cluster_3_scheduler_and_automation/scheduler_and_automation.md) | scheduler policy (8) |
 
-- current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.8 app + current owned Marauder-compatible firmware + Flipper SD + Windows analysis tools`
-- no new hardware is required for the current lessons
-- `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, `openwifi`, multi-node sync, and similar topics are future extensions only
+Read them in order. Cluster 1 establishes what the radio can *see*, Cluster 2 what it can *do* on a
+network you own, Cluster 3 how the agent decides *which* of those to run next.
 
-Use these notes together with:
+### Where the boundary lessons went
+
+Lessons 16 and 18 were pure boundary notes with no retained data of their own. They are now the
+"Scope & Authorization Boundary" sections of Clusters 1 and 2: observation is not decoding, and a
+passphrase is never sitting inside a packet capture. Nothing was dropped — it stopped being a
+separate file.
+
+### Where "Active Validation" went
+
+Lesson 11 was called `Active Validation`, which was a misleading name: the action never transmits.
+It is the passive `sniffbeacon` dwell, channel-locked to one configured AP, so it is now
+**`Targeted Beacon Sniffer`** and lives inside Cluster 1's AP Discovery topic as a variant of
+`Beacon Sniffer`.
+
+## Course Boundary
+
+- Current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.8 app + current owned
+  Marauder-compatible firmware + Flipper SD + Windows analysis tools`
+- No new hardware is required for any lesson in these notes
+- `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, `openwifi`, multi-node sync, WPA3/SAE attack tooling and similar
+  topics are future extensions only — the WPA3 hardware/algorithm boundary is documented in Cluster 2
+  precisely so it is *not* attempted on this stack
+
+## Data Layout
+
+```
+cluster_N_<name>/
+  <name>.md                    the merged cluster note
+  data/
+    <topic>/README.md          provenance: which experiment-store run, what it proves
+    <topic>/<bundle>/          curated copy of a real run
+```
+
+- Bundles used by more than one cluster are kept once in `learning/evidence/` and referenced, not
+  copied.
+- The unedited originals always stay in the experiment store (`experiments/flipper_sd/`).
+- [DATA_MANIFEST.md](DATA_MANIFEST.md) is the counted index: which pack backs which topic, how many
+  files it holds, and which run it was curated from.
+
+## How To Study A Cluster
+
+1. Open the cluster note and read the topic section you care about.
+2. Open that topic's `data/<topic>/README.md` for provenance.
+3. Read the listed files in the order the README suggests.
+4. Fill one copy of `learning/study_guides/flippergotchi_wifi_study_template.md`.
+5. Write your own conclusion before reading the wider repo docs again.
+
+## Related Material
 
 - `learning/study_guides/flippergotchi_wifi_study_plan.md`
 - `learning/study_guides/flippergotchi_wifi_study_template.md`
@@ -23,100 +75,3 @@ Use these notes together with:
 - `learning/study_guides/future_extensions.md`
 - `experiments/flipper_sd/README.md`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md`
-
-Each lesson folder keeps two primary markdown files on purpose:
-
-- `lesson_X_topic.md`
-  - the main lesson note with theory, retained observations, and lesson boundary
-- `lesson_X_topic_worked_sheet.md`
-  - the guided reading sheet for walking through the data and writing conclusions
-
-Worked examples currently exist for Lessons `0-20`, but the tail lessons have different completion
-states.
-
-Lesson `15` now has an implemented code surface for `Active AP Scan / Directed Active Scan`, but it
-still lacks a fresh canonical retained validation dataset.
-
-Lesson `16` is a boundary note for authorized Wi-Fi decoding with a known password. It explains the
-current stack limits honestly and does not add any password-recovery or cracking workflow.
-
-Lesson `17` is now a current-hardware `raw-ish packet` boundary note. It explains what the current
-`Packet Sniffer` and `FGPKT_SUM` path really captures, while still separating that from true raw
-`802.11 monitor-mode` capture.
-
-Lesson `18` is a concept/boundary note on why Wi-Fi passwords are not directly visible in packet
-capture and why the course does not become a password-testing workflow. Lessons `16-18` now also
-include copied support bundles from the accepted `2026-06-17` current-hardware evidence refresh.
-
-Lesson `21` narrows that boundary rather than removing it. It adds the course's first offline
-passphrase-strength audit, but **only for your own access point**: a capture is audited against a
-small bounded dictionary, and `analysis/audit_handshake.py` refuses to run unless the target
-BSSID is on your owned-network allowlist and you pass `--i-own-this-network`. Arbitrary-target
-password work remains out of scope, and the tool is offline-only (it never captures or transmits).
-
-Lesson `19` is an accepted retained experiment lesson on repeated `Packet Sniffer` runs and
-manually triggered own-device client behavior.
-
-Lesson `20` now has accepted retained current-hardware datasets for both:
-
-- `20A` no-PC router/gateway measurement
-- `20B` receiver-assisted UDP throughput
-
-The main remaining tail-lesson gap is now `Lesson 15`, which still needs an accepted retained run
-with real `FGSCAN RESULT`.
-
-Accepted or rejected post-validation refresh runs, when relevant to a lesson, are kept under:
-
-- `experiments/flipper_sd/supplemental/`
-
-For lessons that already have a curated data bundle, prefer the `data/` subfolder inside that
-numbered lesson folder.
-
-## Data Manifest
-
-Every lesson note is backed by retained real-hardware evidence.
-[DATA_MANIFEST.md](DATA_MANIFEST.md) is the generated index of all 22 lesson bundles
-(253 files): which bundle belongs to which lesson, how many files each holds, and which
-experiment-store run it was curated from. It is built by counting the files on disk, so it
-cannot drift from the data.
-
-Each `lesson_XX_*/data/` directory holds:
-
-- `README.md` — provenance and what the data proves
-- one or more curated bundles copied from the experiment store (`experiments/flipper_sd/`)
-
-## Lesson Map
-
-| Lesson | Topic | Lesson Note |
-| --- | --- | --- |
-| 0 | System structure and log flow | `learning/lesson_notes/lesson_00_system_structure_and_logs/lesson_0_system_structure_and_logs.md` |
-| 1 | AP / SSID / BSSID / Channel / RSSI | `learning/lesson_notes/lesson_01_ap_inventory/lesson_1_ap_inventory.md` |
-| 2 | Beacon and AP presence | `learning/lesson_notes/lesson_02_beacon_and_ap_presence/lesson_2_beacon_and_ap_presence.md` |
-| 3 | AP Scan vs Beacon Sniffer | `learning/lesson_notes/lesson_03_ap_scan_vs_beacon/lesson_3_ap_scan_vs_beacon.md` |
-| 4 | Management / Control / Data frame basics | `learning/lesson_notes/lesson_04_frame_basics/lesson_4_frame_basics.md` |
-| 5 | Passive station/client observation | `learning/lesson_notes/lesson_05_station_passive_observation/lesson_5_station_passive_observation.md` |
-| 6 | RSSI, channel quality, and observability | `learning/lesson_notes/lesson_06_rssi_observability/lesson_6_rssi_observability.md` |
-| 7 | CSI | `learning/lesson_notes/lesson_07_csi/lesson_7_csi.md` |
-| 8 | Scheduler / Auto Agent | `learning/lesson_notes/lesson_08_scheduler_policy/lesson_8_scheduler_policy.md` |
-| 9 | Router Link Check | `learning/lesson_notes/lesson_09_router_link_check/lesson_9_router_link_check.md` |
-| 10 | Router CSI | `learning/lesson_notes/lesson_10_router_csi/lesson_10_router_csi.md` |
-| 11 | Active Validation | `learning/lesson_notes/lesson_11_active_validation/lesson_11_active_validation.md` |
-| 12 | Controlled Deauth Lab | `learning/lesson_notes/lesson_12_controlled_deauth_lab/lesson_12_controlled_deauth_lab.md` |
-| 13 | EAPOL / WPA reconnect observation | `learning/lesson_notes/lesson_13_eapol_reconnect_observation/lesson_13_eapol_reconnect_observation.md` |
-| 14 | Wireshark pseudo-PCAP vs real raw PCAP | `learning/lesson_notes/lesson_14_wireshark_pseudopcap/lesson_14_wireshark_pseudopcap.md` |
-| 15 | Active AP Scan supplement | `learning/lesson_notes/lesson_15_active_ap_scan_supplement/lesson_15_active_ap_scan_supplement.md` |
-| 16 | Authorized Wi-Fi decoding boundary | `learning/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/lesson_16_authorized_wifi_decoding_boundary.md` |
-| 17 | What raw 802.11 monitor-mode capture is | `learning/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md` |
-| 18 | Why passwords are not directly in packets | `learning/lesson_notes/lesson_18_password_inference_boundary/lesson_18_password_inference.md` |
-| 19 | Client evidence repeatability and manual triggering | `learning/lesson_notes/lesson_19_client_evidence_repeatability/lesson_19_client_evidence_repeatability.md` |
-| 20 | Router link performance | `learning/lesson_notes/lesson_20_router_link_performance/lesson_20_router_link_performance.md` |
-| 21 | Authorized own-network handshake audit | `learning/lesson_notes/lesson_21_authorized_handshake_audit/lesson_21_authorized_handshake_audit.md` |
-
-## Working Rule
-
-For each lesson:
-
-1. Open the lesson note first.
-2. Read the listed files in the suggested order.
-3. Fill one copy of `learning/study_guides/flippergotchi_wifi_study_template.md`.
-4. Write your own conclusion before reading the wider repo docs again.

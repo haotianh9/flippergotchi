@@ -11,7 +11,7 @@ This study path uses only the current validated stack:
 
 It is not a general wireless survey. It is a current-hardware learning path:
 
-`AP scan -> beacon -> packet sniff -> RSSI/CSI -> scheduler -> router link -> active validation -> controlled deauth lab -> EAPOL -> raw-ish boundary -> repeatability -> router link performance`
+`AP scan -> beacon -> packet sniff -> RSSI/CSI -> scheduler -> router link -> targeted beacon sniffer -> controlled deauth lab -> EAPOL -> raw-ish boundary -> repeatability -> router link performance`
 
 Use it together with:
 
@@ -20,8 +20,8 @@ Use it together with:
 - `docs/flippergotchi_validation_matrix.md`
 - `docs/current_hardware_development_guide.md`
 - `docs/current_hardware_bandwidth_constraints.md`
-- `docs/flippergotchi_wifi_study_template.md`
-- `docs/lesson_notes/README.md`
+- `learning/study_guides/flippergotchi_wifi_study_template.md`
+- `learning/lesson_notes/README.md`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md`
 
 ## Current Course Boundary
@@ -40,7 +40,7 @@ In-boundary actions:
 - `Router Speed Test`
 - `Router CSI Summary`
 - `Router CSI Raw`
-- `Active Validation`
+- `Targeted Beacon Sniffer`
 - `Active Deauth`
 - `Scheduler Benchmark`
 - `Auto Agent`
@@ -80,7 +80,11 @@ Recommended workflow for every lesson:
 
 ## Lesson Map
 
-Lesson notes live under `docs/lesson_notes/lesson_XX_topic/`.
+Lesson notes now live inside the three cluster documents under `learning/lesson_notes/`. The `Lesson`
+column below keeps the historical numbering so older references still resolve to a known topic; the
+lesson-to-cluster mapping is in [`../lesson_notes/README.md`](../lesson_notes/README.md). Lessons
+`16` and `18` no longer exist as separate notes — they were boundary-only material and are now the
+Scope sections of Clusters 1 and 2.
 
 | Lesson | Focus | Core actions/tools | Current data state |
 | --- | --- | --- | --- |
@@ -95,7 +99,7 @@ Lesson notes live under `docs/lesson_notes/lesson_XX_topic/`.
 | `08` | scheduler and auto agent | `Scheduler Benchmark`, `Auto Agent` | accepted baseline |
 | `09` | router link check | `Router Link Check` | accepted |
 | `10` | router CSI | `Router CSI Summary`, `Router CSI Raw` | accepted summary, raw smoke |
-| `11` | active validation | `Active Validation` | accepted |
+| `11` | targeted beacon sniffer | `Targeted Beacon Sniffer` | accepted |
 | `12` | controlled deauth lab | `Active Deauth` | accepted controlled-lab baseline |
 | `13` | EAPOL / reconnect observation | `Packet Sniffer`, `Router Link Check`, optional deauth support | accepted manual reconnect bundle |
 | `14` | pseudo-PCAP vs raw capture | `export_wireshark.py`, `inspect_wireshark.py` | accepted boundary lesson |
@@ -142,7 +146,7 @@ This lesson is intentionally split into two required versions:
 
 Keep these separate:
 
-- `Active Validation`
+- `Targeted Beacon Sniffer`
   - passive on the air
   - no deauth
   - no packet injection
