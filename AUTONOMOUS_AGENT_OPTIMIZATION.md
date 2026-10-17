@@ -18,7 +18,7 @@ adaptive, (c) defines the time scales, and (d) gives a phased plan. It is ground
 | Parameter | Current | File |
 |---|---|---|
 | per-action dwell | 3 000 – 25 000 ms (fixed per action) | `app_config.h` |
-| auto intervals | CSI 4, packet 5, router-link 6, router-CSI 8, validation 12, deauth 20 (cycles) | `app_config.h` |
+| auto intervals | CSI 4, packet 5, router-link 6, router-CSI 8, targeted sniff 12, deauth 20 (cycles) | `app_config.h` |
 | channel dwell | adaptive `{3 000, 5 000, 10 000} ms` from score/observations | `channel_scheduler.c` |
 | score composition | **information-gain** (see §6) | `channel_scheduler.c` |
 | throughput in score | `0`% — logged as `score_yield_x100`, excluded from the score | `channel_scheduler.c` |
@@ -209,7 +209,9 @@ Update with β ≈ 0.05 (slow).
 ## 7. Guardrails (must not regress)
 
 - dwell caps stay (SD wear, thermal, USB stream bandwidth)
-- active actions still require the owned-target allowlist
+- transmitting actions toward a specific BSSID still require the owned-target allowlist
+  (`Directed Active Scan`, `EAPOL Capture Deauth Lab`, `Active Deauth`); broadcast `Active Scan`
+  and every passive action do not
 - passwords still redacted on every path
 - **bound the adaptation rate** (e.g. dwell may change at most 2× per cycle) to prevent oscillation
 - every decision must stay explainable — `choice_reason` is already logged; extend it with the

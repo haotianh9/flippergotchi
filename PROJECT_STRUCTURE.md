@@ -80,7 +80,7 @@ See `pentest/README.md` for details.
 
 A theory-first WiFi learning path built around retained current-hardware evidence.
 
-- `learning/lesson_notes/` — 22 lesson notes (Lesson 00 through Lesson 21) with data bundles
+- `learning/notes/` — 22 lesson notes (Lesson 00 through Lesson 21) with data bundles
 - `learning/study_guides/` — WiFi study plan and template, future extensions
 - `learning/docs/` — Marauder bring-up notes, vendor notes
 - `learning/experiments/EXPERIMENT_INDEX.md` — classifies devrun baselines by lesson relevance

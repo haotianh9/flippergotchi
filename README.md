@@ -21,7 +21,7 @@ Every first-class function is exposed through the same action browser and loggin
 UI is a two-level menu: outer modes for navigation, then inner action selection inside each mode.
 
 - `Auto`: Auto Agent, Scheduler Benchmark
-- `Discovery`: AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Active Validation, EAPOL Capture Manual
+- `Discovery`: AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Targeted Beacon Sniffer, EAPOL Capture Manual
 - `CSI`: Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw
 - `Connect`: Router Link Check, Router Speed Test
 - `Active`: Active Scan, Directed Active Scan, EAPOL Capture Deauth Lab, Active Deauth
@@ -37,11 +37,11 @@ Current on-device controls:
 The current parameter pane exposes real per-action controls where they make sense, including:
 
 - fixed channel for channel-sensitive sensing actions such as `Beacon Sniffer`, `Packet Sniffer`,
-  `Passive CSI`, `Active Validation`, `EAPOL Capture Manual`, and `Active Scan`
+  `Passive CSI`, `Targeted Beacon Sniffer`, `EAPOL Capture Manual`, and `Active Scan`
 - duration / dwell / trial time for most runnable actions
 - `Router Speed Test` duration and `TCP on/off`, persisted through the SD-backed speed-test config
 - `Router Speed Test` `target IP / UDP port / TCP port`, edited on-device through the text-input view
-- owned-target fields for `Directed Active Scan`, `Active Validation`, `EAPOL Capture Manual`,
+- owned-target fields for `Directed Active Scan`, `Targeted Beacon Sniffer`, `EAPOL Capture Manual`,
   `EAPOL Capture Deauth Lab`, and `Active Deauth`, including `SSID / BSSID / client MAC / channel`
 
 Runtime and analyzer semantics still come from `transport_kind`. RF transmission status is derived
@@ -281,7 +281,7 @@ This is the recommended path for unattended `computer -> Flipper -> ESP32` valid
 
 The historical action-by-action baseline snapshot is tracked in
 `experiments/flipper_sd/validation_snapshot_2026-05-23.md`. Newer accepted lesson-tail captures now
-also live beside the corresponding lesson notes under `learning/lesson_notes/lesson_XX_topic/data/`,
+also live beside the corresponding lesson notes under `learning/notes/<cluster>/data/<topic>/`,
 including the accepted manual reconnect EAPOL path and accepted `Lesson 20A/20B` router-link
 performance bundles from `2026-06-17`.
 
@@ -295,15 +295,16 @@ start with:
 - `docs/current_hardware_development_guide.md`
 - `docs/current_hardware_bandwidth_constraints.md`
 - `learning/study_guides/future_extensions.md`
-- `learning/lesson_notes/README.md`
+- `learning/notes/README.md`
 - `experiments/flipper_sd/README.md`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md`
 
 The study guide is designed around the retained `devrun_*` folders, copied lesson data bundles, and
 historical validation baselines, so you can learn from the already-validated data before deciding
 whether any fresh capture is necessary. The
-`learning/lesson_notes/` folder further organizes that retained evidence into one separate lesson note
-per lesson, with both theory focus and exact retained files.
+`learning/notes/` folder further organizes that retained evidence into three cluster
+documents — *RF & Packet Discovery*, *Owned Link & Security Audit*, and *Scheduler & Automation* —
+each merging the relevant lessons into one narrative with theory focus and exact retained files.
 
 The current course boundary is intentionally narrow: it uses only the current `Flipper Zero`,
 current ESP32 Wi-Fi board, current v0.8 app, current owned Marauder-compatible firmware, Flipper
@@ -352,13 +353,13 @@ kept outside the current Flipper/ESP32 hardware course.
 
 One in-boundary supplement now exists as an implemented-but-not-yet-recaptured feature:
 
-- `learning/lesson_notes/lesson_15_active_ap_scan_supplement/`
+- `learning/notes/c1_rf_discovery/data/ap_discovery/`
 
 The `fgscan` ESP32 command surface, the Flipper `Active Scan / Directed Active Scan` actions, and
 the parser/analyzer plumbing now exist in `v0.8`. What is still missing is the fresh canonical
 retained dataset that turns Lesson `15` into a fully recaptured current-hardware lesson.
 
-`Active Validation` is part of the current course as an owned-target ground-truth step. `Active
+`Targeted Beacon Sniffer` is part of the current course as an owned-target ground-truth step. `Active
 Deauth` is also documented, but only as a manual controlled lab with allowlist and duration
 bounds; it is not part of the default auto loop.
 
@@ -374,7 +375,7 @@ The current roadmap also stays inside the same hardware boundary:
 - `P2`: run dedicated `Passive CSI / Router CSI` stability work
 - `P2.5`: stabilize and extend repeated retained-data capture for `Router Speed Test`
 - `P3`: compare scheduler strategies through `Scheduler Benchmark`
-- `P4`: use `Active Validation` as passive-map ground truth
+- `P4`: use `Targeted Beacon Sniffer` as passive-map ground truth
 - `P5`: keep `Controlled Deauth Lab` manual, bounded, owned-network only, and separately logged
 
 The longer explanation for those priorities lives in:

@@ -5,7 +5,7 @@ Historical note:
 - this file is the retained May 23 validation baseline
 - it is useful for understanding the earlier closeout sample set
 - it is not the only current evidence source anymore
-- newer accepted lesson-tail datasets now live under `docs/lesson_notes/lesson_XX_topic/data/`
+- newer accepted lesson-tail datasets now live under `learning/notes/<cluster>/data/<topic>/`
 
 This note maps the current end-to-end Flipper validation runs to the action catalog. All runs
 below used the normal validation topology:
@@ -41,12 +41,12 @@ because they did not produce usable structured outputs.
 
 For a theory-first study path over this retained set, use:
 
-- `docs/flippergotchi_wifi_study_plan.md`
-- `docs/flippergotchi_wifi_study_template.md`
+- `learning/study_guides/flippergotchi_wifi_study_plan.md`
+- `learning/study_guides/flippergotchi_wifi_study_template.md`
 - `docs/current_hardware_development_guide.md`
 - `docs/current_hardware_bandwidth_constraints.md`
-- `docs/future_extensions.md`
-- `docs/lesson_notes/README.md`
+- `learning/study_guides/future_extensions.md`
+- `learning/notes/README.md`
 
 Current course boundary:
 
@@ -103,7 +103,7 @@ The retained closeout set is:
 | `Router Link Check` | Verified | `experiments/flipper_sd/devrun_2026-05-23_200406_RLink/` | Router session connect/maintain/status works end to end, including `WIFI_STATUS`, `WIFI_EVENT`, and `RSSI_LINK`. |
 | `Router CSI Summary` | Verified | `experiments/flipper_sd/devrun_2026-05-23_200502_CSIRSum/` | Connected CSI reaches the Flipper path with parsed `CSI_SUM`, router lifecycle, and link RSSI. |
 | `Router CSI Raw` | Verified | `experiments/flipper_sd/devrun_2026-05-23_205324_CSIRRaw/` | Raw router CSI is preserved in raw logs while structured telemetry stays focused on summary/router state; the retained run also keeps concurrent `RSSI_LINK` updates during the connected session. |
-| `Active Validation` | Verified | `experiments/flipper_sd/devrun_2026-05-23_180047_Validate/` | The active validation path is now a distinct owned-target preflight: fixed-channel `sniffbeacon`, explicit validation metadata, and confirmation that the allowlisted target was observed. |
+| `Targeted Beacon Sniffer` | Verified | `experiments/flipper_sd/devrun_2026-05-23_180047_Validate/` | The targeted beacon sniffer path is now a distinct owned-target preflight: fixed-channel `sniffbeacon`, explicit validation metadata, and confirmation that the allowlisted target was observed. |
 | `Active Deauth Trial` | Verified | `experiments/flipper_sd/devrun_2026-05-23_171120_Deauth/` | The owned-network bounded deauth path arms, starts, caps duration, and stops cleanly with explicit action metadata. |
 | `Auto Agent` | Verified | `experiments/flipper_sd/devrun_2026-05-23_205433_Auto/` | The retained bounded auto-policy run executed `AP Scan -> Beacon Sniffer -> Beacon Sniffer -> Passive CSI Summary -> Beacon Sniffer`, with `policy_reason` recorded at each cycle and scheduler windows retained in `windows_31.jsonl`. |
 

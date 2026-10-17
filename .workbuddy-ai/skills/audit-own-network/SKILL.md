@@ -31,8 +31,8 @@ only ever point it at captures of your own networks.
 
 ```bash
 # 1. capture on the Flipper (owned AP only)
-#    Active -> EAPOL Capture Manual      (sniffpmkid -serial)  [Discovery mode, 6th action]
-#    Active -> EAPOL Capture Deauth Lab  (sniffpmkid -d)       [needs a client MAC]
+#    Discovery -> EAPOL Capture Manual     (sniffpmkid -serial)  [passive, no allowlist]
+#    Active    -> EAPOL Capture Deauth Lab (sniffpmkid -d)       [transmits: allowlisted target + client MAC]
 
 # 2. pull the capture
 python tools/pull_flippergotchi_logs.ps1          # or storage.py receive

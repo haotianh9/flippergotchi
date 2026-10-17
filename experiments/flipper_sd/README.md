@@ -15,7 +15,7 @@ This folder keeps the Flipper-path data artifacts.
   - 22.4 s Auto Agent cycle: `AP Scan` -> `Beacon Sniffer` -> `Beacon Sniffer`
   - ESP32 API v2, all four capabilities
   - retained as `module_103.jsonl` / `session_103.jsonl` / `windows_58.jsonl`
-  - curated copy lives in `learning/lesson_notes/lesson_08_scheduler_policy/data/auto_v08_refactor_2026-10-17/`
+  - curated copy lives in `learning/notes/c3_scheduler/data/scheduler/v08_2026-10-17/`
 - `supplemental/`
   - extra teaching or debugging runs that are useful, but not part of the main retained validation baseline
 - `validation_snapshot_2026-05-23.md`
@@ -33,7 +33,7 @@ Use `supplemental/` for:
 
 Curated lesson-oriented study copies are now stored beside the corresponding lesson note under:
 
-- `learning/lesson_notes/lesson_XX_topic/data/`
+- `learning/notes/<cluster>/data/<topic>/`
 
 That is now the preferred place for accepted teaching bundles such as:
 

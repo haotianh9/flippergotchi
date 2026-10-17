@@ -70,13 +70,6 @@ The firmware should:
 [INFO] Capture completed successfully
 ```
 
-## Allowlist Integration
-
-For the default white-list mode:
-1. Network XXX ADA9 must be pre-configured in the allowlist
-2. The system will verify this network is in the allowlist before proceeding
-3. Only networks in allowlist will be targeted for capture
-
 ## Testing Approach
 
 Since we don't have physical hardware connected, we simulate the workflow:

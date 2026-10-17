@@ -47,5 +47,5 @@ reachable. Step 4 (trace) plus a candidate-population fix are the prerequisite.
   influence; the terms that decide the ranking are the ones with variance.
 - Sessions re-init the scheduler on every app start, so replay must reset per `session_id`.
 - Non-scheduler actions (EAPOL manual, deauth lab) choose their channel from the
-  owned-target allowlist, so their dwell must be excluded from any scheduler-allocation
+  owned-target , so their dwell must be excluded from any scheduler-allocation
   measurement.

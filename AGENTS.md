@@ -16,7 +16,7 @@
 | Autonomous agent scope | [AUTONOMOUS_AGENT.md](AUTONOMOUS_AGENT.md) |
 | Project structure | [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) |
 | Architecture details | `docs/flippergotchi_architecture.md` |
-| Lesson curriculum | `learning/lesson_notes/README.md` |
+| Lesson curriculum | `learning/notes/README.md` |
 
 ## Skills (`.workbuddy-ai/skills/`)
 
@@ -50,7 +50,7 @@ Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + 
 | `firmware/flipper_app/flippergotchi.c` | Main app lifecycle, UI, worker dispatch, JSONL writers |
 | `firmware/flipper_app/services/action_registry.c/.h` | Unified action catalog with transport/risk/prereq metadata |
 | `firmware/flipper_app/services/auto_policy.c/.h` | Auto-agent selection policy engine |
-| `firmware/flipper_app/services/active_trials.c/.h` | Owned-lab active action plans (deauth, validation, EAPOL) |
+| `firmware/flipper_app/services/active_trials.c/.h` | Owned-lab action plans (deauth, targeted beacon sniff, EAPOL) |
 | `firmware/flipper_app/services/telemetry_parser.c/.h` | UART line → structured telemetry normalization |
 | `firmware/flipper_app/services/channel_scheduler.c/.h` | Channel candidate scoring and next-window selection |
 | `firmware/flipper_app/services/router_session.c/.h` | Wi-Fi profile staging and router-session command building |
@@ -191,7 +191,7 @@ python tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/f
 | Mode | Actions |
 |------|---------|
 | Auto | Auto Agent, Scheduler Benchmark |
-| Discovery | AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Active Validation, EAPOL Capture Manual |
+| Discovery | AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Targeted Beacon Sniffer, EAPOL Capture Manual |
 | CSI | Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw |
 | Connect | Router Link Check, Router Speed Test |
 | Active | Active Scan, Directed Active Scan, EAPOL Capture Deauth Lab, Active Deauth |
