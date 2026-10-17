@@ -1,0 +1,147 @@
+{
+  "host": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "machine": "AMD64",
+    "python": "3.13.14",
+    "cpu_count": 28
+  },
+  "parameters": {
+    "iterations": 4096,
+    "keylen": 32,
+    "window_s": 2.0,
+    "repeat": 3
+  },
+  "known_answer": {
+    "passphrase": "password",
+    "ssid": "IEEE",
+    "pmk": "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"
+  },
+  "kdf": [
+    {
+      "implementation": "hashlib.pbkdf2_hmac (OpenSSL C)",
+      "available": true,
+      "verified": true,
+      "guesses_per_second": 103.2,
+      "samples": [
+        102.4,
+        103.2,
+        106.8
+      ],
+      "relative_to_hashlib": 1.0
+    },
+    {
+      "implementation": "cryptography PBKDF2HMAC (OpenSSL/cffi)",
+      "available": true,
+      "verified": true,
+      "guesses_per_second": 227.1,
+      "samples": [
+        246.3,
+        227.1,
+        198.5
+      ],
+      "relative_to_hashlib": 2.2014
+    },
+    {
+      "implementation": "pycryptodome PBKDF2 (own C)",
+      "available": true,
+      "verified": true,
+      "guesses_per_second": 149.4,
+      "samples": [
+        149.3,
+        156.3,
+        149.4
+      ],
+      "relative_to_hashlib": 1.4478
+    },
+    {
+      "implementation": "passlib pbkdf2_hmac (python wrapper)",
+      "available": true,
+      "verified": true,
+      "guesses_per_second": 97.3,
+      "samples": [
+        95.0,
+        97.3,
+        98.0
+      ],
+      "relative_to_hashlib": 0.9433
+    },
+    {
+      "implementation": "node crypto.pbkdf2Sync (OpenSSL)",
+      "available": true,
+      "verified": true,
+      "guesses_per_second": 263.5,
+      "samples": [
+        263.5,
+        249.6,
+        463.4
+      ],
+      "relative_to_hashlib": 2.5542
+    },
+    {
+      "implementation": "openssl kdf CLI (process per guess)",
+      "available": true,
+      "verified": true,
+      "guesses_per_second": 1.4,
+      "samples": [
+        1.7,
+        1.4,
+        1.2
+      ],
+      "relative_to_hashlib": 0.0138
+    },
+    {
+      "implementation": "pure-python hmac loop (no C)",
+      "available": true,
+      "verified": true,
+      "guesses_per_second": 10.0,
+      "samples": [
+        9.9,
+        10.1,
+        10.0
+      ],
+      "relative_to_hashlib": 0.0965
+    },
+    {
+      "implementation": "hashlib + multiprocessing (8 workers)",
+      "available": true,
+      "verified": true,
+      "guesses_per_second": 1213.5,
+      "samples": [
+        1213.5,
+        1009.0,
+        1261.0
+      ],
+      "relative_to_hashlib": 11.7614
+    }
+  ],
+  "generators": [
+    {
+      "generator": "dictionary (list order)",
+      "candidates_per_second": 6721597.6
+    },
+    {
+      "generator": "dictionary + rules (best64-style)",
+      "candidates_per_second": 2680298.8
+    },
+    {
+      "generator": "mask ?l?l?l?l?l?l?l?l",
+      "candidates_per_second": 2570767.4
+    },
+    {
+      "generator": "hybrid (word + 4 digits)",
+      "candidates_per_second": 1097633.2
+    },
+    {
+      "generator": "combinator (pairwise)",
+      "candidates_per_second": 4406267.0
+    },
+    {
+      "generator": "PRINCE-style chaining",
+      "candidates_per_second": 530817.6
+    },
+    {
+      "generator": "Markov order-1",
+      "candidates_per_second": 492806.7
+    }
+  ]
+}

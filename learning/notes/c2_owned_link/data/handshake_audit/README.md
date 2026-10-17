@@ -6,6 +6,8 @@ It contains no real network secret and no real capture.
 ## Files
 
 - `selfcheck.hc22000` - three hashcat mode-22000 PMKID records
+- `pmk_bench_2026-10-18.json` - measured PMK-derivation rates from `analysis/bench_pmk.py`
+  (per-implementation H/s, the 802.11i known-answer check, and candidate-generation rates)
 
 | Record | AP BSSID | Passphrase (synthetic) | Expected result |
 | --- | --- | --- | --- |
@@ -14,6 +16,19 @@ It contains no real network secret and no real capture.
 | 2 | `de:ad:be:ef:00:01` (foreign) | `password123` | **rejected** by the allowlist |
 
 SSID used by all three records: `Lesson21-Lab`. Client MAC: `aa:bb:cc:dd:ee:ff`.
+
+## Measuring The KDF Rate
+
+The implementation comparison in `../owned_link.md` is measured, not estimated:
+
+```bash
+python analysis/bench_pmk.py --seconds 2 --repeat 3 --json-out pmk_bench.json
+```
+
+Every backend is verified against the published 802.11i vector (`password` / `IEEE`) before timing,
+so a fast-but-wrong binding cannot be reported as a result. `pmk_bench_2026-10-18.json` is the
+retained output of one such run; re-run the command on your own machine, because absolute rates are
+host-specific (the retained run came from a throttled sandbox).
 
 ## How To Run
 

@@ -25,9 +25,9 @@ the tree stays inside the Windows path limit without needing `core.longpaths`.
 | Cluster | Note | Topic packs | Bundles | Files |
 |---|---|---|---:|---:|
 | 1 — RF & Packet Discovery | `c1_rf_discovery/rf_discovery.md` | 10 | 20 | 121 |
-| 2 — Owned Link & Security Audit | `c2_owned_link/owned_link.md` | 4 | 4 | 15 |
+| 2 — Owned Link & Security Audit | `c2_owned_link/owned_link.md` | 4 | 4 | 16 |
 | 3 — Scheduler & Automation | `c3_scheduler/scheduler.md` | 1 | 2 | 13 |
-| **Total** | | **15** | **26** | **149** |
+| **Total** | | **15** | **26** | **150** |
 
 ## Cluster 1 — RF & Packet Discovery
 
@@ -59,7 +59,7 @@ Topic order inside the note is the reading order: evidence source → inventory 
 | 1 | `router_link` | 9, 20 | 2 | 5 |
 | 2 | `deauth_lab` | 12 | 1 | 5 |
 | 3 | `eapol` | 13 | 1 | 3 |
-| 4 | `handshake_audit` | 21 | 0 | 2 |
+| 4 | `handshake_audit` | 21 | 0 | 3 |
 
 `handshake_audit` carries no real capture by design: the only committed artifact is a synthetic
 known-answer fixture (`selfcheck.hc22000`), so the tool is verifiable without exposing a real network

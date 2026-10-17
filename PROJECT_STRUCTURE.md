@@ -46,6 +46,10 @@ Pure offline processing of captured data.
 - `write_flippergotchi_latex_report.py` — LaTeX report writer
 - `clean_flippergotchi_report.ps1`
 - `audit_handshake.py` — guardrailed own-network handshake audit (Lesson 21)
+- `bench_pmk.py` — measures real PMK-derivation implementations (hashlib, `cryptography`,
+  `pycryptodome`, `passlib`, node, `openssl` CLI, multiprocessing) and candidate generators.
+  Each backend is verified against the 802.11i test vector before it is timed, so the numbers
+  quoted in the handshake-audit topic are measured rather than estimated
 
 **`fgutil.py`** is the shared helper for this folder, holding the single implementation of the PCAP
 reader (`read_pcap`) and the 802.11 frame helpers (`data_header_length`, `is_qos_data_subtype`,

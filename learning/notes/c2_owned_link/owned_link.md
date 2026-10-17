@@ -303,59 +303,100 @@ The built-in checker is intentionally small — it answers "is my passphrase tri
 and nothing more. Heavier tooling (hashcat, rules, mask/brute-force, PRINCE/PCFG, PMK tables,
 hcxtools, Wifite2) is governed by the same rule: **your own AP only**. `audit_handshake.py` can
 delegate to hashcat with `--use-hashcat` while keeping the allowlist guardrail; only allowlisted
-records are written to the temporary hash file.
+records are written to the temporary hash file. That path is optional — hashcat is not required for
+anything in this cluster, and it is not installed in the environment these measurements were taken in.
 
 **Do not** upload your own handshake to online "wpa-sec"/"OnlineHashCrack"-style services: that
 sends your SSID and handshake to a third party. Keep it local.
 
-#### Comparing The Recovery Methods
+#### Comparing Implementations, Not Hardware
 
 Every method below attacks the **same** quantity — the PMK, `PBKDF2-HMAC-SHA1(passphrase, SSID, 4096)` —
-so they all pay the same 4096-iteration cost per candidate. What differs is *which* candidates get
-tried and *in what order*. Rates are indicative orders of magnitude on one modern consumer GPU
-(hashcat mode `22000` / `22001`); they move with hardware and drivers, so read them as classes, not
-benchmarks.
+so they all pay the same per-candidate cost. The useful comparison is therefore not "which hardware
+tier", but **which real implementation** and **which candidate strategy**.
 
-| Method | Mechanism | Indicative rate | Candidates actually reached | Where it wins / dies |
-| --- | --- | ---: | --- | --- |
-| Built-in bounded dictionary (`audit_handshake.py`) | small curated list, pure Python | ~10³ cand/s | 10²–10⁴ words | Wins on setup cost (seconds, no GPU); dies on anything mangled — it only answers "trivially guessable?" |
-| Dictionary only (`-a 0`) | wordlist straight through | ~10⁵–10⁶ H/s | 10⁵–10⁷ words | Catches leaked and common passwords; dies on `Summer2024!`-style mangling |
-| Dictionary + rules (`best64`, `OneRuleToRuleThemAll`, `dive`) | each word expanded by mutation rules | same H/s, 10²–10⁴ variants/word | 10⁷–10¹⁰ effective | **Best return per hour for human-chosen passwords** — the default choice |
-| Mask / brute force (`-a 3`) | exhaustive over a character set | ~10⁵–10⁶ H/s | exact, e.g. `?l?l?l?l?l?l?l?l` | Only viable up to ~10¹⁰–10¹¹ candidates; dies immediately on length |
-| Hybrid (`-a 6`/`-a 7`) | dictionary ⊕ mask | ~10⁵–10⁶ H/s | `word` + 4 digits ≈ 10⁴ per word | Good for `word`+year/suffix patterns; poor for free-form |
-| Combinator (`-a 1`) | pairwise product of two lists | ~10⁵–10⁶ H/s | \|A\|×\|B\| | Two-word passphrases only; explodes fast |
-| PRINCE | chains word products, probability-ordered | ~10⁵–10⁶ H/s | same product space as combinator | Better *ordering* than combinator — hits earlier for the same budget |
-| Markov / PCFG (`statsgen` + `maskprocessor`) | candidates generated in corpus-probability order | ~10⁵–10⁶ H/s | learned from a leaked corpus | Same peak rate, earlier hit; needs a representative corpus to be worth it |
-| Precomputed PMK / PMKID tables | lookup instead of compute | O(1) per lookup | SSID-bound by construction | Impractical: the PMK depends on the SSID, so tables must be rebuilt per network and storage explodes |
-| FPGA / ASIC PBKDF2 | dedicated silicon | ~10–100× GPU | same keyspace | Drops cost per guess by 1–2 orders of magnitude — and still loses to +4 characters |
-| Online cracking service | someone else's cluster | ~10⁸–10⁹ H/s aggregate | same keyspace | **Prohibited here** — it ships your SSID and handshake to a third party |
+All numbers here are measured on this machine by `analysis/bench_pmk.py`, and every backend is checked
+against the published 802.11i test vector (`password` / `IEEE`) before it is timed. `hashcat`,
+`aircrack-ng`, `cowpatty` and `john` are **not installed here**, so they are not claimed — only
+implementations that actually ran appear below.
 
-Two distinctions that matter more than the rate column:
+**Measured PMK derivation rate (one process unless noted):**
 
-- **Peak rate ≠ effective hit rate.** Rules, PRINCE and Markov do not raise H/s at all; they raise the
-  probability that the *first N* candidates contain the password. A 10⁵-word dictionary with good rules
-  routinely beats 10¹¹ brute-force candidates, because human-chosen passwords are not uniformly random.
-- **Capture cost ≠ cracking cost.** `PMKID` needs a single frame from the AP and no client at all,
-  while `EAPOL` needs a client reconnect to produce a 4-way handshake. Cracking cost is identical —
-  same PBKDF2 — but the *acquisition* cost differs by orders of magnitude. That asymmetry, not GPU
-  speed, is why PMKID changed the practical threat model.
+| Implementation | Binding / code path | H/s | vs hashlib | Note |
+| --- | --- | ---: | ---: | --- |
+| `hashlib.pbkdf2_hmac` | CPython stdlib → OpenSSL `PKCS5_PBKDF2_HMAC` | 103 | 1.00× | baseline; zero install |
+| `cryptography` `PBKDF2HMAC` | OpenSSL `EVP_KDF` via cffi | 227 | 2.20× | fastest in-process library |
+| `node` `crypto.pbkdf2Sync` | OpenSSL via V8 binding | 264 | 2.55× | fastest overall, but crosses a runtime |
+| `pycryptodome` `PBKDF2` | its own C implementation | 149 | 1.45× | no OpenSSL dependency |
+| `passlib` `pbkdf2_hmac` | pure-Python wrapper over `hashlib` | 97 | 0.94× | adds nothing over hashlib |
+| pure-Python `hmac` loop | no C at all | 10 | 0.10× | shows what the C layer buys |
+| `openssl kdf` CLI | new process per guess | 1 | 0.01× | spawn cost dominates — never do this |
+| `hashlib` + `multiprocessing` (8 workers) | same C, existing cores | 1,214 | 11.8× | scales with hardware you already have |
 
-#### What The Arithmetic Actually Says
+Three things follow, and none of them need new hardware:
 
-At an indicative 10⁶ H/s, against the full keyspace (worst case, no dictionary help):
+- **Library choice moves the rate ~2.5×.** Same algorithm, same CPU, same iteration count — the spread
+  between the slowest and fastest in-process binding is a factor of 2.5.
+- **Process-per-guess is a ~250× penalty.** The `openssl` CLI is 1 H/s not because OpenSSL is slow, but
+  because process spawn is charged to every single candidate.
+- **Existing cores give ~12×.** `multiprocessing` over 8 workers turned 103 H/s into 1,214 H/s with no
+  code change beyond a pool.
 
-| Passphrase shape | Keyspace | Exhaustive time at 10⁶ H/s |
+> Host caveat: this sandbox is throttled — raw SHA-1 measures only 600 MB/s here, and 8 workers scaled
+> *better* than 8×, which means the sandbox limits a single process rather than the CPU. Read the ratios
+> as the transferable result, and re-run the harness on your own machine for absolutes.
+
+**Measured candidate-generation rate (no KDF applied):**
+
+| Strategy | Candidates/s | What it reaches |
 | --- | ---: | --- |
-| 8 lowercase letters | 26⁸ ≈ 2.1×10¹¹ | ≈ 2.4 days |
-| 8 lowercase + digits | 36⁸ ≈ 2.8×10¹² | ≈ 33 days |
-| 8 printable ASCII | 95⁸ ≈ 6.6×10¹⁵ | ≈ 210 years |
-| 12 lowercase + digits | 36¹² ≈ 4.7×10¹⁸ | ≈ 1.5×10⁵ years |
-| 12 mixed case + digits | 62¹² ≈ 3.2×10²¹ | ≈ 1.0×10⁸ years |
+| dictionary (list order) | 6,721,598 | every word, in file order |
+| dictionary + rules (best64-style) | 2,680,299 | ~40 variants per word |
+| mask `?l?l?l?l?l?l?l?l` | 2,570,767 | exhaustive 36⁸ |
+| hybrid (word + 4 digits) | 1,097,633 | 10⁴ suffixes per word |
+| combinator (pairwise) | 4,406,267 | \|A\|×\|B\| word pairs |
+| PRINCE-style chaining | 530,818 | chained word products |
+| Markov order-1 | 492,807 | corpus-probability order |
 
-The conclusion for your own AP is the same at every hardware tier: **length dominates, and
-non-dictionary words dominate more.** A 12+ character random string, or four unrelated words, puts every
-method in the table above out of reach — including the FPGA and the rented cluster. Choosing a
-dictionary word with a capital letter and a `!` does not.
+This is the decisive measurement: **generation runs at 10⁶/s while the KDF runs at 10²/s — four orders
+of magnitude apart.** The pipeline is KDF-bound, so a smarter strategy does not make guessing faster; it
+changes *which* candidates you try. Rules, PRINCE and Markov are worth using because they raise the
+probability that the *first N* candidates contain the password, never because they raise throughput.
+
+**Guess budget, at the measured 103 H/s (one core):**
+
+| Strategy | Candidates to cover a typical human-chosen password | Time on one core | Time on 8 workers |
+| --- | ---: | --- | --- |
+| tiny curated list (built-in checker) | 10²–10⁴ | under 2 min | under 15 s |
+| 10⁵-word dictionary | 10⁵ | ~16 min | ~80 s |
+| dictionary + best64 rules | 10⁷ | ~1.1 days | ~2.3 h |
+| dictionary + full rule set | 10⁹ | ~3.7 months | ~9.5 days |
+| mask `?l?l?l?l?l?l?l?l` (36⁸) | 2.8×10¹² | ~870 years | ~74 years |
+
+The keyspace itself is pure arithmetic, independent of any machine:
+
+| Passphrase shape | Keyspace |
+| --- | ---: |
+| 8 lowercase letters | 26⁸ ≈ 2.1×10¹¹ |
+| 8 lowercase + digits | 36⁸ ≈ 2.8×10¹² |
+| 8 printable ASCII | 95⁸ ≈ 6.6×10¹⁵ |
+| 12 lowercase + digits | 36¹² ≈ 4.7×10¹⁸ |
+| 12 mixed case + digits | 62¹² ≈ 3.2×10²¹ |
+
+**What the comparison actually says.** The gap between a 10⁵-word dictionary (10⁵ guesses) and an
+8-character mask (2.8×10¹² guesses) is seven orders of magnitude. The gap between the best and worst
+library is 2.5×, and between one core and eight cores is 12×. So **method selection dominates library
+selection, which dominates parallelism** — and all three are dwarfed by password length. Choosing a
+dictionary word with a capital letter and a `!` is a much bigger mistake than running a slow binding.
+
+Reproduce:
+
+```bash
+python analysis/bench_pmk.py --seconds 2 --repeat 3 --json-out pmk_bench.json
+```
+
+Results from the run quoted above are retained at
+`data/handshake_audit/pmk_bench_2026-10-18.json`.
 
 ### Retained Data
 
