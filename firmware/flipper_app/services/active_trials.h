@@ -21,7 +21,7 @@
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_MAX_MS (10000)
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE (64)
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_COMMAND_SIZE (96)
-#define FLIPPERGOTCHI_ACTIVE_VALIDATION_MAX_MS (20000)
+#define FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_MAX_MS (20000)
 #define FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS (30000)
 
 typedef struct {
@@ -39,7 +39,7 @@ typedef struct {
     char ssid[FLIPPERGOTCHI_TELEMETRY_SSID_SIZE];
     char channel_command[24];
     char validation_command[FLIPPERGOTCHI_ACTIVE_TRIAL_COMMAND_SIZE];
-} FlipperGotchiActiveValidationPlan;
+} FlipperGotchiTargetedBeaconSnifferPlan;
 
 typedef struct {
     uint8_t channel;
@@ -67,15 +67,15 @@ bool flippergotchi_active_trials_target_configured(
     char* reason,
     size_t reason_size);
 
-bool flippergotchi_active_validation_target_configured(
+bool flippergotchi_targeted_beacon_sniffer_target_configured(
     const FlipperGotchiActiveTargetsConfig* targets_config,
     bool require_configured_target,
     char* reason,
     size_t reason_size);
 
-bool flippergotchi_active_validation_build_plan(
+bool flippergotchi_targeted_beacon_sniffer_build_plan(
     const FlipperGotchiActiveTargetsConfig* targets_config,
-    FlipperGotchiActiveValidationPlan* plan,
+    FlipperGotchiTargetedBeaconSnifferPlan* plan,
     bool require_configured_target,
     uint8_t fallback_channel,
     char* reason,
@@ -107,9 +107,9 @@ void flippergotchi_active_trials_write_log(
     uint32_t tick,
     const char* note);
 
-void flippergotchi_active_validation_write_log(
+void flippergotchi_targeted_beacon_sniffer_write_log(
     FlipperGotchiStorageLog* log,
-    const FlipperGotchiActiveValidationPlan* plan,
+    const FlipperGotchiTargetedBeaconSnifferPlan* plan,
     const char* phase,
     uint32_t cycle,
     uint32_t tick,

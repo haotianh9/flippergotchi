@@ -11,7 +11,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "Auto",
         .strategy = "auto-policy",
         .command = "",
-        .category = FlipperGotchiActionCategoryDiscovery,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -33,7 +32,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "APScan",
         .strategy = "scan-map",
         .command = FLIPPERGOTCHI_AP_SCAN_COMMAND,
-        .category = FlipperGotchiActionCategoryDiscovery,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -55,7 +53,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "Beacon",
         .strategy = "scheduler-dwell",
         .command = FLIPPERGOTCHI_BEACON_SNIFFER_COMMAND,
-        .category = FlipperGotchiActionCategoryDiscovery,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -77,7 +74,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "Packet",
         .strategy = "activity-counters",
         .command = FLIPPERGOTCHI_PACKET_SNIFFER_COMMAND,
-        .category = FlipperGotchiActionCategoryDiscovery,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -99,7 +95,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "Bench",
         .strategy = "benchmark-policy",
         .command = "",
-        .category = FlipperGotchiActionCategoryDiscovery,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -121,7 +116,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "TrackAP",
         .strategy = "tracked-ap",
         .command = FLIPPERGOTCHI_TRACKED_AP_COMMAND,
-        .category = FlipperGotchiActionCategoryDiscovery,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -143,7 +137,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "ActScan",
         .strategy = "active-ap-discovery",
         .command = FLIPPERGOTCHI_ACTIVE_SCAN_COMMAND,
-        .category = FlipperGotchiActionCategoryDiscovery,
         .transport_kind = FlipperGotchiActionTransportActive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -165,7 +158,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "DirScan",
         .strategy = "directed-active-discovery",
         .command = FLIPPERGOTCHI_DIRECTED_ACTIVE_SCAN_COMMAND,
-        .category = FlipperGotchiActionCategoryDiscovery,
         .transport_kind = FlipperGotchiActionTransportActive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -187,7 +179,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "CSIPSum",
         .strategy = "csi-passive-summary",
         .command = FLIPPERGOTCHI_CSI_PASSIVE_SUMMARY_COMMAND,
-        .category = FlipperGotchiActionCategoryCsi,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputCsiSummary,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -209,7 +200,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "CSIPRaw",
         .strategy = "csi-passive-raw",
         .command = FLIPPERGOTCHI_CSI_PASSIVE_RAW_COMMAND,
-        .category = FlipperGotchiActionCategoryCsi,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputCsiRaw,
         .risk_level = FlipperGotchiActionRiskMedium,
@@ -231,7 +221,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "RLink",
         .strategy = "router-link-rssi",
         .command = FLIPPERGOTCHI_CONNECTION_DIAGNOSTIC_COMMAND,
-        .category = FlipperGotchiActionCategoryRouter,
         .transport_kind = FlipperGotchiActionTransportRouter,
         .output_kind = FlipperGotchiActionOutputLinkRssi,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -253,7 +242,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "RSpeed",
         .strategy = "router-link-performance",
         .command = "",
-        .category = FlipperGotchiActionCategoryRouter,
         .transport_kind = FlipperGotchiActionTransportRouter,
         .output_kind = FlipperGotchiActionOutputLinkPerf,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -275,7 +263,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "CSIRSum",
         .strategy = "csi-router-summary",
         .command = FLIPPERGOTCHI_CSI_ROUTER_SUMMARY_COMMAND,
-        .category = FlipperGotchiActionCategoryCsi,
         .transport_kind = FlipperGotchiActionTransportRouter,
         .output_kind = FlipperGotchiActionOutputCsiSummary,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -298,7 +285,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "CSIRRaw",
         .strategy = "csi-router-raw",
         .command = FLIPPERGOTCHI_CSI_ROUTER_RAW_COMMAND,
-        .category = FlipperGotchiActionCategoryCsi,
         .transport_kind = FlipperGotchiActionTransportRouter,
         .output_kind = FlipperGotchiActionOutputCsiRaw,
         .risk_level = FlipperGotchiActionRiskMedium,
@@ -315,17 +301,21 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+    /* Targeted Beacon Sniffer: a channel-locked variant of Beacon Sniffer.
+       Same passive `sniffbeacon` transport, but parked on the channel of a
+       configured owned/target AP instead of scanning. It is NOT an active
+       frame-injection action; the only difference from Beacon Sniffer is the
+       `channel -s <n>` lock and the target selection in auto mode. */
     {
-        .kind = FlipperGotchiActionKindActiveValidation,
-        .name = "Active Validation",
-        .short_name = "Validate",
-        .strategy = "passive-ap-validation",
-        .command = FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND,
-        .category = FlipperGotchiActionCategoryActive,
+        .kind = FlipperGotchiActionKindTargetedBeaconSniffer,
+        .name = "Targeted Beacon Sniffer",
+        .short_name = "TgtBeacon",
+        .strategy = "targeted-beacon",
+        .command = FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_COMMAND,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
-        .dwell_ms = FLIPPERGOTCHI_ACTIVE_VALIDATION_DWELL_MS,
+        .dwell_ms = FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_DWELL_MS,
         .capability_flags = FlipperGotchiActionCapNone,
         .manual_allowed = true,
         .runnable = true,
@@ -343,7 +333,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "EAPMan",
         .strategy = "eapol-manual-reconnect",
         .command = FLIPPERGOTCHI_EAPOL_CAPTURE_MANUAL_COMMAND,
-        .category = FlipperGotchiActionCategoryActive,
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -360,12 +349,11 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_logs = false,
     },
     {
-                .kind = FlipperGotchiActionKindEapolCaptureDeauthLab,
+        .kind = FlipperGotchiActionKindEapolCaptureDeauthLab,
         .name = "EAPOL Capture Deauth Lab",
         .short_name = "EAPLab",
         .strategy = "eapol-deauth-allowlist",
         .command = FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_COMMAND,
-        .category = FlipperGotchiActionCategoryActive,
         .transport_kind = FlipperGotchiActionTransportActive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskHigh,
@@ -387,7 +375,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "Deauth",
         .strategy = "owned-ap-deauth-trial",
         .command = "",
-        .category = FlipperGotchiActionCategoryActive,
         .transport_kind = FlipperGotchiActionTransportActive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskHigh,
@@ -409,7 +396,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "Profiles",
         .strategy = "wifi-profiles",
         .command = "",
-        .category = FlipperGotchiActionCategoryUtility,
         .transport_kind = FlipperGotchiActionTransportUtility,
         .output_kind = FlipperGotchiActionOutputNone,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -431,7 +417,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "Logs",
         .strategy = "session-inspect",
         .command = "",
-        .category = FlipperGotchiActionCategoryUtility,
         .transport_kind = FlipperGotchiActionTransportUtility,
         .output_kind = FlipperGotchiActionOutputNone,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -453,7 +438,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .short_name = "Help",
         .strategy = "button-help",
         .command = "",
-        .category = FlipperGotchiActionCategoryUtility,
         .transport_kind = FlipperGotchiActionTransportUtility,
         .output_kind = FlipperGotchiActionOutputNone,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -469,10 +453,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
-};
-
-static const char* flippergotchi_action_category_names[] = {
-    "All", "Discovery", "CSI", "Router", "Active", "Utility",
 };
 
 static const char* flippergotchi_action_transport_names[] = {
@@ -520,13 +500,6 @@ const char* flippergotchi_action_strategy(FlipperGotchiActionKind kind) {
 
 const char* flippergotchi_action_command(FlipperGotchiActionKind kind) {
     return flippergotchi_action_descriptor(kind)->command;
-}
-
-const char* flippergotchi_action_category_name(FlipperGotchiActionCategory category) {
-    if(category >= COUNT_OF(flippergotchi_action_category_names)) {
-        return flippergotchi_action_category_names[0];
-    }
-    return flippergotchi_action_category_names[category];
 }
 
 const char* flippergotchi_action_transport_name(FlipperGotchiActionTransportKind transport_kind) {

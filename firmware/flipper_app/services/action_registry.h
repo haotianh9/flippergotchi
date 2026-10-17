@@ -3,16 +3,6 @@
 #include <furi.h>
 
 typedef enum {
-    FlipperGotchiActionCategoryAll,
-    FlipperGotchiActionCategoryDiscovery,
-    FlipperGotchiActionCategoryCsi,
-    FlipperGotchiActionCategoryRouter,
-    FlipperGotchiActionCategoryActive,
-    FlipperGotchiActionCategoryUtility,
-    FlipperGotchiActionCategoryCount,
-} FlipperGotchiActionCategory;
-
-typedef enum {
     FlipperGotchiActionTransportPassive,
     FlipperGotchiActionTransportRouter,
     FlipperGotchiActionTransportActive,
@@ -57,7 +47,7 @@ typedef enum {
     FlipperGotchiActionKindRouterSpeedTest,
     FlipperGotchiActionKindRouterCsiSummary,
     FlipperGotchiActionKindRouterCsiRaw,
-    FlipperGotchiActionKindActiveValidation,
+    FlipperGotchiActionKindTargetedBeaconSniffer,
     FlipperGotchiActionKindEapolCaptureManual,
     FlipperGotchiActionKindEapolCaptureDeauthLab,
     FlipperGotchiActionKindActiveDeauthTrial,
@@ -73,7 +63,6 @@ typedef struct {
     const char* short_name;
     const char* strategy;
     const char* command;
-    FlipperGotchiActionCategory category;
     FlipperGotchiActionTransportKind transport_kind;
     FlipperGotchiActionOutputKind output_kind;
     FlipperGotchiActionRiskLevel risk_level;
@@ -111,8 +100,6 @@ const char* flippergotchi_action_short_name(FlipperGotchiActionKind kind);
 const char* flippergotchi_action_strategy(FlipperGotchiActionKind kind);
 
 const char* flippergotchi_action_command(FlipperGotchiActionKind kind);
-
-const char* flippergotchi_action_category_name(FlipperGotchiActionCategory category);
 
 const char* flippergotchi_action_transport_name(FlipperGotchiActionTransportKind transport_kind);
 

@@ -21,13 +21,14 @@ static bool flippergotchi_auto_policy_action_ready(
     const FlipperGotchiActionDescriptor* descriptor = flippergotchi_action_descriptor(action);
 
     if(descriptor->requires_profile && !context->has_selected_profile) return false;
-    if(descriptor->requires_allowlist) {
-        if(action == FlipperGotchiActionKindActiveValidation && !context->active_validation_ready) {
-            return false;
-        }
-        if(action == FlipperGotchiActionKindActiveDeauthTrial && !context->active_deauth_ready) {
-            return false;
-        }
+
+    /* Only transmitting actions carry the owned-target allowlist gate.
+       Targeted Beacon Sniffer is a passive `sniffbeacon` dwell, so it is
+       auto-eligible exactly like Beacon Sniffer: if a target is configured it
+       locks to that channel, otherwise it falls back to the preview channel. */
+    if(descriptor->requires_allowlist &&
+       action == FlipperGotchiActionKindActiveDeauthTrial && !context->active_deauth_ready) {
+        return false;
     }
     if(!flippergotchi_capability_state_supports(&context->capabilities, descriptor->capability_flags)) {
         return false;
@@ -113,14 +114,14 @@ FlipperGotchiAutoDecision flippergotchi_auto_policy_select(
     }
 
     if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
-                              context, FlipperGotchiActionKindActiveValidation) &&
+                              context, FlipperGotchiActionKindTargetedBeaconSniffer) &&
        flippergotchi_auto_policy_due(
            state,
-           FlipperGotchiActionKindActiveValidation,
-           FLIPPERGOTCHI_AUTO_ACTIVE_VALIDATION_INTERVAL)) {
+           FlipperGotchiActionKindTargetedBeaconSniffer,
+           FLIPPERGOTCHI_AUTO_TARGETED_BEACON_SNIFFER_INTERVAL)) {
         return flippergotchi_auto_policy_make(
-            FlipperGotchiActionKindActiveValidation,
-            "active: validation configured and auto-eligible");
+            FlipperGotchiActionKindTargetedBeaconSniffer,
+            "discovery: channel-locked beacon dwell on configured/fallback channel");
     }
 
     if(!benchmark_mode && flippergotchi_auto_policy_action_ready(

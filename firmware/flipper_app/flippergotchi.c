@@ -387,7 +387,7 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_discovery_actions[
     FlipperGotchiActionKindBeaconSniffer,
     FlipperGotchiActionKindPacketSniffer,
     FlipperGotchiActionKindTrackedAp,
-    FlipperGotchiActionKindActiveValidation,
+    FlipperGotchiActionKindTargetedBeaconSniffer,
     FlipperGotchiActionKindEapolCaptureManual,
 };
 
@@ -769,7 +769,7 @@ static bool flippergotchi_action_supports_channel_param(FlipperGotchiActionKind 
     case FlipperGotchiActionKindActiveScan:
     case FlipperGotchiActionKindPassiveCsiSummary:
     case FlipperGotchiActionKindPassiveCsiRaw:
-    case FlipperGotchiActionKindActiveValidation:
+    case FlipperGotchiActionKindTargetedBeaconSniffer:
     case FlipperGotchiActionKindEapolCaptureManual:
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
     case FlipperGotchiActionKindActiveDeauthTrial:
@@ -803,7 +803,7 @@ static bool flippergotchi_action_is_router_speed_test(FlipperGotchiActionKind ac
 
 static bool flippergotchi_action_uses_primary_target(FlipperGotchiActionKind action) {
     return action == FlipperGotchiActionKindDirectedActiveScan ||
-           action == FlipperGotchiActionKindActiveValidation ||
+           action == FlipperGotchiActionKindTargetedBeaconSniffer ||
            action == FlipperGotchiActionKindEapolCaptureManual;
 }
 
@@ -840,7 +840,7 @@ static const char* flippergotchi_action_channel_base_label(FlipperGotchiActionKi
     case FlipperGotchiActionKindPassiveCsiRaw:
         return "base";
     case FlipperGotchiActionKindDirectedActiveScan:
-    case FlipperGotchiActionKindActiveValidation:
+    case FlipperGotchiActionKindTargetedBeaconSniffer:
     case FlipperGotchiActionKindEapolCaptureManual:
         return "tgt";
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
@@ -855,8 +855,8 @@ static uint32_t flippergotchi_action_duration_max_ms(FlipperGotchiActionKind act
     switch(action) {
     case FlipperGotchiActionKindActiveDeauthTrial:
         return FLIPPERGOTCHI_ACTIVE_TRIAL_MAX_MS;
-    case FlipperGotchiActionKindActiveValidation:
-        return FLIPPERGOTCHI_ACTIVE_VALIDATION_MAX_MS;
+    case FlipperGotchiActionKindTargetedBeaconSniffer:
+        return FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_MAX_MS;
     case FlipperGotchiActionKindEapolCaptureManual:
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
         return FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS;
@@ -919,7 +919,7 @@ static uint8_t flippergotchi_action_preview_channel(
 
     switch(action) {
     case FlipperGotchiActionKindDirectedActiveScan:
-    case FlipperGotchiActionKindActiveValidation:
+    case FlipperGotchiActionKindTargetedBeaconSniffer:
     case FlipperGotchiActionKindEapolCaptureManual:
         return (app->active_targets_config.primary.channel >= 1 &&
                 app->active_targets_config.primary.channel <= 14) ?
@@ -2013,7 +2013,7 @@ static void flippergotchi_validation_target_reset_locked(FlipperGotchiApp* app) 
 
 static void flippergotchi_validation_target_arm_locked(
     FlipperGotchiApp* app,
-    const FlipperGotchiActiveValidationPlan* plan) {
+    const FlipperGotchiTargetedBeaconSnifferPlan* plan) {
     flippergotchi_validation_target_reset_locked(app);
     if(!plan) return;
 
@@ -2381,7 +2381,7 @@ static void flippergotchi_write_telemetry_locked(
         app->telemetry_log,
         app->telemetry_json,
         sizeof(app->telemetry_json),
-        "{\"type\":\"event\",\"record_type\":\"%s\",\"kind\":\"%s\",\"category\":\"%s\","
+        "{\"type\":\"event\",\"record_type\":\"%s\",\"kind\":\"%s\",\"outer_mode\":\"%s\","
         "\"transport_kind\":\"%s\",\"output_kind\":\"%s\",\"risk_level\":\"%s\","
         "\"api_version\":%u,\"session_id\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
         "\"action\":\"%s\",\"strategy\":\"%s\",\"stage\":\"%s\",\"policy_reason\":\"%s\","
@@ -2400,8 +2400,8 @@ static void flippergotchi_write_telemetry_locked(
         "\"capability_link_rssi\":%s,\"capability_raw_csi\":%s}\n",
         flippergotchi_telemetry_kind_name(telemetry->kind),
         flippergotchi_telemetry_kind_name(telemetry->kind),
-        flippergotchi_action_category_name(
-            flippergotchi_action_descriptor(app->running_action)->category),
+        flippergotchi_outer_mode_name(
+            flippergotchi_action_outer_mode(app->running_action)),
         flippergotchi_action_transport_name(
             flippergotchi_action_descriptor(app->running_action)->transport_kind),
         flippergotchi_action_output_name(
@@ -2502,7 +2502,7 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
             app->windows_log,
             app->window_json,
             sizeof(app->window_json),
-            "{\"type\":\"window\",\"category\":\"%s\",\"transport_kind\":\"%s\","
+            "{\"type\":\"window\",\"outer_mode\":\"%s\",\"transport_kind\":\"%s\","
             "\"session_id\":\"%s\","
             "\"tick\":%lu,\"cycle\":%lu,\"action\":\"%s\","
             "\"strategy\":\"%s\",\"mode\":\"sniff\","
@@ -2518,8 +2518,8 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
             "\"penalty_repeat_x100\":%lu,"
             "\"score\":%lu.%02lu,\"score_x100\":%lu,\"reason\":\"%s\","
             "\"choice_reason\":\"%s\",\"policy_reason\":\"%s\"}\n",
-            flippergotchi_action_category_name(
-                flippergotchi_action_descriptor(app->running_action)->category),
+            flippergotchi_outer_mode_name(
+                flippergotchi_action_outer_mode(app->running_action)),
             flippergotchi_action_transport_name(
                 flippergotchi_action_descriptor(app->running_action)->transport_kind),
             app->session_id,
@@ -2919,7 +2919,7 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         app->action_log,
         app->module_json,
         sizeof(app->module_json),
-        "{\"type\":\"action\",\"category\":\"%s\",\"transport_kind\":\"%s\","
+        "{\"type\":\"action\",\"outer_mode\":\"%s\",\"transport_kind\":\"%s\","
         "\"output_kind\":\"%s\",\"risk_level\":\"%s\",\"session_id\":\"%s\","
         "\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
         "\"action\":\"%s\",\"strategy\":\"%s\",\"manual_allowed\":%s,"
@@ -2928,7 +2928,7 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         "\"policy_reason\":\"%s\","
         "\"raw_frame_bytes\":%lu,\"raw_frame_truncated\":%s,"
         "\"raw_log\":\"%s\",\"raw_frame_log\":\"%s\",\"telemetry_log\":\"%s\",\"windows_log\":\"%s\"}\n",
-        flippergotchi_action_category_name(descriptor->category),
+        flippergotchi_outer_mode_name(flippergotchi_action_outer_mode(descriptor->kind)),
         flippergotchi_action_transport_name(descriptor->transport_kind),
         flippergotchi_action_output_name(descriptor->output_kind),
         flippergotchi_action_risk_name(descriptor->risk_level),
@@ -3446,9 +3446,9 @@ static int32_t flippergotchi_active_scan_worker(void* context) {
     furi_mutex_release(app->io_mutex);
 
     if(action == FlipperGotchiActionKindDirectedActiveScan) {
-        FlipperGotchiActiveValidationPlan plan;
+        FlipperGotchiTargetedBeaconSnifferPlan plan;
         char reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
-        if(!flippergotchi_active_validation_build_plan(
+        if(!flippergotchi_targeted_beacon_sniffer_build_plan(
                &app->active_targets_config, &plan, true, 0, reason, sizeof(reason))) {
             flippergotchi_model_set_status(app, FlipperGotchiRunStateError, reason);
             return 0;
@@ -3496,20 +3496,22 @@ static int32_t flippergotchi_active_scan_worker(void* context) {
     return 0;
 }
 
-static int32_t flippergotchi_active_validation_worker(void* context) {
+static int32_t flippergotchi_targeted_beacon_sniffer_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind action = app->running_action;
-    FlipperGotchiActiveValidationPlan plan;
+    FlipperGotchiTargetedBeaconSnifferPlan plan;
     char reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
     uint8_t fallback_channel = flippergotchi_action_preview_channel(app, action);
 
-    if(!flippergotchi_active_validation_build_plan(
-           &app->active_targets_config,
-           &plan,
-           false,
-           fallback_channel,
-           reason,
-           sizeof(reason))) {
+    /* Prefer the configured owned/target AP; with none staged, degrade to a plain
+       channel-locked beacon dwell on the preview channel (same passive transport). */
+    bool have_plan = flippergotchi_targeted_beacon_sniffer_build_plan(
+        &app->active_targets_config, &plan, true, fallback_channel, reason, sizeof(reason));
+    if(!have_plan) {
+        have_plan = flippergotchi_targeted_beacon_sniffer_build_plan(
+            &app->active_targets_config, &plan, false, fallback_channel, reason, sizeof(reason));
+    }
+    if(!have_plan) {
         flippergotchi_model_set_status(app, FlipperGotchiRunStateError, reason);
         return 0;
     }
@@ -3523,7 +3525,7 @@ static int32_t flippergotchi_active_validation_worker(void* context) {
     flippergotchi_validation_target_arm_locked(app, &plan);
     furi_mutex_release(app->io_mutex);
 
-    flippergotchi_active_validation_write_log(
+    flippergotchi_targeted_beacon_sniffer_write_log(
         app->action_log,
         &plan,
         "armed",
@@ -3531,13 +3533,13 @@ static int32_t flippergotchi_active_validation_worker(void* context) {
         furi_get_tick(),
         0,
         plan.bssid[0] != '\0' || plan.ssid[0] != '\0' ? "configured target staged" :
-                                                        "passive channel validation staged");
+                                                        "passive channel sniff staged");
 
     flippergotchi_set_stage(
-        app, "validate-chan", plan.channel, plan.dwell_ms, cycle_count, "Setting target channel");
+        app, "target-chan", plan.channel, plan.dwell_ms, cycle_count, "Setting target channel");
     flippergotchi_tx_line(app, plan.channel_command);
     if(flippergotchi_wait_or_stop(app, FLIPPERGOTCHI_CHANNEL_SETTLE_MS)) {
-        flippergotchi_active_validation_write_log(
+        flippergotchi_targeted_beacon_sniffer_write_log(
             app->action_log,
             &plan,
             "stopped",
@@ -3553,13 +3555,13 @@ static int32_t flippergotchi_active_validation_worker(void* context) {
 
     flippergotchi_set_stage(
         app,
-        "active-validate",
+        "target-sniff",
         plan.channel,
         plan.dwell_ms,
         cycle_count,
-        plan.bssid[0] != '\0' || plan.ssid[0] != '\0' ? "Validating configured target visibility" :
-                                                        "Validating passive AP visibility");
-    flippergotchi_active_validation_write_log(
+        plan.bssid[0] != '\0' || plan.ssid[0] != '\0' ? "Sniffing configured target beacons" :
+                                                        "Sniffing passive AP beacons");
+    flippergotchi_targeted_beacon_sniffer_write_log(
         app->action_log,
         &plan,
         "start",
@@ -3580,7 +3582,7 @@ static int32_t flippergotchi_active_validation_worker(void* context) {
     flippergotchi_validation_target_reset_locked(app);
     furi_mutex_release(app->io_mutex);
 
-    flippergotchi_active_validation_write_log(
+    flippergotchi_targeted_beacon_sniffer_write_log(
         app->action_log,
         &plan,
         stop_waiting ? "stopped" : (seen ? "observed" : "missed"),
@@ -3592,8 +3594,8 @@ static int32_t flippergotchi_active_validation_worker(void* context) {
     flippergotchi_model_set_status(
         app,
         FlipperGotchiRunStateRunning,
-        stop_waiting ? "Validation stopped" : (seen ? "Validation observed target" :
-                                                      "Validation missed target"));
+        stop_waiting ? "Targeted sniff stopped" :
+                       (seen ? "Targeted sniff observed target" : "Targeted sniff missed target"));
     return 0;
 }
 
@@ -4045,8 +4047,8 @@ static int32_t flippergotchi_automation_worker(void* context) {
     if(selected_action == FlipperGotchiActionKindActiveDeauthTrial) {
         return flippergotchi_active_trial_worker(context);
     }
-    if(selected_action == FlipperGotchiActionKindActiveValidation) {
-        return flippergotchi_active_validation_worker(context);
+    if(selected_action == FlipperGotchiActionKindTargetedBeaconSniffer) {
+        return flippergotchi_targeted_beacon_sniffer_worker(context);
     }
     if(selected_action == FlipperGotchiActionKindEapolCaptureManual) {
         return flippergotchi_eapol_manual_worker(context);
@@ -4086,7 +4088,6 @@ static int32_t flippergotchi_automation_worker(void* context) {
     flippergotchi_wait_for_capabilities(app, 400);
 
     while(!app->stop_requested) {
-        char validation_reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
         char deauth_reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
         FlipperGotchiAutoPolicyContext policy_context;
         memset(&policy_context, 0, sizeof(policy_context));
@@ -4097,11 +4098,6 @@ static int32_t flippergotchi_automation_worker(void* context) {
             flippergotchi_wifi_profiles_selected(app->wifi_profiles) != NULL;
         policy_context.packet_sniffer_runnable =
             flippergotchi_action_is_runnable(FlipperGotchiActionKindPacketSniffer);
-        policy_context.active_validation_ready = flippergotchi_module_allowlist_ready(
-            app,
-            FlipperGotchiActionKindActiveValidation,
-            validation_reason,
-            sizeof(validation_reason));
         policy_context.active_deauth_ready = flippergotchi_module_allowlist_ready(
             app,
             FlipperGotchiActionKindActiveDeauthTrial,
@@ -4119,17 +4115,15 @@ static int32_t flippergotchi_automation_worker(void* context) {
         app->running_action = decision.action;
         app->action_config.allowlist_ok =
             !flippergotchi_action_requires_allowlist(decision.action) ||
-            (decision.action == FlipperGotchiActionKindActiveValidation ?
-                 policy_context.active_validation_ready :
-                 policy_context.active_deauth_ready);
+            policy_context.active_deauth_ready;
         strlcpy(app->active_policy_reason, decision.reason, sizeof(app->active_policy_reason));
         flippergotchi_write_module_metadata_locked(app, "cycle");
         furi_mutex_release(app->io_mutex);
 
         if(decision.action == FlipperGotchiActionKindActiveDeauthTrial) {
             flippergotchi_active_trial_worker(app);
-        } else if(decision.action == FlipperGotchiActionKindActiveValidation) {
-            flippergotchi_active_validation_worker(app);
+        } else if(decision.action == FlipperGotchiActionKindTargetedBeaconSniffer) {
+            flippergotchi_targeted_beacon_sniffer_worker(app);
         } else if(decision.action == FlipperGotchiActionKindEapolCaptureManual) {
             flippergotchi_eapol_manual_worker(app);
         } else if(decision.action == FlipperGotchiActionKindEapolCaptureDeauthLab) {
@@ -4180,9 +4174,8 @@ static bool flippergotchi_module_allowlist_ready(
             &app->active_targets_config, reason, reason_size);
     }
 
-    if(module == FlipperGotchiActionKindActiveValidation ||
-       module == FlipperGotchiActionKindDirectedActiveScan) {
-        return flippergotchi_active_validation_target_configured(
+    if(module == FlipperGotchiActionKindDirectedActiveScan) {
+        return flippergotchi_targeted_beacon_sniffer_target_configured(
             &app->active_targets_config, true, reason, reason_size);
     }
 

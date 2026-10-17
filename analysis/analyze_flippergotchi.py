@@ -83,7 +83,7 @@ class Observation:
 class WindowRecord:
     source: str
     session_id: str
-    category: str
+    outer_mode: str
     transport_kind: str
     action: str
     strategy: str
@@ -347,7 +347,7 @@ def parse_jsonl_file(path: Path) -> tuple[list[Observation], TelemetryMetrics, i
             kind = str(event.get("kind") or "unknown")
             metrics.kinds[kind] += 1
             mode_family = str(
-                event.get("category")
+                event.get("outer_mode")
                 or event.get("transport_kind")
                 or event.get("mode_family")
                 or event.get("mode")
@@ -496,7 +496,7 @@ def parse_window_jsonl_file(path: Path) -> tuple[list[WindowRecord], int]:
                 WindowRecord(
                     source=str(path),
                     session_id=str(event.get("session_id") or ""),
-                    category=str(event.get("category") or ""),
+                    outer_mode=str(event.get("outer_mode") or ""),
                     transport_kind=str(event.get("transport_kind") or ""),
                     action=str(event.get("action") or ""),
                     strategy=str(event.get("strategy") or ""),

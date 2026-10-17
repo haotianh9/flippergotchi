@@ -70,11 +70,11 @@ static uint32_t flippergotchi_active_trials_capped_ms(void) {
     return configured_ms;
 }
 
-static uint32_t flippergotchi_active_validation_capped_ms(void) {
-    uint32_t configured_ms = FLIPPERGOTCHI_ACTIVE_VALIDATION_DWELL_MS;
+static uint32_t flippergotchi_targeted_beacon_sniffer_capped_ms(void) {
+    uint32_t configured_ms = FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_DWELL_MS;
     if(configured_ms == 0) configured_ms = 5000;
-    if(configured_ms > FLIPPERGOTCHI_ACTIVE_VALIDATION_MAX_MS) {
-        configured_ms = FLIPPERGOTCHI_ACTIVE_VALIDATION_MAX_MS;
+    if(configured_ms > FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_MAX_MS) {
+        configured_ms = FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_MAX_MS;
     }
     return configured_ms;
 }
@@ -204,12 +204,12 @@ bool flippergotchi_active_trials_target_configured(
     return true;
 }
 
-bool flippergotchi_active_validation_target_configured(
+bool flippergotchi_targeted_beacon_sniffer_target_configured(
     const FlipperGotchiActiveTargetsConfig* targets_config,
     bool require_configured_target,
     char* reason,
     size_t reason_size) {
-    if(!FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND[0]) {
+    if(!FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_COMMAND[0]) {
         flippergotchi_active_trials_reason(reason, reason_size, "configure validation command");
         return false;
     }
@@ -229,9 +229,9 @@ bool flippergotchi_active_validation_target_configured(
     return true;
 }
 
-bool flippergotchi_active_validation_build_plan(
+bool flippergotchi_targeted_beacon_sniffer_build_plan(
     const FlipperGotchiActiveTargetsConfig* targets_config,
-    FlipperGotchiActiveValidationPlan* plan,
+    FlipperGotchiTargetedBeaconSnifferPlan* plan,
     bool require_configured_target,
     uint8_t fallback_channel,
     char* reason,
@@ -241,13 +241,13 @@ bool flippergotchi_active_validation_build_plan(
         return false;
     }
 
-    memset(plan, 0, sizeof(FlipperGotchiActiveValidationPlan));
-    if(!flippergotchi_active_validation_target_configured(
+    memset(plan, 0, sizeof(FlipperGotchiTargetedBeaconSnifferPlan));
+    if(!flippergotchi_targeted_beacon_sniffer_target_configured(
            targets_config, require_configured_target, reason, reason_size)) {
         return false;
     }
 
-    plan->dwell_ms = flippergotchi_active_validation_capped_ms();
+    plan->dwell_ms = flippergotchi_targeted_beacon_sniffer_capped_ms();
     if(require_configured_target) {
         FlipperGotchiConfiguredTarget target;
         if(!flippergotchi_active_trials_select_target(
@@ -270,7 +270,7 @@ bool flippergotchi_active_validation_build_plan(
         plan->validation_command,
         sizeof(plan->validation_command),
         "%s",
-        FLIPPERGOTCHI_ACTIVE_VALIDATION_COMMAND);
+        FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_COMMAND);
     flippergotchi_active_trials_reason(reason, reason_size, "ready");
     return true;
 }
@@ -472,9 +472,9 @@ void flippergotchi_active_trials_write_log(
     flippergotchi_storage_log_write(log, (const uint8_t*)line, to_write);
 }
 
-void flippergotchi_active_validation_write_log(
+void flippergotchi_targeted_beacon_sniffer_write_log(
     FlipperGotchiStorageLog* log,
-    const FlipperGotchiActiveValidationPlan* plan,
+    const FlipperGotchiTargetedBeaconSnifferPlan* plan,
     const char* phase,
     uint32_t cycle,
     uint32_t tick,
@@ -491,7 +491,7 @@ void flippergotchi_active_validation_write_log(
     int len = snprintf(
         line,
         sizeof(line),
-        "{\"type\":\"active_validation\",\"module\":\"Active Validation\","
+        "{\"type\":\"targeted_beacon_sniffer\",\"module\":\"Targeted Beacon Sniffer\","
         "\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,\"ch\":%u,\"dwell_ms\":%lu,"
         "\"bssid\":\"%s\",\"ssid\":\"%s\",\"observed_rssi\":%d,\"note\":\"%s\"}\n",
         phase ? phase : "",
