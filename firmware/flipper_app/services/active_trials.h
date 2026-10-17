@@ -38,7 +38,7 @@ typedef struct {
     char bssid[FLIPPERGOTCHI_TELEMETRY_BSSID_SIZE];
     char ssid[FLIPPERGOTCHI_TELEMETRY_SSID_SIZE];
     char channel_command[24];
-    char validation_command[FLIPPERGOTCHI_ACTIVE_TRIAL_COMMAND_SIZE];
+    char sniff_command[FLIPPERGOTCHI_ACTIVE_TRIAL_COMMAND_SIZE];
 } FlipperGotchiTargetedBeaconSnifferPlan;
 
 typedef struct {

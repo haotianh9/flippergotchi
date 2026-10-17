@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import glob
 import json
-import math
 import statistics as st
 from collections import defaultdict
 from pathlib import Path
@@ -115,9 +114,8 @@ def main() -> int:
     global_mean = st.mean(rates) if rates else 0.0
     global_sd = st.pstdev(rates) if len(rates) > 1 else 0.0
 
-    # UCB constant: reward is normalized to [0,1] by the observed max, so a
-    # standard exploration constant is reasonable; scale slightly with spread.
-    norm_max = max(rates) if rates else 1.0
+    # UCB constant: a standard exploration constant is reasonable; scale
+    # slightly with the observed spread of per-window rates.
     c0 = round(0.5 * (1.0 + (global_sd / global_mean if global_mean else 0.0)) , 2)
 
     # Dwell bounds from the observed dwell spread and rate spread.

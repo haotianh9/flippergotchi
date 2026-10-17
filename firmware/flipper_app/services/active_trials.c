@@ -1,5 +1,7 @@
 #include "active_trials.h"
 
+#include "text_util.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -210,7 +212,7 @@ bool flippergotchi_targeted_beacon_sniffer_target_configured(
     char* reason,
     size_t reason_size) {
     if(!FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_COMMAND[0]) {
-        flippergotchi_active_trials_reason(reason, reason_size, "configure validation command");
+        flippergotchi_active_trials_reason(reason, reason_size, "configure sniff command");
         return false;
     }
 
@@ -267,8 +269,8 @@ bool flippergotchi_targeted_beacon_sniffer_build_plan(
     }
     snprintf(plan->channel_command, sizeof(plan->channel_command), "channel -s %u", plan->channel);
     snprintf(
-        plan->validation_command,
-        sizeof(plan->validation_command),
+        plan->sniff_command,
+        sizeof(plan->sniff_command),
         "%s",
         FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_COMMAND);
     flippergotchi_active_trials_reason(reason, reason_size, "ready");
@@ -417,28 +419,6 @@ bool flippergotchi_eapol_deauth_build_plan(
     return true;
 }
 
-static void flippergotchi_active_trials_json_escape(
-    char* dest,
-    size_t dest_size,
-    const char* src) {
-    if(dest_size == 0) return;
-
-    size_t out = 0;
-    for(size_t i = 0; src && src[i] != '\0' && out + 1 < dest_size; i++) {
-        char c = src[i];
-        if((c == '"' || c == '\\') && out + 2 < dest_size) {
-            dest[out++] = '\\';
-            dest[out++] = c;
-        } else if(c >= ' ' && c <= '~') {
-            dest[out++] = c;
-        } else {
-            dest[out++] = '_';
-        }
-    }
-
-    dest[out] = '\0';
-}
-
 void flippergotchi_active_trials_write_log(
     FlipperGotchiStorageLog* log,
     const FlipperGotchiActiveTrialPlan* plan,
@@ -450,7 +430,7 @@ void flippergotchi_active_trials_write_log(
 
     char escaped_note[96];
     char line[320];
-    flippergotchi_active_trials_json_escape(escaped_note, sizeof(escaped_note), note ? note : "");
+    flippergotchi_json_escape(escaped_note, sizeof(escaped_note), note ? note : "");
 
     int len = snprintf(
         line,
@@ -485,8 +465,8 @@ void flippergotchi_targeted_beacon_sniffer_write_log(
     char escaped_note[96];
     char escaped_ssid[FLIPPERGOTCHI_TELEMETRY_SSID_SIZE];
     char line[352];
-    flippergotchi_active_trials_json_escape(escaped_note, sizeof(escaped_note), note ? note : "");
-    flippergotchi_active_trials_json_escape(escaped_ssid, sizeof(escaped_ssid), plan->ssid);
+    flippergotchi_json_escape(escaped_note, sizeof(escaped_note), note ? note : "");
+    flippergotchi_json_escape(escaped_ssid, sizeof(escaped_ssid), plan->ssid);
 
     int len = snprintf(
         line,
@@ -524,8 +504,8 @@ void flippergotchi_eapol_capture_write_log(
     char escaped_note[96];
     char escaped_ssid[FLIPPERGOTCHI_TELEMETRY_SSID_SIZE];
     char line[480];
-    flippergotchi_active_trials_json_escape(escaped_note, sizeof(escaped_note), note ? note : "");
-    flippergotchi_active_trials_json_escape(escaped_ssid, sizeof(escaped_ssid), plan->ssid);
+    flippergotchi_json_escape(escaped_note, sizeof(escaped_note), note ? note : "");
+    flippergotchi_json_escape(escaped_ssid, sizeof(escaped_ssid), plan->ssid);
 
     int len = snprintf(
         line,

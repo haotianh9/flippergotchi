@@ -15,7 +15,6 @@ typedef struct {
     FlipperGotchiCapabilityState capabilities;
     bool has_channel_candidates;
     bool has_selected_profile;
-    bool packet_sniffer_runnable;
     bool active_deauth_ready;
 } FlipperGotchiAutoPolicyContext;
 

@@ -22,6 +22,7 @@
 #include "services/action_registry.h"
 #include "services/auto_policy.h"
 #include "services/app_config.h"
+#include "services/text_util.h"
 #include "services/capability_state.h"
 #include "services/channel_scheduler.h"
 #include "services/host_stream.h"
@@ -245,10 +246,10 @@ typedef struct {
     uint8_t passive_csi_channel;
     uint32_t dwell_override_ms[FlipperGotchiActionKindCount];
     uint8_t channel_override_by_action[FlipperGotchiActionKindCount];
-    bool validation_target_monitor_active;
-    bool validation_target_seen;
-    int validation_target_rssi;
-    uint8_t validation_target_channel;
+    bool sniff_target_monitor_active;
+    bool sniff_target_seen;
+    int sniff_target_rssi;
+    uint8_t sniff_target_channel;
     uint32_t session_counter;
     size_t profile_edit_index;
     FlipperGotchiProfileEditStage profile_edit_stage;
@@ -276,8 +277,8 @@ typedef struct {
     char router_speed_target_ip_buf[FLIPPERGOTCHI_ROUTER_SPEED_TEST_IP_SIZE];
     char router_speed_udp_port_buf[8];
     char router_speed_tcp_port_buf[8];
-    char validation_target_bssid[FLIPPERGOTCHI_TELEMETRY_BSSID_SIZE];
-    char validation_target_ssid[FLIPPERGOTCHI_WIFI_SSID_SIZE];
+    char sniff_target_bssid[FLIPPERGOTCHI_TELEMETRY_BSSID_SIZE];
+    char sniff_target_ssid[FLIPPERGOTCHI_WIFI_SSID_SIZE];
     char router_join_ip[FLIPPERGOTCHI_TELEMETRY_IP_SIZE];
     char router_join_gateway[FLIPPERGOTCHI_TELEMETRY_IP_SIZE];
     char router_connect_detail[FLIPPERGOTCHI_TELEMETRY_DETAIL_SIZE];
@@ -1652,25 +1653,6 @@ static void flippergotchi_copy_printable_tail(
     snprintf(dest, dest_size, "%s", temp);
 }
 
-static void flippergotchi_json_escape(char* dest, size_t dest_size, const char* src) {
-    if(dest_size == 0) return;
-
-    size_t out = 0;
-    for(size_t i = 0; src && src[i] != '\0' && out + 1 < dest_size; i++) {
-        char c = src[i];
-        if((c == '"' || c == '\\') && out + 2 < dest_size) {
-            dest[out++] = '\\';
-            dest[out++] = c;
-        } else if(c >= ' ' && c <= '~') {
-            dest[out++] = c;
-        } else {
-            dest[out++] = '_';
-        }
-    }
-
-    dest[out] = '\0';
-}
-
 static const char*
     flippergotchi_telemetry_kind_name(FlipperGotchiTelemetryKind kind) {
     switch(kind) {
@@ -2002,64 +1984,64 @@ static bool flippergotchi_hash_set_contains(
     return false;
 }
 
-static void flippergotchi_validation_target_reset_locked(FlipperGotchiApp* app) {
-    app->validation_target_monitor_active = false;
-    app->validation_target_seen = false;
-    app->validation_target_rssi = 0;
-    app->validation_target_channel = 0;
-    app->validation_target_bssid[0] = '\0';
-    app->validation_target_ssid[0] = '\0';
+static void flippergotchi_sniff_target_reset_locked(FlipperGotchiApp* app) {
+    app->sniff_target_monitor_active = false;
+    app->sniff_target_seen = false;
+    app->sniff_target_rssi = 0;
+    app->sniff_target_channel = 0;
+    app->sniff_target_bssid[0] = '\0';
+    app->sniff_target_ssid[0] = '\0';
 }
 
-static void flippergotchi_validation_target_arm_locked(
+static void flippergotchi_sniff_target_arm_locked(
     FlipperGotchiApp* app,
     const FlipperGotchiTargetedBeaconSnifferPlan* plan) {
-    flippergotchi_validation_target_reset_locked(app);
+    flippergotchi_sniff_target_reset_locked(app);
     if(!plan) return;
 
-    app->validation_target_monitor_active = true;
-    app->validation_target_channel = plan->channel;
-        strlcpy(app->validation_target_bssid, plan->bssid, sizeof(app->validation_target_bssid));
-        strlcpy(app->validation_target_ssid, plan->ssid, sizeof(app->validation_target_ssid));
+    app->sniff_target_monitor_active = true;
+    app->sniff_target_channel = plan->channel;
+        strlcpy(app->sniff_target_bssid, plan->bssid, sizeof(app->sniff_target_bssid));
+        strlcpy(app->sniff_target_ssid, plan->ssid, sizeof(app->sniff_target_ssid));
 }
 
-static void flippergotchi_validation_target_observe_locked(
+static void flippergotchi_sniff_target_observe_locked(
     FlipperGotchiApp* app,
     const FlipperGotchiTelemetry* telemetry) {
-    if(!app->validation_target_monitor_active || !telemetry || !telemetry->valid) return;
+    if(!app->sniff_target_monitor_active || !telemetry || !telemetry->valid) return;
     if(telemetry->kind != FlipperGotchiTelemetryKindBeacon &&
        telemetry->kind != FlipperGotchiTelemetryKindScanAp) {
         return;
     }
 
-    if(app->validation_target_channel > 0 && telemetry->channel > 0 &&
-       telemetry->channel != app->validation_target_channel) {
+    if(app->sniff_target_channel > 0 && telemetry->channel > 0 &&
+       telemetry->channel != app->sniff_target_channel) {
         return;
     }
-    if(app->validation_target_bssid[0] != '\0' &&
+    if(app->sniff_target_bssid[0] != '\0' &&
        !flippergotchi_equals_case_insensitive(
-           app->validation_target_bssid, telemetry->bssid)) {
+           app->sniff_target_bssid, telemetry->bssid)) {
         return;
     }
-    if(app->validation_target_ssid[0] != '\0' &&
+    if(app->sniff_target_ssid[0] != '\0' &&
        !flippergotchi_equals_case_insensitive(
-           app->validation_target_ssid, telemetry->ssid)) {
+           app->sniff_target_ssid, telemetry->ssid)) {
         return;
     }
 
-    if(!app->validation_target_seen) {
+    if(!app->sniff_target_seen) {
         flippergotchi_write_start_debug(
             app,
-            "validation: observed target ssid=%s bssid=%s ch=%d rssi=%d\n",
+            "sniff: observed target ssid=%s bssid=%s ch=%d rssi=%d\n",
             telemetry->ssid,
             telemetry->bssid,
             telemetry->channel,
             telemetry->rssi);
     }
-    app->validation_target_seen = true;
-    app->validation_target_rssi = telemetry->rssi;
+    app->sniff_target_seen = true;
+    app->sniff_target_rssi = telemetry->rssi;
     if(telemetry->channel > 0) {
-        app->validation_target_channel = (uint8_t)telemetry->channel;
+        app->sniff_target_channel = (uint8_t)telemetry->channel;
     }
 }
 
@@ -2588,7 +2570,7 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
         flippergotchi_channel_scheduler_observe(&app->scheduler, &telemetry);
         bool globally_new_ap = flippergotchi_remember_bssid_locked(app, telemetry.bssid);
         flippergotchi_window_observe_locked(app, &telemetry, globally_new_ap);
-        flippergotchi_validation_target_observe_locked(app, &telemetry);
+        flippergotchi_sniff_target_observe_locked(app, &telemetry);
     }
     app->telemetry_events++;
     flippergotchi_write_telemetry_locked(app, &telemetry);
@@ -3522,7 +3504,7 @@ static int32_t flippergotchi_targeted_beacon_sniffer_worker(void* context) {
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
     app->cycle_count++;
     cycle_count = app->cycle_count;
-    flippergotchi_validation_target_arm_locked(app, &plan);
+    flippergotchi_sniff_target_arm_locked(app, &plan);
     furi_mutex_release(app->io_mutex);
 
     flippergotchi_targeted_beacon_sniffer_write_log(
@@ -3546,9 +3528,9 @@ static int32_t flippergotchi_targeted_beacon_sniffer_worker(void* context) {
             cycle_count,
             furi_get_tick(),
             0,
-            "stop before validation");
+            "stop before sniff");
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-        flippergotchi_validation_target_reset_locked(app);
+        flippergotchi_sniff_target_reset_locked(app);
         furi_mutex_release(app->io_mutex);
         return 0;
     }
@@ -3568,8 +3550,8 @@ static int32_t flippergotchi_targeted_beacon_sniffer_worker(void* context) {
         cycle_count,
         furi_get_tick(),
         0,
-        plan.validation_command);
-    flippergotchi_tx_line(app, plan.validation_command);
+        plan.sniff_command);
+    flippergotchi_tx_line(app, plan.sniff_command);
 
     bool stop_waiting = flippergotchi_wait_or_stop(app, plan.dwell_ms);
     flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
@@ -3577,9 +3559,9 @@ static int32_t flippergotchi_targeted_beacon_sniffer_worker(void* context) {
     bool seen = false;
     int seen_rssi = 0;
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-    seen = app->validation_target_seen;
-    seen_rssi = app->validation_target_rssi;
-    flippergotchi_validation_target_reset_locked(app);
+    seen = app->sniff_target_seen;
+    seen_rssi = app->sniff_target_rssi;
+    flippergotchi_sniff_target_reset_locked(app);
     furi_mutex_release(app->io_mutex);
 
     flippergotchi_targeted_beacon_sniffer_write_log(
@@ -4096,8 +4078,6 @@ static int32_t flippergotchi_automation_worker(void* context) {
             flippergotchi_channel_scheduler_current(&app->scheduler) > 0;
         policy_context.has_selected_profile =
             flippergotchi_wifi_profiles_selected(app->wifi_profiles) != NULL;
-        policy_context.packet_sniffer_runnable =
-            flippergotchi_action_is_runnable(FlipperGotchiActionKindPacketSniffer);
         policy_context.active_deauth_ready = flippergotchi_module_allowlist_ready(
             app,
             FlipperGotchiActionKindActiveDeauthTrial,

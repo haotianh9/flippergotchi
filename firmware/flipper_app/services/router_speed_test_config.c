@@ -1,27 +1,10 @@
 #include "router_speed_test_config.h"
 
+#include "text_util.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-static void flippergotchi_router_speed_test_trim(char* text) {
-    if(!text) return;
-
-    size_t len = strlen(text);
-    while(len > 0 &&
-          (text[len - 1] == '\r' || text[len - 1] == '\n' || text[len - 1] == ' ' ||
-           text[len - 1] == '\t')) {
-        text[--len] = '\0';
-    }
-
-    size_t start = 0;
-    while(text[start] == ' ' || text[start] == '\t') {
-        start++;
-    }
-    if(start > 0) {
-        memmove(text, text + start, strlen(text + start) + 1);
-    }
-}
 
 void flippergotchi_router_speed_test_config_reset(
     FlipperGotchiRouterSpeedTestConfig* config) {
@@ -62,7 +45,7 @@ bool flippergotchi_router_speed_test_config_load(
 
             line[line_len] = '\0';
             line_len = 0;
-            flippergotchi_router_speed_test_trim(line);
+            flippergotchi_str_trim(line);
             if(line[0] == '\0' || line[0] == '#') continue;
 
             char* equals = strchr(line, '=');
@@ -71,8 +54,8 @@ bool flippergotchi_router_speed_test_config_load(
 
             char* key = line;
             char* value = equals + 1;
-            flippergotchi_router_speed_test_trim(key);
-            flippergotchi_router_speed_test_trim(value);
+            flippergotchi_str_trim(key);
+            flippergotchi_str_trim(value);
 
             if(strcmp(key, "target_ip") == 0) {
                 snprintf(config->target_ip, sizeof(config->target_ip), "%s", value);
@@ -92,7 +75,7 @@ bool flippergotchi_router_speed_test_config_load(
 
         if(line_len > 0) {
             line[line_len] = '\0';
-            flippergotchi_router_speed_test_trim(line);
+            flippergotchi_str_trim(line);
             if(line[0] != '\0' && line[0] != '#') {
                 char* equals = strchr(line, '=');
                 if(equals) {
@@ -100,8 +83,8 @@ bool flippergotchi_router_speed_test_config_load(
 
                     char* key = line;
                     char* value = equals + 1;
-                    flippergotchi_router_speed_test_trim(key);
-                    flippergotchi_router_speed_test_trim(value);
+                    flippergotchi_str_trim(key);
+                    flippergotchi_str_trim(value);
 
                     if(strcmp(key, "target_ip") == 0) {
                         snprintf(config->target_ip, sizeof(config->target_ip), "%s", value);
