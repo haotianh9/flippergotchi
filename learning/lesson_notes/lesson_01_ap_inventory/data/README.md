@@ -58,3 +58,10 @@ Tracked AP comparison summary:
 - raw log includes `ap -> sta` and `sta -> ap` relationship hints
 - a fresh `TrackAP` autostart attempt on `2026-05-24` fell back to `AP Scan`, so it is kept only
   under the rejected supplemental trace set and is not used as canonical lesson evidence
+## Shared Evidence
+
+These bundles are retained once in `learning/evidence/` and referenced by several
+lessons, so this lesson does not carry its own copy:
+
+- [`structured_teaching_apscan`](../../../evidence/structured_teaching_apscan/) — used by Lesson 01, Lesson 03
+- [`validated_apscan_baseline`](../../../evidence/validated_apscan_baseline/) — used by Lesson 01, Lesson 03, Lesson 06

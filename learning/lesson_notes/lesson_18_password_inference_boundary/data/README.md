@@ -42,3 +42,12 @@ The current artifacts already let you compare:
 - active link measurements
 
 That is the important current-hardware security lesson.
+## Shared Evidence
+
+These bundles are retained once in `learning/evidence/` and referenced by several
+lessons, so this lesson does not carry its own copy:
+
+- [`authorized_profile_validation_2026-06-08`](../../../evidence/authorized_profile_validation_2026-06-08/) — used by Lesson 16, Lesson 18
+- [`manual_reconnect_primary_2026-06-17`](../../../evidence/manual_reconnect_primary_2026-06-17/) — used by Lesson 13, Lesson 18
+- [`router_link_primary_2026-06-17`](../../../evidence/router_link_primary_2026-06-17/) — used by Lesson 16, Lesson 18, Lesson 20
+- [`router_speed_20b_primary_2026-06-17`](../../../evidence/router_speed_20b_primary_2026-06-17/) — used by Lesson 16, Lesson 18, Lesson 20

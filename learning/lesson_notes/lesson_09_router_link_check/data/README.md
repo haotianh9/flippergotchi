@@ -16,3 +16,9 @@ Open these first:
 - `router_link_primary/flippergotchi/telemetry/session_106.jsonl`
 - `router_link_primary/flippergotchi/logs/session_106.log`
 - `router_link_primary/flippergotchi/modules/module_100.jsonl`
+## Shared Evidence
+
+These bundles are retained once in `learning/evidence/` and referenced by several
+lessons, so this lesson does not carry its own copy:
+
+- [`router_link_primary`](../../../evidence/router_link_primary/) — used by Lesson 09, Lesson 13

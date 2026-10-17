@@ -18,3 +18,9 @@ Open these first:
 - `auto_primary/flippergotchi/telemetry/session_118.jsonl`
 - `auto_primary/flippergotchi/windows/windows_31.jsonl`
 - `auto_primary/flippergotchi/modules/module_112.jsonl`
+## Shared Evidence
+
+These bundles are retained once in `learning/evidence/` and referenced by several
+lessons, so this lesson does not carry its own copy:
+
+- [`auto_primary`](../../../evidence/auto_primary/) — used by Lesson 00, Lesson 08

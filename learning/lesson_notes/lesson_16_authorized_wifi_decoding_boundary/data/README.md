@@ -61,3 +61,12 @@ Missing lesson artifacts:
 | raw `EAPOL` exemplar | should still be attempted on current hardware | not yet present in the accepted lesson set |
 | raw protected/encrypted frame exemplar | should still be attempted on current hardware | not yet present in the accepted lesson set |
 | stable decode-grade lesson artifact | not yet demonstrated on the Flipper lesson path | may require a stronger capture/export path if current retries still fail |
+## Shared Evidence
+
+These bundles are retained once in `learning/evidence/` and referenced by several
+lessons, so this lesson does not carry its own copy:
+
+- [`authorized_profile_validation_2026-06-08`](../../../evidence/authorized_profile_validation_2026-06-08/) — used by Lesson 16, Lesson 18
+- [`router_link_primary_2026-06-17`](../../../evidence/router_link_primary_2026-06-17/) — used by Lesson 16, Lesson 18, Lesson 20
+- [`router_speed_20a_primary_2026-06-17`](../../../evidence/router_speed_20a_primary_2026-06-17/) — used by Lesson 16, Lesson 20
+- [`router_speed_20b_primary_2026-06-17`](../../../evidence/router_speed_20b_primary_2026-06-17/) — used by Lesson 16, Lesson 18, Lesson 20

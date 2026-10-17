@@ -23,3 +23,9 @@ Open these first:
 - `manual_beacon_primary/flippergotchi/windows/windows_28.jsonl`
 - `bench_support/flippergotchi/windows/windows_20.jsonl`
 - `packet_primary/flippergotchi/windows/windows_29.jsonl`
+## Shared Evidence
+
+These bundles are retained once in `learning/evidence/` and referenced by several
+lessons, so this lesson does not carry its own copy:
+
+- [`validated_apscan_baseline`](../../../evidence/validated_apscan_baseline/) — used by Lesson 01, Lesson 03, Lesson 06

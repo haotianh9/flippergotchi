@@ -61,3 +61,11 @@ while the requested command used:
 
 So the retained sender and receiver agreement is accepted as real success evidence, while the
 duration field remains a current firmware-format detail to normalize later.
+## Shared Evidence
+
+These bundles are retained once in `learning/evidence/` and referenced by several
+lessons, so this lesson does not carry its own copy:
+
+- [`router_link_primary_2026-06-17`](../../../evidence/router_link_primary_2026-06-17/) — used by Lesson 16, Lesson 18, Lesson 20
+- [`router_speed_20a_primary_2026-06-17`](../../../evidence/router_speed_20a_primary_2026-06-17/) — used by Lesson 16, Lesson 20
+- [`router_speed_20b_primary_2026-06-17`](../../../evidence/router_speed_20b_primary_2026-06-17/) — used by Lesson 16, Lesson 18, Lesson 20
