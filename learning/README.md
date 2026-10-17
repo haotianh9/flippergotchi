@@ -5,7 +5,7 @@ evidence and the FlipperGotchi toolset.
 
 ## What's Here
 
-### Lesson Notes (`learning/lesson_notes/`)
+### Lesson Notes (`learning/notes/`)
 22 lessons (Lesson 00 through Lesson 21) covering:
 - System structure and logs
 - AP inventory, beacon/AP presence, AP scan vs beacon

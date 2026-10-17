@@ -1,19 +1,19 @@
 {
   "input": {
     "telemetry_files": [
-      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_summary_retained\\flippergotchi\\telemetry\\session_107.jsonl",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\summary_retained\\flippergotchi\\telemetry\\session_107.jsonl",
       "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_summary_primary\\flippergotchi\\telemetry\\session_108.jsonl",
       "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_link_primary_2026-06-17\\flippergotchi\\telemetry\\session_89.jsonl",
       "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20a_primary_2026-06-17\\flippergotchi\\telemetry\\session_90.jsonl",
       "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20b_primary_2026-06-17\\flippergotchi\\telemetry\\session_91.jsonl"
     ],
     "window_files": [
-      "docs\\lesson_notes\\lesson_06_rssi_observability\\data\\manual_beacon_primary\\flippergotchi\\windows\\windows_28.jsonl",
+      "docs\\lesson_notes\\lesson_06_rssi_observability\\data\\beacon_manual\\flippergotchi\\windows\\windows_28.jsonl",
       "docs\\lesson_notes\\lesson_06_rssi_observability\\data\\packet_primary\\flippergotchi\\windows\\windows_29.jsonl"
     ],
     "raw_files": [
-      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_raw_retained\\flippergotchi\\logs\\session_109.log",
-      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_summary_retained\\flippergotchi\\logs\\session_107.log",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\raw_retained\\flippergotchi\\logs\\session_109.log",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\summary_retained\\flippergotchi\\logs\\session_107.log",
       "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_raw_primary\\flippergotchi\\logs\\session_117.log",
       "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_summary_primary\\flippergotchi\\logs\\session_108.log",
       "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_link_primary_2026-06-17\\flippergotchi\\logs\\session_89.log",
@@ -22,8 +22,8 @@
     ],
     "raw_pcap_files": [],
     "module_files": [
-      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_raw_retained\\flippergotchi\\modules\\module_103.jsonl",
-      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_summary_retained\\flippergotchi\\modules\\module_101.jsonl",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\raw_retained\\flippergotchi\\modules\\module_103.jsonl",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\summary_retained\\flippergotchi\\modules\\module_101.jsonl",
       "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_raw_primary\\flippergotchi\\modules\\module_111.jsonl",
       "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_summary_primary\\flippergotchi\\modules\\module_102.jsonl",
       "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_link_primary_2026-06-17\\flippergotchi\\modules\\module_89.jsonl",
@@ -31,8 +31,8 @@
       "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_speed_20b_primary_2026-06-17\\flippergotchi\\modules\\module_91.jsonl"
     ],
     "run_info_files": [
-      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_raw_retained\\run_info.json",
-      "docs\\lesson_notes\\lesson_07_csi\\data\\passive_summary_retained\\run_info.json",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\raw_retained\\run_info.json",
+      "docs\\lesson_notes\\lesson_07_csi\\data\\summary_retained\\run_info.json",
       "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_raw_primary\\run_info.json",
       "docs\\lesson_notes\\lesson_10_router_csi\\data\\router_summary_primary\\run_info.json",
       "docs\\lesson_notes\\lesson_20_router_link_performance\\data\\router_link_primary_2026-06-17\\run_info.json",
@@ -302,7 +302,7 @@
   "raw_pcaps": [],
   "stability_runs": [
     {
-      "run_name": "passive_raw_retained",
+      "run_name": "raw_retained",
       "action": "Passive CSI Raw",
       "capture_stream": false,
       "stream_port": null,
@@ -320,7 +320,7 @@
       "raw_pcap_eapol_like_frames": 0
     },
     {
-      "run_name": "passive_summary_retained",
+      "run_name": "summary_retained",
       "action": "Passive CSI Summary",
       "capture_stream": false,
       "stream_port": null,

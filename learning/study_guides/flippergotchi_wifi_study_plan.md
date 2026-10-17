@@ -21,7 +21,7 @@ Use it together with:
 - `docs/current_hardware_development_guide.md`
 - `docs/current_hardware_bandwidth_constraints.md`
 - `learning/study_guides/flippergotchi_wifi_study_template.md`
-- `learning/lesson_notes/README.md`
+- `learning/notes/README.md`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md`
 
 ## Current Course Boundary
@@ -80,7 +80,7 @@ Recommended workflow for every lesson:
 
 ## Lesson Map
 
-Lesson notes now live inside the three cluster documents under `learning/lesson_notes/`. The `Lesson`
+Lesson notes now live inside the three cluster documents under `learning/notes/`. The `Lesson`
 column below keeps the historical numbering so older references still resolve to a known topic; the
 lesson-to-cluster mapping is in [`../lesson_notes/README.md`](../lesson_notes/README.md). Lessons
 `16` and `18` no longer exist as separate notes — they were boundary-only material and are now the

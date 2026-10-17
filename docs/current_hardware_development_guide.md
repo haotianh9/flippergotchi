@@ -10,7 +10,7 @@ Use it together with:
 - `docs/current_hardware_bandwidth_constraints.md`
 - `pentest/docs/auto_agent_data_summary.md`
 - `learning/study_guides/flippergotchi_wifi_study_plan.md`
-- `learning/lesson_notes/README.md`
+- `learning/notes/README.md`
 - `learning/study_guides/future_extensions.md`
 
 ## Current Hardware Boundary
@@ -45,7 +45,7 @@ The top-level source-of-truth set is now intentionally small:
   - compact signal/dataset summary for the next auto-agent design pass
 - `learning/study_guides/flippergotchi_wifi_study_plan.md`
   - lesson order and curriculum boundary
-- `learning/lesson_notes/`
+- `learning/notes/`
   - lesson-by-lesson theory plus curated retained data
 
 Everything else should either support one of those files or stay close to the lesson/data it
@@ -200,10 +200,10 @@ The current app now ships with a two-level menu:
 
 Important UI rules to preserve:
 
-- `Active Validation` stays in `Discovery`
+- `Targeted Beacon Sniffer` stays in `Discovery`
 - `EAPOL Capture Manual` stays in `Discovery`
 - `Active Scan` and `Directed Active Scan` stay in `Active`
-- `Active Deauth` stays visually separate from validation and EAPOL capture
+- `Active Deauth` stays visually separate from the passive targeted beacon sniff and EAPOL capture
 - `tx` is derived from `transport_kind`, not stored as a separate `active_rf` field
 - hold `OK` opens per-action parameters without changing start/stop behavior
 - `Utility -> Help` stays available as the on-device explanation of button behavior
@@ -222,7 +222,7 @@ Current editable parameters:
 - duration / dwell / trial time on most runnable actions
 - `Router Speed Test` duration and `TCP on/off`, persisted through the SD config file
 - `Router Speed Test` `target IP / UDP port / TCP port` through the on-device text-input view
-- primary owned-target `SSID / BSSID / channel` for `Directed Active Scan`, `Active Validation`,
+- primary owned-target `SSID / BSSID / channel` for `Directed Active Scan`, `Targeted Beacon Sniffer`,
   and `EAPOL Capture Manual`
 - secondary lab-target `SSID / BSSID / client MAC / channel` for `EAPOL Capture Deauth Lab` and
   `Active Deauth`
@@ -327,7 +327,7 @@ It should not replace the normal field workflow in the documentation or lesson p
 ## Engineering Guardrails
 
 - `Flipper canonical evidence` is the completion bar for product and lesson claims.
-- `Active Validation` stays passive and must not be confused with deauth or packet injection.
+- `Targeted Beacon Sniffer` stays passive and must not be confused with deauth or packet injection.
 - `Active Deauth` remains separate, bounded, and allowlisted.
 - The bounded raw packet path is a product-path sample path, not an unlimited monitor-mode capture
   path.

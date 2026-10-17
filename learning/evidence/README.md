@@ -3,7 +3,7 @@
 Bundles that several lessons reference are retained **once** here instead of being
 copied into every lesson. A lesson that needs one points at it from its
 `data/README.md` under *Shared Evidence*; anything used by a single lesson stays
-local to that lesson under `learning/lesson_notes/<lesson>/data/`.
+local to that lesson under `learning/notes/<lesson>/data/`.
 
 | Bundle | Files | Referenced by |
 |---|---:|---|

@@ -24,11 +24,14 @@ flippergotchi/
 |   |-- flippergotchi_validation_matrix.md
 |   |-- current_hardware_development_guide.md
 |   |-- current_hardware_bandwidth_constraints.md
-|   |-- future_extensions.md
-|   |-- lesson_notes/
-|   |   |-- lesson_00_system_structure_and_logs/
-|   |   |-- lesson_01_ap_inventory/
-|   |   `-- ...
+|-- learning/
+|   |-- notes/
+|   |   |-- c1_rf_discovery/
+|   |   |-- c2_owned_link/
+|   |   `-- c3_scheduler/
+|   `-- study_guides/
+|       |-- flippergotchi_wifi_study_plan.md
+|       `-- flippergotchi_wifi_study_template.md
 |   |-- generated/
 |   |   |-- flippergotchi_report_selected_dataset.tex
 |   |   `-- flippergotchi_report_analysis.tex
@@ -108,7 +111,7 @@ Path & Role \\
 \path{docs/flippergotchi_validation_matrix.md} & Current hardware validation matrix showing which actions and lesson-tail surfaces are accepted, smoke-only, or still partial. \\
 \path{docs/current_hardware_development_guide.md} & Primary development guide covering roadmap priorities, firmware update workflow, and next implementation order. \\
 \path{docs/current_hardware_bandwidth_constraints.md} & Product-path bandwidth and retention boundary for raw-ish packet capture, joined-link telemetry, and lesson-grade artifact retention. \\
-\path{docs/future_extensions.md} & Short note listing hardware and course directions that are explicitly outside the current lesson path and retained validation set. \\
+\path{learning/study_guides/future_extensions.md} & Short note listing hardware and course directions that are explicitly outside the current lesson path and retained validation set. \\
 \path{flipper_app/application.fam} & Flipper external-app manifest used by the firmware build. \\
 \path{flipper_app/flippergotchi.c} & Main Flipper application: unified action browser, lifecycle, OTG setup, UART callback, worker dispatch, JSONL writers, dwell-window accounting, and stop/start behavior. \\
 \path{flipper_app/flippergotchi.png} & Application icon asset. \\
@@ -119,30 +122,30 @@ Path & Role \\
 \path{flipper_app/services/router_session.c/.h} & Router-session command builder for Flipper-owned Wi-Fi profiles and staged ESP32 sessions. \\
 \path{flipper_app/services/wifi_profiles.c/.h} & Flipper SD-backed Wi-Fi profile storage and active-profile selection. \\
 \path{flipper_app/services/host_stream.c/.h} & Structured NDJSON mirroring over the Flipper host USB CDC side. \\
-\path{flipper_app/services/active_trials.c/.h} & Owned-network active helpers: validation preflight plus deauth-trial guardrails, compile-time BSSID/channel allowlist, timing caps, bounded UART commands, and JSONL logging. \\
+\path{flipper_app/services/active_trials.c/.h} & Owned-network helpers: targeted beacon-sniff preflight, deauth-trial guardrails, BSSID/channel validation, timing caps, bounded UART commands, and JSONL logging. \\
 \path{flipper_app/services/uart_link.c/.h} & USART acquisition, interrupt receive path, stream buffer, RX worker thread, transmit helpers, and callback registration. \\
 \path{flipper_app/services/storage_log.c/.h} & SD-card app-data folder creation, unique log-name allocation, write/sync/close helpers, and path/byte accounting. \\
 \path{flipper_app/services/telemetry_parser.c/.h} & Marauder text parser for scan, beacon, CSI summary, firmware capability, and router session lines. \\
 \path{flipper_app/services/channel_scheduler.c/.h} & Dynamic channel scheduler: scan-derived candidates, visits, dwell time, score breakdown, smoothed score, and next-channel choice reason. \\
-\path{tools/analyze_flippergotchi.py} & Offline analyzer for raw logs and telemetry JSONL; produces channel scores, AP summaries, aggregate windows, recommendations, Markdown, and JSON. \\
-\path{tools/export_wireshark.py} & Exporter that wraps telemetry, windows, channel summaries, and AP summaries as Ethernet/IPv4/UDP pseudo-PCAP packets with matching TSV indexes. \\
-\path{tools/inspect_wireshark.py} & Wireshark-export inspector using pyshark/tshark when available and a standard-library PCAP fallback otherwise. \\
-\path{tools/verify_wireshark_setup.py} & Local checker for Wireshark GUI, tshark, pyshark, and readable telemetry PCAP output. \\
+\path{analysis/analyze_flippergotchi.py} & Offline analyzer for raw logs and telemetry JSONL; produces channel scores, AP summaries, aggregate windows, recommendations, Markdown, and JSON. \\
+\path{analysis/export_wireshark.py} & Exporter that wraps telemetry, windows, channel summaries, and AP summaries as Ethernet/IPv4/UDP pseudo-PCAP packets with matching TSV indexes. \\
+\path{analysis/inspect_wireshark.py} & Wireshark-export inspector using pyshark/tshark when available and a standard-library PCAP fallback otherwise. \\
+\path{analysis/verify_wireshark_setup.py} & Local checker for Wireshark GUI, tshark, pyshark, and readable telemetry PCAP output. \\
 \path{tools/run_flippergotchi_action.py} & Host-side Flipper action runner: launches one action over Flipper USB, waits, and now pulls raw logs, telemetry, module JSONL, and scheduler window JSONL. \\
-\path{tools/write_flippergotchi_latex_report.py} & Hybrid report helper; reads summary JSON and on-device windows, then writes only the data-driven LaTeX fragments under \path{docs/generated/}. \\
+\path{analysis/write_flippergotchi_latex_report.py} & Hybrid report helper; reads summary JSON and on-device windows, then writes only the data-driven LaTeX fragments under \path{docs/generated/}. \\
 \path{docs/generated/flippergotchi_report_selected_dataset.tex} & Generated selected-dataset summary fragment consumed by the main LaTeX template. \\
 \path{docs/generated/flippergotchi_report_analysis.tex} & Generated channel/window/AP analysis fragment consumed by the main LaTeX template. \\
-\path{docs/flippergotchi_wifi_study_plan.md} & Theory-first study path that maps Wi-Fi concepts to the retained validation evidence lesson by lesson. \\
-\path{docs/flippergotchi_wifi_study_template.md} & Reusable worksheet for each study lesson. \\
-\path{docs/lesson_notes/} & Separate lesson notes that combine theory focus, exact retained files, and actual retained observations without overloading the main project report. \\
+\path{learning/study_guides/flippergotchi_wifi_study_plan.md} & Theory-first study path that maps Wi-Fi concepts to the retained validation evidence lesson by lesson. \\
+\path{learning/study_guides/flippergotchi_wifi_study_template.md} & Reusable worksheet for each study lesson. \\
+\path{learning/notes/} & Separate lesson notes that combine theory focus, exact retained files, and actual retained observations without overloading the main project report. \\
 \path{tools/provision_marauder_wifi.py} & Host-side serial helper that provisions saved station credentials on the ESP32 without storing Wi-Fi secrets in tracked files. \\
-\path{tools/clean_flippergotchi_report.ps1} & Windows helper that removes LaTeX intermediate files for the canonical report in docs/ on demand, while keeping the .tex and optional PDF. \\
+\path{analysis/clean_flippergotchi_report.ps1} & Windows helper that removes LaTeX intermediate files for the canonical report in docs/ on demand, while keeping the .tex and optional PDF. \\
 \path{tools/pull_flippergotchi_logs.ps1} & Windows helper that copies /ext/apps\_data/flippergotchi from the device into a timestamped local experiment folder, with optional analyzer/report steps. \\
 \path{tools/clean_flippergotchi_logs.ps1} & Windows helper that removes /ext/apps\_data/flippergotchi from the device after logs have been copied. \\
-\path{experiments/flipper_sd/validation_snapshot_2026-05-23.md} & Historical May 23 action-by-action baseline snapshot; newer accepted lesson-tail datasets are curated under \path{docs/lesson_notes/lesson_XX_topic/data/}. \\
+\path{experiments/flipper_sd/validation_snapshot_2026-05-23.md} & Historical May 23 action-by-action baseline snapshot; newer accepted lesson-tail datasets are curated under \path{learning/notes/<cluster>/data/<topic>/}. \\
 \path{esp32_firmware/ESP32Marauder/} & Local Marauder clone used as the working ESP32 firmware repo, preserving upstream git history for future fetch/rebase work. \\
 \path{esp32_firmware/ESP32Marauder/esp32_marauder/} & Owned Marauder-compatible ESP32 sketch with CSI support, USB-safe CSI buffering, and router auto-connect/reconnect behavior. \\
-\path{esp32_firmware/UPSTREAM.md} & Clone workflow, upstream base commit, and sync notes for keeping the local firmware repo aligned with Marauder. \\
+\path{esp32_firmware/esp32_firmware/UPSTREAM.md} & Clone workflow, upstream base commit, and sync notes for keeping the local firmware repo aligned with Marauder. \\
 \path{vendor/ESP32Marauder/} & Pinned upstream ESP32 Marauder reference tree kept clean for rebases and future upstream PR preparation. \\
 \path{vendor/flipperzero-firmware/} & Vendored upstream Flipper Zero firmware reference tree. \\
 \path{vendor/unleashed-firmware/} & Vendored Unleashed firmware reference tree used for Flipper app/build context. \\
@@ -169,12 +172,12 @@ Phase & Flow \\
 \texttt{Action selection} & The idle UI browses one action catalog. Left/right cycle actions inside the current category filter, up/down change category, OK starts the selected action, and OK while running stops it. \\
 \texttt{Start run} & OK resets per-run counters, records the selected action and strategy, opens raw log, telemetry JSONL, action JSONL, and optional window JSONL files under apps\_data/flippergotchi, then starts the worker. \\
 \texttt{Auto policy loop} & Auto Agent and Scheduler Benchmark probe capabilities with fgcap, bootstrap channel discovery with AP Scan when needed, run scheduler-driven passive observation, inject passive CSI summary periodically, and optionally add router or active actions when prerequisites and policy allow them. \\
-\texttt{Single-action run} & AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Router Link Check, CSI actions, Active Validation, and Active Deauth dispatch one bounded action plan and log action metadata around the run. Cold manual Beacon and Packet runs now self-bootstrap scheduler candidates with a bounded AP Scan before their dwell windows start. \\
+\texttt{Single-action run} & AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Router Link Check, CSI actions, Targeted Beacon Sniffer, and Active Deauth dispatch one bounded action plan and log action metadata around the run. Cold manual Beacon and Packet runs now self-bootstrap scheduler candidates with a bounded AP Scan before their dwell windows start. \\
 \texttt{UART receive path} & The serial IRQ pushes bytes into a Furi stream buffer. The UART worker drains chunks and calls the app RX callback. \\
 \texttt{Line processing} & The RX callback writes raw bytes to the raw log, assembles newline-terminated text, parses AP/beacon/CSI/router/capability telemetry, updates scheduler observations for AP events, updates the active window, remembers BSSIDs, and writes event JSONL plus host NDJSON. \\
 \texttt{Window finish} & A sniff window is converted into FlipperGotchiDwellWindow, scored with a component breakdown, written to windows\_N.jsonl, and used to select the next channel/dwell. \\
 \texttt{Stop and cleanup} & Stop sends stopscan, joins the worker thread, closes any active window, syncs/closes logs, frees UART/storage/UI resources, restores OTG state, and re-enables expansion. \\
-\texttt{Active actions} & Active Validation and Active Deauth are first-class actions. They require owned-network configuration, remain bounded, and are only auto-selectable when the dedicated auto-allow flags are enabled. \\
+\texttt{Active actions} & Targeted Beacon Sniffer and Active Deauth are first-class actions. They require owned-network configuration, remain bounded, and are only auto-selectable when the dedicated auto-allow flags are enabled. \\
 \texttt{Offline analysis} & The analyzer merges JSONL telemetry and raw Marauder logs into normalized Observation records, channel summaries, AP summaries, aggregate windows, and a recommendation. \\
 \texttt{Wireshark export} & The exporter serializes telemetry/analysis records as JSON UDP payloads inside pseudo Ethernet/IPv4 packets, preserving tick-derived timing for Wireshark and pyshark workflows. \\
 \bottomrule
@@ -216,7 +219,7 @@ Structure & Location & Stored state / role \\
 \texttt{FlipperGotchiUartLink} & \path{flipper_app/services/uart_link.c} & Opaque UART wrapper: RX worker thread, stream buffer, serial handle, RX chunk buffer, callback pointer, and callback context. \\
 \texttt{FlipperGotchiUartWorkerEvent} & \path{flipper_app/services/uart_link.c} & Worker event bits for stop and RX notifications. \\
 \texttt{FlipperGotchiActiveTrialPlan} & \path{flipper_app/services/active_trials.h} & Validated owned-network deauth-trial plan: configured channel, capped duration, allowlisted BSSID, channel command, and bounded UART trial command. \\
-\texttt{FlipperGotchiActiveValidationPlan} & \path{flipper_app/services/active_trials.h} & Owned-target validation plan: configured channel, bounded dwell, allowlisted SSID/BSSID, fixed-channel command, and validation command. \\
+\texttt{FlipperGotchiTargetedBeaconSnifferPlan} & \path{flipper_app/services/active_trials.h} & Owned-target sniff plan: configured channel, bounded dwell, staged SSID/BSSID, fixed-channel command, and the passive \texttt{sniffbeacon} command. \\
 \bottomrule
 \end{longtable}
 \endgroup
@@ -234,10 +237,10 @@ Structure & Location & Stored state / role \\
 Structure & Location & Stored state / role \\
 \midrule
 \endhead
-\texttt{Observation} & \path{tools/analyze_flippergotchi.py} & Normalized telemetry observation from JSONL or raw logs: source, kind, mode, module, strategy, channel, reported channel, RSSI, BSSID, SSID, tick, cycle, active channel, dwell\_ms, and optional CSI summary fields including CSI source. \\
-\texttt{RawMetrics} & \path{tools/analyze_flippergotchi.py} & Raw-log side counters: Marauder commands, data-frame line count, AP data-frame counters, and selected-channel counts. \\
-\texttt{PacketRecord} & \path{tools/export_wireshark.py} & Pseudo-PCAP packet model: timestamp\_ms, source and destination IP, source and destination UDP port, and JSON payload bytes. \\
-\texttt{PacketView} & \path{tools/inspect_wireshark.py} & Decoded packet model used by pyshark or fallback reader: source file, frame number, timestamp, IP and UDP addresses, payload, and backend label. \\
+\texttt{Observation} & \path{analysis/analyze_flippergotchi.py} & Normalized telemetry observation from JSONL or raw logs: source, kind, mode, module, strategy, channel, reported channel, RSSI, BSSID, SSID, tick, cycle, active channel, dwell\_ms, and optional CSI summary fields including CSI source. \\
+\texttt{RawMetrics} & \path{analysis/analyze_flippergotchi.py} & Raw-log side counters: Marauder commands, data-frame line count, AP data-frame counters, and selected-channel counts. \\
+\texttt{PacketRecord} & \path{analysis/export_wireshark.py} & Pseudo-PCAP packet model: timestamp\_ms, source and destination IP, source and destination UDP port, and JSON payload bytes. \\
+\texttt{PacketView} & \path{analysis/inspect_wireshark.py} & Decoded packet model used by pyshark or fallback reader: source file, frame number, timestamp, IP and UDP addresses, payload, and backend label. \\
 \bottomrule
 \end{longtable}
 \endgroup
@@ -318,13 +321,13 @@ The app writes four primary on-device products: raw UART text, event telemetry J
 \section{Validation Snapshot}
 The historical May 23, 2026 end-to-end Flipper-path baseline for the unified action catalog is
 recorded in \path{experiments/flipper_sd/validation_snapshot_2026-05-23.md}. Newer accepted
-lesson-tail datasets are curated under \path{docs/lesson_notes/lesson_XX_topic/data/}.
+lesson-tail datasets are curated under \path{learning/notes/<cluster>/data/<topic>/}.
 
 \begin{itemize}
-\item Verified in the May 23 baseline over the real Flipper UART path: \texttt{AP Scan}, \texttt{Beacon Sniffer}, \texttt{Packet Sniffer}, \texttt{Tracked AP}, \texttt{Passive CSI Summary}, \texttt{Passive CSI Raw}, \texttt{Router Link Check}, \texttt{Router CSI Summary}, \texttt{Router CSI Raw}, \texttt{Active Validation}, \texttt{Scheduler Benchmark}, \texttt{Active Deauth}, and \texttt{Auto Agent}.
+\item Verified in the May 23 baseline over the real Flipper UART path: \texttt{AP Scan}, \texttt{Beacon Sniffer}, \texttt{Packet Sniffer}, \texttt{Tracked AP}, \texttt{Passive CSI Summary}, \texttt{Passive CSI Raw}, \texttt{Router Link Check}, \texttt{Router CSI Summary}, \texttt{Router CSI Raw}, \texttt{Targeted Beacon Sniffer}, \texttt{Scheduler Benchmark}, \texttt{Active Deauth}, and \texttt{Auto Agent}.
 \item Cold manual scheduler-backed discovery actions are now usable from the host helper: \texttt{Beacon Sniffer} and \texttt{Packet Sniffer} automatically bootstrap channel candidates with a bounded \texttt{scanall} stage before their own dwell windows begin.
 \item \texttt{Packet Sniffer} is now a real configured \texttt{sniffraw} action. Its structured evidence is primarily the on-device window record, which accumulates packet-activity counters such as \texttt{probes}, \texttt{data\_frames}, and \texttt{eapol}.
-\item \texttt{Active Validation} is now a distinct fixed-channel validation workflow. On the air it remains passive: it sets a chosen channel, runs bounded \texttt{sniffbeacon}, and records explicit validation phases plus whether the expected target SSID/BSSID pair was actually observed.
+\item \texttt{Targeted Beacon Sniffer} is a channel-locked variant of \texttt{Beacon Sniffer}, not a separate transmitting action. It sets one channel, runs the same bounded \texttt{sniffbeacon} dwell, and records explicit phases plus whether the expected target SSID/BSSID pair was actually observed.
 \item Host-side evidence collection improved during this pass: \path{tools/run_flippergotchi_action.py} now also pulls \path{windows/windows\_N.jsonl}, which is required to inspect scheduler-driven beacon and auto-policy behavior from the PC side.
 \item Newer accepted lesson-tail evidence now includes a retained manual reconnect EAPOL bundle and accepted \texttt{Lesson 20A/20B} router-link datasets from 2026-06-17.
 \item Follow-up smoke attempts on 2026-05-23 showed repeated \texttt{BROWN\_OUT\_RST} loops on the flagless experimental ESP32 Flipper-UART image, including later lean-boot and TX-capped rebuilds. The Flipper-UART image built with \texttt{-DMARAUDER\_DEBUG\_USB\_BOOT} remains the currently validated runtime on the Flipper path.
@@ -416,7 +419,7 @@ This report documents a FlipperGotchi exported dataset selected at report-genera
 \input{generated/flippergotchi_report_selected_dataset.tex}
 }{
 \section{Selected Dataset Results Summary}
-Generated selected-dataset fragment missing. Refresh \path{docs/generated/flippergotchi_report_selected_dataset.tex} with \path{tools/write_flippergotchi_latex_report.py}.
+Generated selected-dataset fragment missing. Refresh \path{docs/generated/flippergotchi_report_selected_dataset.tex} with \path{analysis/write_flippergotchi_latex_report.py}.
 }
 
 \section{Study Path Boundary}
@@ -427,11 +430,11 @@ this report in separate study notes.
 
 \begin{itemize}
 \item Current course boundary: the existing \texttt{Flipper Zero}, the current ESP32 Wi-Fi board, the current v0.7 FlipperGotchi app, the current owned Marauder-compatible firmware, the Flipper SD card, and the Windows Python/Wireshark analysis tools.
-\item Theory-first study route: \path{docs/flippergotchi_wifi_study_plan.md}.
-\item Reusable lesson worksheet: \path{docs/flippergotchi_wifi_study_template.md}.
-\item Separate lesson notes with both theory focus and exact retained evidence: \path{docs/lesson_notes/}.
+\item Theory-first study route: \path{learning/study_guides/flippergotchi_wifi_study_plan.md}.
+\item Reusable lesson worksheet: \path{learning/study_guides/flippergotchi_wifi_study_template.md}.
+\item Separate lesson notes with both theory focus and exact retained evidence: \path{learning/notes/}.
 \item Current development guide and roadmap entry point: \path{docs/current_hardware_development_guide.md}.
-\item Future directions such as GPS, ESP32-C5, LoRa, HaLow, and openwifi are explicitly kept out of the current lesson path; see \path{docs/future_extensions.md}.
+\item Future directions such as GPS, ESP32-C5, LoRa, HaLow, and openwifi are explicitly kept out of the current lesson path; see \path{learning/study_guides/future_extensions.md}.
 \item \texttt{Active Deauth} remains part of the project, but in the course boundary it is treated only as a manual controlled owned-network lab, not as default auto-loop behavior.
 \end{itemize}
 
@@ -439,7 +442,7 @@ this report in separate study notes.
 \input{generated/flippergotchi_report_analysis.tex}
 }{
 \section{Channel-Level Findings}
-Generated analysis fragment missing. Refresh \path{docs/generated/flippergotchi_report_analysis.tex} with \path{tools/write_flippergotchi_latex_report.py}.
+Generated analysis fragment missing. Refresh \path{docs/generated/flippergotchi_report_analysis.tex} with \path{analysis/write_flippergotchi_latex_report.py}.
 }
 
 \section{Limitations}

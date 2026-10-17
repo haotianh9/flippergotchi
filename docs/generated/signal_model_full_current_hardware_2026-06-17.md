@@ -59,8 +59,8 @@
 
 | run | action | stream | wait s | ch | transport | raw bytes | trunc | packets | data | protected | EAPOL-like | stream error |
 |---|---|---|---:|---:|---|---:|---|---:|---:|---:|---:|---|
-| passive_raw_retained | Passive CSI Raw | no | 16.0 |  | passive | 0 | no | 0 | 0 | 0 | 0 |  |
-| passive_summary_retained | Passive CSI Summary | no | 18.0 |  | passive | 0 | no | 0 | 0 | 0 | 0 |  |
+| raw_retained | Passive CSI Raw | no | 16.0 |  | passive | 0 | no | 0 | 0 | 0 | 0 |  |
+| summary_retained | Passive CSI Summary | no | 18.0 |  | passive | 0 | no | 0 | 0 | 0 | 0 |  |
 | router_link_primary_2026-06-17 | Router Link Check | no | 18.0 |  | router | 0 | no | 0 | 0 | 0 | 0 |  |
 | router_raw_primary | Router CSI Raw | no | 18.0 |  | router | 0 | no | 0 | 0 | 0 | 0 |  |
 | router_speed_20a_primary_2026-06-17 | Router Speed Test | no | 36.0 |  | router | 0 | no | 0 | 0 | 0 | 0 |  |

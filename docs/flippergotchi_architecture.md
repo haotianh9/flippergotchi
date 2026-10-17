@@ -77,7 +77,7 @@ Current outer modes:
   - `Beacon Sniffer`
   - `Packet Sniffer`
   - `Tracked AP`
-  - `Active Validation`
+  - `Targeted Beacon Sniffer`
   - `EAPOL Capture Manual`
 - `CSI`
   - `Passive CSI Summary`
@@ -211,11 +211,11 @@ That design keeps the main product split clear:
 - router actions require an owned known profile
 - lab actions remain explicit and separate
 
-## Active Validation vs Deauth
+## Targeted Beacon Sniffer vs Deauth
 
 These must stay distinct in both code and UI:
 
-- `Active Validation`
+- `Targeted Beacon Sniffer`
   - passive on the air
   - used as bounded ground-truth checking
   - default no allowlist in the current product behavior
