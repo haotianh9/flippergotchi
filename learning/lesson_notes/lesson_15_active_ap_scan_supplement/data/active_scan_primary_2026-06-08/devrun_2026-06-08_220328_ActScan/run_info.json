@@ -1,0 +1,22 @@
+{
+  "action": "ActScan",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 18.0,
+  "delay_ms": 500,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_27.log",
+    "session_jsonl": "session_27.jsonl",
+    "module_jsonl": "module_27.jsonl",
+    "window_jsonl": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "26",
+    "before_telemetry": "26",
+    "before_modules": "26",
+    "before_windows": "9"
+  }
+}

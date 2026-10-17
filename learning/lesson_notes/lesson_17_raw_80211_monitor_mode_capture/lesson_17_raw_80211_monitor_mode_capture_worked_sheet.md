@@ -30,8 +30,8 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 ## 3. Files Opened
 
 - `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/data/README.md`
-- `experiments/flipper_sd/devrun_2026-06-08_215129_Packet/flippergotchi/telemetry/session_17.jsonl`
-- `experiments/flipper_sd/devrun_2026-06-08_221029_Packet/flippergotchi/windows/windows_16.jsonl`
+- `experiments/flipper_sd/devrun_2026-06-08_215129_Packet/flippergotchi/telemetry/session_22.jsonl`
+- `experiments/flipper_sd/devrun_2026-06-08_221029_Packet/flippergotchi/windows/windows_15.jsonl`
 - `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/data/product_raw_capture_2026-06-08/pcap_summary.json`
 - `docs/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md`
 

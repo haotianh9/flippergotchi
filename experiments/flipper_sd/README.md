@@ -6,6 +6,16 @@ This folder keeps the Flipper-path data artifacts.
 
 - `devrun_2026-05-23_*`
   - the historical retained Flipper-path sample set used by the May 23 validation snapshot
+- `devrun_2026-06-08_*`
+  - the retained current-hardware validation set (router link/speed, active scan, packet,
+    deauth lab, TrackAP, raw capture)
+- `devrun_2026-10-17_101533_Auto`
+  - first real-hardware run of the v0.8 app after the refactor that removed the
+    `auto_allowed` field and the compile-time gating flags
+  - 22.4 s Auto Agent cycle: `AP Scan` -> `Beacon Sniffer` -> `Beacon Sniffer`
+  - ESP32 API v2, all four capabilities
+  - retained as `module_103.jsonl` / `session_103.jsonl` / `windows_58.jsonl`
+  - curated copy lives in `learning/lesson_notes/lesson_08_scheduler_policy/data/auto_v08_refactor_2026-10-17/`
 - `supplemental/`
   - extra teaching or debugging runs that are useful, but not part of the main retained validation baseline
 - `validation_snapshot_2026-05-23.md`

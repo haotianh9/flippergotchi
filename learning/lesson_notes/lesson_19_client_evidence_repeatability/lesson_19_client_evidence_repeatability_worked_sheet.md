@@ -27,7 +27,7 @@ This is an evidence-backed filled sheet using `docs/flippergotchi_wifi_study_tem
 
 - `docs/lesson_notes/lesson_19_client_evidence_repeatability/data/README.md`
 - `experiments/flipper_sd/supplemental/lesson_19/repeatability_2026-06-08_220552_same_location_v07/repeatability_summary.json`
-- `experiments/flipper_sd/devrun_2026-06-08_221235_TrackAP/flippergotchi/logs/session_30.log`
+- `experiments/flipper_sd/devrun_2026-06-08_221235_TrackAP/flippergotchi/logs/session_36.log`
 - `docs/lesson_notes/lesson_19_client_evidence_repeatability/lesson_19_client_evidence_repeatability.md`
 
 ## 4. Key Table Or Diagram

@@ -72,6 +72,19 @@ Accepted or rejected post-validation refresh runs, when relevant to a lesson, ar
 For lessons that already have a curated data bundle, prefer the `data/` subfolder inside that
 numbered lesson folder.
 
+## Data Manifest
+
+Every lesson note is backed by retained real-hardware evidence.
+[DATA_MANIFEST.md](DATA_MANIFEST.md) is the generated index of all 22 lesson bundles
+(253 files): which bundle belongs to which lesson, how many files each holds, and which
+experiment-store run it was curated from. It is built by counting the files on disk, so it
+cannot drift from the data.
+
+Each `lesson_XX_*/data/` directory holds:
+
+- `README.md` — provenance and what the data proves
+- one or more curated bundles copied from the experiment store (`experiments/flipper_sd/`)
+
 ## Lesson Map
 
 | Lesson | Topic | Lesson Note |

@@ -1,28 +1,33 @@
 # Lesson 19 Data Bundle
 
-## Canonical Repeatability Bundle
+## Curated Local Bundles
+
+- `repeatability_2026-06-08_220552_v07_flat/`
+  - local curated copy of the canonical same-location repeatability bundle,
+    flattened one level (each run holds its own session files) so paths stay
+    inside the Windows path-length limit
+  - `repeatability_manifest.json`
+  - `repeatability_summary.json`
+  - `run_01` ... `run_06`, each containing:
+    - `logs/session_NN.log`
+    - `modules/module_NN.jsonl`
+    - `telemetry/session_NN.jsonl`
+    - `windows/windows_NN.jsonl`
+    - `start_debug.txt`
+    - `run_info.json` (kept, with `source_run` recording the original run)
+  - five valid packet-window runs used: `run_02` - `run_06`
+  - `run_01` has an empty window file and is diagnostic only
+
+- `trackap_support_2026-06-08/`
+  - local curated copy of the supporting `TrackAP` comparison run
+  - `flippergotchi/logs/session_36.log`
+  - `flippergotchi/modules/module_36.jsonl`
+
+## Experiment Store Sources
+
+The canonical bundles also remain in the experiment store:
 
 - `experiments/flipper_sd/supplemental/lesson_19/repeatability_2026-06-08_220552_same_location_v07`
-
-Important files:
-
-- `repeatability_manifest.json`
-- `repeatability_summary.json`
-
-Five valid packet-window runs currently used:
-
-- `run_02`
-- `run_03`
-- `run_04`
-- `run_05`
-- `run_06`
-
-One earlier run in the bundle has an empty window file and should be treated as diagnostic:
-
-- `run_01`
-
-## Supporting Comparison Run
-
 - `experiments/flipper_sd/devrun_2026-06-08_221235_TrackAP`
 
 ## Current Lesson Point

@@ -1,0 +1,24 @@
+{
+  "action": "Packet",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 28.0,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_32.log",
+    "session_jsonl": "session_32.jsonl",
+    "module_jsonl": "module_32.jsonl",
+    "window_jsonl": "windows_12.jsonl",
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "31",
+    "before_telemetry": "31",
+    "before_modules": "31",
+    "before_windows": "11"
+  },
+  "source_run": "run_03\\devrun_2026-06-08_220701_Packet",
+  "artifacts_note": "session files copied flat into this run directory"
+}

@@ -1,0 +1,25 @@
+{
+  "action": "Auto",
+  "app_version": "0.8",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 22.4,
+  "delay_ms": 300,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_103.log",
+    "session_jsonl": "session_103.jsonl",
+    "module_jsonl": "module_103.jsonl",
+    "window_jsonl": "windows_58.jsonl",
+    "raw_frame_pcap": null,
+    "start_debug": "start_debug.txt"
+  },
+  "esp32_api_version": 2,
+  "esp32_capabilities": {
+    "csi": true,
+    "wifi_session": true,
+    "link_rssi": true,
+    "raw_csi": true
+  },
+  "notes": "First real-hardware run of the v0.8 refactor (auto_allowed field and the compile-time gating flags removed). Recorded to confirm the refactor runs unchanged on device: full Auto Agent cycle, ESP32 API v2 with all capabilities, and no auto_allowed key in the emitted module-metadata JSON."
+}
