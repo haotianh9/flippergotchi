@@ -62,8 +62,11 @@ Code is separated by **where it runs**:
     additive CSI and Wi-Fi session API changes
   - `firmware/usb_cdc_probe`, `firmware/usb_csi_probe`: ESP32 bring-up probe sketches
 - `tools/` — host ↔ hardware: build, flash, push, pull, run actions, live stream, provisioning
-- `analysis/` — on-computer analysis: log analyzer, Wireshark export/inspect, LaTeX report,
-  own-network handshake audit
+- `analysis/` — on-computer analysis: log analyzer, Wireshark export/inspect, raw 802.11 handshake
+  extractor, guardrailed own-network handshake audit, LaTeX report, and the scheduler
+  calibration/replay tools (`calibrate_scheduler.py`, `replay_scheduler.py`)
+- `experiments/` — retained run data: dated `flipper_sd/devrun_*` bundles, the lesson data
+  manifest, and `experiments/scheduler_optimization/` (the auto-agent improvement record)
 - `vendor/ESP32Marauder`: clean upstream reference submodule
 - `docs`: shared cross-cutting docs (architecture, validation matrix, hardware guide), the main
   LaTeX report template, and generated report fragments under `docs/generated`
@@ -73,6 +76,8 @@ Code is separated by **where it runs**:
   - `docs/current_hardware_development_guide.md`
   - `docs/current_hardware_bandwidth_constraints.md`
   - `pentest/docs/auto_agent_data_summary.md`
+  - `AUTONOMOUS_AGENT.md` — frozen scope for the on-device Auto Agent
+  - `AUTONOMOUS_AGENT_OPTIMIZATION.md` — objective, time scales, and the improvement plan
 
 ## Flipper-Side Services
 
@@ -82,12 +87,16 @@ The v0.8 app is organized around explicit subsystems:
   manual eligibility, profile/allowlist requirements
 - `auto_policy.c/.h`: integrated auto-agent selection policy
 - `capability_state.c/.h`: `fgcap` feature tracking
-- `router_session.c/.h`: staged Wi-Fi session command builder for router actions
-- `wifi_profiles.c/.h`: Flipper SD-backed Wi-Fi profiles
-- `host_stream.c/.h`: structured NDJSON mirroring over Flipper USB CDC
+- `channel_scheduler.c/.h`: information-gain channel scoring, next-channel selection, dwell choice
 - `telemetry_parser.c/.h`: AP/beacon/CSI/router capability and status parsing
-- `channel_scheduler.c/.h`: passive channel candidate scoring and next-channel selection
+- `host_stream.c/.h`: structured NDJSON mirroring over Flipper USB CDC
+- `uart_link.c/.h`: Flipper ↔ ESP32 UART transport
+- `router_session.c/.h`: staged Wi-Fi session command builder for router actions
+- `router_speed_test_config.c/.h`: SD-backed router speed-test parameters
+- `wifi_profiles.c/.h`: Flipper SD-backed Wi-Fi profiles
+- `active_targets_config.c/.h`: owned-lab AP target allowlist
 - `active_trials.c/.h`: owned-network active-action allowlist validation
+- `storage_log.c/.h`: unique-per-run log file allocation and writing
 
 ## ESP32 API
 
@@ -396,6 +405,18 @@ Use a fresh export directory created by `pull_flippergotchi_logs.ps1`, for examp
 ```powershell
 python analysis/analyze_flippergotchi.py experiments\flipper_sd\<pull_dir>
 ```
+
+Other offline tools, same input shape:
+
+| Need | Tool |
+|---|---|
+| Wireshark pseudo-PCAP export | `python analysis/export_wireshark.py <pull_dir> --out-dir <out>` |
+| Inspect a retained raw 802.11 PCAP | `python analysis/inspect_raw_80211_pcap.py <pcap>` |
+| Extract a WPA handshake to mode 22000 | `python analysis/extract_handshake.py <pcap> -o <out>` |
+| Audit your own network's handshake | `python analysis/audit_handshake.py --capture <hc22000> --owned-bssid <mac> --i-own-this-network` |
+| Calibrate the channel scheduler | `python analysis/calibrate_scheduler.py <pull_dir>` |
+| Replay / compare scheduler policies | `python analysis/replay_scheduler.py <pull_dir>` |
+| Compare reward compositions | `python analysis/replay_scheduler.py --validate-reward <pull_dir>` |
 
 ## Pull Device Logs
 
