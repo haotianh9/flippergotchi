@@ -3,14 +3,14 @@
 ## Status
 
 - ` self-audit lesson`
-- `built on Lessons 12, 13, 16, 17, and 18`
+- `built on Lessons 12, 13, 17, and 20`
 - `introduces the first offline passphrase-strength check in the course`
 - `strictly allowlist-gated and manual; never automatic, never third-party`
 
 ## Why This Lesson Exists
 
-Lessons `16` and `18` explain why a Wi-Fi passphrase is not sitting inside a packet capture, and
-why the course refused to become a "password guessing" workflow.
+The course boundary is that a Wi-Fi passphrase is never sitting inside a packet capture, and the
+course refuses to become a "password guessing" workflow.
 
 This lesson deliberately adds the missing capability **for your own access point only**: capture a
 real handshake from your own AP, run a small bounded dictionary against it offline, and compare the
@@ -187,11 +187,11 @@ implementation is verifiable without exposing any real network secret.
 ## Suggested Reading Order
 
 1. `learning/lesson_notes/lesson_13_eapol_reconnect_observation/lesson_13_eapol_reconnect_observation.md`
-2. `learning/lesson_notes/lesson_16_authorized_wifi_decoding_boundary/lesson_16_authorized_wifi_decoding_boundary.md`
-3. `learning/lesson_notes/lesson_18_password_inference_boundary/lesson_18_password_inference.md`
-4. `learning/lesson_notes/lesson_21_authorized_handshake_audit/data/README.md`
+2. `learning/lesson_notes/lesson_17_raw_80211_monitor_mode_capture/lesson_17_raw_80211_monitor_mode_capture.md`
+3. `learning/lesson_notes/lesson_20_router_link_performance/lesson_20_router_link_performance.md`
+4. `learning/lesson_notes/lesson_21_handshake_audit/data/README.md`
 5. this note
-6. `learning/lesson_notes/lesson_21_authorized_handshake_audit/lesson_21_authorized_handshake_audit_worked_sheet.md`
+6. `learning/lesson_notes/lesson_21_handshake_audit/lesson_21_handshake_audit_worked_sheet.md`
 
 ## What This Lesson Can Answer
 
@@ -208,4 +208,4 @@ implementation is verifiable without exposing any real network secret.
 
 ## Worked Study Sheet
 
-- `learning/lesson_notes/lesson_21_authorized_handshake_audit/lesson_21_authorized_handshake_audit_worked_sheet.md`
+- `learning/lesson_notes/lesson_21_handshake_audit/lesson_21_handshake_audit_worked_sheet.md`
