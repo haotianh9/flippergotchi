@@ -2,13 +2,19 @@
 
 #include <furi.h>
 
+#include "action_outcome.h"
 #include "action_registry.h"
 #include "capability_state.h"
 
 typedef struct {
     uint32_t cycles_started;
     uint32_t last_cycle_by_action[FlipperGotchiActionKindCount];
-    uint32_t failure_count[FlipperGotchiActionKindCount];
+    /** Runs that produced nothing trustworthy: timeout, error, failed observation. */
+    uint32_t fault_count[FlipperGotchiActionKindCount];
+    /** Runs that completed cleanly and observed nothing. Not a fault; a data point. */
+    uint32_t empty_count[FlipperGotchiActionKindCount];
+    /** Runs that produced a usable observation. */
+    uint32_t observed_count[FlipperGotchiActionKindCount];
 } FlipperGotchiAutoPolicyState;
 
 typedef struct {
@@ -26,10 +32,18 @@ typedef struct {
 
 void flippergotchi_auto_policy_reset(FlipperGotchiAutoPolicyState* state);
 
+/**
+ * Record how an action actually ended.
+ *
+ * Only faults raise the failure counter. A clean run that observed nothing
+ * increments `empty_count` instead, because "saw nothing" is a result, not a
+ * malfunction — conflating the two is what made the old boolean feedback
+ * useless for learning.
+ */
 void flippergotchi_auto_policy_note_result(
     FlipperGotchiAutoPolicyState* state,
     FlipperGotchiActionKind action,
-    bool success);
+    const FlipperGotchiActionOutcome* outcome);
 
 FlipperGotchiAutoDecision flippergotchi_auto_policy_select(
     FlipperGotchiAutoPolicyState* state,

@@ -22,6 +22,7 @@
 #include "services/action_registry.h"
 #include "services/auto_policy.h"
 #include "services/app_config.h"
+#include "services/action_outcome.h"
 #include "services/text_util.h"
 #include "services/capability_state.h"
 #include "services/channel_scheduler.h"
@@ -4022,6 +4023,69 @@ static int32_t flippergotchi_module_command_worker(void* context) {
     return 0;
 }
 
+/**
+ * Derive how an action actually ended, replacing the old `!stop_requested`.
+ *
+ * Only signals that are unambiguous are wired. Everything else stays `Unknown`,
+ * because a guessed "valid" would teach the policy something false, which is
+ * worse than admitting no signal exists. Phase 2 of the agent roadmap wires the
+ * remaining actions.
+ */
+static FlipperGotchiActionOutcome
+    flippergotchi_action_outcome(const FlipperGotchiApp* app, FlipperGotchiActionKind action) {
+    FlipperGotchiActionOutcome outcome;
+    outcome.execution = app->stop_requested ? FlipperGotchiExecutionStopped :
+                                             FlipperGotchiExecutionCompleted;
+    outcome.observation = FlipperGotchiObservationUnknown;
+
+    /* start_run() resets each of these per action, so a true value means the
+       signal was seen during *this* run, not left over from an earlier one. */
+    switch(action) {
+    case FlipperGotchiActionKindTargetedBeaconSniffer:
+        outcome.observation = app->sniff_target_seen ? FlipperGotchiObservationValid :
+                                                     FlipperGotchiObservationEmpty;
+        break;
+    case FlipperGotchiActionKindRouterLinkCheck:
+        /* A join that produced no IP is an empty observation, not a fault. */
+        outcome.observation = app->router_join_ip_seen ? FlipperGotchiObservationValid :
+                                                         FlipperGotchiObservationEmpty;
+        break;
+    case FlipperGotchiActionKindRouterSpeedTest:
+        outcome.observation = app->latest_speed_test_seen ? FlipperGotchiObservationValid :
+                                                            FlipperGotchiObservationEmpty;
+        break;
+    default:
+        break;
+    }
+
+    return outcome;
+}
+
+/** Append the outcome to the module log. Additive: existing records unchanged. */
+static void flippergotchi_write_action_outcome_locked(
+    FlipperGotchiApp* app,
+    FlipperGotchiActionKind action,
+    const FlipperGotchiActionOutcome* outcome) {
+    if(!app || !outcome) return;
+    if(!flippergotchi_storage_log_is_open(app->action_log)) return;
+
+    flippergotchi_write_json_and_stream(
+        app,
+        app->action_log,
+        app->module_json,
+        sizeof(app->module_json),
+        "{\"type\":\"outcome\",\"session_id\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
+        "\"action\":\"%s\",\"execution\":\"%s\",\"observation\":\"%s\","
+        "\"policy_reason\":\"%s\"}\n",
+        app->session_id,
+        (unsigned long)furi_get_tick(),
+        (unsigned long)app->cycle_count,
+        action < FlipperGotchiActionKindCount ? flippergotchi_action_short_name(action) : "",
+        flippergotchi_execution_outcome_name(outcome->execution),
+        flippergotchi_observation_outcome_name(outcome->observation),
+        app->active_policy_reason);
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
@@ -4122,8 +4186,15 @@ static int32_t flippergotchi_automation_worker(void* context) {
             flippergotchi_module_command_worker(app);
         }
 
+        FlipperGotchiActionOutcome outcome =
+            flippergotchi_action_outcome(app, decision.action);
+
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        flippergotchi_write_action_outcome_locked(app, decision.action, &outcome);
+        furi_mutex_release(app->io_mutex);
+
         flippergotchi_auto_policy_note_result(
-            &app->auto_policy, decision.action, !app->stop_requested);
+            &app->auto_policy, decision.action, &outcome);
 
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
         app->running_action = selected_action;

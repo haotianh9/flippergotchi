@@ -158,6 +158,24 @@ class ModuleRecord:
 
 
 @dataclass
+class OutcomeRecord:
+    """One `{"type":"outcome"}` record from the module log.
+
+    Written by the auto-agent loop after each action; the first real replacement
+    for the old `success = !stop_requested` feedback.
+    """
+
+    source: str
+    run_name: str
+    action: str
+    execution: str
+    observation: str
+    cycle: int
+    tick: int
+    policy_reason: str
+
+
+@dataclass
 class RunInfoRecord:
     source: str
     run_name: str
@@ -535,8 +553,11 @@ def parse_window_jsonl_file(path: Path) -> tuple[list[WindowRecord], int]:
     return records, malformed
 
 
-def parse_module_jsonl_file(path: Path) -> tuple[list[ModuleRecord], int]:
+def parse_module_jsonl_file(
+    path: Path,
+) -> tuple[list[ModuleRecord], list[OutcomeRecord], int]:
     records: list[ModuleRecord] = []
+    outcomes: list[OutcomeRecord] = []
     malformed = 0
     run_name = run_name_for_path(path)
 
@@ -584,6 +605,20 @@ def parse_module_jsonl_file(path: Path) -> tuple[list[ModuleRecord], int]:
                 continue
 
             record_type = str(event.get("type") or "")
+            if record_type == "outcome":
+                outcomes.append(
+                    OutcomeRecord(
+                        source=str(path),
+                        run_name=run_name,
+                        action=str(event.get("action") or ""),
+                        execution=str(event.get("execution") or ""),
+                        observation=str(event.get("observation") or ""),
+                        cycle=int(event.get("cycle") or 0),
+                        tick=int(event.get("tick") or 0),
+                        policy_reason=str(event.get("policy_reason") or ""),
+                    )
+                )
+                continue
             if record_type != "action":
                 continue
 
@@ -606,7 +641,7 @@ def parse_module_jsonl_file(path: Path) -> tuple[list[ModuleRecord], int]:
                 )
             )
 
-    return records, malformed
+    return records, outcomes, malformed
 
 
 def parse_run_info_file(path: Path) -> RunInfoRecord | None:
@@ -1095,6 +1130,7 @@ def build_summary(
     telemetry: list[Observation],
     telemetry_metrics: TelemetryMetrics,
     window_records: list[WindowRecord],
+    outcome_records: list["OutcomeRecord"],
     raw_observations: list[Observation],
     raw_metrics: RawMetrics,
     raw_pcap_summaries: list[dict[str, Any]],
@@ -1355,6 +1391,7 @@ def build_summary(
             "csi_sources": dict(csi_sources),
             "modules": dict(modules),
             "commands": dict(raw_metrics.commands),
+            "action_outcomes": summarize_outcome_records(outcome_records),
             "selected_channels": dict(raw_metrics.selected_channels),
             "raw_pcap_artifacts": len(raw_pcap_summaries),
             "raw_pcap_total_packets": sum(
@@ -1604,6 +1641,45 @@ def recommend_next_channel(channels: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def summarize_outcome_records(records: list["OutcomeRecord"]) -> dict[str, Any]:
+    """Aggregate action-outcome records into per-action counts.
+
+    The point of the outcome stream is that `empty` is a *result*, not a fault, so
+    it is counted separately from `fault`. A report that only says "N actions ran"
+    hides the distinction the firmware was fixed to make.
+    """
+    if not records:
+        return {"outcome_records": 0, "by_action": [], "faults": 0, "empty": 0, "valid": 0}
+
+    by_action: dict[str, dict[str, int]] = {}
+    for record in records:
+        bucket = by_action.setdefault(
+            record.action or "?",
+            {"total": 0, "valid": 0, "empty": 0, "unknown": 0, "fault": 0},
+        )
+        bucket["total"] += 1
+        if record.observation == "valid":
+            bucket["valid"] += 1
+        elif record.observation == "empty":
+            bucket["empty"] += 1
+        elif record.observation == "failed" or record.execution in ("timeout", "error"):
+            bucket["fault"] += 1
+        else:
+            bucket["unknown"] += 1
+
+    totals = {
+        "outcome_records": len(records),
+        "by_action": [
+            {"action": action, **counts} for action, counts in sorted(by_action.items())
+        ],
+        "valid": sum(c["valid"] for c in by_action.values()),
+        "empty": sum(c["empty"] for c in by_action.values()),
+        "fault": sum(c["fault"] for c in by_action.values()),
+        "unknown": sum(c["unknown"] for c in by_action.values()),
+    }
+    return totals
+
+
 def print_markdown(summary: dict[str, Any], top: int) -> str:
     lines: list[str] = []
     totals = summary["totals"]
@@ -1636,6 +1712,12 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
     if totals.get("mode_families"):
         lines.append(f"- Mode families: {totals['mode_families']}")
     lines.append(f"- Modules: {totals.get('modules', {})}")
+    lines.append(
+        f"- Action outcomes: {totals.get('action_outcomes', {}).get('outcome_records', 0)} "
+        f"({totals.get('action_outcomes', {}).get('valid', 0)} valid, "
+        f"{totals.get('action_outcomes', {}).get('empty', 0)} empty, "
+        f"{totals.get('action_outcomes', {}).get('fault', 0)} fault)"
+    )
     lines.append(f"- Commands seen: {totals['commands']}")
     lines.append("")
     if signal_model:
@@ -1883,9 +1965,11 @@ def main() -> int:
         malformed_jsonl += malformed
 
     module_records: list[ModuleRecord] = []
+    outcome_records: list[OutcomeRecord] = []
     for path in module_files:
-        parsed, malformed = parse_module_jsonl_file(path)
+        parsed, outcomes, malformed = parse_module_jsonl_file(path)
         module_records.extend(parsed)
+        outcome_records.extend(outcomes)
         malformed_jsonl += malformed
 
     run_infos: list[RunInfoRecord] = []
@@ -1932,6 +2016,7 @@ def main() -> int:
         telemetry,
         telemetry_metrics,
         window_records,
+        outcome_records,
         raw_observations,
         raw_metrics,
         raw_pcap_summaries,

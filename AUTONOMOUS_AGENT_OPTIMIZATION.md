@@ -1,279 +1,490 @@
-# Autonomous Agent — Parameter Optimization Design
+# FlipperGotchi Autonomous Agent — vNext Target Specification
 
-**Objective: maximize the rate of information gain about the local Wi-Fi environment.**
-
-Not "more packets". Packet count is a proxy that rewards sitting on the busiest channel. The real
-target is reducing uncertainty about the environment: which APs exist, who is associated to whom,
-what the traffic and physical-layer behaviour looks like over time, and what security-relevant
-events occur.
-
-This document (a) states the objective formally, (b) identifies every parameter that should become
-adaptive, (c) defines the time scales, and (d) gives a phased plan. It is grounded in the retained
-`windows/*.jsonl` data.
+**Status: specification. Nothing in the v0.9 sections is implemented yet.**
+This document replaces the earlier "parameter optimization" notes with a target contract and a staged
+plan. `AUTONOMOUS_AGENT.md` remains the record of what v0.8 actually does — do not mix the two.
 
 ---
 
-## 1. Where we are today
+## 1. What This Agent Is
 
-| Parameter | Current | File |
-|---|---|---|
-| per-action dwell | 3 000 – 25 000 ms (fixed per action) | `app_config.h` |
-| auto intervals | CSI 4, packet 5, router-link 6, router-CSI 8, targeted sniff 12, deauth 20 (cycles) | `app_config.h` |
-| channel dwell | adaptive `{3 000, 5 000, 10 000} ms` from score/observations | `channel_scheduler.c` |
-| score composition | **information-gain** (see §6) | `channel_scheduler.c` |
-| throughput in score | `0`% — logged as `score_yield_x100`, excluded from the score | `channel_scheduler.c` |
-| exploration bonus | `150 − 10·spent_s` capped at 15 s, plus decaying `SCHEDULER_EXPLORATION_BONUS_X100` | `channel_scheduler.c` |
-| penalties | recent `100`, repeat `10/s`, fcs `5/s` | `channel_scheduler.c` |
-| channel set | discovered at runtime via `observe()` | `channel_scheduler.c` |
+> An autonomous, uncertainty-aware wireless reconnaissance and authorized-assessment agent: it selects
+> *what to observe, on which channel, for how long*, maintains an explicit estimate of what it knows and
+> does not know, and decides when further measurement is no longer worth its cost.
 
-Channel dwell and the score composition became adaptive in Steps 1–2 below. Auto intervals and
-cross-session persistence are still fixed; every boot re-learns priors from zero.
+The load-bearing word is **uncertainty-aware**, not *autonomous*. An agent that loops over commands is
+automation. An agent that reports "I saw no EAPOL" without distinguishing *"none occurred"* from *"I was
+not looking in a way that could have seen it"* is not assessing anything.
 
-## 2. What the retained data says (45 windows)
+The second load-bearing property is **authorization is not inferred from observation**. Seeing a BSSID
+never makes it a valid active target. Mission scope and the owned-target allowlist are inputs from the
+user, not conclusions the agent may draw.
 
-| ch | n | mean dwell | mgmt/s | data/s | uniq/s | **yield/s** | novelty/s |
-|---|---|---|---|---|---|---|---|
-| 1 | 7 | 6 s | 189.8 | 105.3 | 15.7 | 224 | 0.0 |
-| **11** | 7 | 8 s | **369.0** | **131.9** | 14.6 | **366** | 1.1 |
-| 6 | 27 | 20 s | 138.8 | 15.9 | 2.9 | 101 | 0.2 |
-| 3 | 1 | 5 s | 0.0 | 0.0 | 0.0 | 10 | 0.5 |
-| 0 | 3 | 8 s | 0.9 | 0.9 | 0.0 | 0 | 0.0 |
+### 1.1 Relationship to the host-side workflow
 
-Findings that drive the design:
+| Layer | What it is | What it is not |
+| --- | --- | --- |
+| On-device operational agent | decides in the radio environment, unattended, no PC, no cloud | not an LLM host, not a planner that needs a network |
+| Host-side development agent (`AGENTS.md`, `analysis/`) | builds, calibrates, evaluates, reports | not part of the product's runtime behaviour |
 
-1. **Information rate is highly channel-dependent.** ch 11 yields 3.6× ch 6 and 366× ch 0 *per second*.
-   A fixed 5 s dwell spends the same budget on a dead channel as on a rich one.
-2. **The reward is high-variance** — mean 153, stdev 166 per window. High variance is exactly where
-   adaptive allocation beats a static schedule.
-3. **Events are rare and valuable** — EAPOL appears in only **4/45** windows, yet carries the highest
-   yield weight (150). Rare ⇒ high surprise ⇒ high information.
-4. **New-in-session is almost never positive** (2/45) — discovery of *new* entities is a small,
-   front-loaded part of the budget.
-6. ch 6 has the longest dwell (20 s) and the lowest data rate — the schedule is currently inverted
-   relative to information.
-
-**Conclusion: the current fixed schedule is measurably suboptimal.** Most of the budget goes to
-channels and actions that are no longer producing information.
+These must not be conflated in product language. The device agent must remain fully functional with the
+PC switched off.
 
 ---
 
-## 3. The objective, formally
+## 2. Where v0.8 Actually Stands
 
-Maximize expected information gain per unit time:
+Measured against the definition above, the current implementation is a **periodic rule engine with a
+channel-level feedback loop**. That is a legitimate foundation, not a failure — but the gaps are
+specific and worth naming precisely.
 
-```
-maximize   E[ Σ_t  ΔI(t) ] / Σ_t Δt      subject to: dwell ≤ caps, allowlist, SD budget
-```
+| Component | Present capability | Gap to the target |
+| --- | --- | --- |
+| `action_registry.c` | 21 actions, transport/risk/prereq metadata | no distinction between *runnable*, *auto-selectable*, *requires per-run approval*, or *changes link state* |
+| `auto_policy.c` | first-match-wins over fixed intervals | no joint comparison of `(action, channel, dwell)`; ordering is hand-written, not scored |
+| `channel_scheduler.c` | per-channel score, novelty, repeat penalty, exploration | scores channels only; cannot compare "beacon on ch1 for 5 s" against "packet sniffer on ch11 for 3 s" |
+| `telemetry_parser.c` | AP / packet / CSI / router signals | no record of *measurement validity*: unmeasured, zero, and failed are not distinguished |
+| `auto_policy_note_result()` | `success = !stop_requested` | success means "did not crash", not "learned something" |
+| JSONL evidence | telemetry, windows, modules, per-cycle reason | no decision record: chosen action, rejected candidates, predicted vs realised value |
 
-Decompose `ΔI` into four independently measurable terms:
+Two consequences follow directly:
 
-| Term | Meaning | Computable proxy |
-|---|---|---|
-| `ΔI_discovery` | entropy reduction over the *set* of entities | `log2(N_new_entities + 1)` |
-| `ΔI_estimation` | precision gained on continuous estimates (RSSI, CSI baseline, activity rate) | `Σ_e (1/σ²_after − 1/σ²_before)` |
-| `ΔI_coverage` | uncertainty about *known but unobserved* entities | `−log2(1 − covered_fraction)` |
-| `ΔI_event` | surprise of rare events (EAPOL, PMKID, deauth, association) | `−log2 p(event)` |
-
-Cost is the dwell time (plus SD writes and thermal load).
-
-**Why this is tractable:** the marginal value of extra dwell on a channel is **submodular** —
-the first seconds on a channel reveal the most; later seconds reveal progressively less. Submodular
-maximization under a time budget is well approximated by a **greedy / index policy**, which is what
-we already have the shape of. The fix is to make the *reward estimate* and the *budget allocation*
-adaptive instead of constant.
-
-### Chosen default objective
-A weighted mix, with the weights configurable per deployment:
-
-```
-U = 1.0·ΔI_discovery + 0.6·ΔI_estimation + 0.5·ΔI_coverage + 1.5·ΔI_event − λ·Δt
-```
-
-The `ΔI_event` weight is deliberately the highest (rare ⇒ informative). The current code already
-reflects this instinct (EAPOL weight 150 vs data 100) but does not exploit it — it never *seeks*
-events.
+1. **The agent cannot learn.** With `success = !stop_requested`, almost every action is "successful", so
+   the feedback signal carries no information about whether the action was worth running.
+2. **The agent cannot compare.** Because action selection (upper layer) and channel selection (lower
+   layer) are separate, no single objective ever evaluates `Beacon Sniffer @ ch1, 5 s` against
+   `Packet Sniffer @ ch11, 3 s`.
 
 ---
 
-## 4. Time scales — the core of the question
+## 3. Missions
 
-Four nested loops, deliberately separated because the underlying processes have different
-correlation times.
+Replace "one loop over all actions" with three missions that share one kernel but differ in objective,
+permitted actions, and stop condition.
 
-| Scale | Horizon | What adapts | Mechanism | Rate |
-|---|---|---|---|---|
-| **T0** | one dwell window (1–15 s) | channel + dwell length | greedy on current estimate | per window |
-| **T1** | one auto cycle (~30–60 s) | which action runs next | index / priority policy | per cycle |
-| **T2** | one session (10 min – hours) | interval schedule, score weights, dwell bounds | EMA of marginal gain | per session |
-| **T3** | across sessions (days) | priors, baselines, per-channel/hour models | persisted table, slow learning | per boot |
+| Mission | Question it answers | Default behaviour | Completion |
+| --- | --- | --- | --- |
+| **Survey** | What is the local RF environment, and which conclusions are reliable? | passive scan / beacon / packet, conditional CSI | time budget or marginal value below threshold |
+| **Owned Link** | Is *my* AP reachable, stable, and how good is the link? | router link, `RSSI_LINK`, ping, router CSI | enough repeated link measurements |
+| **Protocol Lab** | How does one specified protocol behaviour occur? | user-specified steps inside a stated scope | specified test done, evidence retained |
 
-Rationale: the **channel is volatile** (traffic bursts, clients roaming) so T0 must react in seconds.
-The **environment structure is stable** (which APs exist, which channels are busy) so T3 should learn
-slowly and persist. Mixing them — e.g. a single long-term average driving the channel choice — is the
-main design error to avoid.
+`Survey` is the default: no password, no target, no extra hardware.
 
-**Do not optimize at one scale only.** A fast-only policy thrashes; a slow-only policy ignores bursts.
+`Protocol Lab` is **never** auto-escalated. Actions that can interrupt a connection (deauth, forced
+reconnect) require explicit per-run approval and stay out of the autonomous action set. A high reward
+signal must never be able to widen the permission set.
+
+### 3.1 Architecture principle: one core, three definitions
+
+**One Agent Core + three Mission Definitions + one Action Registry** — not three agents.
+
+```
+Agent Core
+├── shared belief / memory
+├── shared planner
+├── shared executor
+├── shared outcome evaluation + logging
+└── Mission Definition
+    ├── Survey        (objective, permitted actions, stop condition)
+    ├── Owned Link    (objective, permitted actions, stop condition)
+    └── Protocol Lab  (objective, permitted actions, approval boundaries)
+```
+
+The rejected alternative is three parallel agents (`survey_agent.c`, `link_agent.c`, `pentest_agent.c`)
+each with its own state, scheduler, reward and log format. It is faster to start and far more expensive
+to integrate. Each Mission may have its own objective function, extra state and experiment rules, but
+all share one lifecycle, one belief and one log schema.
+
+Consequence: the Mission enum exists in the code from the start, even while only Survey is
+intelligent:
+
+```c
+typedef enum {
+    MissionSurvey,
+    MissionOwnedLink,
+    MissionProtocolLab
+} FlipperGotchiMissionKind;
+```
+
+### 3.2 UI: all three missions visible from the start
+
+Even while `Owned Link` and `Protocol Lab` still delegate to manual actions, both appear in the auto
+menu, marked *Manual first*. That keeps every mode testable throughout development instead of being
+integrated at the end.
+
+Missions are **user-selected, never auto-switched**. Internal action planning is automatic; automatic
+transitions between missions are deferred until the single-mission loop is stable, because cross-mission
+state handoff is the single largest source of subtle bugs here.
+
+### 3.3 Action eligibility, not action existence
+
+Every action needs four independent properties. v0.8 collapses several of them into one `transport_kind`
+field, which is why passive actions keep being mistaken for active ones.
+
+| Property | Values | Why it is separate |
+| --- | --- | --- |
+| `transport` | passive / router / active | what it does on the air |
+| `transmits_rf` | bool | whether it injects frames at all |
+| `changes_link_state` | bool | joining an AP blinds the radio to other channels |
+| `authorization` | none / owned-target / per-run approval | what the user must grant |
+
+The registry already encodes `requires_allowlist` and `transport_kind`; the missing pieces are
+`changes_link_state` and an explicit approval tier.
 
 ---
 
-## 5. Parameters to make adaptive (concrete)
+## 4. Belief State
 
-| Parameter | Today | Proposed | Driver |
-|---|---|---|---|
-| per-channel dwell | adaptive `{3,5,10}s` from score/observations | `∝ sqrt(estimated variance)`, bounded 1.5–15 s | T0 |
-| channel selection | greedy on fixed weights | **UCB1**: `mean_info_rate + c·sqrt(ln N / n_c)` | T0 |
-| information weights | fixed (see §6.1) | decay discovery after first pass; renormalize per session | T2 |
-| throughput in score | 0% (logged only) | keep 0 unless the sweep in `app_config.h` is re-run | — |
-| rssi weight (×0.5) | fixed | raise only while RSSI σ is large | T1/T2 |
-| auto intervals (4/5/6/8/12/20) | fixed | `interval_a ∝ 1/marginal_gain_a` (EMA) | T2 |
-| exploration bonus | `150−10·spent_s` + decaying bonus | UCB bonus on *normalized* reward | T0 |
-| recent / repeat penalties | fixed 100 / 10·s⁻¹ | keep (anti-thrash), make dwell-relative | T0 |
-| active-action gating | allowlist + interval | **+ marginal-value gate** (skip if no new info) | T1 |
-| channel set | discovered | unchanged — discovery is the point | — |
-| event hunting | none | add a rare-event mode: revisit channels with historical EAPOL | T2/T3 |
+This is the first genuinely new subsystem. It extends `channel_scheduler`'s existing per-channel counters
+rather than replacing them.
 
-### New: event-hunting allocation
-Because EAPOL/PMKID occurred on specific channels in the retained data, the agent should keep a
-per-channel **event prior** and periodically revisit high-prior channels even when their raw traffic
-rate is low. This is the single highest-value addition: it converts a passive counter into a
-searcher.
+### 4.1 Three tiers
 
----
+| Tier | Horizon | Contents | Storage |
+| --- | --- | --- | --- |
+| Window | seconds | current action/channel, dwell requested vs actual, counters, validity flags | RAM |
+| Session | minutes | per `(action, channel)` rate estimates, uncertainty, last visit, visit count | RAM |
+| Prior | across sessions | stable APs, per-channel priors, calibration constants | SD snapshot |
 
-## 6. Algorithms
+### 4.2 Per-channel, per-action — not per-channel alone
 
-### 6.1 Information-gain reward (shipped)
+The critical modelling rule: **statistics are keyed by `(action, channel)`, not by channel.**
 
-The score composition that §1 called "everything is a compile-time constant" is now information-gain
-(rather than throughput) — measured before the change on retained windows with state-free terms:
+`Beacon Sniffer` reporting `data_frames = 0` and `Packet Sniffer` reporting `data_frames = 0` are not the
+same observation. The first may simply not be an instrument that counts data frames. Collapsing them
+teaches the agent a falsehood.
 
-| reward | corr(new entities/s) | corr(throughput/s) |
-|---|---:|---:|
-| pre-Step-2 (novelty + throughput) | **−0.160** | **+0.993** |
-| shipped (information only) | **+0.534** | **+0.445** |
+Each cell carries:
 
-Composition, all per second of dwell:
+| Field | Meaning |
+| --- | --- |
+| `last_visit_tick` | staleness |
+| `total_exposure_ms` | effective observation time |
+| `visit_count` | confidence and exploration bonus |
+| `rate_estimate` / `rate_variance` | activity estimate and its uncertainty |
+| `new_entity_rate` | recent discovery rate |
+| `rssi_mean` / `rssi_variance` | signal level and spread |
+| `capture_health` | complete / partial / truncated / dropped |
+| `observation_state` | last outcome: valid / empty / unknown / failed |
 
-| term | weight | source field | meaning |
-|---|---:|---|---|
-| discovery | 1000 | `new_in_session` | APs never seen this session — entropy reduction on the AP set |
-| refinement | 400 | `new_in_window − new_in_session` | known APs newly active here — refines where/when an entity appears |
-| diversity | 60 | `unique_transmitter_count + unique_receiver_count` | distinct stations — the largest single information carrier |
-| coverage | 25 | `aps_seen` | coarse coverage proxy |
+### 4.3 Absence of evidence is not evidence of absence
 
-`score_novelty_x100` is the aggregate of those four, so the `windows` JSONL schema is unchanged.
-Throughput is still computed at its historical weight and logged as `score_yield_x100`, but it only
-enters the score by `FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_IN_REWARD_PCT`, default **0** — the sweep
-behind that default is in `app_config.h`. Reproduce with:
+Three states must be represented, never merged into a numeric zero:
 
-```
-python analysis/replay_scheduler.py --validate-reward <pull_dir>
-```
+- **unmeasured** — this instrument has not looked here;
+- **measured empty** — it looked, for this long, and saw nothing;
+- **measurement failed** — the observation is not trustworthy (UART drop, parse error, truncated raw).
 
-### 6.2 Algorithms still to build
+A `detection_confidence` per cell expresses "if the target were present at typical strength, how likely
+would this dwell have seen it?" — the quantity that stops the agent from concluding an AP does not exist
+because a 3 s dwell missed it.
 
-The T0/T1/T2/T3 machinery in §5 and above is unchanged from the original design. The one thing worth
-restating: **mean share is not influence.** Novelty is ~0.2% of the mean reward while yield is ~98%,
-yet the terms that decide a channel ranking are the ones with variance. Any future weight change
-must be validated on variance-weighted correlation, not on mean share — see the method note in
-`experiments/scheduler_optimization/README.md`.
+### 4.4 Memory budget
 
-## 7. Guardrails (must not regress)
+Provisional engineering budget, to be confirmed by `sizeof()` and heap measurement, not assumed:
 
-**T0 — channel + dwell.** UCB1 over channels with reward = information per second:
-```
-reward_c = ΔI_c / dwell_c          (normalized to [0,1] over observed range)
-select  c* = argmax_c [ mean(reward_c) + c0·sqrt(ln N / n_c) ]
-dwell_c*  = clamp( base · sqrt(var_c) / mean(reward_c), 1500, 15000 )
-```
-`c0 ≈ 0.5` initially; tune from data. This alone should recover most of the gap, since it stops
-spending 5 s on ch 0/3 and spends longer where the reward is high.
-
-**T1 — action index.** Each action has (expected info per run, cost). Use an index policy
-(Whittle-style) with priority aging so no action starves. Simpler fallback: EMA of marginal gain per
-action, `priority_a = gain_a / cost_a`, with a starvation timer.
-
-**T2 — interval adaptation.** After each session:
-```
-gain_a ← (1−β)·gain_a + β·(info_a / cost_a)        β ≈ 0.2
-interval_a ← clamp( round( k / max(gain_a, ε) ), 2, 64 )   cycles
-```
-Renormalize score weights so the terms are comparable across sessions.
-
-**T3 — persistence.** Persist a table keyed by `(BSSID, channel, hour-of-day)`:
-`{seen_count, mean_rssi, activity_rate, event_rate, last_seen}`. Warm-start T0/T1/T2 priors from it.
-Update with β ≈ 0.05 (slow).
+- 14 channel slots, filtered by regulatory configuration;
+- per cell: cumulative sums + EWMA only, fixed-point integers;
+- AP identity table: fixed capacity (64–128 hashed BSSIDs + timestamps), never a growing string table;
+- total new agent state target: **8–12 KB**;
+- no raw frames, no CSI matrices, no JSONL history in RAM.
 
 ---
 
-## 7. Guardrails (must not regress)
+## 5. The Decision Problem
 
-- dwell caps stay (SD wear, thermal, USB stream bandwidth)
-- transmitting actions toward a specific BSSID still require the owned-target allowlist
-  (`Directed Active Scan`, `EAPOL Capture Deauth Lab`, `Active Deauth`); broadcast `Active Scan`
-  and every passive action do not
-- passwords still redacted on every path
-- **bound the adaptation rate** (e.g. dwell may change at most 2× per cycle) to prevent oscillation
-- every decision must stay explainable — `choice_reason` is already logged; extend it with the
-  estimate and the exploration term
-- if the environment is static, the policy must converge (not thrash) — verify by re-running a
-  captured dataset
+### 5.1 Action space
+
+An action is not a name; it is a tuple:
+
+```
+a = (mode, channel, dwell, target?)
+```
+
+`target` is present only when the mission and the allowlist both permit it.
+
+### 5.2 Objective
+
+Candidates are scored by value per unit time, minus cost:
+
+```
+J(a) = ( Ĝ(a) + β·U(a) ) / T̂(a)  −  λ·C(a)
+```
+
+- `Ĝ(a)` — expected improvement to the *current mission's* objective (not generic "information");
+- `U(a)` — exploration bonus for high-uncertainty, under-sampled cells;
+- `T̂(a)` — realistic duration, including the 300 ms channel settle and command setup;
+- `C(a)` — storage, energy, UART and log pressure.
+
+Because durations differ per action, this is a **semi-Markov** decision problem; treating it as a
+fixed-step MDP is a modelling error worth avoiding from the start.
+
+Only candidates satisfying mission scope, hardware capability, and resource budget enter the comparison.
+
+### 5.3 Dwell is discrete first
+
+Start with three dwells — **3 s / 5 s / 10 s** for beacon and packet modes — rather than optimising a
+continuous 1.5–15 s range. At 300 ms settle, a 3 s dwell already spends ~10 % of its budget on switching;
+fine-grained dwell control is unlikely to pay before the coarse choice is validated.
+
+`AP Scan` and CSI keep their hardware-validated durations.
+
+### 5.4 Two-layer control
+
+```
+Mission Planner      →  "what is most worth knowing now?"     (slow, explainable FSM)
+Selector             →  "with which mode, channel, dwell?"     (fast, scored)
+Execute → Evaluate → Update
+```
+
+Mission states: `BOOTSTRAP → SURVEY → REFINE → VALIDATE → REPORT → DONE`, with `DEGRADED`, `RECOVER`,
+`STOPPED` for faults.
 
 ---
 
-## 8. Measurement changes needed
+## 6. Outcome Model
 
-The `windows` JSONL already carries the score breakdown, which is most of what is needed. Add:
+`success = !stop_requested` must be replaced by three independent outcomes.
 
-| Field | Why |
-|---|---|
-| `info_rate_x100` | the normalized reward actually used by the policy |
-| `exploration_x100` already exists | keep, but log the UCB term separately |
-| `new_entities` (APs + clients) | direct `ΔI_discovery` |
-| `dwell_target_ms` vs `dwell_actual_ms` | detect the scheduler not meeting its own plan |
-| session summary: new BSSIDs, new clients, coverage %, event count | `ΔI` per session for T2/T3 |
+| Level | Question | Values |
+| --- | --- | --- |
+| Execution | did the command run to completion? | `completed`, `stopped`, `timeout`, `error` |
+| Observation | is the resulting data usable? | `valid`, `empty`, `unknown`, `failed` |
+| Mission | did it advance the current sub-goal? | realised value, prediction error |
+
+Rules:
+
+- **`empty` is not a failure.** A clean dwell that saw nothing is a legitimate result and often the most
+  informative one.
+- **`unknown` is not success.** If no observation signal is wired for an action, the policy must not
+  treat the run as evidence of value.
+- **`failed` must not retry forever.** Repeated failure raises the action's interval and eventually
+  excludes it for the session.
+
+### 6.2 Implemented in this phase
+
+Concretely, and in the tree now:
+
+- `services/action_outcome.h/.c` — `FlipperGotchiExecutionOutcome` (completed / stopped / timeout /
+  error) and `FlipperGotchiObservationOutcome` (unknown / valid / empty / failed), plus
+  `flippergotchi_outcome_is_fault()`.
+- `auto_policy_note_result()` no longer takes a bool. It increments `fault_count` only for a real fault,
+  counts `empty_count` separately, and counts `observed_count` for valid observations. `failure_count`
+  was removed; the three counters replace it.
+- The auto loop derives the outcome from per-action state that `start_run()` already resets, and writes
+  a `{"type":"outcome"}` record to the module log. Existing `action` records are unchanged.
+- `analysis/analyze_flippergotchi.py` parses outcome records and reports valid / empty / fault per
+  action, so the distinction is visible in a normal offline report.
+
+**What is not yet done:** `Unknown` is currently the value for most actions. Only `Targeted Beacon
+Sniffer`, `Router Link Check` and `Router Speed Test` have an unambiguous per-action signal wired;
+everything else returns `Unknown` rather than a guess. Timeout and execution-error detection, and
+on-device UART-overflow / parser-error accounting, are still absent, as is fault backoff. Phase 1 is
+therefore **in progress**: the type, the policy semantics, the logging and the reporting are in; the
+remaining sensors and the retry policy are not.
+
+The old boolean signal is gone entirely: no caller passes `!stop_requested` any more.
+
+### 6.1 Decision record
+
+A new `decisions_N.jsonl`, additive to the existing streams (which stay unchanged for compatibility):
+
+```json
+{
+  "schema_version": 1,
+  "mission": "survey",
+  "cycle": 18,
+  "belief_version": 3,
+  "chosen": { "action": "Packet Sniffer", "channel": 11, "dwell_ms": 5000 },
+  "candidates": [
+    { "action": "Packet Sniffer", "channel": 11, "dwell_ms": 5000, "score_x100": 61 },
+    { "action": "Beacon Sniffer", "channel": 1,  "dwell_ms": 3000, "score_x100": 21 }
+  ],
+  "predicted_value_x100": 61,
+  "execution": "completed",
+  "observation": "valid",
+  "realized_value_x100": 46,
+  "prediction_error_x100": -15,
+  "choice_reason": "high activity uncertainty"
+}
+```
+
+Fixed-point integers throughout. Rejected candidates are recorded too, otherwise the log explains what
+the agent chose but never why it rejected the alternative.
 
 ---
 
-## 9. Progress
+## 7. Learning Ladder
 
-Live record: `experiments/scheduler_optimization/README.md`.
+Do not begin with deep reinforcement learning. The order is deliberate; each rung must be validated before
+the next is considered.
 
-| Step | What | Outcome |
-|---|---|---|
-| 1 | Offline calibration | `analysis/calibrate_scheduler.py` — per-channel info rate, marginal gain vs dwell, event priors, `c0 ≈ 1.04`. |
-| 2 | Selection fixes | Deterministic tie-break; removed the `decisions % 3` rotation that bypassed scoring, replaced with a decaying bonus. Moves 13/42 replayed decisions — hygiene, not the fix. |
-| 3 | **Information-gain reward** | Shipped and verified on hardware. See §6. |
-| 4 | Per-channel mean + variance → UCB | Not started. Now the right next step: the reward is correct, so an uncertainty term has something sound to be uncertain about. |
-| 5 | Decision trace in `windows` JSONL | Not started. Needed to measure on-device reachability rather than infer it. |
-| 6 | Make the score branch **reachable** | **Not started — and the prerequisite for everything else.** See §11. |
+| Rung | Method | Why it is here |
+| --- | --- | --- |
+| 1 | EWMA + greedy | trivially debuggable; establishes that the signal is sane |
+| 2 | Discounted UCB | handles non-stationarity; cheap enough for 64 MHz |
+| 3 | Thompson sampling | expresses uncertainty over value; still cheap |
+| 4 | Bayesian planning / POMDP approximation | only if 2–3 demonstrably plateau |
 
-## 10. Why this ordering (as revised)
+Discounted UCB is the intended first choice because Wi-Fi environments are non-stationary: an undiscounted
+average lets stale data dominate.
 
-Step 1 is pure offline analysis on data we already have, so it de-risks the reward model before any
-firmware change. Steps 2 and 3 fix the reward, which has to be right before an exploration term is
-meaningful. Steps 4–5 add the slow timescales, which only pay off over many sessions, and event
-hunting is last because it depends on the priors accumulated earlier.
+**Do not share one UCB mean across action types.** Beacon, packet, CSI and router measurements must be
+projected onto the mission's common objective before their values are comparable.
 
-## 11. The blocker that outranks all of it
+### 7.1 Time scales
 
-On-device, the scheduler reached its **score branch 0 times in 92 retained windows**:
+| Scale | Updated | Persisted |
+| --- | --- | --- |
+| T0 — per window | observation stats, cell estimates | RAM |
+| T1 — per few windows | action mix, map refresh, refinement trigger | RAM |
+| T2 — per session | discount factor, calibration, exploration strength | saved at session end |
+| T3 — across sessions | robust priors, model version | SD snapshot, versioned + checksummed |
 
-```
-no-candidates        67
-unvisited-observed   25
-score-coverage        0
-coverage-rotation     0
-```
+Snapshots must be versioned with a checksum and a fallback copy; never rewrite the whole table per window.
 
-So the scoring machinery — yield, novelty, exploration, the EMA — has never influenced a channel
-choice on real data. Two causes:
+---
 
-1. Most scheduler-driven windows have **no candidate channels at all**, because candidates come from
-   `observe()` on telemetry and a fresh session starts empty.
-2. Otherwise the **unvisited branch always wins**: `observe()` adds candidate channels faster than
-   `mark_visit()` retires them.
+## 8. Valuation Per Mission
 
-Steps 3–4 improve the reward and the selection rule, but neither makes the score branch reachable.
-The candidate-population / unvisited-pass fix is the prerequisite; until it lands, a UCB index would
-tune an unreachable code path.
+Separate the **proxy** the agent optimises from the **truth** used to evaluate it. Conflating them is how
+reward hacking starts.
+
+### 8.1 Survey
+
+| Value source | Engineering proxy |
+| --- | --- |
+| Discovery | new, repeat-confirmed BSSIDs per minute |
+| Estimation | reduction in activity-rate error / uncertainty |
+| Freshness | re-confirmation of stale cells |
+| Coverage | reduction in long-unobserved channels |
+| Cost | actual elapsed time, switching, log pressure |
+
+Explicit non-rewards:
+
+- 500 repeated beacons must not keep scoring like a discovery;
+- a large count of data frames indicates activity, not automatically new information;
+- EAPOL is sparse and valuable **only** when the mission is about connection state and the observation
+  could actually change the conclusion;
+- CSI variance is not value; it earns weight only if it demonstrably improves a prediction.
+
+### 8.2 Owned Link
+
+Different objective entirely: join success, `GOT_IP`, `RSSI_LINK` distribution, ping RTT/loss,
+repeatability across time. `GOT_IP` is *state evidence*, not a performance score. The agent must never
+generate traffic merely to raise its own reward.
+
+---
+
+## 9. Benchmark Protocol
+
+Offline replay of old logs **cannot** prove a new policy is better: actions the old policy never chose have
+no observed counterfactual. This is the central methodological trap in this project.
+
+### 9.1 Experiments
+
+| ID | Design | Question |
+| --- | --- | --- |
+| A | Same location, fixed budget (start with 10 min), randomised run order across policies | does the new policy beat v0.8 / round-robin / greedy? |
+| B | Move location, or change traffic state | how fast does it re-converge after environmental change? |
+| C | Long unattended run | crashes, RAM growth, UART/SD faults, AP-table overflow, battery behaviour |
+
+Policies compared: v0.8 periodic, round-robin, greedy information-rate, discounted UCB.
+
+Randomising run order matters: time-of-day traffic drift will otherwise masquerade as policy improvement.
+
+### 9.2 Metrics
+
+| Metric | What it actually measures |
+| --- | --- |
+| new repeat-confirmed BSSID / min | discovery efficiency |
+| activity-rate prediction error on later windows | environmental modelling |
+| calibration error of AP-visibility judgements | whether confidence is trustworthy |
+| coverage at equal budget | exploration quality |
+| switching + setup share of wall time | scheduling efficiency |
+| UART drop rate, truncation, invalid-window share | system robustness |
+| unauthorised or over-budget executions | constraint compliance |
+
+Ground truth for "the complete map" does not exist from a single radio. Reference sets must be built from
+independent repeated observation, and their own misses acknowledged.
+
+---
+
+## 10. Roadmap
+
+| Phase | Deliverable | Gate (must all hold, not "feels done") | Status |
+| --- | --- | --- | --- |
+| **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **in progress** — shared interface (outcome model, logging, offline reporting) landed; `MissionKind` and the mission definitions themselves are not yet in code |
+| **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **in progress** — execution + observation types, fault/empty separation, outcome logging and analyzer reporting are in; timeout detection, UART-overflow accounting and fault backoff are still missing |
+| **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | not started |
+| **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | not started |
+| **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | not started |
+| **5** | Protocol-Lab mission | precondition checks, authorization, execution record and evidence verification form a closed loop | not started |
+| **6** | Unified v1.0 | switching missions leaves no stale state; long unattended runs show no serious resource fault | not started |
+
+Phase 2 need not wait for Survey to be statistically optimal. The gate is *stable shared interfaces and a
+reliable closed loop*; policy performance keeps iterating afterwards.
+
+### 10.1 Version definitions
+
+- **v0.9 — Adaptive Survey Agent**: offline, belief-carrying, jointly selects action/channel/dwell,
+  updates from realised value, respects budget, stops on its own, and is comparable against v0.8.
+- **v1.0 — Mission-Driven Autonomous Agent**: adds Owned-Link, long-term memory, mission completion
+  judgement, fault recovery, confidence reporting, and stable long unattended runs.
+
+### 10.2 Non-goals for this stage
+
+Continuous full raw PCAP, 5 GHz, multi-node sync, GPS mapping, cloud services, on-device LLM, on-device
+neural training, unattended ESP32 reflashing. None of these is the current bottleneck.
+
+---
+
+## 11. Open Questions
+
+Three hypotheses, all testable on the current hardware:
+
+- **H1** — Adaptive allocation beats fixed-period scanning at equal time budget, measured by map accuracy,
+  not by packet count.
+- **H2** — Jointly choosing the *observation mode* and the channel is worth more than tuning dwell on a
+  fixed mode.
+- **H3** — Expensive observations (CSI, router join, raw capture) are only worth their cost when they
+  demonstrably improve a mission judgement.
+
+Reporting rule: never write a planned feature as implemented, and never write a reward increase as an
+information-gain increase.
+
+---
+
+## Appendix A — v0.8 Baseline Values
+
+Retained for comparison; these are the values the v0.9 policy must beat, not targets.
+
+**Fixed auto intervals (cycles)**
+
+| Action | Interval |
+| --- | ---: |
+| Passive CSI Summary | 4 |
+| Packet Sniffer | 5 |
+| Router Link Check | 6 |
+| Router CSI Summary | 8 |
+| Targeted Beacon Sniffer | 12 |
+| Active Deauth | 20 |
+
+**Per-action dwell (ms)**
+
+| Action | Dwell | Cap |
+| --- | ---: | ---: |
+| AP Scan | 15 000 | — |
+| Beacon Sniffer / Packet Sniffer | 5 000 | — |
+| Tracked AP | 15 000 | — |
+| Targeted Beacon Sniffer | 15 000 | 20 000 |
+| EAPOL Capture Manual | 15 000 | 30 000 |
+| EAPOL Capture Deauth Lab | 8 000 | 30 000 |
+| Active Deauth | 1 000 | 10 000 |
+| Router Link Check | 15 000 | — |
+| Router Speed Test | 25 000 | — |
+| Passive CSI Summary | 15 000 | — |
+| Passive CSI Raw | 10 000 | — |
+| Router CSI Summary | 15 000 | — |
+
+Channel settle: 300 ms. UART: 115200 baud, 2048-byte RX buffer, 256-byte worker chunks.

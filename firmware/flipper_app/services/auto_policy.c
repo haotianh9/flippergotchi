@@ -56,14 +56,34 @@ void flippergotchi_auto_policy_reset(FlipperGotchiAutoPolicyState* state) {
 void flippergotchi_auto_policy_note_result(
     FlipperGotchiAutoPolicyState* state,
     FlipperGotchiActionKind action,
-    bool success) {
+    const FlipperGotchiActionOutcome* outcome) {
     if(!state || action >= FlipperGotchiActionKindCount) return;
 
-    if(success) {
-        state->failure_count[action] = 0;
+    if(outcome && flippergotchi_outcome_is_fault(outcome)) {
+        /* Timeout, execution error, or untrustworthy data: a real malfunction. */
+        state->fault_count[action]++;
     } else {
-        state->failure_count[action]++;
+        state->fault_count[action] = 0;
     }
+
+    if(outcome) {
+        switch(outcome->observation) {
+        case FlipperGotchiObservationValid:
+            state->observed_count[action]++;
+            break;
+        case FlipperGotchiObservationEmpty:
+            /* Ran cleanly, saw nothing. A result, not a malfunction: it must never
+               be conflated with a fault, or the policy learns to avoid quiet
+               channels that simply had nothing to show. */
+            state->empty_count[action]++;
+            break;
+        case FlipperGotchiObservationUnknown:
+        case FlipperGotchiObservationFailed:
+        default:
+            break;
+        }
+    }
+
     state->last_cycle_by_action[action] = state->cycles_started;
 }
 
