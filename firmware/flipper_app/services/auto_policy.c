@@ -65,15 +65,22 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_make(
  */
 static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
     const FlipperGotchiAutoPolicyState* state,
-    const FlipperGotchiAutoPolicyContext* context,
+    FlipperGotchiAutoPolicyContext* context,
     bool benchmark_mode) {
     if(!state || !context) {
         return flippergotchi_auto_policy_make(
             FlipperGotchiActionKindBeaconSniffer, "baseline: no scheduler state");
     }
+    if(context) {
+        context->last_best_value_x100 = 0;
+    }
 
     FlipperGotchiActionKind best = FlipperGotchiActionKindBeaconSniffer;
     if(benchmark_mode || !context->belief) {
+        /* The baseline arm scores nothing, so it contributes no value signal. The
+           mission stop rule must therefore be disabled for it, or a control run
+           would stop after the low-value streak and look worse than the policy. */
+        context->last_best_value_x100 = 0;
         return flippergotchi_auto_policy_make(
             best, benchmark_mode ? "benchmark: scheduler beacon dwell" :
                                    "baseline: scheduler-driven passive observation");
@@ -121,6 +128,8 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
             best_score_x100 = value_x100;
         }
     }
+
+    context->last_best_value_x100 = best_value;
 
     char reason[96];
     snprintf(
@@ -177,7 +186,7 @@ void flippergotchi_auto_policy_note_result(
 
 FlipperGotchiAutoDecision flippergotchi_auto_policy_select(
     FlipperGotchiAutoPolicyState* state,
-    const FlipperGotchiAutoPolicyContext* context,
+    FlipperGotchiAutoPolicyContext* context,
     bool benchmark_mode) {
     FlipperGotchiAutoDecision invalid = {0};
     if(!state || !context) return invalid;

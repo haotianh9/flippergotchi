@@ -22,6 +22,7 @@
 #include "services/action_registry.h"
 #include "services/agent_belief.h"
 #include "services/auto_policy.h"
+#include "services/mission_state.h"
 #include "services/app_config.h"
 #include "services/action_outcome.h"
 #include "services/text_util.h"
@@ -234,6 +235,8 @@ typedef struct {
     uint32_t bssid_snapshot;
     /** Channel the current decision was scored against, for belief attribution. */
     uint8_t survey_channel_used;
+    /** Phase 3/5: mission budget and autonomous stop. */
+    FlipperGotchiMissionState mission;
     FlipperGotchiCapabilityState capabilities;
     FlipperGotchiWindowStats window;
     volatile bool stop_requested;
@@ -4187,6 +4190,25 @@ static int32_t flippergotchi_automation_worker(void* context) {
     flippergotchi_wait_for_capabilities(app, 400);
 
     while(!app->stop_requested) {
+        /* Autonomous stop: budget, cycle limit or sustained low marginal value.
+           Without this the agent is a belief-driven loop, not an autonomous one. */
+        FlipperGotchiStopReason stop_reason =
+            flippergotchi_mission_should_stop(&app->mission, furi_get_tick());
+        if(stop_reason != FlipperGotchiStopNone) {
+            furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            snprintf(
+                app->active_policy_reason,
+                sizeof(app->active_policy_reason),
+                "mission %s stopped after %lu cycle(s), %lu ms",
+                flippergotchi_stop_reason_name(stop_reason),
+                (unsigned long)app->mission.cycles,
+                (unsigned long)flippergotchi_mission_elapsed_ms(
+                    &app->mission, furi_get_tick()));
+            flippergotchi_write_module_metadata_locked(app, "mission-stop");
+            furi_mutex_release(app->io_mutex);
+            break;
+        }
+
         char deauth_reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
         FlipperGotchiAutoPolicyContext policy_context;
         memset(&policy_context, 0, sizeof(policy_context));
@@ -4209,6 +4231,8 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
         FlipperGotchiAutoDecision decision =
             flippergotchi_auto_policy_select(&app->auto_policy, &policy_context, benchmark_mode);
+        flippergotchi_mission_note_value(
+            &app->mission, policy_context.last_best_value_x100);
         if(!decision.valid) {
             if(flippergotchi_wait_or_stop(app, 500)) break;
             continue;
@@ -4397,6 +4421,11 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     app->action_config.allowlist_ok = allowlist_ok;
     flippergotchi_auto_policy_reset(&app->auto_policy);
     flippergotchi_belief_reset(&app->belief);
+    flippergotchi_mission_reset(&app->mission, FlipperGotchiMissionSurvey);
+    app->mission.budget_ms = FLIPPERGOTCHI_AUTO_MISSION_BUDGET_MS;
+    app->mission.max_cycles = FLIPPERGOTCHI_AUTO_MISSION_MAX_CYCLES;
+    app->mission.marginal_floor_x100 = FLIPPERGOTCHI_AUTO_MARGINAL_FLOOR_X100;
+    app->mission.low_value_streak_limit = FLIPPERGOTCHI_AUTO_LOW_VALUE_STREAK_LIMIT;
     flippergotchi_capability_state_reset(&app->capabilities);
     flippergotchi_router_link_state_reset_locked(app);
     flippergotchi_raw_frame_state_reset_locked(app);

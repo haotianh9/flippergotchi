@@ -220,6 +220,74 @@ class Belief:
         }
 
 
+
+SURVEY, OWNED_LINK, PROTOCOL_LAB = 0, 1, 2
+STOP_NONE, STOP_BUDGET, STOP_CYCLES, STOP_LOW_VALUE, STOP_REQUESTED = (
+    "running", "budget-exhausted", "cycle-limit", "low-marginal-value", "operator-stop")
+
+
+class MissionState:
+    """Mirror of firmware/flipper_app/services/mission_state.c.
+
+    The stop rule is what makes the agent autonomous rather than a belief-driven
+    loop, so it is worth evaluating offline on retained logs rather than only on
+    hardware.
+    """
+
+    def __init__(
+        self,
+        mission: int = SURVEY,
+        budget_ms: int = 0,
+        max_cycles: int = 0,
+        marginal_floor_x100: int = 0,
+        low_value_streak_limit: int = 8,
+        start_tick: int = 0,
+    ) -> None:
+        self.mission = mission
+        self.budget_ms = budget_ms
+        self.max_cycles = max_cycles
+        self.marginal_floor_x100 = marginal_floor_x100
+        self.low_value_streak_limit = low_value_streak_limit
+        self.start_tick = start_tick
+        self.cycles = 0
+        self.low_value_streak = 0
+        self.last_best_value_x100 = 0
+        self.stop_requested = False
+
+    def note_value(self, best_value_x100: int) -> None:
+        self.cycles += 1
+        self.last_best_value_x100 = best_value_x100
+        if self.marginal_floor_x100 > 0 and best_value_x100 < self.marginal_floor_x100:
+            self.low_value_streak += 1
+        else:
+            # One good observation is enough to keep the mission alive.
+            self.low_value_streak = 0
+
+    def elapsed_ms(self, now_tick: int) -> int:
+        return now_tick - self.start_tick
+
+    def should_stop(self, now_tick: int) -> str:
+        if self.stop_requested:
+            return STOP_REQUESTED
+        if self.budget_ms > 0 and self.elapsed_ms(now_tick) >= self.budget_ms:
+            return STOP_BUDGET
+        if self.max_cycles > 0 and self.cycles >= self.max_cycles:
+            return STOP_CYCLES
+        if (
+            self.marginal_floor_x100 > 0
+            and self.low_value_streak_limit > 0
+            and self.low_value_streak >= self.low_value_streak_limit
+        ):
+            return STOP_LOW_VALUE
+        return STOP_NONE
+
+    def progress_pct(self, now_tick: int) -> int:
+        if self.budget_ms == 0:
+            return 0
+        elapsed = self.elapsed_ms(now_tick)
+        return 100 if elapsed >= self.budget_ms else elapsed * 100 // self.budget_ms
+
+
 def replay(path: Path) -> int:
     belief = Belief()
     rows = 0
@@ -334,6 +402,33 @@ def selftest() -> int:
     stale.visit_count = 50
     assert cell_value_x100(fresh) == EXPLORATION_NUM
     assert cell_value_x100(stale) == c_div(EXPLORATION_NUM, 51)
+
+    # Mission stop rules: budget first, then cycles, then sustained low value,
+    # and one good observation resets the low-value streak.
+    m = MissionState(budget_ms=10_000, start_tick=0)
+    assert m.should_stop(9_999) == STOP_NONE and m.progress_pct(9_999) == 99
+    assert m.should_stop(10_000) == STOP_BUDGET and m.progress_pct(10_000) == 100
+    assert m.progress_pct(10_000) == 100
+
+    m = MissionState(max_cycles=3)
+    for _ in range(3):
+        m.note_value(50)
+    assert m.should_stop(0) == STOP_CYCLES
+
+    m = MissionState(marginal_floor_x100=30, low_value_streak_limit=3)
+    for _ in range(2):
+        m.note_value(10)
+    assert m.should_stop(0) == STOP_NONE, "two low cycles must not stop yet"
+    m.note_value(80)
+    assert m.low_value_streak == 0, "a good observation resets the streak"
+    for _ in range(3):
+        m.note_value(10)
+    assert m.should_stop(0) == STOP_LOW_VALUE
+
+    m = MissionState(budget_ms=1_000, start_tick=0)
+    m.stop_requested = True
+    assert m.should_stop(0) == STOP_REQUESTED
+    assert m.progress_pct(0) == 0, "no budget means unknown progress, not zero done"
 
     print("selftest OK: C-mirroring arithmetic, reward rule, three-state outcome "
           "handling, instrument collapsing, channel bounds")

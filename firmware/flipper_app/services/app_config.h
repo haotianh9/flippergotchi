@@ -220,6 +220,31 @@
  * AP and crowd out the quieter instruments, so it stays rate-limited even though
  * the selector now scores it on equal terms.
  */
+/**
+ * Mission budget (Phase 5). 0 means "no limit", run-until-stopped.
+ *
+ * The wall-clock budget is the primary autonomous stop: without it the agent is a
+ * belief-driven loop rather than an autonomous one, and would keep measuring after
+ * the marginal value has collapsed.
+ */
+#ifndef FLIPPERGOTCHI_AUTO_MISSION_BUDGET_MS
+#define FLIPPERGOTCHI_AUTO_MISSION_BUDGET_MS (600000)
+#endif
+
+/** Cycle cap, independent of wall clock. 0 means unlimited. */
+#ifndef FLIPPERGOTCHI_AUTO_MISSION_MAX_CYCLES
+#define FLIPPERGOTCHI_AUTO_MISSION_MAX_CYCLES (60)
+#endif
+
+/** Stop when the best cell value stays below this for the streak length. 0 disables. */
+#ifndef FLIPPERGOTCHI_AUTO_MARGINAL_FLOOR_X100
+#define FLIPPERGOTCHI_AUTO_MARGINAL_FLOOR_X100 (0)
+#endif
+
+#ifndef FLIPPERGOTCHI_AUTO_LOW_VALUE_STREAK_LIMIT
+#define FLIPPERGOTCHI_AUTO_LOW_VALUE_STREAK_LIMIT (8)
+#endif
+
 #ifndef FLIPPERGOTCHI_AUTO_AP_SCAN_INTERVAL
 #define FLIPPERGOTCHI_AUTO_AP_SCAN_INTERVAL (10)
 #endif

@@ -33,6 +33,8 @@ typedef struct {
     uint8_t survey_channel;
     /** Channel the radio is on right now, for settle-cost accounting. */
     uint8_t current_channel;
+    /** Best per-second value the selector saw, x100. Feeds the mission stop rule. */
+    int32_t last_best_value_x100;
 } FlipperGotchiAutoPolicyContext;
 
 typedef struct {
@@ -56,7 +58,12 @@ void flippergotchi_auto_policy_note_result(
     FlipperGotchiActionKind action,
     const FlipperGotchiActionOutcome* outcome);
 
+/**
+ * `context` is in/out: the selector writes the best per-second value it saw into
+ * `context->last_best_value_x100` so the mission layer can decide whether further
+ * measurement is still worth its cost.
+ */
 FlipperGotchiAutoDecision flippergotchi_auto_policy_select(
     FlipperGotchiAutoPolicyState* state,
-    const FlipperGotchiAutoPolicyContext* context,
+    FlipperGotchiAutoPolicyContext* context,
     bool benchmark_mode);

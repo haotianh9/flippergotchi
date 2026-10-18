@@ -285,7 +285,38 @@ scored against** (`survey_channel_used`), not on whatever channel turns out to b
 afterwards. The scheduler rotates channels, and attributing to the post-hoc channel would
 file evidence under the wrong cell.
 
-### 5.4 Dwell is discrete first
+### 5.4 Mission, budget and autonomous stop
+
+`services/mission_state.{h,c}` carries the `MissionKind` enum from Phase 0 plus the
+resource budget, because "is this run over?" is one question asked of one struct.
+
+Stop conditions, evaluated in this order so a hard limit reports itself before a soft one:
+
+| Reason | Trigger |
+| --- | --- |
+| `operator-stop` | the operator asked to stop |
+| `budget-exhausted` | elapsed ≥ wall-clock budget |
+| `cycle-limit` | cycles ≥ cycle budget |
+| `low-marginal-value` | best cell value below the floor for a sustained streak |
+
+One good observation resets the low-value streak, so the agent is not killed by a
+single quiet cycle. Progress is reported as a fraction only when a budget exists:
+with no budget it returns 0, meaning "unknown", never "all done".
+
+Defaults: **600 s wall-clock budget, 60 cycles**, value floor off. `0` disables any rule.
+They live in `app_config.h` as `#ifndef` overrides, so a shorter run can be built without
+editing the source.
+
+Verified on hardware with a temporary 45 s override (`devrun_2026-10-18_144354_Auto`):
+the agent stopped itself after 4 cycles and recorded
+`"mission budget-exhausted stopped after 4 cycle(s), 47135 ms"`, and the Python model
+reproduced all four digests. The shipped default was restored afterwards.
+
+Worth noticing in that same log: `best_score_x100` went **22 → 45** when a beacon dwell on
+ch11 found 4 new BSSIDs. The reward responds to discovery exactly as the rule says, which
+is the first evidence the belief is actually steering anything.
+
+### 5.5 Dwell is discrete first
 
 Start with three dwells — **3 s / 5 s / 10 s** for beacon and packet modes — rather than optimising a
 continuous 1.5–15 s range. At 300 ms settle, a 3 s dwell already spends ~10 % of its budget on switching;
@@ -293,7 +324,7 @@ fine-grained dwell control is unlikely to pay before the coarse choice is valida
 
 `AP Scan` and CSI keep their hardware-validated durations.
 
-### 5.5 Two-layer control
+### 5.6 Two-layer control
 
 ```
 Mission Planner      →  "what is most worth knowing now?"     (slow, explainable FSM)
