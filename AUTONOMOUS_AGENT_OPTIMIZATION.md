@@ -179,6 +179,35 @@ A `detection_confidence` per cell expresses "if the target were present at typic
 would this dwell have seen it?" — the quantity that stops the agent from concluding an AP does not exist
 because a 3 s dwell missed it.
 
+### 4.5 Implemented and verified on hardware
+
+`services/agent_belief.{h,c}` exists and runs on the device. Verified against real Flipper
+runs (`experiments/flipper_sd/devrun_2026-10-18_*`), not only in simulation:
+
+- **Cells are keyed by (instrument class, channel)**, 7 × 14 = 98 cells. `Beacon Sniffer`,
+  `Tracked AP` and `Targeted Beacon Sniffer` share one cell, so their evidence does not
+  fragment across three under-sampled keys.
+- **Exposure always advances**, even for an `Unknown` or `Failed` run — the radio really did
+  spend the time, and hiding that would understate what the agent paid.
+- **Three states stay distinct** and are printed in the digest: `measured`, `empty`, `fault`,
+  `unmeasured`. A device run with no visible target produced
+  `empty: 1, fault: 0, exposure_ms: 15000`, which is the semantic fix working.
+- **The rate is not fabricated.** While no per-action event counter is wired, the firmware
+  passes `FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN` and the rate is deliberately left alone rather
+  than driven toward zero.
+- **Seeding is on the first event-bearing sample**, not on `visit_count == 1`. Found by the
+  Python agreement test: earlier count-only observations made the first real sample fold into
+  an EWMA from zero instead of becoming the estimate.
+
+`analysis/belief_model.py` is the reference implementation. It mirrors the C arithmetic
+including truncating integer division, which matters because the EWMA takes negative deltas
+and Python's `//` floors. `--selftest` pins the semantics; `--replay` re-derives the digest
+from a module log and diffs it against what the firmware wrote. Both currently agree on the
+retained hardware runs.
+
+**Not done:** the belief is recorded, not yet *used*. `channel_scheduler` still scores channels
+on its own, and no planner consumes the belief. That is Phase 3.
+
 ### 4.4 Memory budget
 
 Provisional engineering budget, to be confirmed by `sizeof()` and heap measurement, not assumed:
@@ -416,7 +445,7 @@ independent repeated observation, and their own misses acknowledged.
 | --- | --- | --- | --- |
 | **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **in progress** — shared interface (outcome model, logging, offline reporting) landed; `MissionKind` and the mission definitions themselves are not yet in code |
 | **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **in progress** — execution + observation types, fault/empty separation, outcome logging and analyzer reporting are in; timeout detection, UART-overflow accounting and fault backoff are still missing |
-| **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | not started |
+| **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **gate met** — `agent_belief.c` + `belief_model.py` agree byte-for-byte on retained hardware logs; *not yet consumed by the scheduler* |
 | **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | not started |
 | **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | not started |
 | **5** | Protocol-Lab mission | precondition checks, authorization, execution record and evidence verification form a closed loop | not started |

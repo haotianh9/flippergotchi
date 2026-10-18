@@ -1,0 +1,148 @@
+#pragma once
+
+#include <furi.h>
+
+#include "action_outcome.h"
+#include "action_registry.h"
+
+/**
+ * Compact agent Belief State (Phase 2 of the agent roadmap).
+ *
+ * The contract that makes this tractable on 256 KB of shared SRAM:
+ *
+ *  1. Cells are keyed by (observation class, channel), NOT by (action, channel).
+ *     There are 7 instrument classes, not 21 actions. `Beacon Sniffer`,
+ *     `Tracked AP` and `Targeted Beacon Sniffer` are the same instrument; treating
+ *     them as separate keys would split the evidence for one measurement tool
+ *     across three cells and starve all of them.
+ *  2. Each cell keeps only cumulative sums and EWMA estimates. No history is
+ *     retained, so the whole structure is fixed-size and bounds itself.
+ *  3. Three observation states are kept distinct: unmeasured, measured-empty and
+ *     measured-failed. None of them is ever collapsed into a numeric zero.
+ *
+ * All arithmetic is integer/fixed-point. The Python reference model in
+ * `analysis/belief_model.py` implements exactly these update rules so the two can
+ * be diffed on real JSONL.
+ */
+
+/** Observation instruments. A cell is one class on one channel. */
+typedef enum {
+    FlipperGotchiObsClassApScan = 0,
+    FlipperGotchiObsClassBeacon,
+    FlipperGotchiObsClassPacket,
+    FlipperGotchiObsClassCsi,
+    FlipperGotchiObsClassRouter,
+    FlipperGotchiObsClassEapol,
+    FlipperGotchiObsClassDeauth,
+    FlipperGotchiObsClassCount,
+} FlipperGotchiObservationClass;
+
+#define FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT 14
+#define FLIPPERGOTCHI_BELIEF_CELL_COUNT \
+    (FlipperGotchiObsClassCount * FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT)
+
+/**
+ * Pass this when the caller has no real event count for the run.
+ *
+ * The alternative — passing 0 — would drive the rate estimate toward zero and make
+ * a busy channel look quiet. Until Phase 3 wires per-action telemetry counters,
+ * unknown is the only honest value, so exposure and observation state are recorded
+ * and the rate is deliberately left alone.
+ */
+#define FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN 0xFFFFFFFFu
+
+/** EWMA weight, as a numerator over 256. 1/8 ≈ responds within ~8 observations. */
+#define FLIPPERGOTCHI_BELIEF_EWMA_NUM 32
+#define FLIPPERGOTCHI_BELIEF_EWMA_DEN 256
+
+typedef struct {
+    /** Effective observation time actually spent here, in ms. */
+    uint32_t exposure_ms;
+    /** Number of observations of this class on this channel. */
+    uint32_t visit_count;
+    /** furi_get_tick() at the most recent observation. */
+    uint32_t last_visit_tick;
+    /** EWMA of observed events per second, x100. */
+    int32_t rate_x100;
+    /** EWMA of |sample - rate|, x100. An uncertainty proxy, not a variance. */
+    int32_t spread_x100;
+    /** Observation state of the most recent run. */
+    FlipperGotchiObservationOutcome observation_state;
+    /** True once any usable observation has been recorded here. Sticky. */
+    bool measured;
+    /**
+     * True once the rate has been seeded by a real event-bearing sample.
+     *
+     * Separate from `measured`: a cell can have several count-only observations
+     * (no event counter wired yet) before the first sample that carries a count,
+     * and seeding on the literal first observation would make that sample fold
+     * into an EWMA from zero instead of becoming the estimate.
+     */
+    bool rate_seeded;
+} FlipperGotchiBeliefCell;
+
+typedef struct {
+    uint32_t schema_version;
+    FlipperGotchiBeliefCell cells[FLIPPERGOTCHI_BELIEF_CELL_COUNT];
+    uint32_t update_count;
+    uint32_t model_version_bump;
+} FlipperGotchiBelief;
+
+/** Which instrument an action is. Pure classification, no side effects. */
+FlipperGotchiObservationClass flippergotchi_observation_class_for_action(
+    FlipperGotchiActionKind action);
+
+const char* flippergotchi_observation_class_name(FlipperGotchiObservationClass klass);
+
+void flippergotchi_belief_reset(FlipperGotchiBelief* belief);
+
+/**
+ * Record one observation. `events_seen` is what the instrument actually counted;
+ * `exposure_ms` is how long it was really looking.
+ *
+ * The rate is events/second, so a 3 s window and a 10 s window on the same channel
+ * are comparable afterwards — which is the whole reason exposure is tracked
+ * separately from visit count.
+ */
+void flippergotchi_belief_observe(
+    FlipperGotchiBelief* belief,
+    FlipperGotchiActionKind action,
+    uint8_t channel,
+    uint32_t events_seen,
+    uint32_t exposure_ms,
+    FlipperGotchiObservationOutcome observation_state);
+
+/**
+ * Staleness in ticks. Used as the scarcity term of the exploration bonus; a cell
+ * with a high rate that has not been visited recently is still worth revisiting.
+ */
+uint32_t flippergotchi_belief_staleness(
+    const FlipperGotchiBelief* belief,
+    FlipperGotchiActionKind action,
+    uint8_t channel,
+    uint32_t now_tick);
+
+/** Compact per-class summary of the best-known channel, for logging and UI. */
+typedef struct {
+    FlipperGotchiObservationClass klass;
+    uint8_t channel;
+    int32_t rate_x100;
+    uint32_t visit_count;
+    uint32_t exposure_ms;
+    bool measured;
+} FlipperGotchiBeliefHighlight;
+
+FlipperGotchiBeliefHighlight flippergotchi_belief_best_cell(
+    const FlipperGotchiBelief* belief,
+    FlipperGotchiObservationClass klass);
+
+/** Fixed-size digest written into the module log. Never grows with history. */
+typedef struct {
+    uint32_t measured_cells;
+    uint32_t empty_cells;
+    uint32_t fault_cells;
+    uint32_t unmeasured_cells;
+    uint32_t total_exposure_ms;
+} FlipperGotchiBeliefDigest;
+
+FlipperGotchiBeliefDigest flippergotchi_belief_digest(const FlipperGotchiBelief* belief);

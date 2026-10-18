@@ -20,6 +20,7 @@
 #include "services/active_trials.h"
 #include "services/active_targets_config.h"
 #include "services/action_registry.h"
+#include "services/agent_belief.h"
 #include "services/auto_policy.h"
 #include "services/app_config.h"
 #include "services/action_outcome.h"
@@ -226,6 +227,8 @@ typedef struct {
     FlipperGotchiChannelScheduler scheduler;
     FlipperGotchiActionConfig action_config;
     FlipperGotchiAutoPolicyState auto_policy;
+    /** Phase-2 belief state: per (instrument class, channel) estimates. */
+    FlipperGotchiBelief belief;
     FlipperGotchiCapabilityState capabilities;
     FlipperGotchiWindowStats window;
     volatile bool stop_requested;
@@ -4061,11 +4064,18 @@ static FlipperGotchiActionOutcome
     return outcome;
 }
 
-/** Append the outcome to the module log. Additive: existing records unchanged. */
+/**
+ * Append the outcome to the module log. Additive: existing records unchanged.
+ *
+ * The belief digest rides along so one record shows both "what happened" and
+ * "what the agent believes now" without a second file.
+ */
 static void flippergotchi_write_action_outcome_locked(
     FlipperGotchiApp* app,
     FlipperGotchiActionKind action,
-    const FlipperGotchiActionOutcome* outcome) {
+    const FlipperGotchiActionOutcome* outcome,
+    const FlipperGotchiBeliefDigest* digest,
+    uint8_t belief_channel) {
     if(!app || !outcome) return;
     if(!flippergotchi_storage_log_is_open(app->action_log)) return;
 
@@ -4076,14 +4086,24 @@ static void flippergotchi_write_action_outcome_locked(
         sizeof(app->module_json),
         "{\"type\":\"outcome\",\"session_id\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
         "\"action\":\"%s\",\"execution\":\"%s\",\"observation\":\"%s\","
-        "\"policy_reason\":\"%s\"}\n",
+        "\"channel\":%u,\"dwell_ms\":%lu,\"policy_reason\":\"%s\","
+        "\"belief\":{\"measured\":%lu,\"empty\":%lu,\"fault\":%lu,\"unmeasured\":%lu,"
+        "\"exposure_ms\":%lu}}\n",
         app->session_id,
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
         action < FlipperGotchiActionKindCount ? flippergotchi_action_short_name(action) : "",
         flippergotchi_execution_outcome_name(outcome->execution),
         flippergotchi_observation_outcome_name(outcome->observation),
-        app->active_policy_reason);
+        (unsigned int)belief_channel,
+        (unsigned long)(action < FlipperGotchiActionKindCount ?
+                            flippergotchi_action_dwell_ms(action) : 0),
+        app->active_policy_reason,
+        (unsigned long)(digest ? digest->measured_cells : 0),
+        (unsigned long)(digest ? digest->empty_cells : 0),
+        (unsigned long)(digest ? digest->fault_cells : 0),
+        (unsigned long)(digest ? digest->unmeasured_cells : 0),
+        (unsigned long)(digest ? digest->total_exposure_ms : 0));
 }
 
 static int32_t flippergotchi_automation_worker(void* context) {
@@ -4189,8 +4209,29 @@ static int32_t flippergotchi_automation_worker(void* context) {
         FlipperGotchiActionOutcome outcome =
             flippergotchi_action_outcome(app, decision.action);
 
+        /* Phase-2 belief: record where we looked and how the run ended. The event
+           count is deliberately UNKNOWN until Phase 3 wires per-action counters. */
+        uint8_t belief_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
+        if(belief_channel < 1 || belief_channel > FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT) {
+            belief_channel = app->active_channel;
+        }
+        if(belief_channel < 1 || belief_channel > FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT) {
+            belief_channel = 1;
+        }
+
+        flippergotchi_belief_observe(
+            &app->belief,
+            decision.action,
+            belief_channel,
+            FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN,
+            flippergotchi_action_dwell_ms(decision.action),
+            outcome.observation);
+
+        FlipperGotchiBeliefDigest digest = flippergotchi_belief_digest(&app->belief);
+
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-        flippergotchi_write_action_outcome_locked(app, decision.action, &outcome);
+        flippergotchi_write_action_outcome_locked(
+            app, decision.action, &outcome, &digest, belief_channel);
         furi_mutex_release(app->io_mutex);
 
         flippergotchi_auto_policy_note_result(
@@ -4299,6 +4340,7 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     flippergotchi_action_config_init(&app->action_config, action);
     app->action_config.allowlist_ok = allowlist_ok;
     flippergotchi_auto_policy_reset(&app->auto_policy);
+    flippergotchi_belief_reset(&app->belief);
     flippergotchi_capability_state_reset(&app->capabilities);
     flippergotchi_router_link_state_reset_locked(app);
     flippergotchi_raw_frame_state_reset_locked(app);
@@ -4402,6 +4444,41 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
     app->running_action = app->selected_action;
     flippergotchi_window_finish_locked(app, "stop");
     flippergotchi_write_module_metadata_locked(app, "stop");
+
+    /* Single-shot runs never entered the automation loop, so they never got an
+       outcome record. `cycles_started == 0` is the discriminator: the auto loop
+       increments it on its first decision, and it records one outcome per cycle
+       already, so writing here too would double-count the final action. */
+    if(app->auto_policy.cycles_started == 0) {
+        FlipperGotchiActionOutcome outcome;
+        outcome.execution = app->stop_requested ? FlipperGotchiExecutionStopped :
+                                                 FlipperGotchiExecutionCompleted;
+        outcome.observation = flippergotchi_action_outcome(app, app->running_action)
+                                  .observation;
+
+        uint8_t belief_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
+        if(belief_channel < 1 || belief_channel > FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT) {
+            belief_channel = app->active_channel;
+        }
+        if(belief_channel < 1 || belief_channel > FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT) {
+            belief_channel = 1;
+        }
+
+        flippergotchi_belief_observe(
+            &app->belief,
+            app->running_action,
+            belief_channel,
+            FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN,
+            flippergotchi_action_dwell_ms(app->running_action),
+            outcome.observation);
+
+        FlipperGotchiBeliefDigest digest = flippergotchi_belief_digest(&app->belief);
+        flippergotchi_write_action_outcome_locked(
+            app, app->running_action, &outcome, &digest, belief_channel);
+        flippergotchi_auto_policy_note_result(
+            &app->auto_policy, app->running_action, &outcome);
+    }
+
     flippergotchi_storage_log_close(app->raw_log);
     flippergotchi_storage_log_close(app->raw_frame_log);
     flippergotchi_storage_log_close(app->telemetry_log);
@@ -5199,6 +5276,7 @@ static FlipperGotchiApp* flippergotchi_app_alloc(void) {
     }
     flippergotchi_action_config_init(&app->action_config, app->selected_action);
     flippergotchi_auto_policy_reset(&app->auto_policy);
+    flippergotchi_belief_reset(&app->belief);
     flippergotchi_capability_state_reset(&app->capabilities);
     flippergotchi_channel_scheduler_init(&app->scheduler);
     if(app->wifi_profiles) {

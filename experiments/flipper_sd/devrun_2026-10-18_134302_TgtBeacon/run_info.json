@@ -1,0 +1,25 @@
+{
+  "action": "TgtBeacon",
+  "control_port": "COM5",
+  "stream_port": null,
+  "wait_seconds": 25.0,
+  "delay_ms": 300,
+  "channel": null,
+  "capture_stream": false,
+  "artifacts": {
+    "session_log": "session_113.log",
+    "session_jsonl": "session_113.jsonl",
+    "module_jsonl": "module_113.jsonl",
+    "window_jsonl": null,
+    "raw_frame_pcap": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "112",
+    "before_telemetry": "112",
+    "before_modules": "112",
+    "before_windows": "66",
+    "before_raw_frames": "29"
+  }
+}
