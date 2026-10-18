@@ -54,3 +54,6 @@ release/
 tmp_*.fap
 tmp_wifi_profiles.txt
 learning/notes/**/*.zip
+
+# Device profile store: contains the Wi-Fi passphrase in plaintext
+experiments/**/flippergotchi/wifi_profiles*.txt

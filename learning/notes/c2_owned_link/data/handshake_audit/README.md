@@ -67,6 +67,34 @@ python analysis/audit_handshake.py \
 No derived `.hc22000` is committed — only the synthetic fixture is. The real hash stays in the
 working tree, consistent with the `*.pcap` policy.
 
+### How the passphrase was actually recovered (2026-10-18)
+
+Not by cryptanalysis. The candidate was sitting in the device's own profile store:
+
+```
+experiments/flipper_sd/devrun_2026-10-17_101533_Auto/flippergotchi/wifi_profiles.txt
+  1|<redacted-target>|<plaintext passphrase>
+```
+
+That file is written by the app when a Wi-Fi profile is saved and is copied out with every
+`experiments/flipper_sd/` pull. The passphrase was then **confirmed** against the capture in two
+independent ways:
+
+1. `audit_handshake.py --known-password` → `known password validates capture: True` on **both** the
+   EAPOL and the PMKID record.
+2. A standalone re-derivation with only `hashlib`/`hmac` —
+   `PMKID = HMAC-SHA1(PBKDF2(pw, SSID, 4096), "PMK Name" || BSSID || STA)[:16]` — reproduced the
+   captured PMKID byte-for-byte (`3c1df864…`).
+
+A 128-bit PMKID match cannot be a coincidence, so the passphrase is confirmed. **The handshake did not
+leak it; the profile file did.** That is the useful conclusion: the cryptography held, and the
+operational storage did not.
+
+**Exposure note.** The profile file was tracked in git (commits `c53df16`, `16c5488`, `aaeb784`), so
+the passphrase is in repository history. It has since been untracked and added to `.gitignore`, but
+history is not rewritten — treat the passphrase as compromised and rotate it. Redaction in the
+firmware covers log paths (`-p <redacted>`); it does **not** cover the profile store.
+
 | Record | AP BSSID | Passphrase (synthetic) | Expected result |
 | --- | --- | --- | --- |
 | 0 | `<redacted-bssid>` (owned) | `password123` | dictionary **hit** -> WEAK |

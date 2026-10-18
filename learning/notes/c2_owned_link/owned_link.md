@@ -434,6 +434,15 @@ python analysis/extract_handshake.py \
 covers ~5×10⁻¹⁰ of an 8-character lowercase+digit keyspace. Full record in
 `data/handshake_audit/README.md`.
 
+**Where the passphrase actually came from.** Not from the handshake. It was found in plaintext in the
+device profile store (`experiments/**/flippergotchi/wifi_profiles.txt`), then confirmed against the
+capture twice — once by `--known-password` on both records, once by an independent `hashlib`/`hmac`
+re-derivation that reproduced the captured PMKID exactly. Two lessons follow:
+
+- the KDF is not the weak link; **storing the profile in plaintext is**;
+- firmware redaction covers log lines (`-p <redacted>`), **not** the profile store — that file is now
+  untracked and gitignored, but it was in git history, so the passphrase should be rotated.
+
 ### Key Limits
 
 - Exhaustive/rule-based cracking is out of scope by design.
