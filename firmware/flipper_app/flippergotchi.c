@@ -4307,11 +4307,13 @@ static int32_t flippergotchi_owned_link_worker(void* context) {
  * A CLOSED loop for an AUTHORISED lab target only. It captures EAPOL passively
  * and verifies the evidence; it NEVER transmits deauth frames — deauth stays a
  * separate, manual, allowlist-gated action and is never reached from this loop.
- * Two gates prevent silent escalation:
- *   1. requires_allowlist (enforced in start_run) — a target must be configured.
- *   2. protocol_lab_authorized — set only by a deliberate manual EAPOL capture in
- *      this session (or protocol_lab_authorized=1 in config). Without it the loop
- *      refuses to run and stops. */
+ * Two controls govern this loop:
+ *   1. requires_allowlist is inherited from the active-trials action family and is
+ *      enforced in start_run. For Protocol Lab it resolves against the default lab
+ *      targets, so it is permissive by design — it is NOT the blocking control.
+ *   2. protocol_lab_authorized is the decisive gate: set only by a deliberate manual
+ *      EAPOL capture in this session, or protocol_lab_authorized=1 in config.
+ *      Without it the loop refuses to run and stops. */
 static int32_t flippergotchi_protocol_lab_worker(void* context) {
     FlipperGotchiApp* app = context;
     const FlipperGotchiActionKind selected_action = FlipperGotchiActionKindProtocolLabAgent;

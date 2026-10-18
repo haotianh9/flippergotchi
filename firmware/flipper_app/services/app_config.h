@@ -1,7 +1,7 @@
 #pragma once
 
 /*
- * FlipperGotchi v0.8 compile-time action, UART, and auto-policy config.
+ * FlipperGotchi v1.0 compile-time action, UART, and auto-policy config.
  *
  * This file configures only the Flipper-side UART command sender/receiver layer.
  * It does not change ESP32 Marauder internals; it only changes which text commands
@@ -10,7 +10,7 @@
  */
 
 #ifndef FLIPPERGOTCHI_APP_VERSION
-#define FLIPPERGOTCHI_APP_VERSION "0.8"
+#define FLIPPERGOTCHI_APP_VERSION "1.0"
 #endif
 
 #ifndef FLIPPERGOTCHI_STOP_COMMAND
