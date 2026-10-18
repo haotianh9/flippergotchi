@@ -57,3 +57,6 @@ learning/notes/**/*.zip
 
 # Device profile store: contains the Wi-Fi passphrase in plaintext
 experiments/**/flippergotchi/wifi_profiles*.txt
+
+# Regenerated hardware run captures (reproducible via tools/run_flippergotchi_action.py)
+experiments/flipper_sd/devrun_*/

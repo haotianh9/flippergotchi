@@ -109,12 +109,20 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
     int32_t best_value = 0;
     bool have_best = false;
     int32_t best_score_x100 = 0;
+    uint32_t best_dwell_ms = 0;
     for(size_t i = 0; i < candidate_count; i++) {
         FlipperGotchiActionKind candidate = candidates[i];
         if(!flippergotchi_auto_policy_action_ready(context, candidate)) continue;
 
-        uint32_t cost_ms =
-            flippergotchi_belief_candidate_cost_ms(candidate, channel, context->current_channel);
+        /* Joint choice: dwell is part of the candidate, not a fixed property of the
+           action, so the value-per-time below already accounts for the dwell the
+           agent would actually pick on this channel. */
+        uint32_t dwell_ms =
+            flippergotchi_belief_dwell_ms(context->belief, candidate, channel);
+        uint32_t cost_ms = dwell_ms;
+        if(channel != context->current_channel) {
+            cost_ms += FLIPPERGOTCHI_CHANNEL_SETTLE_MS;
+        }
         int32_t value_x100 =
             flippergotchi_belief_action_value_x100(context->belief, candidate, channel);
         /* Value per second of real time, including settle. */
@@ -126,6 +134,7 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
             best_value = per_second_x100;
             best = candidate;
             best_score_x100 = value_x100;
+            best_dwell_ms = dwell_ms;
         }
     }
 
@@ -135,14 +144,17 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
     snprintf(
         reason,
         sizeof(reason),
-        "survey: belief value %ld.%02ld/s on ch%u (cost %lu ms)",
+        "survey: value %ld.%02ld/s ch%u dwell %lu ms (cost %lu ms)",
         (long)(best_value / 100),
         (long)(best_value % 100),
         (unsigned int)channel,
+        (unsigned long)best_dwell_ms,
         (unsigned long)flippergotchi_belief_candidate_cost_ms(
-            best, channel, context->current_channel));
+            best_dwell_ms, channel, context->current_channel));
     (void)best_score_x100;
-    return flippergotchi_auto_policy_make(best, reason);
+    FlipperGotchiAutoDecision decision = flippergotchi_auto_policy_make(best, reason);
+    decision.dwell_ms = best_dwell_ms;
+    return decision;
 }
 
 void flippergotchi_auto_policy_reset(FlipperGotchiAutoPolicyState* state) {

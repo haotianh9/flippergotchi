@@ -4007,6 +4007,7 @@ static int32_t flippergotchi_module_command_worker(void* context) {
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
         flippergotchi_channel_scheduler_mark_visit(&app->scheduler, channel);
         flippergotchi_window_start_locked(app, channel, dwell_ms, cycle_count);
+        app->dwell_ms = dwell_ms;
         furi_mutex_release(app->io_mutex);
     }
 
@@ -4128,8 +4129,7 @@ static void flippergotchi_write_action_outcome_locked(
         flippergotchi_execution_outcome_name(outcome->execution),
         flippergotchi_observation_outcome_name(outcome->observation),
         (unsigned int)belief_channel,
-        (unsigned long)(action < FlipperGotchiActionKindCount ?
-                            flippergotchi_action_dwell_ms(action) : 0),
+        (unsigned long)app->dwell_ms,
         app->active_policy_reason,
         (unsigned long)(app->telemetry_events - app->event_snapshot),
         (unsigned long)(app->unique_bssids - app->bssid_snapshot),
@@ -4233,6 +4233,15 @@ static int32_t flippergotchi_automation_worker(void* context) {
             flippergotchi_auto_policy_select(&app->auto_policy, &policy_context, benchmark_mode);
         flippergotchi_mission_note_value(
             &app->mission, policy_context.last_best_value_x100);
+
+        /* Apply the jointly-chosen dwell. The action's own default stays in place
+           when the selector did not choose one, which is the case for AP Scan, the
+           CSI family and every interval-driven branch. */
+        if(decision.dwell_ms > 0) {
+            app->dwell_override_ms[decision.action] = decision.dwell_ms;
+        } else {
+            app->dwell_override_ms[decision.action] = 0;
+        }
         if(!decision.valid) {
             if(flippergotchi_wait_or_stop(app, 500)) break;
             continue;
@@ -4298,7 +4307,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
             belief_channel,
             app->telemetry_events - app->event_snapshot,
             app->unique_bssids - app->bssid_snapshot,
-            flippergotchi_action_dwell_ms(decision.action),
+            app->dwell_ms,
             outcome.observation);
 
         FlipperGotchiBeliefDigest digest = flippergotchi_belief_digest(&app->belief);
@@ -4555,7 +4564,7 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
             belief_channel,
             app->telemetry_events - app->event_snapshot,
             app->unique_bssids - app->bssid_snapshot,
-            flippergotchi_action_dwell_ms(app->running_action),
+            app->dwell_ms,
             outcome.observation);
 
         FlipperGotchiBeliefDigest digest = flippergotchi_belief_digest(&app->belief);

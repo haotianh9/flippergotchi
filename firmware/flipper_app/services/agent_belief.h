@@ -201,6 +201,38 @@ int32_t flippergotchi_belief_action_value_x100(
  * Compared against value, this is what turns the selection into value-per-time.
  */
 uint32_t flippergotchi_belief_candidate_cost_ms(
-    FlipperGotchiActionKind action,
+    uint32_t dwell_ms,
     uint8_t channel,
     uint8_t current_channel);
+
+/**
+ * Discrete dwell ladder, x100 spread thresholds.
+ *
+ * A cell whose rate estimate is still moving needs a long dwell; one that has
+ * settled does not. Mirrored in `analysis/belief_model.py`.
+ */
+#define FLIPPERGOTCHI_BELIEF_SPREAD_HIGH_X100 (500)
+#define FLIPPERGOTCHI_BELIEF_SPREAD_LOW_X100 (50)
+
+/** Dwell options in ms: quick explore / standard / deep track. */
+#define FLIPPERGOTCHI_BELIEF_DWELL_QUICK_MS (3000)
+#define FLIPPERGOTCHI_BELIEF_DWELL_STANDARD_MS (5000)
+#define FLIPPERGOTCHI_BELIEF_DWELL_DEEP_MS (10000)
+
+/**
+ * Choose how long to observe on this instrument and channel.
+ *
+ * Discrete before continuous, per the roadmap: three rungs beat a continuous range
+ * you cannot calibrate, and at 300 ms settle a 3 s dwell already spends ~10 % of its
+ * budget on switching.
+ *
+ * `AP Scan` and the CSI family keep their hardware-validated durations — their dwell
+ * is set by what the ESP32 needs to complete a scan, not by what the agent would
+ * prefer. Applying a ladder there would fight the module's own timing.
+ *
+ * Mirrored in `analysis/belief_model.py`.
+ */
+uint32_t flippergotchi_belief_dwell_ms(
+    const FlipperGotchiBelief* belief,
+    FlipperGotchiActionKind action,
+    uint8_t channel);

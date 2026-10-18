@@ -268,11 +268,45 @@ int32_t flippergotchi_belief_action_value_x100(
     return flippergotchi_belief_cell_value_x100(cell);
 }
 
-uint32_t flippergotchi_belief_candidate_cost_ms(
+uint32_t flippergotchi_belief_dwell_ms(
+    const FlipperGotchiBelief* belief,
     FlipperGotchiActionKind action,
+    uint8_t channel) {
+    /* AP Scan and CSI keep their hardware-validated durations. */
+    FlipperGotchiObservationClass klass = flippergotchi_observation_class_for_action(action);
+    if(klass == FlipperGotchiObsClassApScan || klass == FlipperGotchiObsClassCsi) {
+        return flippergotchi_action_dwell_ms(action);
+    }
+
+    if(!belief || !flippergotchi_belief_channel_valid(channel)) {
+        return FLIPPERGOTCHI_BELIEF_DWELL_STANDARD_MS;
+    }
+
+    const FlipperGotchiBeliefCell* cell =
+        &belief->cells[flippergotchi_belief_index(klass, channel)];
+
+    /* Never measured here: this is the first look, so learn it properly. */
+    if(cell->visit_count == 0) {
+        return FLIPPERGOTCHI_BELIEF_DWELL_DEEP_MS;
+    }
+    /* The rate estimate is still moving, so more samples are worth their cost. */
+    if(cell->spread_x100 > FLIPPERGOTCHI_BELIEF_SPREAD_HIGH_X100) {
+        return FLIPPERGOTCHI_BELIEF_DWELL_DEEP_MS;
+    }
+    if(cell->spread_x100 > FLIPPERGOTCHI_BELIEF_SPREAD_LOW_X100) {
+        return FLIPPERGOTCHI_BELIEF_DWELL_STANDARD_MS;
+    }
+    /* Settled channel: a short dwell re-confirms freshness cheaply. */
+    return FLIPPERGOTCHI_BELIEF_DWELL_QUICK_MS;
+}
+
+uint32_t flippergotchi_belief_candidate_cost_ms(
+    uint32_t dwell_ms,
     uint8_t channel,
     uint8_t current_channel) {
-    uint32_t cost = flippergotchi_action_dwell_ms(action);
+    /* Takes the dwell as an argument on purpose: computing it internally from the
+       action default reported a cost that did not match the dwell actually chosen. */
+    uint32_t cost = dwell_ms;
     /* Switching channels is not free: the radio needs settle time. */
     if(channel != current_channel) {
         cost += FLIPPERGOTCHI_CHANNEL_SETTLE_MS;

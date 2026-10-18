@@ -34,6 +34,12 @@ EWMA_NUM = 32
 EWMA_DEN = 256
 EVENTS_UNKNOWN = 0xFFFFFFFF
 EXPLORATION_NUM = 200
+SPREAD_HIGH_X100 = 500
+SPREAD_LOW_X100 = 50
+DWELL_QUICK_MS = 3000
+DWELL_STANDARD_MS = 5000
+DWELL_DEEP_MS = 10000
+CHANNEL_SETTLE_MS = 300
 
 VALID, EMPTY, FAILED, UNKNOWN = "valid", "empty", "failed", "unknown"
 
@@ -288,6 +294,36 @@ class MissionState:
         return 100 if elapsed >= self.budget_ms else elapsed * 100 // self.budget_ms
 
 
+
+def dwell_ms(belief: "Belief", action: str, channel: int) -> int:
+    """Mirror of flippergotchi_belief_dwell_ms(): the discrete dwell ladder.
+
+    AP Scan and the CSI family keep their hardware-validated durations - their
+    dwell is whatever the ESP32 needs to finish a scan, not what the agent prefers.
+    """
+    klass = ACTION_CLASS.get(action, APSCAN)
+    if klass == APSCAN:
+        return 15000
+    if klass == CSI:
+        return 15000
+    if channel < 1 or channel > CHANNEL_COUNT:
+        return DWELL_STANDARD_MS
+    cell = belief.cells[belief.index(klass, channel)]
+    if cell.visit_count == 0:
+        return DWELL_DEEP_MS
+    if cell.spread_x100 > SPREAD_HIGH_X100:
+        return DWELL_DEEP_MS
+    if cell.spread_x100 > SPREAD_LOW_X100:
+        return DWELL_STANDARD_MS
+    return DWELL_QUICK_MS
+
+
+def candidate_cost_ms(dwell: int, channel: int, current_channel: int) -> int:
+    """Mirror of flippergotchi_belief_candidate_cost_ms(), which takes the dwell as
+    an argument so the reported cost always matches the dwell actually chosen."""
+    return dwell + (CHANNEL_SETTLE_MS if channel != current_channel else 0)
+
+
 def replay(path: Path) -> int:
     belief = Belief()
     rows = 0
@@ -402,6 +438,22 @@ def selftest() -> int:
     stale.visit_count = 50
     assert cell_value_x100(fresh) == EXPLORATION_NUM
     assert cell_value_x100(stale) == c_div(EXPLORATION_NUM, 51)
+
+    # Dwell ladder: unmeasured or still-moving cells get the deep dwell, settled
+    # cells get the quick one, and AP Scan keeps its hardware duration.
+    b = Belief()
+    assert dwell_ms(b, "Beacon", 6) == DWELL_DEEP_MS, "fresh cell needs a deep dwell"
+    assert dwell_ms(b, "APScan", 6) == 15000, "AP Scan keeps its own duration"
+    assert dwell_ms(b, "CSIPSum", 6) == 15000, "CSI keeps its own duration"
+    b.observe("Beacon", 6, 100, 0, 10000, VALID, tick=1)   # 10/s, spread 0
+    assert dwell_ms(b, "Beacon", 6) == DWELL_QUICK_MS, "settled cell gets a quick dwell"
+    b.observe("Packet", 11, 300, 0, 10000, VALID, tick=2)  # 30/s, seeds the rate
+    assert dwell_ms(b, "Packet", 11) == DWELL_QUICK_MS, "seeded but zero spread"
+    b.observe("Packet", 11, 100, 0, 10000, VALID, tick=3)  # 10/s after 30/s
+    assert b.cells[b.index(PACKET, 11)].spread_x100 > SPREAD_LOW_X100, "spread tracks movement"
+    assert dwell_ms(b, "Packet", 11) == DWELL_STANDARD_MS, "still-moving cell"
+    assert candidate_cost_ms(DWELL_DEEP_MS, 11, 1) == 10300
+    assert candidate_cost_ms(DWELL_QUICK_MS, 1, 1) == 3000, "same channel, no settle"
 
     # Mission stop rules: budget first, then cycles, then sustained low value,
     # and one good observation resets the low-value streak.

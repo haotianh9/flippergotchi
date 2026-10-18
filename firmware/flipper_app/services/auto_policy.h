@@ -39,6 +39,9 @@ typedef struct {
 
 typedef struct {
     FlipperGotchiActionKind action;
+    /** Dwell in ms chosen jointly with the action and channel; 0 means "use the
+        action's own default". */
+    uint32_t dwell_ms;
     bool valid;
     char reason[96];
 } FlipperGotchiAutoDecision;
