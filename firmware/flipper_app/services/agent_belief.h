@@ -219,6 +219,13 @@ uint32_t flippergotchi_belief_candidate_cost_ms(
 #define FLIPPERGOTCHI_BELIEF_DWELL_STANDARD_MS (5000)
 #define FLIPPERGOTCHI_BELIEF_DWELL_DEEP_MS (10000)
 
+/** After this many visits a cell is considered well-sampled. Its rate and its
+ *  fluctuation are already understood, so further dwell on it is capped at QUICK
+ *  instead of being re-scored DEEP on transient spread. Honest A/B finding (§9.3):
+ *  the adaptive arm over-spent on already-known cells in a saturated environment.
+ *  Mirrored in `analysis/belief_model.py`. */
+#define FLIPPERGOTCHI_BELIEF_VISIT_WELL_SAMPLED (8)
+
 /**
  * Choose how long to observe on this instrument and channel.
  *

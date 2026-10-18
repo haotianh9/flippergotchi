@@ -39,6 +39,7 @@ SPREAD_LOW_X100 = 50
 DWELL_QUICK_MS = 3000
 DWELL_STANDARD_MS = 5000
 DWELL_DEEP_MS = 10000
+VISIT_WELL_SAMPLED = 8
 CHANNEL_SETTLE_MS = 300
 
 VALID, EMPTY, FAILED, UNKNOWN = "valid", "empty", "failed", "unknown"
@@ -311,6 +312,10 @@ def dwell_ms(belief: "Belief", action: str, channel: int) -> int:
     cell = belief.cells[belief.index(klass, channel)]
     if cell.visit_count == 0:
         return DWELL_DEEP_MS
+    # Well-sampled cell: its rate and fluctuation are already understood, so cap
+    # at QUICK instead of re-scoring DEEP on transient spread (§9.3 fix).
+    if cell.visit_count >= VISIT_WELL_SAMPLED:
+        return DWELL_QUICK_MS
     if cell.spread_x100 > SPREAD_HIGH_X100:
         return DWELL_DEEP_MS
     if cell.spread_x100 > SPREAD_LOW_X100:
@@ -452,6 +457,17 @@ def selftest() -> int:
     b.observe("Packet", 11, 100, 0, 10000, VALID, tick=3)  # 10/s after 30/s
     assert b.cells[b.index(PACKET, 11)].spread_x100 > SPREAD_LOW_X100, "spread tracks movement"
     assert dwell_ms(b, "Packet", 11) == DWELL_STANDARD_MS, "still-moving cell"
+    # Well-sampled cell: even with high spread it falls back to QUICK. This is the
+    # §9.3 fix - a saturated map must not keep re-scoring known cells DEEP.
+    well = Belief()
+    for i in range(VISIT_WELL_SAMPLED):
+        well.observe("Beacon", 6, 100, 0, 10000, VALID, tick=i + 10)
+    # A big rate jump after the cell is well understood: spread blows past the DEEP
+    # threshold (delta 7000 -> EWMA spread ~875), but the cell stays well-sampled.
+    well.observe("Beacon", 6, 800, 0, 10000, VALID, tick=99)
+    assert well.cells[well.index(BEACON, 6)].spread_x100 > SPREAD_HIGH_X100, "inflated spread"
+    assert well.cells[well.index(BEACON, 6)].visit_count >= VISIT_WELL_SAMPLED, "well-sampled"
+    assert dwell_ms(well, "Beacon", 6) == DWELL_QUICK_MS, "well-sampled cell caps at QUICK"
     assert candidate_cost_ms(DWELL_DEEP_MS, 11, 1) == 10300
     assert candidate_cost_ms(DWELL_QUICK_MS, 1, 1) == 3000, "same channel, no settle"
 

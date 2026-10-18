@@ -3,9 +3,11 @@
 **Status: partially implemented and hardware-verified.** Phases 0, 2 and 3 are in the tree and
 verified on real Flipper hardware (COM5): the unified agent core, the belief state, belief-driven
 passive selection, joint dwell selection, mission budget + autonomous stop, a controlled A/B pilot,
-and the three-mission outer-mode menu. Phases 4 (Owned Link), 5 (Protocol Lab) and 6 (unified v1.0)
-are **not started**. The A/B pilot does **not** yet show the adaptive policy beating v0.8 on discovery
-(see §9.3) — that is an open tuning item, not a completed win.
+and the three-mission outer-mode menu. The §9.3 over-spend finding is **fixed** (well-sampled cells
+cap at `QUICK`); the randomised multi-location A/B that would prove a discovery win is **not yet run**.
+Phases 4 (Owned Link), 5 (Protocol Lab) and 6 (unified v1.0) are **not started**. The A/B pilot does
+**not** yet show the adaptive policy beating v0.8 on discovery (see §9.3) — that remains an open
+question, not a completed win.
 This document replaces the earlier "parameter optimization" notes with a target contract and a staged
 plan. `AUTONOMOUS_AGENT.md` remains the record of what v0.8 actually does — do not mix the two.
 
@@ -366,6 +368,12 @@ fine-grained dwell control is unlikely to pay before the coarse choice is valida
 `STANDARD` / `DEEP` from cell state; the selector folds the chosen dwell into the value-per-second
 score (§5.3.1) and the executed dwell is recorded truthfully in the outcome `dwell_ms` field.
 
+A well-sampled cell (`visit_count >= FLIPPERGOTCHI_BELIEF_VISIT_WELL_SAMPLED`, currently 8) is
+capped at `QUICK` even when its `spread_x100` is still high. Intrinsic fluctuation after a cell is
+understood does not buy more dwell — this is the dwell-ladder fix for the §9.3 over-spend finding.
+The Python reference model mirrors it and a unit test pins the transition (DEEP/STANDARD before the
+threshold, QUICK at and after it, with spread climbing past 500 the whole time).
+
 ### 5.6 Two-layer control
 
 ```
@@ -561,15 +569,21 @@ discovery-reward that does not yet discount dwell cost against a saturated map, 
 offline replay is insufficient: the policy is *working as specified* yet does not yet beat the
 baseline on the discovery metric.
 
-**Two concrete consequences, not yet fixed:**
+**Two concrete consequences:**
 - The dwell ladder over-spends on already-known cells. A well-sampled cell whose beacon count merely
-  fluctuates keeps `spread_x100 > 500` and is re-scored `DEEP`; a high `visit_count` should pull it back
-  to `QUICK`. This is the highest-leverage tuning change and the most likely path to beating v0.8.
+  fluctuates keeps `spread_x100 > 500` and was re-scored `DEEP`; a high `visit_count` should pull it back
+  to `QUICK`. **Fixed in `flippergotchi_belief_dwell_ms()`** (`FLIPPERGOTCHI_BELIEF_VISIT_WELL_SAMPLED = 8`):
+  any cell at/above that visit count caps at `QUICK` regardless of spread. Verified by the Python
+  reference model and a unit test; the C mirror is unchanged in logic. A live 120 s COM5 run still
+  explores (one visit per channel), so it correctly stays `DEEP` on fresh cells — the QUICK path only
+  triggers on a saturated belief, which a short run does not build.
 - The comparison is a single pilot at one location/time. The spec demands randomised run order across
-  locations before any "beats baseline" claim. That experiment is not yet run.
+  locations before any "beats baseline" claim. That experiment is **not yet run**, so the discovery-win
+  question remains open even after the dwell fix.
 
-Reporting rule applied: the policy is implemented and verified to *execute* its choice; it is **not**
-claimed to improve discovery, because the pilot shows it does not, here.
+Reporting rule applied: the dwell fix is implemented and verified to *execute* correctly; it is **not**
+claimed to improve discovery, because the randomised multi-location A/B that would prove it has not been
+run.
 
 ---
 

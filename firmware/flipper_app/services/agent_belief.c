@@ -289,6 +289,17 @@ uint32_t flippergotchi_belief_dwell_ms(
     if(cell->visit_count == 0) {
         return FLIPPERGOTCHI_BELIEF_DWELL_DEEP_MS;
     }
+
+    /* Well-sampled cell: its rate and its fluctuation are already understood.
+       Further dwell mostly re-measures intrinsic noise and buys little, so cap at
+       the cheapest rung instead of being re-scored DEEP on transient spread. This
+       is the §9.3 fix: the adaptive arm spent 10 s on known cells in a saturated
+       map and ran fewer cycles than v0.8. A high visit_count should pull it back
+       to QUICK. */
+    if(cell->visit_count >= FLIPPERGOTCHI_BELIEF_VISIT_WELL_SAMPLED) {
+        return FLIPPERGOTCHI_BELIEF_DWELL_QUICK_MS;
+    }
+
     /* The rate estimate is still moving, so more samples are worth their cost. */
     if(cell->spread_x100 > FLIPPERGOTCHI_BELIEF_SPREAD_HIGH_X100) {
         return FLIPPERGOTCHI_BELIEF_DWELL_DEEP_MS;
