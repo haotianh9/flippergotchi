@@ -213,6 +213,17 @@
 #define FLIPPERGOTCHI_AUTO_PACKET_SNIFFER_INTERVAL (5)
 #endif
 
+/**
+ * How often the belief-driven selector may re-run AP Scan.
+ *
+ * AP Scan is the map refresher: running it every cycle would wake every nearby
+ * AP and crowd out the quieter instruments, so it stays rate-limited even though
+ * the selector now scores it on equal terms.
+ */
+#ifndef FLIPPERGOTCHI_AUTO_AP_SCAN_INTERVAL
+#define FLIPPERGOTCHI_AUTO_AP_SCAN_INTERVAL (10)
+#endif
+
 #ifndef FLIPPERGOTCHI_AUTO_TARGETED_BEACON_SNIFFER_INTERVAL
 #define FLIPPERGOTCHI_AUTO_TARGETED_BEACON_SNIFFER_INTERVAL (12)
 #endif

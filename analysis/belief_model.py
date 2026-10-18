@@ -33,6 +33,7 @@ CELL_COUNT = CLASS_COUNT * CHANNEL_COUNT
 EWMA_NUM = 32
 EWMA_DEN = 256
 EVENTS_UNKNOWN = 0xFFFFFFFF
+EXPLORATION_NUM = 200
 
 VALID, EMPTY, FAILED, UNKNOWN = "valid", "empty", "failed", "unknown"
 
@@ -88,6 +89,46 @@ class Cell:
     observation_state: str = UNKNOWN
     measured: bool = False
     rate_seeded: bool = False
+    novelty_count: int = 0
+    score_x100: int = 0
+    score_seeded: bool = False
+
+
+
+def reward_x100(
+    events_seen: int,
+    novelty: int,
+    exposure_ms: int,
+    observation_state: str,
+) -> int:
+    """Mission-projected reward, x100. Mirrors flippergotchi_belief_reward_x100().
+
+    Discovery dominates and repeats earn nothing, activity is capped so a frame
+    flood cannot buy an unbounded lead, and dwell is charged as real cost. Failed
+    and Unknown contribute nothing - counting them would reward the agent for
+    looking busy rather than for learning.
+    """
+    if observation_state not in (VALID, EMPTY):
+        return 0
+
+    reward = 0
+    if novelty > 0:
+        reward += 50 if novelty > 4 else novelty * 10
+
+    if events_seen != EVENTS_UNKNOWN and exposure_ms > 0:
+        per_sec = (events_seen * 1000) // exposure_ms
+        if per_sec > 15:
+            per_sec = 15
+        reward += per_sec
+
+    reward -= (exposure_ms // 1000) * 2
+    return reward
+
+
+def cell_value_x100(cell: Cell) -> int:
+    """Planning value: EWMA reward plus the under-sampling bonus."""
+    value = cell.score_x100 if cell.score_seeded else 0
+    return value + c_div(EXPLORATION_NUM, cell.visit_count + 1)
 
 
 @dataclass
@@ -104,6 +145,7 @@ class Belief:
         action: str,
         channel: int,
         events_seen: int,
+        novelty: int,
         exposure_ms: int,
         observation_state: str,
         tick: int = 0,
@@ -141,6 +183,16 @@ class Belief:
             cell.spread_x100 += c_div(
                 EWMA_NUM * (magnitude - cell.spread_x100), EWMA_DEN
             )
+
+        # Mission-projected reward, computed after the rate block because it too
+        # depends on the event count being known.
+        cell.novelty_count += novelty
+        reward = reward_x100(events_seen, novelty, exposure_ms, observation_state)
+        if not cell.score_seeded:
+            cell.score_x100 = reward
+            cell.score_seeded = True
+        else:
+            cell.score_x100 += c_div(EWMA_NUM * (reward - cell.score_x100), EWMA_DEN)
         self.update_count += 1
 
     def digest(self) -> dict[str, int]:
@@ -161,12 +213,17 @@ class Belief:
             "fault": fault,
             "unmeasured": CELL_COUNT - measured - empty - fault,
             "exposure_ms": total_exposure,
+            "novelty_count": sum(c.novelty_count for c in self.cells),
+            "best_score_x100": max(
+                (c.score_x100 for c in self.cells if c.score_seeded), default=0
+            ),
         }
 
 
 def replay(path: Path) -> int:
     belief = Belief()
     rows = 0
+    diffs = 0
     for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
         if not line.strip() or '"type":"outcome"' not in line:
             continue
@@ -179,7 +236,8 @@ def replay(path: Path) -> int:
         belief.observe(
             action=str(record.get("action") or ""),
             channel=int(record.get("channel") or 0),
-            events_seen=EVENTS_UNKNOWN,  # firmware passes UNKNOWN today
+            events_seen=int(record.get("events", EVENTS_UNKNOWN)),
+            novelty=int(record.get("novelty") or 0),
             exposure_ms=int(record.get("dwell_ms") or 0),
             observation_state=str(record.get("observation") or UNKNOWN),
             tick=int(record.get("tick") or 0),
@@ -191,29 +249,36 @@ def replay(path: Path) -> int:
         print(f"{mark} cycle={record.get('cycle')} action={record.get('action'):<10} "
               f"ch={record.get('channel')} {digest}")
         if digest != firmware_digest:
+            diffs += 1
             print(f"     firmware said: {firmware_digest}")
 
-    print(f"\n{rows} outcome record(s); model and firmware agree"
-          if rows else "no outcome records found")
-    return 0 if rows else 1
+    if not rows:
+        print("no outcome records found")
+        return 1
+    if diffs:
+        print(f"\n{diffs} of {rows} digest(s) DIFFER from the firmware")
+        return 1
+    print(f"\n{rows} outcome record(s); model and firmware agree")
+    return 0
 
 
 def selftest() -> int:
     belief = Belief()
-    belief.observe("APScan", 6, EVENTS_UNKNOWN, 15000, VALID, tick=100)
+    belief.observe("APScan", 6, EVENTS_UNKNOWN, 0, 15000, VALID, tick=100)
     assert belief.digest() == {
         "measured": 1, "empty": 0, "fault": 0,
         "unmeasured": CELL_COUNT - 1, "exposure_ms": 15000,
+        "novelty_count": 0, "best_score_x100": 0,
     }, "exposure/measured mismatch"
 
-    belief.observe("Beacon", 1, EVENTS_UNKNOWN, 5000, EMPTY, tick=200)
+    belief.observe("Beacon", 1, EVENTS_UNKNOWN, 0, 5000, EMPTY, tick=200)
     assert belief.digest()["empty"] == 1
     assert belief.digest()["exposure_ms"] == 20000
 
     # A failed run records the cost and the latest state, but must not erase the
     # evidence an earlier good run produced: `measured` is sticky by design, while
     # `observation_state` always reflects the most recent attempt.
-    belief.observe("Beacon", 1, EVENTS_UNKNOWN, 5000, FAILED, tick=300)
+    belief.observe("Beacon", 1, EVENTS_UNKNOWN, 0, 5000, FAILED, tick=300)
     assert belief.digest()["fault"] == 1
     assert belief.digest()["exposure_ms"] == 25000
     assert belief.cells[belief.index(BEACON, 1)].measured is True
@@ -221,40 +286,57 @@ def selftest() -> int:
 
     # Out-of-range channel is ignored entirely.
     before = belief.digest()
-    belief.observe("APScan", 99, EVENTS_UNKNOWN, 9000, VALID, tick=400)
+    belief.observe("APScan", 99, EVENTS_UNKNOWN, 0, 9000, VALID, tick=400)
     assert belief.digest() == before, "channel 99 must not touch the belief"
 
     # Same instrument collapses beacon/tracked/targeted into one cell.
-    belief.observe("TrackedAp", 6, EVENTS_UNKNOWN, 2000, VALID, tick=500)
-    belief.observe("TgtBeacon", 6, EVENTS_UNKNOWN, 2000, VALID, tick=600)
+    belief.observe("TrackedAp", 6, EVENTS_UNKNOWN, 0, 2000, VALID, tick=500)
+    belief.observe("TgtBeacon", 6, EVENTS_UNKNOWN, 0, 2000, VALID, tick=600)
     assert belief.cells[belief.index(BEACON, 6)].visit_count == 2
 
     # Rate stays untouched while the event count is unknown, even across repeats.
-    belief.observe("APScan", 6, EVENTS_UNKNOWN, 15000, VALID, tick=700)
+    belief.observe("APScan", 6, EVENTS_UNKNOWN, 0, 15000, VALID, tick=700)
     assert belief.cells[belief.index(APSCAN, 6)].rate_x100 == 0
 
     # The first *event-bearing* sample seeds the estimate outright, regardless of
     # how many count-only observations came before it.
-    belief.observe("APScan", 6, 30, 10000, VALID, tick=800)
+    belief.observe("APScan", 6, 30, 0, 10000, VALID, tick=800)
     cell = belief.cells[belief.index(APSCAN, 6)]
     first = c_div(30 * 100000, 10000)
     assert cell.rate_x100 == first, (cell.rate_x100, first)
 
     # Subsequent samples follow C truncating division.
-    belief.observe("APScan", 6, 70, 10000, VALID, tick=900)
+    belief.observe("APScan", 6, 70, 0, 10000, VALID, tick=900)
     delta = c_div(70 * 100000, 10000) - first
     assert cell.rate_x100 == first + c_div(EWMA_NUM * delta, EWMA_DEN)
 
     # A negative delta must still step by a C-truncated amount, not a floored one.
-    belief.observe("APScan", 6, 5, 10000, VALID, tick=1000)
+    belief.observe("APScan", 6, 5, 0, 10000, VALID, tick=1000)
     after = cell.rate_x100
     d2 = c_div(5 * 100000, 10000) - (first + c_div(EWMA_NUM * delta, EWMA_DEN))
     step = c_div(EWMA_NUM * d2, EWMA_DEN)
     assert step == int(EWMA_NUM * d2 / EWMA_DEN), (step, d2)
     assert cell.rate_x100 == after
 
-    print("selftest OK: C-mirroring arithmetic, three-state outcome handling, "
-          "instrument collapsing, channel bounds")
+    # Reward rule: discovery dominates and is capped, activity is capped, dwell is
+    # charged as real cost. Unknown/Failed earn nothing.
+    assert reward_x100(37, 37, 15000, VALID) == 50 + 2 - 30, "APScan-style reward"
+    assert reward_x100(EVENTS_UNKNOWN, 0, 15000, VALID) == -30, "empty activity"
+    assert reward_x100(10_000, 0, 10000, VALID) == 15 - 20, "activity capped at 15"
+    assert reward_x100(1, 1, 1000, EMPTY) == 10 + 1 - 2, "empty observation can earn"
+    assert reward_x100(100, 5, 5000, FAILED) == 0, "failed earns nothing"
+    assert reward_x100(100, 5, 5000, UNKNOWN) == 0, "unknown earns nothing"
+    assert reward_x100(37, 37, 15000, VALID) > reward_x100(500, 0, 15000, VALID), \
+        "discovery must outrank a frame flood"
+
+    # Exploration bonus decays and is never negative.
+    fresh, stale = Cell(), Cell()
+    stale.visit_count = 50
+    assert cell_value_x100(fresh) == EXPLORATION_NUM
+    assert cell_value_x100(stale) == c_div(EXPLORATION_NUM, 51)
+
+    print("selftest OK: C-mirroring arithmetic, reward rule, three-state outcome "
+          "handling, instrument collapsing, channel bounds")
     return 0
 
 

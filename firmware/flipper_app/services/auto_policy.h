@@ -3,6 +3,7 @@
 #include <furi.h>
 
 #include "action_outcome.h"
+#include "agent_belief.h"
 #include "action_registry.h"
 #include "capability_state.h"
 
@@ -22,6 +23,16 @@ typedef struct {
     bool has_channel_candidates;
     bool has_selected_profile;
     bool active_deauth_ready;
+    /**
+     * Phase 3: the belief the selector may consult. Optional — when NULL the
+     * policy behaves exactly like the v0.8 periodic baseline, which is what the
+     * controlled comparison against the new policy needs.
+     */
+    const FlipperGotchiBelief* belief;
+    /** Channel the scheduler currently favours, used as the survey channel. */
+    uint8_t survey_channel;
+    /** Channel the radio is on right now, for settle-cost accounting. */
+    uint8_t current_channel;
 } FlipperGotchiAutoPolicyContext;
 
 typedef struct {

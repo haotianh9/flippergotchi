@@ -1,5 +1,7 @@
 #include "auto_policy.h"
 
+#include "agent_belief.h"
+
 #include "app_config.h"
 
 #include <stdio.h>
@@ -46,6 +48,92 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_make(
     decision.valid = true;
     snprintf(decision.reason, sizeof(decision.reason), "%s", reason ? reason : "");
     return decision;
+}
+
+/**
+ * Belief-driven passive observation: the Survey core.
+ *
+ * Chooses among the passive discovery instruments by value per unit of time,
+ * `value_x100 * 1000 / cost_ms`, where cost includes the channel-settle penalty.
+ * With an empty belief every cell ties on the exploration bonus, so the first pick
+ * is AP Scan — the correct bootstrap — and the cheapest instrument wins afterwards.
+ *
+ * Scope is deliberately narrow: only instruments that the periodic policy already
+ * considers auto-eligible can appear, so this cannot widen what the agent is
+ * allowed to do, only reorder what it looks at. When `belief` is NULL this is
+ * exactly the v0.8 baseline, which keeps the controlled comparison honest.
+ */
+static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
+    const FlipperGotchiAutoPolicyState* state,
+    const FlipperGotchiAutoPolicyContext* context,
+    bool benchmark_mode) {
+    if(!state || !context) {
+        return flippergotchi_auto_policy_make(
+            FlipperGotchiActionKindBeaconSniffer, "baseline: no scheduler state");
+    }
+
+    FlipperGotchiActionKind best = FlipperGotchiActionKindBeaconSniffer;
+    if(benchmark_mode || !context->belief) {
+        return flippergotchi_auto_policy_make(
+            best, benchmark_mode ? "benchmark: scheduler beacon dwell" :
+                                   "baseline: scheduler-driven passive observation");
+    }
+
+    uint8_t channel = context->survey_channel;
+    if(channel < 1 || channel > FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT) {
+        channel = 1;
+    }
+
+    /* Candidate set: always the scheduler beacon dwell, plus whatever the
+       periodic intervals already permit. Intervals stay as a ceiling, so this
+       cannot make Packet Sniffer run every cycle. */
+    FlipperGotchiActionKind candidates[3];
+    size_t candidate_count = 0;
+    candidates[candidate_count++] = FlipperGotchiActionKindBeaconSniffer;
+    if(flippergotchi_auto_policy_due(
+           state, FlipperGotchiActionKindPacketSniffer, FLIPPERGOTCHI_AUTO_PACKET_SNIFFER_INTERVAL)) {
+        candidates[candidate_count++] = FlipperGotchiActionKindPacketSniffer;
+    }
+    if(flippergotchi_auto_policy_due(
+           state, FlipperGotchiActionKindApScan, FLIPPERGOTCHI_AUTO_AP_SCAN_INTERVAL)) {
+        candidates[candidate_count++] = FlipperGotchiActionKindApScan;
+    }
+
+    int32_t best_value = 0;
+    bool have_best = false;
+    int32_t best_score_x100 = 0;
+    for(size_t i = 0; i < candidate_count; i++) {
+        FlipperGotchiActionKind candidate = candidates[i];
+        if(!flippergotchi_auto_policy_action_ready(context, candidate)) continue;
+
+        uint32_t cost_ms =
+            flippergotchi_belief_candidate_cost_ms(candidate, channel, context->current_channel);
+        int32_t value_x100 =
+            flippergotchi_belief_action_value_x100(context->belief, candidate, channel);
+        /* Value per second of real time, including settle. */
+        int32_t per_second_x100 =
+            (int32_t)(((int64_t)value_x100 * 1000) / (cost_ms ? cost_ms : 1));
+
+        if(!have_best || per_second_x100 > best_value) {
+            have_best = true;
+            best_value = per_second_x100;
+            best = candidate;
+            best_score_x100 = value_x100;
+        }
+    }
+
+    char reason[96];
+    snprintf(
+        reason,
+        sizeof(reason),
+        "survey: belief value %ld.%02ld/s on ch%u (cost %lu ms)",
+        (long)(best_value / 100),
+        (long)(best_value % 100),
+        (unsigned int)channel,
+        (unsigned long)flippergotchi_belief_candidate_cost_ms(
+            best, channel, context->current_channel));
+    (void)best_score_x100;
+    return flippergotchi_auto_policy_make(best, reason);
 }
 
 void flippergotchi_auto_policy_reset(FlipperGotchiAutoPolicyState* state) {
@@ -165,8 +253,5 @@ FlipperGotchiAutoDecision flippergotchi_auto_policy_select(
             "discovery: periodic packet sniffer coverage");
     }
 
-    return flippergotchi_auto_policy_make(
-        FlipperGotchiActionKindBeaconSniffer,
-        benchmark_mode ? "benchmark: scheduler beacon dwell" :
-                         "baseline: scheduler-driven passive observation");
+    return flippergotchi_auto_policy_belief_survey(state, context, benchmark_mode);
 }

@@ -51,6 +51,10 @@ typedef enum {
  */
 #define FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN 0xFFFFFFFFu
 
+/** Exploration bonus numerator, per under-sampled cell. Kept alongside the rate
+ *  weights so both are mirrored by the Python model. */
+#define FLIPPERGOTCHI_BELIEF_EXPLORATION_NUM 200
+
 /** EWMA weight, as a numerator over 256. 1/8 ≈ responds within ~8 observations. */
 #define FLIPPERGOTCHI_BELIEF_EWMA_NUM 32
 #define FLIPPERGOTCHI_BELIEF_EWMA_DEN 256
@@ -79,6 +83,12 @@ typedef struct {
      * into an EWMA from zero instead of becoming the estimate.
      */
     bool rate_seeded;
+    /** New entities (BSSIDs) first seen at this cell, cumulative. */
+    uint32_t novelty_count;
+    /** EWMA of mission-projected reward, x100. This is the planner's value signal. */
+    int32_t score_x100;
+    /** True once score_x100 has been seeded. */
+    bool score_seeded;
 } FlipperGotchiBeliefCell;
 
 typedef struct {
@@ -109,6 +119,7 @@ void flippergotchi_belief_observe(
     FlipperGotchiActionKind action,
     uint8_t channel,
     uint32_t events_seen,
+    uint32_t novelty,
     uint32_t exposure_ms,
     FlipperGotchiObservationOutcome observation_state);
 
@@ -143,6 +154,53 @@ typedef struct {
     uint32_t fault_cells;
     uint32_t unmeasured_cells;
     uint32_t total_exposure_ms;
+    uint32_t novelty_count;
+    int32_t best_score_x100;
 } FlipperGotchiBeliefDigest;
 
 FlipperGotchiBeliefDigest flippergotchi_belief_digest(const FlipperGotchiBelief* belief);
+
+/**
+ * Mission-projected reward of one observation, x100.
+ *
+ * Deliberately a single documented rule rather than a tuned set of weights: the
+ * Survey objective is "learn the environment per unit time", so reward is
+ * discovery + activity, minus the dwell the observation cost.
+ *
+ * `Failed` and `Unknown` contribute nothing — that is the whole point of the
+ * three-level outcome, since counting them would reward the agent for looking
+ * busy rather than for learning.
+ *
+ * Mirrored exactly in `analysis/belief_model.py`.
+ */
+int32_t flippergotchi_belief_reward_x100(
+    uint32_t events_seen,
+    uint32_t novelty,
+    uint32_t exposure_ms,
+    FlipperGotchiObservationOutcome observation_state);
+
+/**
+ * Planning value of a cell: EWMA reward plus an exploration bonus that favours
+ * under-sampled cells.
+ *
+ * The bonus is `K*100/(visits+1)` rather than a sqrt-of-log UCB term, because a
+ * monotone integer surrogate is cheap enough for 64 MHz and has no libm
+ * dependency. It preserves the property that matters early: never-visited cells
+ * outrank exhaustively-known ones.
+ */
+int32_t flippergotchi_belief_cell_value_x100(const FlipperGotchiBeliefCell* cell);
+
+/** Value of "run this action on this channel next", before any time cost. */
+int32_t flippergotchi_belief_action_value_x100(
+    const FlipperGotchiBelief* belief,
+    FlipperGotchiActionKind action,
+    uint8_t channel);
+
+/**
+ * Estimated wall-clock cost of a candidate in ms: channel settle plus dwell.
+ * Compared against value, this is what turns the selection into value-per-time.
+ */
+uint32_t flippergotchi_belief_candidate_cost_ms(
+    FlipperGotchiActionKind action,
+    uint8_t channel,
+    uint8_t current_channel);

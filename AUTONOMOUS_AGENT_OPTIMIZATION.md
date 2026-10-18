@@ -179,7 +179,7 @@ A `detection_confidence` per cell expresses "if the target were present at typic
 would this dwell have seen it?" — the quantity that stops the agent from concluding an AP does not exist
 because a 3 s dwell missed it.
 
-### 4.5 Implemented and verified on hardware
+### 4.4 Implemented and verified on hardware
 
 `services/agent_belief.{h,c}` exists and runs on the device. Verified against real Flipper
 runs (`experiments/flipper_sd/devrun_2026-10-18_*`), not only in simulation:
@@ -208,7 +208,7 @@ retained hardware runs.
 **Not done:** the belief is recorded, not yet *used*. `channel_scheduler` still scores channels
 on its own, and no planner consumes the belief. That is Phase 3.
 
-### 4.4 Memory budget
+### 4.5 Memory budget
 
 Provisional engineering budget, to be confirmed by `sizeof()` and heap measurement, not assumed:
 
@@ -250,7 +250,42 @@ fixed-step MDP is a modelling error worth avoiding from the start.
 
 Only candidates satisfying mission scope, hardware capability, and resource budget enter the comparison.
 
-### 5.3 Dwell is discrete first
+### 5.3 Implemented: the belief now drives the selection
+
+`auto_policy_select()` no longer falls through to a hardcoded beacon dwell. Its passive
+fallback is now `flippergotchi_auto_policy_belief_survey()`, which scores the passive
+discovery instruments by **value per unit of real time**:
+
+```
+J(a) = value_x100 * 1000 / cost_ms      cost_ms = dwell + 300 ms settle if switching
+value_x100 = EWMA reward + 200/(visits+1)
+```
+
+Reward, in one documented rule: **discovery dominates and is capped** (a new BSSID is worth
+up to 50, and repeats earn nothing), **activity is capped** at 15/s so a frame flood cannot
+buy an unbounded lead, and **dwell is charged as real cost** at 2 points per second.
+`Failed` and `Unknown` earn nothing.
+
+Verified arithmetic, from a real device run (AP Scan, ch1, 37 events, 37 new BSSIDs, 15 s):
+`+50 discovery, +2 activity, −30 dwell = 22`, which is exactly the `best_score_x100` the
+firmware reported and the Python model reproduced.
+
+Three deliberate constraints:
+
+- **The candidate set cannot widen.** Only instruments the periodic policy already treated
+  as auto-eligible can appear, so this cannot give the agent new permissions — it only
+  reorders what it looks at.
+- **Intervals stay as a ceiling.** Packet Sniffer still needs its interval to be due, so
+  belief selection cannot make it run every cycle.
+- **`belief == NULL` is the v0.8 baseline.** That is the control arm for the benchmark, and
+  it is what `benchmark_mode` uses.
+
+Attribution rule worth stating: the belief cell is keyed on **the channel the decision was
+scored against** (`survey_channel_used`), not on whatever channel turns out to be active
+afterwards. The scheduler rotates channels, and attributing to the post-hoc channel would
+file evidence under the wrong cell.
+
+### 5.4 Dwell is discrete first
 
 Start with three dwells — **3 s / 5 s / 10 s** for beacon and packet modes — rather than optimising a
 continuous 1.5–15 s range. At 300 ms settle, a 3 s dwell already spends ~10 % of its budget on switching;
@@ -258,7 +293,7 @@ fine-grained dwell control is unlikely to pay before the coarse choice is valida
 
 `AP Scan` and CSI keep their hardware-validated durations.
 
-### 5.4 Two-layer control
+### 5.5 Two-layer control
 
 ```
 Mission Planner      →  "what is most worth knowing now?"     (slow, explainable FSM)
@@ -445,8 +480,8 @@ independent repeated observation, and their own misses acknowledged.
 | --- | --- | --- | --- |
 | **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **in progress** — shared interface (outcome model, logging, offline reporting) landed; `MissionKind` and the mission definitions themselves are not yet in code |
 | **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **in progress** — execution + observation types, fault/empty separation, outcome logging and analyzer reporting are in; timeout detection, UART-overflow accounting and fault backoff are still missing |
-| **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **gate met** — `agent_belief.c` + `belief_model.py` agree byte-for-byte on retained hardware logs; *not yet consumed by the scheduler* |
-| **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | not started |
+| **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **done** — agreement verified on retained device logs, including novelty and score |
+| **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **in progress** — belief-driven passive selection is running on hardware and the reward rule is verified; no budget, no autonomous stop, no controlled A/B comparison yet |
 | **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | not started |
 | **5** | Protocol-Lab mission | precondition checks, authorization, execution record and evidence verification form a closed loop | not started |
 | **6** | Unified v1.0 | switching missions leaves no stale state; long unattended runs show no serious resource fault | not started |

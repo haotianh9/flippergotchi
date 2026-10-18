@@ -1,5 +1,7 @@
 #include "agent_belief.h"
 
+#include "app_config.h"
+
 #include <string.h>
 
 static bool flippergotchi_belief_channel_valid(uint8_t channel) {
@@ -80,12 +82,14 @@ void flippergotchi_belief_observe(
     FlipperGotchiActionKind action,
     uint8_t channel,
     uint32_t events_seen,
+    uint32_t novelty,
     uint32_t exposure_ms,
     FlipperGotchiObservationOutcome observation_state) {
     if(!belief || !flippergotchi_belief_channel_valid(channel)) return;
 
     FlipperGotchiBeliefCell* cell = &belief->cells[flippergotchi_belief_index(
         flippergotchi_observation_class_for_action(action), channel)];
+    int32_t reward = 0;
 
     /* Exposure and visit count always advance: the radio really did spend this time
        on this channel, and skipping them would understate what the agent paid. */
@@ -107,6 +111,19 @@ void flippergotchi_belief_observe(
     /* No real counter yet: leave the rate alone rather than driving it toward zero
        and calling a busy channel quiet. */
     if(events_seen == FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN) return;
+
+    cell->novelty_count += novelty;
+
+    reward = flippergotchi_belief_reward_x100(
+        events_seen, novelty, exposure_ms, observation_state);
+    if(!cell->score_seeded) {
+        cell->score_x100 = reward;
+        cell->score_seeded = true;
+    } else {
+        cell->score_x100 += (FLIPPERGOTCHI_BELIEF_EWMA_NUM *
+                             (reward - cell->score_x100)) /
+                            FLIPPERGOTCHI_BELIEF_EWMA_DEN;
+    }
 
     /* events per second, x100 to stay integral. */
     int32_t sample_x100 =
@@ -176,6 +193,10 @@ FlipperGotchiBeliefDigest flippergotchi_belief_digest(const FlipperGotchiBelief*
     for(size_t i = 0; i < FLIPPERGOTCHI_BELIEF_CELL_COUNT; i++) {
         const FlipperGotchiBeliefCell* cell = &belief->cells[i];
         digest.total_exposure_ms += cell->exposure_ms;
+        digest.novelty_count += cell->novelty_count;
+        if(cell->score_seeded && cell->score_x100 > digest.best_score_x100) {
+            digest.best_score_x100 = cell->score_x100;
+        }
         if(cell->observation_state == FlipperGotchiObservationFailed) {
             digest.fault_cells++;
         } else if(cell->measured) {
@@ -189,4 +210,72 @@ FlipperGotchiBeliefDigest flippergotchi_belief_digest(const FlipperGotchiBelief*
         }
     }
     return digest;
+}
+
+int32_t flippergotchi_belief_reward_x100(
+    uint32_t events_seen,
+    uint32_t novelty,
+    uint32_t exposure_ms,
+    FlipperGotchiObservationOutcome observation_state) {
+    /* Only a usable observation can earn anything. A failed or unwired run costs
+       time and must not look like success. */
+    if(observation_state != FlipperGotchiObservationValid &&
+       observation_state != FlipperGotchiObservationEmpty) {
+        return 0;
+    }
+
+    int32_t reward = 0;
+
+    /* Discovery dominates: a new BSSID is the clearest evidence the environment
+       was misread. Repeats earn nothing, so 500 duplicate beacons cannot buy
+       their way back to the front of the queue. */
+    if(novelty > 0) {
+        reward += novelty > 4 ? 50 : (int32_t)(novelty * 10);
+    }
+
+    /* Activity, capped so a flood of frames on one channel is not unbounded. */
+    if(events_seen != FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN && exposure_ms > 0) {
+        uint32_t per_sec = (events_seen * 1000u) / exposure_ms;
+        if(per_sec > 15) per_sec = 15;
+        reward += (int32_t)per_sec;
+    }
+
+    /* Time actually spent is a real cost, 2 points per second. */
+    reward -= (int32_t)((exposure_ms / 1000u) * 2);
+
+    return reward;
+}
+
+int32_t flippergotchi_belief_cell_value_x100(const FlipperGotchiBeliefCell* cell) {
+    if(!cell) return 0;
+
+    int32_t value = cell->score_seeded ? cell->score_x100 : 0;
+    /* Under-sampled cells are preferred; a cell that has been visited 100 times
+       is well understood and earns no exploration credit. */
+    value += FLIPPERGOTCHI_BELIEF_EXPLORATION_NUM /
+             (int32_t)(cell->visit_count + 1u);
+    return value;
+}
+
+int32_t flippergotchi_belief_action_value_x100(
+    const FlipperGotchiBelief* belief,
+    FlipperGotchiActionKind action,
+    uint8_t channel) {
+    if(!belief || !flippergotchi_belief_channel_valid(channel)) return 0;
+
+    const FlipperGotchiBeliefCell* cell = &belief->cells[flippergotchi_belief_index(
+        flippergotchi_observation_class_for_action(action), channel)];
+    return flippergotchi_belief_cell_value_x100(cell);
+}
+
+uint32_t flippergotchi_belief_candidate_cost_ms(
+    FlipperGotchiActionKind action,
+    uint8_t channel,
+    uint8_t current_channel) {
+    uint32_t cost = flippergotchi_action_dwell_ms(action);
+    /* Switching channels is not free: the radio needs settle time. */
+    if(channel != current_channel) {
+        cost += FLIPPERGOTCHI_CHANNEL_SETTLE_MS;
+    }
+    return cost;
 }

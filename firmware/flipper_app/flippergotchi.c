@@ -229,6 +229,11 @@ typedef struct {
     FlipperGotchiAutoPolicyState auto_policy;
     /** Phase-2 belief state: per (instrument class, channel) estimates. */
     FlipperGotchiBelief belief;
+    /** Per-action event baseline, so deltas are real counts. */
+    uint32_t event_snapshot;
+    uint32_t bssid_snapshot;
+    /** Channel the current decision was scored against, for belief attribution. */
+    uint8_t survey_channel_used;
     FlipperGotchiCapabilityState capabilities;
     FlipperGotchiWindowStats window;
     volatile bool stop_requested;
@@ -4057,6 +4062,29 @@ static FlipperGotchiActionOutcome
         outcome.observation = app->latest_speed_test_seen ? FlipperGotchiObservationValid :
                                                             FlipperGotchiObservationEmpty;
         break;
+    /* Passive instruments have no dedicated validity flag, but they do have a real
+       event counter. Events arriving during the dwell *is* the observation: nonzero
+       means the instrument saw something, zero means it looked and saw nothing.
+       Leaving these `Unknown` would exclude every passive run from learning, which
+       is exactly the behaviour that made the old feedback useless. */
+    case FlipperGotchiActionKindApScan:
+    case FlipperGotchiActionKindBeaconSniffer:
+    case FlipperGotchiActionKindTrackedAp:
+    case FlipperGotchiActionKindPacketSniffer:
+    case FlipperGotchiActionKindActiveScan:
+    case FlipperGotchiActionKindDirectedActiveScan:
+    case FlipperGotchiActionKindPassiveCsiSummary:
+    case FlipperGotchiActionKindPassiveCsiRaw:
+    case FlipperGotchiActionKindRouterCsiSummary:
+    case FlipperGotchiActionKindRouterCsiRaw:
+    case FlipperGotchiActionKindEapolCaptureManual:
+    case FlipperGotchiActionKindEapolCaptureDeauthLab:
+    case FlipperGotchiActionKindActiveDeauthTrial:
+        outcome.observation =
+            (app->telemetry_events > app->event_snapshot) ?
+                FlipperGotchiObservationValid :
+                FlipperGotchiObservationEmpty;
+        break;
     default:
         break;
     }
@@ -4087,8 +4115,9 @@ static void flippergotchi_write_action_outcome_locked(
         "{\"type\":\"outcome\",\"session_id\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
         "\"action\":\"%s\",\"execution\":\"%s\",\"observation\":\"%s\","
         "\"channel\":%u,\"dwell_ms\":%lu,\"policy_reason\":\"%s\","
+        "\"events\":%lu,\"novelty\":%lu,"
         "\"belief\":{\"measured\":%lu,\"empty\":%lu,\"fault\":%lu,\"unmeasured\":%lu,"
-        "\"exposure_ms\":%lu}}\n",
+        "\"exposure_ms\":%lu,\"novelty_count\":%lu,\"best_score_x100\":%ld}}\n",
         app->session_id,
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
@@ -4099,11 +4128,15 @@ static void flippergotchi_write_action_outcome_locked(
         (unsigned long)(action < FlipperGotchiActionKindCount ?
                             flippergotchi_action_dwell_ms(action) : 0),
         app->active_policy_reason,
+        (unsigned long)(app->telemetry_events - app->event_snapshot),
+        (unsigned long)(app->unique_bssids - app->bssid_snapshot),
         (unsigned long)(digest ? digest->measured_cells : 0),
         (unsigned long)(digest ? digest->empty_cells : 0),
         (unsigned long)(digest ? digest->fault_cells : 0),
         (unsigned long)(digest ? digest->unmeasured_cells : 0),
-        (unsigned long)(digest ? digest->total_exposure_ms : 0));
+        (unsigned long)(digest ? digest->total_exposure_ms : 0),
+        (unsigned long)(digest ? digest->novelty_count : 0),
+        (long)(digest ? digest->best_score_x100 : 0));
 }
 
 static int32_t flippergotchi_automation_worker(void* context) {
@@ -4168,6 +4201,12 @@ static int32_t flippergotchi_automation_worker(void* context) {
             deauth_reason,
             sizeof(deauth_reason));
 
+        /* Phase 3: hand the policy the belief it should be selecting against. */
+        uint8_t scheduler_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
+        policy_context.belief = &app->belief;
+        policy_context.survey_channel = scheduler_channel;
+        policy_context.current_channel = app->active_channel;
+
         FlipperGotchiAutoDecision decision =
             flippergotchi_auto_policy_select(&app->auto_policy, &policy_context, benchmark_mode);
         if(!decision.valid) {
@@ -4183,6 +4222,16 @@ static int32_t flippergotchi_automation_worker(void* context) {
         strlcpy(app->active_policy_reason, decision.reason, sizeof(app->active_policy_reason));
         flippergotchi_write_module_metadata_locked(app, "cycle");
         furi_mutex_release(app->io_mutex);
+
+        /* Baseline the cumulative counters *before* running, so the delta taken
+           after the action is what this action actually saw. Without this the
+           belief rate would mix in everything since boot. */
+        app->event_snapshot = app->telemetry_events;
+        app->bssid_snapshot = app->unique_bssids;
+        /* Remember which channel this decision was scored against. The scheduler
+           rotates channels, so attributing the observation to "whatever is active
+           now" would file the evidence under the wrong belief cell. */
+        app->survey_channel_used = policy_context.survey_channel;
 
         if(decision.action == FlipperGotchiActionKindActiveDeauthTrial) {
             flippergotchi_active_trial_worker(app);
@@ -4211,7 +4260,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
         /* Phase-2 belief: record where we looked and how the run ended. The event
            count is deliberately UNKNOWN until Phase 3 wires per-action counters. */
-        uint8_t belief_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
+        uint8_t belief_channel = app->survey_channel_used;
         if(belief_channel < 1 || belief_channel > FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT) {
             belief_channel = app->active_channel;
         }
@@ -4223,7 +4272,8 @@ static int32_t flippergotchi_automation_worker(void* context) {
             &app->belief,
             decision.action,
             belief_channel,
-            FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN,
+            app->telemetry_events - app->event_snapshot,
+            app->unique_bssids - app->bssid_snapshot,
             flippergotchi_action_dwell_ms(decision.action),
             outcome.observation);
 
@@ -4276,6 +4326,12 @@ static bool flippergotchi_module_allowlist_ready(
 }
 
 static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKind action) {
+    /* Baseline the cumulative counters before anything runs, so a later delta is
+       what *this* action actually saw. Doing it here (rather than only in the auto
+       loop) is what makes single-shot runs produce honest counts too. */
+    app->event_snapshot = app->telemetry_events;
+    app->bssid_snapshot = app->unique_bssids;
+
     if(!app->uart) {
         flippergotchi_write_start_debug(app, "error: uart unavailable\n");
         flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "UART unavailable");
@@ -4456,7 +4512,7 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
         outcome.observation = flippergotchi_action_outcome(app, app->running_action)
                                   .observation;
 
-        uint8_t belief_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
+        uint8_t belief_channel = app->survey_channel_used;
         if(belief_channel < 1 || belief_channel > FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT) {
             belief_channel = app->active_channel;
         }
@@ -4468,7 +4524,8 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
             &app->belief,
             app->running_action,
             belief_channel,
-            FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN,
+            app->telemetry_events - app->event_snapshot,
+            app->unique_bssids - app->bssid_snapshot,
             flippergotchi_action_dwell_ms(app->running_action),
             outcome.observation);
 
