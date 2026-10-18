@@ -63,6 +63,9 @@ import fgutil
 ### 4. `experiments/` — retained run data
 
 - `flipper_sd/` — dated `devrun_*` bundles plus `supplemental/`
+- `experiments/flipper_sd/CAPTURES.md` — index of every `raw_frames/*.pcap`: frames, EAPOL-Key
+  count, mode-22000 records, SSID. Only one of 25 carries a handshake, so check here before
+  searching for evidence
 - `scheduler_optimization/` — the auto-agent improvement record: progress table, the offline
   reward validation, and the hardware verification. Start at
   `experiments/scheduler_optimization/README.md`
