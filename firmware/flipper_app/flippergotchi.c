@@ -83,6 +83,8 @@ typedef enum {
     FlipperGotchiOuterModeConnect,
     FlipperGotchiOuterModeActive,
     FlipperGotchiOuterModeUtility,
+    FlipperGotchiOuterModeOwnedLink,
+    FlipperGotchiOuterModeProtocolLab,
     FlipperGotchiOuterModeCount,
 } FlipperGotchiOuterMode;
 
@@ -429,6 +431,17 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_utility_actions[] 
     FlipperGotchiActionKindHelp,
 };
 
+/* Missions (spec §3.2): user-selected, never auto-switched, marked "Manual first".
+ * Owned Link and Protocol Lab delegate to their manual actions for now; the
+ * autonomous mission loop is not started for them, so they cannot escalate into
+ * unattended active work on their own. */
+static const FlipperGotchiActionKind flippergotchi_outer_mode_owned_link_actions[] = {
+    FlipperGotchiActionKindRouterLinkCheck,
+};
+static const FlipperGotchiActionKind flippergotchi_outer_mode_protocol_lab_actions[] = {
+    FlipperGotchiActionKindEapolCaptureManual,
+};
+
 typedef struct {
     const char* name;
     const char* tag;
@@ -467,6 +480,16 @@ static const FlipperGotchiOuterModeDef flippergotchi_outer_modes[] = {
          .tag = "util",
          .actions = flippergotchi_outer_mode_utility_actions,
          .action_count = COUNT_OF(flippergotchi_outer_mode_utility_actions)},
+    [FlipperGotchiOuterModeOwnedLink] =
+        {.name = "Owned Link (Manual first)",
+         .tag = "owned",
+         .actions = flippergotchi_outer_mode_owned_link_actions,
+         .action_count = COUNT_OF(flippergotchi_outer_mode_owned_link_actions)},
+    [FlipperGotchiOuterModeProtocolLab] =
+        {.name = "Protocol Lab (Manual first)",
+         .tag = "proto",
+         .actions = flippergotchi_outer_mode_protocol_lab_actions,
+         .action_count = COUNT_OF(flippergotchi_outer_mode_protocol_lab_actions)},
 };
 
 static bool flippergotchi_outer_mode_valid(FlipperGotchiOuterMode mode) {
@@ -547,6 +570,22 @@ static FlipperGotchiOuterMode flippergotchi_outer_mode_previous(FlipperGotchiOut
 static FlipperGotchiOuterMode flippergotchi_outer_mode_next(FlipperGotchiOuterMode mode) {
     mode = flippergotchi_outer_mode_normalize(mode);
     return (FlipperGotchiOuterMode)((mode + 1U) % FlipperGotchiOuterModeCount);
+}
+
+/* Map a selected outer mode to its mission. Only the two mission modes change the
+ * kind; everything else is a manual single action and keeps the default Survey
+ * mission. This is why a mission can never auto-promote: the kind follows the
+ * user's selection, it is never inferred from what an action observed. */
+static FlipperGotchiMissionKind flippergotchi_outer_mode_mission_kind(
+    FlipperGotchiOuterMode mode) {
+    switch(flippergotchi_outer_mode_normalize(mode)) {
+    case FlipperGotchiOuterModeOwnedLink:
+        return FlipperGotchiMissionOwnedLink;
+    case FlipperGotchiOuterModeProtocolLab:
+        return FlipperGotchiMissionProtocolLab;
+    default:
+        return FlipperGotchiMissionSurvey;
+    }
 }
 
 static const char* flippergotchi_path_label(const char* path) {
@@ -2913,7 +2952,7 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         app->action_log,
         app->module_json,
         sizeof(app->module_json),
-        "{\"type\":\"action\",\"outer_mode\":\"%s\",\"transport_kind\":\"%s\","
+        "{\"type\":\"action\",\"outer_mode\":\"%s\",\"mission\":\"%s\",\"transport_kind\":\"%s\","
         "\"output_kind\":\"%s\",\"risk_level\":\"%s\",\"session_id\":\"%s\","
         "\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
         "\"action\":\"%s\",\"strategy\":\"%s\",\"manual_allowed\":%s,"
@@ -2923,6 +2962,7 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         "\"raw_frame_bytes\":%lu,\"raw_frame_truncated\":%s,"
         "\"raw_log\":\"%s\",\"raw_frame_log\":\"%s\",\"telemetry_log\":\"%s\",\"windows_log\":\"%s\"}\n",
         flippergotchi_outer_mode_name(flippergotchi_action_outer_mode(descriptor->kind)),
+        flippergotchi_mission_name(app->mission.mission),
         flippergotchi_action_transport_name(descriptor->transport_kind),
         flippergotchi_action_output_name(descriptor->output_kind),
         flippergotchi_action_risk_name(descriptor->risk_level),
@@ -4430,7 +4470,8 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     app->action_config.allowlist_ok = allowlist_ok;
     flippergotchi_auto_policy_reset(&app->auto_policy);
     flippergotchi_belief_reset(&app->belief);
-    flippergotchi_mission_reset(&app->mission, FlipperGotchiMissionSurvey);
+    flippergotchi_mission_reset(
+        &app->mission, flippergotchi_outer_mode_mission_kind(app->selected_outer_mode));
     app->mission.budget_ms = FLIPPERGOTCHI_AUTO_MISSION_BUDGET_MS;
     app->mission.max_cycles = FLIPPERGOTCHI_AUTO_MISSION_MAX_CYCLES;
     app->mission.marginal_floor_x100 = FLIPPERGOTCHI_AUTO_MARGINAL_FLOOR_X100;

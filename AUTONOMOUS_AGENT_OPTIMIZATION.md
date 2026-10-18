@@ -1,6 +1,11 @@
 # FlipperGotchi Autonomous Agent — vNext Target Specification
 
-**Status: specification. Nothing in the v0.9 sections is implemented yet.**
+**Status: partially implemented and hardware-verified.** Phases 0, 2 and 3 are in the tree and
+verified on real Flipper hardware (COM5): the unified agent core, the belief state, belief-driven
+passive selection, joint dwell selection, mission budget + autonomous stop, a controlled A/B pilot,
+and the three-mission outer-mode menu. Phases 4 (Owned Link), 5 (Protocol Lab) and 6 (unified v1.0)
+are **not started**. The A/B pilot does **not** yet show the adaptive policy beating v0.8 on discovery
+(see §9.3) — that is an open tuning item, not a completed win.
 This document replaces the earlier "parameter optimization" notes with a target contract and a staged
 plan. `AUTONOMOUS_AGENT.md` remains the record of what v0.8 actually does — do not mix the two.
 
@@ -116,6 +121,14 @@ Missions are **user-selected, never auto-switched**. Internal action planning is
 transitions between missions are deferred until the single-mission loop is stable, because cross-mission
 state handoff is the single largest source of subtle bugs here.
 
+**UI status (basic, in code):** the three missions appear in the outer-mode menu — `Auto` (Survey),
+`Owned Link (Manual first)`, `Protocol Lab (Manual first)`. Owned Link delegates to `Router Link Check`
+and Protocol Lab to `EAPOL Capture Manual`; both run as single manual actions. The autonomous loop is
+guarded so it only starts for `AutoAgent` / `SchedulerBenchmark`, which structurally prevents Owned Link
+or Protocol Lab from escalating into unattended active work. `app->mission.kind` follows the user's
+selected mode (never inferred from observation) and is logged in the module metadata. The richer
+mission-specific planning for Owned Link / Protocol Lab remains Phase 4 / Phase 5.
+
 ### 3.3 Action eligibility, not action existence
 
 Every action needs four independent properties. v0.8 collapses several of them into one `transport_kind`
@@ -205,8 +218,10 @@ and Python's `//` floors. `--selftest` pins the semantics; `--replay` re-derives
 from a module log and diffs it against what the firmware wrote. Both currently agree on the
 retained hardware runs.
 
-**Not done:** the belief is recorded, not yet *used*. `channel_scheduler` still scores channels
-on its own, and no planner consumes the belief. That is Phase 3.
+**Belief is now used (Phase 3 landed).** `auto_policy_select()` scores passive instruments by
+value-per-second using the dwell the agent would actually pick (see §5.3); the survey dwell is
+jointly chosen from the three-step ladder (see §5.5) and applied to execution and logged truthfully.
+The Python reference agrees with the firmware on real COM5 runs (8/8 cycles including exposure).
 
 ### 4.5 Memory budget
 
@@ -285,6 +300,29 @@ scored against** (`survey_channel_used`), not on whatever channel turns out to b
 afterwards. The scheduler rotates channels, and attributing to the post-hoc channel would
 file evidence under the wrong cell.
 
+#### 5.3.1 Dwell is chosen jointly with the action (implemented, hardware-verified)
+
+The dwell is part of the candidate, not a fixed property of the action. For each passive
+candidate the selector computes
+
+```
+dwell_ms   = flippergotchi_belief_dwell_ms(belief, candidate, channel)   # QUICK/STANDARD/DEEP
+cost_ms    = dwell_ms + (channel != current_channel ? 300 ms settle : 0)
+per_second = value_x100 * 1000 / cost_ms
+```
+
+and picks the candidate with the highest value-per-second. `flippergotchi_belief_dwell_ms()`
+returns `DEEP` for a never-measured cell or one whose rate is still moving (`spread_x100 >
+500`), `STANDARD` for a widening cell (`spread_x100 > 50`), and `QUICK` for a settled cell.
+AP Scan and the CSI family keep their hardware-validated durations and are scored on those.
+
+The chosen `dwell_ms` is applied through `dwell_override_ms[]` and reaches both the ESP32
+command and the outcome record. On hardware the survey reason reads e.g.
+`survey: value 0.20/s ch11 dwell 10000 ms (cost 10000 ms)` and the outcome `dwell_ms` field
+matches it exactly (verified `devrun_2026-10-18_154115_Auto`, `devrun_2026-10-18_154922_Auto`).
+The belief exposure now uses the true executed dwell too, so the Python replay agrees with the
+firmware on every cycle (8/8) including `exposure_ms`.
+
 ### 5.4 Mission, budget and autonomous stop
 
 `services/mission_state.{h,c}` carries the `MissionKind` enum from Phase 0 plus the
@@ -323,6 +361,10 @@ continuous 1.5–15 s range. At 300 ms settle, a 3 s dwell already spends ~10 % 
 fine-grained dwell control is unlikely to pay before the coarse choice is validated.
 
 `AP Scan` and CSI keep their hardware-validated durations.
+
+**Implemented and verified on hardware.** `flippergotchi_belief_dwell_ms()` returns `QUICK` /
+`STANDARD` / `DEEP` from cell state; the selector folds the chosen dwell into the value-per-second
+score (§5.3.1) and the executed dwell is recorded truthfully in the outcome `dwell_ms` field.
 
 ### 5.6 Two-layer control
 
@@ -503,16 +545,42 @@ Randomising run order matters: time-of-day traffic drift will otherwise masquera
 Ground truth for "the complete map" does not exist from a single radio. Reference sets must be built from
 independent repeated observation, and their own misses acknowledged.
 
+### 9.3 First controlled A/B pilot (honest result: not yet a win)
+
+Two same-location runs at the same ~110 s budget, launched back-to-back on COM5:
+
+| Arm | Cycles | Events | New BSSIDs | dwell ladder used |
+| --- | ---: | ---: | ---: | --- |
+| Policy (adaptive dwell) | 8 | 816 | 42 | 5 k / 10 k / 15 k |
+| Baseline (`Bench`, v0.8 scheduler) | 12 | 683 | 48 | 5 k / 10 k / 15 k |
+
+The adaptive arm found **fewer** new BSSIDs (42 vs 48) and ran **fewer** cycles (8 vs 12). The deeper
+dwell (10 s) it chose on fresh cells costs more wall-time per cycle, so in an already-mapped, low-novelty
+environment it trades cycles for dwell it does not need. This is the expected failure mode of a
+discovery-reward that does not yet discount dwell cost against a saturated map, and it is exactly why
+offline replay is insufficient: the policy is *working as specified* yet does not yet beat the
+baseline on the discovery metric.
+
+**Two concrete consequences, not yet fixed:**
+- The dwell ladder over-spends on already-known cells. A well-sampled cell whose beacon count merely
+  fluctuates keeps `spread_x100 > 500` and is re-scored `DEEP`; a high `visit_count` should pull it back
+  to `QUICK`. This is the highest-leverage tuning change and the most likely path to beating v0.8.
+- The comparison is a single pilot at one location/time. The spec demands randomised run order across
+  locations before any "beats baseline" claim. That experiment is not yet run.
+
+Reporting rule applied: the policy is implemented and verified to *execute* its choice; it is **not**
+claimed to improve discovery, because the pilot shows it does not, here.
+
 ---
 
 ## 10. Roadmap
 
 | Phase | Deliverable | Gate (must all hold, not "feels done") | Status |
 | --- | --- | --- | --- |
-| **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **in progress** — shared interface (outcome model, logging, offline reporting) landed; `MissionKind` and the mission definitions themselves are not yet in code |
+| **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **done** — `MissionKind` enum, shared outcome/belief/mission state, the three-mission outer-mode menu with `Manual first` markers, and the JSONL `mission` field are all in code and build on hardware |
 | **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **in progress** — execution + observation types, fault/empty separation, outcome logging and analyzer reporting are in; timeout detection, UART-overflow accounting and fault backoff are still missing |
 | **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **done** — agreement verified on retained device logs, including novelty and score |
-| **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **in progress** — belief-driven passive selection is running on hardware and the reward rule is verified; no budget, no autonomous stop, no controlled A/B comparison yet |
+| **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **done (pilot)** — belief-driven selection, joint dwell selection, budget + autonomous stop all run on hardware and are verified; controlled A/B pilot done (see §9.3). The pilot does **not yet** show the adaptive policy beating v0.8 on discovery in a saturated environment, so policy tuning continues |
 | **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | not started |
 | **5** | Protocol-Lab mission | precondition checks, authorization, execution record and evidence verification form a closed loop | not started |
 | **6** | Unified v1.0 | switching missions leaves no stale state; long unattended runs show no serious resource fault | not started |
