@@ -428,6 +428,12 @@ python analysis/extract_handshake.py \
   -o session25.hc22000
 ```
 
+**Audit outcome (2026-10-18, owned AP):** both records passed the allowlist; 51 built-in words and
+1,349 rule-expanded candidates produced **no hit**, in 13.1 s (103 guesses/s — the rate
+`bench_pmk.py` predicts). That rules out "trivially guessable from a tiny list" and nothing more: it
+covers ~5×10⁻¹⁰ of an 8-character lowercase+digit keyspace. Full record in
+`data/handshake_audit/README.md`.
+
 ### Key Limits
 
 - Exhaustive/rule-based cracking is out of scope by design.

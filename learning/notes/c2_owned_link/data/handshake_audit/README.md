@@ -35,6 +35,38 @@ python analysis/extract_handshake.py \
 Auditing that capture against a dictionary is still gated: it must be an owned BSSID in
 `active_targets.txt`, and the tool refuses to run without `--i-own-this-network`.
 
+### Audit result (2026-10-18, owned AP)
+
+```bash
+python analysis/extract_handshake.py \
+  learning/evidence/manual_reconnect_primary_2026-06-17/flippergotchi/raw_frames/session_25.pcap \
+  -o session25.hc22000
+
+python analysis/audit_handshake.py \
+  --capture session25.hc22000 \
+  --owned-bssid <redacted-bssid> \
+  --wordlist rules.txt \
+  --i-own-this-network
+```
+
+| Run | Candidates | Wall time | Result |
+| --- | ---: | ---: | --- |
+| built-in dictionary | 51 | < 1 s | no hit |
+| + rules expansion (suffixes, case, leet, reverse) | 1,349 | 13.1 s | no hit |
+
+- Both records (EAPOL and PMKID) parsed and passed the allowlist; both reported
+  `not in this small dictionary`.
+- 1,349 guesses in 13.1 s is **103 guesses/s**, which matches `bench_pmk.py` exactly — a useful
+  cross-check that the audit engine is doing real PBKDF2 work at the expected rate.
+- Coverage was 1.3×10³ candidates against a 2.8×10¹² space for an 8-character lowercase+digit
+  passphrase, i.e. about 5×10⁻¹⁰ of the keyspace. **This is not a strength verdict.** It only rules
+  out "trivially guessable from a tiny list".
+- A cryptographic validity check (`--known-password`) was not run, because that requires the
+  passphrase. Structural validity is confirmed (M1–M4 present, nonces consistent, PMKID emitted).
+
+No derived `.hc22000` is committed — only the synthetic fixture is. The real hash stays in the
+working tree, consistent with the `*.pcap` policy.
+
 | Record | AP BSSID | Passphrase (synthetic) | Expected result |
 | --- | --- | --- | --- |
 | 0 | `<redacted-bssid>` (owned) | `password123` | dictionary **hit** -> WEAK |
