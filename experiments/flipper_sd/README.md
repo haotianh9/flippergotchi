@@ -2,6 +2,12 @@
 
 This folder keeps the Flipper-path data artifacts.
 
+## Capture Index
+
+[CAPTURES.md](CAPTURES.md) lists every `raw_frames/*.pcap` with its frame count, EAPOL-Key count and
+mode-22000 records. Only **one** of the 25 captures carries a complete handshake — check there first
+before hunting for evidence.
+
 ## Top-Level Layout
 
 - `devrun_2026-05-23_*`

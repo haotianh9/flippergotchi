@@ -443,6 +443,34 @@ re-derivation that reproduced the captured PMKID exactly. Two lessons follow:
 - firmware redaction covers log lines (`-p <redacted>`), **not** the profile store — that file is now
   untracked and gitignored, but it was in git history, so the passphrase should be rotated.
 
+#### Could Any Search Method Have Found It?
+
+Worth answering honestly, because "the profile file leaked it" is not the same as "it was crackable".
+
+The passphrase is 10 characters of digits and uppercase letters, with no ambiguous characters
+(`0`, `1`, `O`, `I`, `L` all absent) — the shape of a vendor-generated default, not a human choice.
+That shape is *not* evidence of a weak generator: a uniform 36-character string shows exactly this
+digit/letter arrangement about 1 time in 38, so one sample proves nothing about the rule.
+
+| Route | Space / cost | Verdict |
+| --- | --- | --- |
+| Dictionary (51 words) | 51 | tried, miss |
+| Dictionary + rules | 1,349 | tried, miss |
+| Derivation from BSSID/SSID (base-36 mapping) | O(1) | tried, no match |
+| Uniform brute force, 36¹⁰ | 3.7×10¹⁵ guesses | ≈1.1 million years at the measured 103 H/s; still ≈112 years at 10,000× that rate |
+| Mask, assuming shape `DDDDLDLLDL` | 4.6×10¹¹ | ≈141 years at 103 H/s — and the shape is an assumption, not a finding |
+
+No search-based route was going to work at any rate this project can reach. The only method that would
+have beaten it is **structure knowledge**: if the vendor derives the default from a PRNG seeded by a
+serial number or MAC, the passphrase is *derivable* in O(1) instead of *searchable*. That needs the
+vendor's algorithm and the seed — neither is present in the capture, and the capture exposes nothing
+about the generator. That is a research/OSINT path, not a compute path.
+
+The lesson matches the Cluster 3 finding: **length and structure dominate everything.** A 10-character
+random default is already out of reach; going to 12 characters multiplies the work by 36² = 1,296.
+
+> Full capture index: `experiments/flipper_sd/CAPTURES.md` — 25 captures, exactly one with EAPOL.
+
 ### Key Limits
 
 - Exhaustive/rule-based cracking is out of scope by design.
