@@ -400,9 +400,33 @@ Results from the run quoted above are retained at
 
 ### Retained Data
 
-- `data/handshake_audit/selfcheck.hc22000` — synthetic known-answer fixture only (no real handshake
-  committed). The tool's `--self-test` reproduces both a PMKID and an EAPOL vector from a known
-  passphrase, so the implementation is verifiable without exposing any real network secret.
+**Real capture (present in the tree, deliberately not in git).** The session-25 EAPMan run from
+`2026-06-17 23:15:22` (channel 11, 18 s dwell) contains a **complete 4-way handshake**:
+
+- `learning/evidence/manual_reconnect_primary_2026-06-17/flippergotchi/raw_frames/session_25.pcap`
+  (identical copy of the experiment-store original
+  `experiments/flipper_sd/devrun_2026-06-17_231522_EAPMan/.../session_25.pcap`,
+  md5 `7a0a066e6a78c73687399cd696b01b2b`)
+- AP: SSID `<redacted-target>`, BSSID `<redacted-bssid>` — client `<redacted-mac>`
+- 114 frames, of which 8 are EAPOL-Key: **M1 ×1, M2 ×1, M3 ×5, M4 ×1**, and M1 carries a PMKID KDE
+- extracting it yields **2 records**: one `WPA*02` (4-way) and one `WPA*01` (PMKID), same BSSID/client/SSID
+
+`*.pcap` is gitignored by policy, so this capture lives in the working tree rather than in the
+repository. That is also why a plain `git ls-files` search does not find it — search the filesystem,
+not the index.
+
+**Committed fixture.** `data/handshake_audit/selfcheck.hc22000` is a synthetic known-answer fixture
+for the lab SSID `Lesson21-Lab` (fake passphrases). The tool's `--self-test` reproduces both a PMKID
+and an EAPOL vector from a known passphrase, so the implementation is verifiable in CI without
+committing any real network secret.
+
+Reproduce the real-capture extraction:
+
+```bash
+python analysis/extract_handshake.py \
+  learning/evidence/manual_reconnect_primary_2026-06-17/flippergotchi/raw_frames/session_25.pcap \
+  -o session25.hc22000
+```
 
 ### Key Limits
 

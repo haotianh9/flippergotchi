@@ -5,9 +5,35 @@ It contains no real network secret and no real capture.
 
 ## Files
 
-- `selfcheck.hc22000` - three hashcat mode-22000 PMKID records
+- `selfcheck.hc22000` - three hashcat mode-22000 PMKID records (synthetic)
 - `pmk_bench_2026-10-18.json` - measured PMK-derivation rates from `analysis/bench_pmk.py`
   (per-implementation H/s, the 802.11i known-answer check, and candidate-generation rates)
+
+## Real Capture
+
+A real, complete 4-way handshake for the owned AP **`<redacted-target>`** (`<redacted-bssid>`,
+client `<redacted-mac>`) exists in the shared evidence store:
+
+```
+learning/evidence/manual_reconnect_primary_2026-06-17/flippergotchi/raw_frames/session_25.pcap
+```
+
+- source run: `experiments/flipper_sd/devrun_2026-06-17_231522_EAPMan` (channel 11, 18 s dwell)
+- md5 `7a0a066e6a78c73687399cd696b01b2b` (byte-identical to the experiment-store original)
+- 114 frames, 8 EAPOL-Key: **M1 ×1, M2 ×1, M3 ×5, M4 ×1**; M1 carries a PMKID KDE
+- `analysis/extract_handshake.py` yields **2 records** — one `WPA*02` (4-way) and one `WPA*01` (PMKID)
+
+It is **not** in this folder and **not** in git: `*.pcap` is gitignored by policy, so the capture lives
+in the working tree only. `git ls-files` will not show it — search the filesystem instead.
+
+```bash
+python analysis/extract_handshake.py \
+  learning/evidence/manual_reconnect_primary_2026-06-17/flippergotchi/raw_frames/session_25.pcap \
+  -o session25.hc22000
+```
+
+Auditing that capture against a dictionary is still gated: it must be an owned BSSID in
+`active_targets.txt`, and the tool refuses to run without `--i-own-this-network`.
 
 | Record | AP BSSID | Passphrase (synthetic) | Expected result |
 | --- | --- | --- | --- |
@@ -15,7 +41,7 @@ It contains no real network secret and no real capture.
 | 1 | `<redacted-bssid>` (owned) | `correct horse battery staple` | no hit |
 | 2 | `de:ad:be:ef:00:01` (foreign) | `password123` | **rejected** by the allowlist |
 
-SSID used by all three records: `Lesson21-Lab`. Client MAC: `aa:bb:cc:dd:ee:ff`.
+SSID used by all three fixture records: `Lesson21-Lab`. Client MAC: `aa:bb:cc:dd:ee:ff`.
 
 ## Measuring The KDF Rate
 
