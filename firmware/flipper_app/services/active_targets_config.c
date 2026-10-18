@@ -37,6 +37,7 @@ void flippergotchi_active_targets_config_reset(FlipperGotchiActiveTargetsConfig*
         "%s",
         FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_CLIENT_MAC_2);
     config->secondary.channel = FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL_2;
+    config->protocol_lab_authorized = false;
 }
 
 static void flippergotchi_active_targets_apply_value(
@@ -61,6 +62,9 @@ static void flippergotchi_active_targets_apply_value(
         snprintf(config->secondary.client_mac, sizeof(config->secondary.client_mac), "%s", value);
     } else if(strcmp(key, "secondary_channel") == 0) {
         config->secondary.channel = (uint8_t)strtoul(value, NULL, 10);
+    } else if(strcmp(key, "protocol_lab_authorized") == 0) {
+        config->protocol_lab_authorized =
+            (strcmp(value, "1") == 0 || strcmp(value, "true") == 0);
     }
 }
 
@@ -152,7 +156,8 @@ bool flippergotchi_active_targets_config_save(
             text,
             sizeof(text),
             "primary_ssid=%s\nprimary_bssid=%s\nprimary_client_mac=%s\nprimary_channel=%u\n"
-            "secondary_ssid=%s\nsecondary_bssid=%s\nsecondary_client_mac=%s\nsecondary_channel=%u\n",
+            "secondary_ssid=%s\nsecondary_bssid=%s\nsecondary_client_mac=%s\nsecondary_channel=%u\n"
+            "protocol_lab_authorized=%s\n",
             config->primary.ssid,
             config->primary.bssid,
             config->primary.client_mac,
@@ -160,7 +165,8 @@ bool flippergotchi_active_targets_config_save(
             config->secondary.ssid,
             config->secondary.bssid,
             config->secondary.client_mac,
-            (unsigned int)config->secondary.channel);
+            (unsigned int)config->secondary.channel,
+            config->protocol_lab_authorized ? "1" : "0");
         if(len > 0 && (size_t)len < sizeof(text)) {
             ok = storage_file_write(file, text, (size_t)len) == (size_t)len;
             if(ok) storage_file_sync(file);

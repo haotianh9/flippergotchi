@@ -390,6 +390,58 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+    /* Phase 4: Owned-Link autonomous mission. Router transport only — it tends
+       the OWNER's own access point (connect, maintain link, router CSI). It never
+       injects frames at third parties, so it cannot widen what the operator may
+       do. Not a manual single action; it launches the mission loop. */
+    {
+        .kind = FlipperGotchiActionKindOwnedLinkAgent,
+        .name = "Owned Link Agent",
+        .short_name = "OLink",
+        .strategy = "owned-link-mission",
+        .command = "",
+        .transport_kind = FlipperGotchiActionTransportRouter,
+        .output_kind = FlipperGotchiActionOutputLinkRssi,
+        .risk_level = FlipperGotchiActionRiskLow,
+        .dwell_ms = 0,
+        .capability_flags = FlipperGotchiActionCapWifiSession | FlipperGotchiActionCapLinkRssi,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = true,
+        .requires_router_session = true,
+        .requires_allowlist = false,
+        .writes_windows = true,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
+    /* Phase 5: Protocol-Lab autonomous mission. A CLOSED loop for an AUTHORISED
+       lab target only. It captures EAPOL passively and verifies the evidence; it
+       NEVER transmits deauth. Deauth stays a separate, manual, allowlist-gated
+       action and is never reached from this loop. requires_allowlist gates the
+       target; an explicit authorisation flag (set by a manual capture or config)
+       gates the loop itself. */
+    {
+        .kind = FlipperGotchiActionKindProtocolLabAgent,
+        .name = "Protocol Lab Agent",
+        .short_name = "PLab",
+        .strategy = "protocol-lab-mission",
+        .command = "",
+        .transport_kind = FlipperGotchiActionTransportPassive,
+        .output_kind = FlipperGotchiActionOutputTelemetry,
+        .risk_level = FlipperGotchiActionRiskMedium,
+        .dwell_ms = 0,
+        .capability_flags = FlipperGotchiActionCapNone,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = false,
+        .requires_router_session = false,
+        .requires_allowlist = true,
+        .writes_windows = true,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
     {
         .kind = FlipperGotchiActionKindWiFiProfiles,
         .name = "WiFi Profiles",

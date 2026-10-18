@@ -245,6 +245,18 @@
 #define FLIPPERGOTCHI_AUTO_LOW_VALUE_STREAK_LIMIT (8)
 #endif
 
+/* Phase 4 Owned-Link mission tuning. The mission tends the owner's own router:
+ * connect, keep the link, and periodically pull router CSI. */
+#ifndef FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS
+#define FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS (3)
+#endif
+#ifndef FLIPPERGOTCHI_OWNED_LINK_CSI_EVERY
+#define FLIPPERGOTCHI_OWNED_LINK_CSI_EVERY (4)
+#endif
+#ifndef FLIPPERGOTCHI_OWNED_LINK_BACKOFF_MS
+#define FLIPPERGOTCHI_OWNED_LINK_BACKOFF_MS (3000)
+#endif
+
 #ifndef FLIPPERGOTCHI_AUTO_AP_SCAN_INTERVAL
 #define FLIPPERGOTCHI_AUTO_AP_SCAN_INTERVAL (10)
 #endif

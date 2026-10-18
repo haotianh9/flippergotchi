@@ -51,6 +51,10 @@ typedef enum {
     FlipperGotchiActionKindEapolCaptureManual,
     FlipperGotchiActionKindEapolCaptureDeauthLab,
     FlipperGotchiActionKindActiveDeauthTrial,
+    /** Phase 4: autonomous Owned-Link mission launcher (router transport only). */
+    FlipperGotchiActionKindOwnedLinkAgent,
+    /** Phase 5: autonomous Protocol-Lab mission launcher (passive capture only). */
+    FlipperGotchiActionKindProtocolLabAgent,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
     FlipperGotchiActionKindHelp,

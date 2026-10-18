@@ -317,6 +317,10 @@ typedef struct {
     uint16_t latest_ping_loss_pct;
     bool latest_speed_test_seen;
     uint32_t latest_speed_test_mbps_x100;
+    /** Phase 5: EAPOL frames seen in the most recent capture window, copied out
+     *  before the window is finished so the Protocol-Lab loop can verify
+     *  handshake evidence without racing the window reset. */
+    uint16_t last_eapol_observed;
 } FlipperGotchiApp;
 
 static void flippergotchi_profiles_menu_callback(void* context, uint32_t index);
@@ -431,14 +435,19 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_utility_actions[] 
     FlipperGotchiActionKindHelp,
 };
 
-/* Missions (spec §3.2): user-selected, never auto-switched, marked "Manual first".
- * Owned Link and Protocol Lab delegate to their manual actions for now; the
- * autonomous mission loop is not started for them, so they cannot escalate into
- * unattended active work on their own. */
+/* Missions (spec §3.2): user-selected, never auto-switched. Each mission mode's
+ * first action is its autonomous launcher; the remaining entries are the manual
+ * building blocks the mission is allowed to use, selectable by the operator.
+ * The mission KIND follows the user's selection — it is never inferred from an
+ * observation — so a mission can never silently switch into a different one. */
 static const FlipperGotchiActionKind flippergotchi_outer_mode_owned_link_actions[] = {
+    FlipperGotchiActionKindOwnedLinkAgent,
     FlipperGotchiActionKindRouterLinkCheck,
+    FlipperGotchiActionKindRouterSpeedTest,
+    FlipperGotchiActionKindRouterCsiSummary,
 };
 static const FlipperGotchiActionKind flippergotchi_outer_mode_protocol_lab_actions[] = {
+    FlipperGotchiActionKindProtocolLabAgent,
     FlipperGotchiActionKindEapolCaptureManual,
 };
 
@@ -481,12 +490,12 @@ static const FlipperGotchiOuterModeDef flippergotchi_outer_modes[] = {
          .actions = flippergotchi_outer_mode_utility_actions,
          .action_count = COUNT_OF(flippergotchi_outer_mode_utility_actions)},
     [FlipperGotchiOuterModeOwnedLink] =
-        {.name = "Owned Link (Manual first)",
+        {.name = "Owned Link",
          .tag = "owned",
          .actions = flippergotchi_outer_mode_owned_link_actions,
          .action_count = COUNT_OF(flippergotchi_outer_mode_owned_link_actions)},
     [FlipperGotchiOuterModeProtocolLab] =
-        {.name = "Protocol Lab (Manual first)",
+        {.name = "Protocol Lab",
          .tag = "proto",
          .actions = flippergotchi_outer_mode_protocol_lab_actions,
          .action_count = COUNT_OF(flippergotchi_outer_mode_protocol_lab_actions)},
@@ -3636,6 +3645,12 @@ static int32_t flippergotchi_targeted_beacon_sniffer_worker(void* context) {
 static int32_t flippergotchi_eapol_manual_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind action = app->running_action;
+
+    /* Phase 5: a deliberate manual EAPOL capture is the operator's explicit
+     * authorisation gesture for the autonomous Protocol-Lab loop. It does not
+     * persist (the loaded config defaults to false), so it must be repeated each
+     * session — there is no silent, permanent enable. */
+    app->active_targets_config.protocol_lab_authorized = true;
     FlipperGotchiEapolCapturePlan plan;
     char reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
     uint8_t fallback_channel = flippergotchi_action_preview_channel(app, action);
@@ -3769,6 +3784,7 @@ static int32_t flippergotchi_eapol_manual_worker(void* context) {
     bool raw_frame_seen = false;
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
     observed_eapol = app->window.eapol;
+    app->last_eapol_observed = (uint16_t)observed_eapol;
     raw_frame_seen = app->raw_frame_artifact_seen;
     flippergotchi_window_finish_locked(app, stop_waiting ? "stop" : "module-complete");
     furi_mutex_release(app->io_mutex);
@@ -3884,6 +3900,7 @@ static int32_t flippergotchi_eapol_deauth_worker(void* context) {
     bool raw_frame_seen = false;
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
     observed_eapol = app->window.eapol;
+    app->last_eapol_observed = (uint16_t)observed_eapol;
     raw_frame_seen = app->raw_frame_artifact_seen;
     flippergotchi_window_finish_locked(app, stop_waiting ? "stop" : "module-complete");
     furi_mutex_release(app->io_mutex);
@@ -4182,9 +4199,218 @@ static void flippergotchi_write_action_outcome_locked(
         (long)(digest ? digest->best_score_x100 : 0));
 }
 
+/* Phase 4 — Owned-Link autonomous mission.
+ *
+ * Tends the OWNER's own router: connect, hold the link, and characterise it with
+ * router CSI on a cadence. It is router-transport only — it never injects frames
+ * at third parties, so launching it cannot widen what the operator is permitted
+ * to do. Connect failures are backed off and, after a bounded number of attempts,
+ * the mission stops (it never thrashes the radio forever). Capability re-probe
+ * and (re)connect happen inside router_or_csi_worker every cycle, which gives
+ * radio recovery and link re-establishment for free. */
+static int32_t flippergotchi_owned_link_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    const FlipperGotchiActionKind selected_action = FlipperGotchiActionKindOwnedLinkAgent;
+    uint32_t connect_failures = 0;
+    uint32_t cycle_count = 0;
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    flippergotchi_router_link_state_reset_locked(app);
+    furi_mutex_release(app->io_mutex);
+
+    while(!app->stop_requested) {
+        FlipperGotchiStopReason stop_reason =
+            flippergotchi_mission_should_stop(&app->mission, furi_get_tick());
+        if(stop_reason != FlipperGotchiStopNone) {
+            furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            snprintf(
+                app->active_policy_reason,
+                sizeof(app->active_policy_reason),
+                "mission %s stopped after %lu cycle(s), %lu ms",
+                flippergotchi_stop_reason_name(stop_reason),
+                (unsigned long)app->mission.cycles,
+                (unsigned long)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick()));
+            flippergotchi_write_module_metadata_locked(app, "mission-stop");
+            furi_mutex_release(app->io_mutex);
+            break;
+        }
+
+        /* Mission plan: keep the link with RouterLinkCheck each cycle; on a
+           cadence, characterise it with RouterCsiSummary (only if the radio
+           reports CSI capability). */
+        FlipperGotchiActionKind step = FlipperGotchiActionKindRouterLinkCheck;
+        if((cycle_count % FLIPPERGOTCHI_OWNED_LINK_CSI_EVERY) ==
+               (FLIPPERGOTCHI_OWNED_LINK_CSI_EVERY - 1U) &&
+           flippergotchi_capability_state_supports(
+               &app->capabilities,
+               FlipperGotchiActionCapCsi | FlipperGotchiActionCapWifiSession)) {
+            step = FlipperGotchiActionKindRouterCsiSummary;
+        }
+
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        app->running_action = step;
+        strlcpy(
+            app->active_policy_reason,
+            step == FlipperGotchiActionKindRouterCsiSummary ?
+                "owned-link: router CSI characterisation" :
+                "owned-link: connect + maintain link",
+            sizeof(app->active_policy_reason));
+        /* Fresh connect-failure flag for this cycle (the link handler only sets
+           it on failure, so without this a single old failure would persist). */
+        app->router_connect_failed = false;
+        flippergotchi_write_module_metadata_locked(app, "cycle");
+        furi_mutex_release(app->io_mutex);
+
+        flippergotchi_router_or_csi_worker(app);
+
+        /* Connect-failure handling. */
+        if(step == FlipperGotchiActionKindRouterLinkCheck && app->router_connect_failed) {
+            connect_failures++;
+            furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            snprintf(
+                app->active_policy_reason,
+                sizeof(app->active_policy_reason),
+                "owned-link: connect failed %lu/%lu, backing off",
+                (unsigned long)connect_failures,
+                (unsigned long)FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS);
+            flippergotchi_write_module_metadata_locked(app, "owned-link-fault");
+            furi_mutex_release(app->io_mutex);
+            if(connect_failures >= FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS) {
+                furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+                snprintf(
+                    app->active_policy_reason,
+                    sizeof(app->active_policy_reason),
+                    "owned-link: router unavailable after %lu attempts",
+                    (unsigned long)connect_failures);
+                flippergotchi_write_module_metadata_locked(app, "mission-stop");
+                furi_mutex_release(app->io_mutex);
+                break;
+            }
+            if(flippergotchi_wait_or_stop(app, FLIPPERGOTCHI_OWNED_LINK_BACKOFF_MS)) break;
+            continue;
+        }
+        connect_failures = 0;
+
+        flippergotchi_mission_note_value(&app->mission, 0);
+        cycle_count++;
+
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        app->running_action = selected_action;
+        furi_mutex_release(app->io_mutex);
+    }
+
+    return 0;
+}
+
+/* Phase 5 — Protocol-Lab autonomous mission.
+ *
+ * A CLOSED loop for an AUTHORISED lab target only. It captures EAPOL passively
+ * and verifies the evidence; it NEVER transmits deauth frames — deauth stays a
+ * separate, manual, allowlist-gated action and is never reached from this loop.
+ * Two gates prevent silent escalation:
+ *   1. requires_allowlist (enforced in start_run) — a target must be configured.
+ *   2. protocol_lab_authorized — set only by a deliberate manual EAPOL capture in
+ *      this session (or protocol_lab_authorized=1 in config). Without it the loop
+ *      refuses to run and stops. */
+static int32_t flippergotchi_protocol_lab_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    const FlipperGotchiActionKind selected_action = FlipperGotchiActionKindProtocolLabAgent;
+
+    if(!app->active_targets_config.protocol_lab_authorized) {
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        flippergotchi_model_set_status(
+            app, FlipperGotchiRunStateError, "Protocol Lab: not authorised");
+        snprintf(
+            app->active_policy_reason,
+            sizeof(app->active_policy_reason),
+            "protocol-lab: blocked; authorize (manual capture or protocol_lab_authorized=1)");
+        flippergotchi_write_module_metadata_locked(app, "protocol-lab-blocked");
+        furi_mutex_release(app->io_mutex);
+        return 0;
+    }
+
+    while(!app->stop_requested) {
+        FlipperGotchiStopReason stop_reason =
+            flippergotchi_mission_should_stop(&app->mission, furi_get_tick());
+        if(stop_reason != FlipperGotchiStopNone) {
+            furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            snprintf(
+                app->active_policy_reason,
+                sizeof(app->active_policy_reason),
+                "mission %s stopped after %lu cycle(s), %lu ms",
+                flippergotchi_stop_reason_name(stop_reason),
+                (unsigned long)app->mission.cycles,
+                (unsigned long)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick()));
+            flippergotchi_write_module_metadata_locked(app, "mission-stop");
+            furi_mutex_release(app->io_mutex);
+            break;
+        }
+
+        /* Only a PASSIVE EAPOL capture is performed here. No transmission. */
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        app->running_action = FlipperGotchiActionKindEapolCaptureManual;
+        strlcpy(
+            app->active_policy_reason,
+            "protocol-lab: passive EAPOL capture (no transmit)",
+            sizeof(app->active_policy_reason));
+        flippergotchi_write_module_metadata_locked(app, "cycle");
+        furi_mutex_release(app->io_mutex);
+
+        flippergotchi_eapol_manual_worker(app);
+
+        /* Evidence verification. A 4-way handshake exchange yields at least two
+           EAPOL frames in a single reconnect capture, so >= 2 is our "handshake
+           validated" signal. */
+        bool handshake = app->last_eapol_observed >= 2U;
+
+        /* Execution + evidence record. */
+        FlipperGotchiEapolCapturePlan plan;
+        memset(&plan, 0, sizeof(plan));
+        plan.channel = app->active_channel;
+        snprintf(
+            plan.ssid, sizeof(plan.ssid), "%s", app->active_targets_config.primary.ssid);
+        snprintf(
+            plan.bssid, sizeof(plan.bssid), "%s", app->active_targets_config.primary.bssid);
+        char note[96];
+        snprintf(
+            note,
+            sizeof(note),
+            "handshake=%s authorized=yes",
+            handshake ? "validated" : "no");
+        flippergotchi_eapol_capture_write_log(
+            app->action_log,
+            &plan,
+            "Protocol Lab (Auto)",
+            handshake ? "handshake-validated" :
+                        (app->last_eapol_observed > 0 ? "eapol-observed" : "eapol-missed"),
+            app->mission.cycles,
+            furi_get_tick(),
+            (int)app->last_eapol_observed,
+            note);
+
+        flippergotchi_mission_note_value(&app->mission, 0);
+
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        app->running_action = selected_action;
+        furi_mutex_release(app->io_mutex);
+    }
+
+    return 0;
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
+
+    /* Phase 4/5: the two mission launchers run their own closed loops. They are
+       handled here, before the generic manual-action fallback, so selecting the
+       Owned Link or Protocol Lab mode starts the mission, not a single command. */
+    if(selected_action == FlipperGotchiActionKindOwnedLinkAgent) {
+        return flippergotchi_owned_link_worker(context);
+    }
+    if(selected_action == FlipperGotchiActionKindProtocolLabAgent) {
+        return flippergotchi_protocol_lab_worker(context);
+    }
 
     if(selected_action == FlipperGotchiActionKindActiveDeauthTrial) {
         return flippergotchi_active_trial_worker(context);

@@ -19,6 +19,11 @@ typedef struct {
 typedef struct {
     FlipperGotchiActiveTargetConfig primary;
     FlipperGotchiActiveTargetConfig secondary;
+    /** Phase 5: explicit authorisation for the autonomous Protocol-Lab mission.
+     *  The loop refuses to run unless this is set, so unattended EAPOL capture
+     *  can never start by accident. Set by a deliberate manual EAPOL capture in
+     *  the session, or persisted here as protocol_lab_authorized=1. */
+    bool protocol_lab_authorized;
 } FlipperGotchiActiveTargetsConfig;
 
 void flippergotchi_active_targets_config_reset(FlipperGotchiActiveTargetsConfig* config);

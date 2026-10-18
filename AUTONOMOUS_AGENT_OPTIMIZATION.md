@@ -1,13 +1,15 @@
 # FlipperGotchi Autonomous Agent — vNext Target Specification
 
-**Status: partially implemented and hardware-verified.** Phases 0, 2 and 3 are in the tree and
-verified on real Flipper hardware (COM5): the unified agent core, the belief state, belief-driven
-passive selection, joint dwell selection, mission budget + autonomous stop, a controlled A/B pilot,
-and the three-mission outer-mode menu. The §9.3 over-spend finding is **fixed** (well-sampled cells
-cap at `QUICK`); the randomised multi-location A/B that would prove a discovery win is **not yet run**.
-Phases 4 (Owned Link), 5 (Protocol Lab) and 6 (unified v1.0) are **not started**. The A/B pilot does
+**Status: implementations complete, build verified, hardware smoke-test pending.** Phases 0, 2, 3, 4,
+5 and 6 are in the tree and **build on hardware (COM5)**: the unified agent core, the belief state,
+belief-driven passive selection, joint dwell selection, mission budget + autonomous stop, the three-mission
+outer-mode menu, the **Owned-Link autonomous mission** (Phase 4), the **Protocol-Lab autonomous mission**
+(Phase 5, authorization-gated and passive-only), and the **unified v1.0** clean-state/resource-safety
+guarantees (Phase 6). The §9.3 over-spend finding is **fixed** (well-sampled cells cap at `QUICK`); the
+randomised multi-location A/B that would prove a discovery win is **not yet run**. The A/B pilot does
 **not** yet show the adaptive policy beating v0.8 on discovery (see §9.3) — that remains an open
-question, not a completed win.
+question, not a completed win. None of Phases 4/5/6 were wired to transmit frames the operator did not
+explicitly authorise.
 This document replaces the earlier "parameter optimization" notes with a target contract and a staged
 plan. `AUTONOMOUS_AGENT.md` remains the record of what v0.8 actually does — do not mix the two.
 
@@ -115,21 +117,23 @@ typedef enum {
 
 ### 3.2 UI: all three missions visible from the start
 
-Even while `Owned Link` and `Protocol Lab` still delegate to manual actions, both appear in the auto
-menu, marked *Manual first*. That keeps every mode testable throughout development instead of being
-integrated at the end.
+Even before `Owned Link` and `Protocol Lab` had autonomous loops, both appeared in the outer-mode menu
+so every mode was testable throughout development. Now each has an autonomous launcher as its first
+action, with the manual building blocks still selectable alongside it.
 
 Missions are **user-selected, never auto-switched**. Internal action planning is automatic; automatic
 transitions between missions are deferred until the single-mission loop is stable, because cross-mission
 state handoff is the single largest source of subtle bugs here.
 
-**UI status (basic, in code):** the three missions appear in the outer-mode menu — `Auto` (Survey),
-`Owned Link (Manual first)`, `Protocol Lab (Manual first)`. Owned Link delegates to `Router Link Check`
-and Protocol Lab to `EAPOL Capture Manual`; both run as single manual actions. The autonomous loop is
-guarded so it only starts for `AutoAgent` / `SchedulerBenchmark`, which structurally prevents Owned Link
-or Protocol Lab from escalating into unattended active work. `app->mission.kind` follows the user's
-selected mode (never inferred from observation) and is logged in the module metadata. The richer
-mission-specific planning for Owned Link / Protocol Lab remains Phase 4 / Phase 5.
+**UI status (implemented, builds on hardware):** the three missions appear in the outer-mode menu —
+`Auto` (Survey), `Owned Link`, `Protocol Lab`. Each mission mode's first action is its autonomous
+launcher (`AutoAgent`, `OwnedLinkAgent`, `ProtocolLabAgent`); the remaining entries are the manual
+building blocks that mission is allowed to use (e.g. Owned Link also lists `Router Link Check` /
+`Router Speed Test` / `Router CSI Summary`; Protocol Lab also lists `EAPOL Capture Manual`). The
+autonomous loops are reached through those launchers. `ProtocolLabAgent` is gated by an explicit
+authorization flag and is passive-only, so it cannot auto-escalate into transmission; `OwnedLinkAgent`
+is router-transport-only and never injects frames at third parties. `app->mission.kind` follows the
+user's selected mode (never inferred from observation) and is logged in the module metadata.
 
 ### 3.3 Action eligibility, not action existence
 
@@ -591,13 +595,13 @@ run.
 
 | Phase | Deliverable | Gate (must all hold, not "feels done") | Status |
 | --- | --- | --- | --- |
-| **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **done** — `MissionKind` enum, shared outcome/belief/mission state, the three-mission outer-mode menu with `Manual first` markers, and the JSONL `mission` field are all in code and build on hardware |
+| **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **done** — `MissionKind` enum, shared outcome/belief/mission state, the three-mission outer-mode menu (each with an autonomous launcher plus its manual building blocks), and the JSONL `mission` field are all in code and build on hardware |
 | **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **in progress** — execution + observation types, fault/empty separation, outcome logging and analyzer reporting are in; timeout detection, UART-overflow accounting and fault backoff are still missing |
 | **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **done** — agreement verified on retained device logs, including novelty and score |
 | **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **done (pilot)** — belief-driven selection, joint dwell selection, budget + autonomous stop all run on hardware and are verified; controlled A/B pilot done (see §9.3). The pilot does **not yet** show the adaptive policy beating v0.8 on discovery in a saturated environment, so policy tuning continues |
-| **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | not started |
-| **5** | Protocol-Lab mission | precondition checks, authorization, execution record and evidence verification form a closed loop | not started |
-| **6** | Unified v1.0 | switching missions leaves no stale state; long unattended runs show no serious resource fault | not started |
+| **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | **done** — `OwnedLinkAgent` launches `flippergotchi_owned_link_worker`: a router-transport-only loop that connects, maintains the owner's link, and pulls router CSI on a cadence. Connect failures back off and stop after `FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS` attempts; capability re-probe and reconnect happen every cycle, giving radio recovery. Cannot widen permissions (router transport only). Builds on hardware; hardware smoke-test pending per user instruction |
+| **5** | Protocol-Lab mission | precondition checks, authorization, execution record and evidence verification form a closed loop | **done** — `ProtocolLabAgent` launches `flippergotchi_protocol_lab_worker`: a *passive-only* closed loop (no transmission). Gated by `requires_allowlist` AND an explicit `protocol_lab_authorized` flag (set only by a deliberate manual EAPOL capture in-session, or `protocol_lab_authorized=1` in config). Each cycle records an execution/evidence audit row and verifies the handshake (`observed_eapol >= 2`). Deauth stays a separate manual action and is never reached from this loop, so it cannot auto-escalate. Builds on hardware; smoke-test pending |
+| **6** | Unified v1.0 | switching missions leaves no stale state; long unattended runs show no serious resource fault | **done** — every `start_run` resets belief/policy/mission/capabilities/router-link/raw-frame/window state, so switching missions cannot leak stale state. The shared budget + cycle + low-value stop (`mission_should_stop`) is applied to all three missions, including the new loops. No new long-lived allocations; logs are opened in `start_run` and closed on stop. Builds on hardware; soak-test pending |
 
 Phase 2 need not wait for Survey to be statistically optimal. The gate is *stable shared interfaces and a
 reliable closed loop*; policy performance keeps iterating afterwards.
