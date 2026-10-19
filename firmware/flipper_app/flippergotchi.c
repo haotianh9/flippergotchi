@@ -251,6 +251,11 @@ typedef struct {
     FlipperGotchiActionKind selected_action_by_mode[FlipperGotchiOuterModeCount];
     uint8_t selected_param_index;
     uint32_t telemetry_events;
+    /** Phase-1 health accounting: malformed telemetry lines and the per-cycle
+        UART snapshots used to classify timeout / overflow. */
+    uint32_t parser_errors;
+    uint32_t rx_snapshot;
+    uint32_t dropped_snapshot;
     uint32_t unique_bssids;
     uint32_t windows;
     uint32_t last_score_x100;
@@ -2616,7 +2621,14 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
     }
 
     FlipperGotchiTelemetry telemetry;
-    if(!flippergotchi_telemetry_parse_line(line, &telemetry)) return;
+    if(!flippergotchi_telemetry_parse_line(line, &telemetry)) {
+        /* A line carrying a structured marker that failed to parse is a real
+           parser error, not ordinary console chatter. */
+        if(flippergotchi_telemetry_line_is_candidate(line)) {
+            app->parser_errors++;
+        }
+        return;
+    }
 
     if(telemetry.kind == FlipperGotchiTelemetryKindCapabilities) {
         flippergotchi_capability_state_update_from_telemetry(&app->capabilities, &telemetry);
@@ -4168,6 +4180,9 @@ static void flippergotchi_write_action_outcome_locked(
     if(!app || !outcome) return;
     if(!flippergotchi_storage_log_is_open(app->action_log)) return;
 
+    FlipperGotchiUartStats health;
+    flippergotchi_uart_link_get_stats(app->uart, &health);
+
     flippergotchi_write_json_and_stream(
         app,
         app->action_log,
@@ -4177,6 +4192,7 @@ static void flippergotchi_write_action_outcome_locked(
         "\"action\":\"%s\",\"execution\":\"%s\",\"observation\":\"%s\","
         "\"channel\":%u,\"dwell_ms\":%lu,\"policy_reason\":\"%s\","
         "\"events\":%lu,\"novelty\":%lu,"
+        "\"health\":{\"rx_bytes\":%lu,\"uart_dropped\":%lu,\"parser_errors\":%lu},"
         "\"belief\":{\"measured\":%lu,\"empty\":%lu,\"fault\":%lu,\"unmeasured\":%lu,"
         "\"exposure_ms\":%lu,\"novelty_count\":%lu,\"best_score_x100\":%ld}}\n",
         app->session_id,
@@ -4190,6 +4206,9 @@ static void flippergotchi_write_action_outcome_locked(
         app->active_policy_reason,
         (unsigned long)(app->telemetry_events - app->event_snapshot),
         (unsigned long)(app->unique_bssids - app->bssid_snapshot),
+        (unsigned long)health.rx_bytes,
+        (unsigned long)health.rx_dropped,
+        (unsigned long)app->parser_errors,
         (unsigned long)(digest ? digest->measured_cells : 0),
         (unsigned long)(digest ? digest->empty_cells : 0),
         (unsigned long)(digest ? digest->fault_cells : 0),
@@ -4529,6 +4548,12 @@ static int32_t flippergotchi_automation_worker(void* context) {
            belief rate would mix in everything since boot. */
         app->event_snapshot = app->telemetry_events;
         app->bssid_snapshot = app->unique_bssids;
+        /* Phase-1 health baseline: UART traffic this cycle, so a run that got
+           no answer at all can be told apart from a clean empty dwell. */
+        FlipperGotchiUartStats uart_stats_before;
+        flippergotchi_uart_link_get_stats(app->uart, &uart_stats_before);
+        app->rx_snapshot = uart_stats_before.rx_bytes;
+        app->dropped_snapshot = uart_stats_before.rx_dropped;
         /* Remember which channel this decision was scored against. The scheduler
            rotates channels, so attributing the observation to "whatever is active
            now" would file the evidence under the wrong belief cell. */
@@ -4558,6 +4583,26 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
         FlipperGotchiActionOutcome outcome =
             flippergotchi_action_outcome(app, decision.action);
+
+        /* Phase-1 health classification. A run that received no UART byte while
+           not operator-stopped is a timeout (the radio never answered); a run
+           that overflowed the RX buffer is an execution error (data was lost).
+           Both are real faults, and neither is "empty". */
+        if(!app->stop_requested) {
+            FlipperGotchiUartStats uart_stats_after;
+            flippergotchi_uart_link_get_stats(app->uart, &uart_stats_after);
+            uint32_t rx_delta = uart_stats_after.rx_bytes - app->rx_snapshot;
+            uint32_t drop_delta = uart_stats_after.rx_dropped - app->dropped_snapshot;
+            if(drop_delta > 0U) {
+                outcome.execution = FlipperGotchiExecutionError;
+            } else if(rx_delta == 0U) {
+                outcome.execution = FlipperGotchiExecutionTimeout;
+            }
+        }
+        if(outcome.execution == FlipperGotchiExecutionTimeout ||
+           outcome.execution == FlipperGotchiExecutionError) {
+            outcome.observation = FlipperGotchiObservationFailed;
+        }
 
         /* Phase-2 belief: record where we looked and how the run ended. The event
            count is deliberately UNKNOWN until Phase 3 wires per-action counters. */
@@ -4688,6 +4733,10 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
 
     app->stop_requested = false;
     app->telemetry_events = 0;
+    app->parser_errors = 0;
+    app->rx_snapshot = 0;
+    app->dropped_snapshot = 0;
+    flippergotchi_uart_link_reset_stats(app->uart);
     app->unique_bssids = 0;
     app->windows = 0;
     app->last_score_x100 = 0;

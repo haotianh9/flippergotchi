@@ -1,8 +1,11 @@
 # FlipperGotchi Autonomous Agent — vNext Target Specification
 
-**Status: implementations complete, build verified, hardware smoke-test complete (COM5, 2026-10-18), shipping as FAP version 1.0.** Phases 0, 2, 3, 4,
+**Status: implementations complete, build verified, hardware smoke-test complete (COM5, 2026-10-18), shipping as FAP version 1.0.** Phases 0, 1, 2, 3, 4,
 5 and 6 are in the tree and **build on hardware (COM5)**: the unified agent core, the belief state,
-belief-driven passive selection, joint dwell selection, mission budget + autonomous stop, the three-mission
+belief-driven passive selection, joint dwell selection, mission budget + autonomous stop, **Phase-1
+outcome/health monitoring** (execution `completed/stopped/timeout/error` + observation
+`valid/empty/failed`, UART-overflow and parser-error accounting, fault backoff + session exclusion),
+the three-mission
 outer-mode menu, the **Owned-Link autonomous mission** (Phase 4), the **Protocol-Lab autonomous mission**
 (Phase 5, authorization-gated and passive-only), and the **unified v1.0** clean-state/resource-safety
 guarantees (Phase 6). The §9.3 over-spend finding is **fixed** (well-sampled cells cap at `QUICK`); the
@@ -425,12 +428,24 @@ Concretely, and in the tree now:
 - `analysis/analyze_flippergotchi.py` parses outcome records and reports valid / empty / fault per
   action, so the distinction is visible in a normal offline report.
 
-**What is not yet done:** `Unknown` is currently the value for most actions. Only `Targeted Beacon
-Sniffer`, `Router Link Check` and `Router Speed Test` have an unambiguous per-action signal wired;
-everything else returns `Unknown` rather than a guess. Timeout and execution-error detection, and
-on-device UART-overflow / parser-error accounting, are still absent, as is fault backoff. Phase 1 is
-therefore **in progress**: the type, the policy semantics, the logging and the reporting are in; the
-remaining sensors and the retry policy are not.
+**Phase-1 sensors now wired (2026-10-19).** Execution is classified from real transport evidence, not
+just `!stop_requested`. A run that received **no UART byte** while not operator-stopped is `timeout`;
+a run that **overflowed the RX stream buffer** is `error` (data lost); otherwise it is `completed` (or
+`stopped`). Both fault classes set observation `failed`. The UART link counts `rx_bytes` and
+`rx_dropped`, the line parser counts malformed structured records (`parser_errors`), and every outcome
+record carries a `health` object with those three values. Observation is now derived for the whole
+passive/router/EAPOL instrument set (nonzero telemetry events = `valid`, zero = `empty`); only the pure
+utility actions remain `unknown`.
+
+**Fault backoff.** `fault_count` is a streak. Each consecutive fault multiplies the action's effective
+interval by `fault_streak + 1` (capped at `FLIPPERGOTCHI_AUTO_FAULT_BACKOFF_MAX`), and
+`FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER` consecutive faults exclude the action for the session — so a
+faulting action is never retried forever.
+
+**Hardware status.** On COM5 the `completed`, `stopped`, `valid` and `empty` paths and the `health`
+counters are verified on real runs. The `timeout` / `error` branches are implemented and code-reviewed
+but were **not force-triggered** on hardware (that needs an unresponsive radio or an induced overflow),
+so they are verified-by-construction rather than hardware-verified.
 
 The old boolean signal is gone entirely: no caller passes `!stop_requested` any more.
 
@@ -596,7 +611,7 @@ run.
 | Phase | Deliverable | Gate (must all hold, not "feels done") | Status |
 | --- | --- | --- | --- |
 | **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **done** — `MissionKind` enum, shared outcome/belief/mission state, the three-mission outer-mode menu (each with an autonomous launcher plus its manual building blocks), and the JSONL `mission` field are all in code and build on hardware |
-| **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **in progress** — execution + observation types, fault/empty separation, outcome logging and analyzer reporting are in; timeout detection, UART-overflow accounting and fault backoff are still missing |
+| **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **done (implementation)** — execution (`completed/stopped/timeout/error`) + observation (`valid/empty/unknown/failed`); `timeout` = no UART response, `error` = RX overflow; `health{rx_bytes,uart_dropped,parser_errors}` in every outcome record; fault backoff stretches the interval and excludes after 5 consecutive faults. Hardware (COM5): completed/stopped/valid/empty + health counters verified; timeout/overflow branches verified-by-construction (not force-triggered) |
 | **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **done** — agreement verified on retained device logs, including novelty and score |
 | **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **done (pilot)** — belief-driven selection, joint dwell selection, budget + autonomous stop all run on hardware and are verified; controlled A/B pilot done (see §9.3). The pilot does **not yet** show the adaptive policy beating v0.8 on discovery in a saturated environment, so policy tuning continues |
 | **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | **done** — `OwnedLinkAgent` launches `flippergotchi_owned_link_worker`: a router-transport-only loop that connects, maintains the owner's link, and pulls router CSI on a cadence. Connect failures back off and stop after `FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS` attempts; capability re-probe and reconnect happen every cycle, giving radio recovery. Cannot widen permissions (router transport only). **Hardware smoke-test done (COM5, 2026-10-18):** connected to the owner profile router `<redacted-target>` (got IP, maintained via `RSSI_LINK`), exercised a disconnect→re-probe→reconnect cycle, and never transmitted toward third parties (`raw_frame_bytes=0`, no `scanall`/deauth) |

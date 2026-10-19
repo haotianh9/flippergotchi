@@ -12,8 +12,26 @@ static bool flippergotchi_auto_policy_due(
     FlipperGotchiActionKind action,
     uint32_t interval_cycles) {
     if(!state || interval_cycles == 0U) return false;
+
+    /* Phase-1 fault backoff. `fault_count` is a streak (note_result resets it on
+       any non-fault run). Repeated faults stretch the effective interval, and
+       enough consecutive faults exclude the action for the session rather than
+       retrying it forever. */
+    uint32_t faults = state->fault_count[action];
+    if(faults >= FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER) {
+        return false;
+    }
+    uint32_t effective = interval_cycles;
+    if(faults > 0U) {
+        uint32_t multiplier = faults + 1U;
+        if(multiplier > FLIPPERGOTCHI_AUTO_FAULT_BACKOFF_MAX) {
+            multiplier = FLIPPERGOTCHI_AUTO_FAULT_BACKOFF_MAX;
+        }
+        effective = interval_cycles * multiplier;
+    }
+
     return state->cycles_started == 0U ||
-           (state->cycles_started - state->last_cycle_by_action[action]) >= interval_cycles;
+           (state->cycles_started - state->last_cycle_by_action[action]) >= effective;
 }
 
 static bool flippergotchi_auto_policy_action_ready(

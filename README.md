@@ -20,8 +20,9 @@ See `PROJECT_STRUCTURE.md` for the full layout.
 > `services/app_config.h`). Built and hardware-validated on real hardware via the Flipper control CDC
 > port (**COM5**) on 2026-10-18 (smoke test) and 2026-10-19 (full v1.0 re-validation — 5 runs, all
 > PASS). Owned-Link, Protocol-Lab, and the unified v1.0 clean-state / resource-safety guarantees are
-> the headline Phases 4/5/6 delivery. See `AUTONOMOUS_AGENT_OPTIMIZATION.md` for the honest, itemised
-> phase status: Phase 1 outcome / health monitoring is still **in progress**; the randomised
+> the headline Phases 4/5/6 delivery. Phase 1 outcome / health monitoring is now **implemented**
+> (timeout + UART-overflow/parser-error accounting + fault backoff; normal paths hardware-verified).
+> See `AUTONOMOUS_AGENT_OPTIMIZATION.md` for the honest, itemised phase status: the randomised
 > multi-location A/B that would prove a discovery win is **not yet run**.
 
 The app uses one unified action catalog instead of separate `Legacy` and `Sensing` families.
@@ -418,9 +419,11 @@ belief-driven passive selection, joint dwell selection, mission budget + autonom
 three-mission outer-mode menu, the **Owned-Link** mission (Phase 4), the **Protocol-Lab** mission
 (Phase 5, authorization-gated and passive-only), and the **unified v1.0 clean-state / resource-safety**
 guarantees (Phase 6) are all in the tree and were smoke-tested and re-validated on COM5. The §9.3
-dwell over-spend is fixed. Still **open** (not implemented or not yet proven): Phase 1 outcome /
-health monitoring (timeout detection, UART-overflow accounting, fault backoff), and the randomised
-multi-location A/B that would prove a discovery win over v0.8.
+dwell over-spend is fixed. Phase 1 outcome / health monitoring is now **implemented** (execution
+`completed/stopped/timeout/error` + observation `valid/empty/failed`,
+`health{rx_bytes,uart_dropped,parser_errors}` per outcome, fault backoff + session exclusion); its
+normal paths are hardware-verified and the timeout/overflow branches are verified-by-construction. The
+randomised multi-location A/B that would prove a discovery win over v0.8 remains **open** (not yet run).
 
 The current roadmap also stays inside the same hardware boundary:
 

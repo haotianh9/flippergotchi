@@ -67,3 +67,8 @@ typedef struct {
 void flippergotchi_telemetry_reset(FlipperGotchiTelemetry* telemetry);
 
 bool flippergotchi_telemetry_parse_line(const char* line, FlipperGotchiTelemetry* telemetry);
+
+/** True when the line carries a structured-telemetry marker the parser is
+ *  expected to understand. Lets callers count malformed-telemetry lines as
+ *  parser errors without flagging ordinary console echoes or prompts. */
+bool flippergotchi_telemetry_line_is_candidate(const char* line);

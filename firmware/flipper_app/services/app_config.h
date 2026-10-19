@@ -269,6 +269,21 @@
 #define FLIPPERGOTCHI_AUTO_ACTIVE_DEAUTH_INTERVAL (20)
 #endif
 
+/*
+ * Phase-1 fault backoff. A faulting action's effective interval grows by
+ * (fault_streak + 1), capped at this multiplier, and after
+ * FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER consecutive faults it is excluded for
+ * the rest of the session. `fault_count` resets to zero on any non-fault run,
+ * so this is a streak, not a lifetime total.
+ */
+#ifndef FLIPPERGOTCHI_AUTO_FAULT_BACKOFF_MAX
+#define FLIPPERGOTCHI_AUTO_FAULT_BACKOFF_MAX (4)
+#endif
+
+#ifndef FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER
+#define FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER (5)
+#endif
+
 #ifndef FLIPPERGOTCHI_CANONICAL_REPORT_BASENAME
 #define FLIPPERGOTCHI_CANONICAL_REPORT_BASENAME "flippergotchi_report"
 #endif

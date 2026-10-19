@@ -508,3 +508,29 @@ bool flippergotchi_telemetry_parse_line(const char* line, FlipperGotchiTelemetry
     flippergotchi_telemetry_reset(telemetry);
     return false;
 }
+
+bool flippergotchi_telemetry_line_is_candidate(const char* line) {
+    if(!line) return false;
+
+    line = flippergotchi_skip_uart_prefix(line);
+    if(!line || line[0] == '\0') return false;
+
+    /* Markers that only a real structured record carries. If one is present but
+       parse_line() rejected the line, the record was malformed (truncated, bad
+       field, wrong type) — a genuine parser error worth counting. */
+    static const char* const markers[] = {
+        "FGSCAN RESULT",
+        "FGPKT_SUM",
+        "CSI_SUM",
+        "FGCAP API:",
+        "RSSI_LINK",
+        "LINK_PING",
+        "SPEED_TEST",
+        "WIFI_STATUS",
+        "WIFI_EVENT",
+    };
+    for(size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+        if(strstr(line, markers[i])) return true;
+    }
+    return false;
+}

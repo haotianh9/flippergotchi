@@ -20,6 +20,8 @@ struct FlipperGotchiUartLink {
     uint8_t rx_buf[FLIPPERGOTCHI_UART_RX_CHUNK_MAX];
     FlipperGotchiUartRxCallback rx_callback;
     void* rx_context;
+    volatile uint32_t rx_bytes;
+    volatile uint32_t rx_dropped;
 };
 
 static void flippergotchi_uart_link_on_irq(
@@ -30,7 +32,13 @@ static void flippergotchi_uart_link_on_irq(
 
     if(event & FuriHalSerialRxEventData) {
         uint8_t data = furi_hal_serial_async_rx(handle);
-        furi_stream_buffer_send(uart->rx_stream, &data, 1, 0);
+        uart->rx_bytes++;
+        /* Non-blocking send: a full stream buffer means the RX worker is not
+           keeping up, which is a real overflow. Count the drop instead of
+           silently losing the byte. */
+        if(furi_stream_buffer_send(uart->rx_stream, &data, 1, 0) != 1) {
+            uart->rx_dropped++;
+        }
         furi_thread_flags_set(
             furi_thread_get_id(uart->worker_thread), FlipperGotchiUartWorkerEventRx);
     }
@@ -69,6 +77,8 @@ FlipperGotchiUartLink*
     uart->rx_callback = NULL;
     uart->rx_context = NULL;
     uart->serial_handle = NULL;
+    uart->rx_bytes = 0;
+    uart->rx_dropped = 0;
     uart->rx_stream = furi_stream_buffer_alloc(FLIPPERGOTCHI_UART_STREAM_SIZE, 1);
     uart->worker_thread = furi_thread_alloc();
 
@@ -143,4 +153,18 @@ bool flippergotchi_uart_link_tx_line(FlipperGotchiUartLink* uart, const char* li
     // Marauder's companion app sends LF only; matching that transport avoids
     // subtle CLI behavior differences on the ESP32 side.
     return flippergotchi_uart_link_tx(uart, (const uint8_t*)"\n", 1);
+}
+
+void flippergotchi_uart_link_get_stats(
+    FlipperGotchiUartLink* uart,
+    FlipperGotchiUartStats* stats) {
+    if(!uart || !stats) return;
+    stats->rx_bytes = uart->rx_bytes;
+    stats->rx_dropped = uart->rx_dropped;
+}
+
+void flippergotchi_uart_link_reset_stats(FlipperGotchiUartLink* uart) {
+    if(!uart) return;
+    uart->rx_bytes = 0;
+    uart->rx_dropped = 0;
 }
