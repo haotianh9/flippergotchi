@@ -334,17 +334,64 @@ def nudge_flipper_cli(port: str) -> None:
         pass
 
 
+def wait_for_cli_ready(port: str, timeout_s: float = 25.0) -> bool:
+    """Close any running FAP and wait until the Flipper CLI prompt responds.
+
+    Continuous-loop actions (Auto, missions) do not stop on their own, so the
+    app may still own the USB CDC when the run window ends. Pulling storage
+    artifacts at that point races the app and can wedge the port. This closes
+    the app, then polls ``device_info`` until the CLI answers, so a pull only
+    starts once the CLI is genuinely back.
+    """
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            with serial.Serial(port, SERIAL_BAUD, timeout=0.3) as ser:
+                ser.reset_input_buffer()
+                ser.write(b"loader close\r\n")
+                ser.flush()
+                time.sleep(0.5)
+                ser.reset_input_buffer()
+                ser.write(b"\r\n")
+                ser.flush()
+                time.sleep(0.2)
+                ser.write(b"device_info\r\n")
+                ser.flush()
+                read_deadline = time.time() + 1.5
+                buf = b""
+                while time.time() < read_deadline:
+                    chunk = ser.read(256)
+                    if chunk:
+                        buf += chunk
+                        if b"device_info_major" in buf:
+                            return True
+                    else:
+                        time.sleep(0.05)
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
+
+
 def pull_artifacts(
     port: str,
     output_dir: Path,
     before_indices: dict[str, str],
     pull_start_debug: bool,
     retries: int = 8,
-    delay_s: float = 0.75,
+    delay_s: float = 1.5,
 ) -> RunArtifacts:
     last_error: Exception | None = None
     current_port = port
     for attempt in range(1, retries + 1):
+        # Make sure the CLI (not a running FAP) owns the port before pulling.
+        if not wait_for_cli_ready(current_port, timeout_s=8.0):
+            print(
+                f"Artifact pull attempt {attempt}/{retries}: CLI not ready on {current_port}",
+                file=sys.stderr,
+            )
+            time.sleep(delay_s)
+            continue
         try:
             return pull_artifacts_once(
                 port=current_port,
@@ -448,6 +495,15 @@ def main() -> int:
     if capture:
         capture.stop()
         capture.join(timeout=2.0)
+
+    # Continuous-loop actions (Auto, missions) do not self-stop, so the app may
+    # still own the USB CDC when the run window ends. Wait for the CLI to be
+    # genuinely back before pulling; pulling into a running app wedges the port.
+    if not wait_for_cli_ready(control_port, timeout_s=25.0):
+        raise RuntimeError(
+            f"Flipper CLI did not become ready on {control_port} after the run; "
+            "skipping artifact pull to avoid wedging the USB port"
+        )
 
     artifacts = pull_artifacts(
         port=control_port,
