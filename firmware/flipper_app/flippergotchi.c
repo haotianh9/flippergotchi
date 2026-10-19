@@ -4794,7 +4794,14 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
 
     flippergotchi_model_set_status(
         app, FlipperGotchiRunStateStopping, "Stopping run");
-    flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+    /* Router-transport actions own their own teardown (`wifi -disconnect`) in
+       the worker. Sending `stopscan` at a live Wi-Fi session and then issuing
+       the disconnect races two teardown paths on the ESP32 and can brown it
+       out, so only send the scan-stop for non-router actions. */
+    if(flippergotchi_action_descriptor(app->running_action)->transport_kind !=
+       FlipperGotchiActionTransportRouter) {
+        flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+    }
 
     if(app->automation_thread) {
         furi_thread_join(app->automation_thread);
