@@ -25,6 +25,8 @@ drive actions, but they do not analyse data.
 - `pull_flippergotchi_logs.ps1` — pull logs from the Flipper SD
 - `clean_flippergotchi_logs.ps1`
 - `run_flippergotchi_action.py`, `run_packet_repeatability.py` — drive actions on the Flipper
+- `run_ab_trials.py` — randomised multi-location A/B harness (adaptive `Auto` vs baseline `Bench`);
+  writes a per-location manifest under `experiments/ab_multilocation/`
 - `listen_flippergotchi_stream.py` — read the live USB CDC stream
 - `provision_marauder_wifi.py` — provision Wi-Fi on the ESP32 over serial
 - `write_router_speed_test_config.py`, `router_speed_test_receiver.py` — router speed-test rig
@@ -45,6 +47,8 @@ Pure offline processing of captured data.
 - `calibrate_scheduler.py` — Phase-1 scheduler calibration from retained windows JSONL
 - `replay_scheduler.py` — replay retained windows through the scheduler policy and
   compare candidate policies (carries a line-cited Python port of `channel_scheduler.c`)
+- `analyze_ab_trials.py` — aggregate A/B manifests: new BSSIDs/min with a bootstrap 95% CI; refuses
+  to claim a win below 3 trials per arm
 - `write_flippergotchi_latex_report.py` — LaTeX report writer
 - `clean_flippergotchi_report.ps1`
 - `audit_handshake.py` — guardrailed own-network handshake audit (Lesson 21)
@@ -71,6 +75,7 @@ import fgutil
 - `scheduler_optimization/` — the auto-agent improvement record: progress table, the offline
   reward validation, and the hardware verification. Start at
   `experiments/scheduler_optimization/README.md`
+- `ab_multilocation/` — the randomised multi-location A/B runbook plus collected `ab_*` bundles
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md` — historical baseline map
 
 ## Content Tracks

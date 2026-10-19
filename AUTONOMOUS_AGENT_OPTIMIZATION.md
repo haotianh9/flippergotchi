@@ -604,6 +604,13 @@ Reporting rule applied: the dwell fix is implemented and verified to *execute* c
 claimed to improve discovery, because the randomised multi-location A/B that would prove it has not been
 run.
 
+**Harness now in place (2026-10-19):** `tools/run_ab_trials.py` runs a balanced, seeded-randomised arm
+order (`Auto` = adaptive, `Bench` = v0.8 baseline) at a fixed wall-clock budget; it writes a manifest
+per location. `analysis/analyze_ab_trials.py` pools the outcome records, reports new BSSIDs/min with a
+bootstrap 95% CI, and **refuses to claim a win below 3 trials per arm** (n=1 is reported as
+"insufficient data"). Runbook: `experiments/ab_multilocation/README.md`. The experiment itself has
+**not been run** yet, so no discovery win is claimed.
+
 ---
 
 ## 10. Roadmap

@@ -423,7 +423,9 @@ dwell over-spend is fixed. Phase 1 outcome / health monitoring is now **implemen
 `completed/stopped/timeout/error` + observation `valid/empty/failed`,
 `health{rx_bytes,uart_dropped,parser_errors}` per outcome, fault backoff + session exclusion); its
 normal paths are hardware-verified and the timeout/overflow branches are verified-by-construction. The
-randomised multi-location A/B that would prove a discovery win over v0.8 remains **open** (not yet run).
+randomised multi-location A/B that would prove a discovery win over v0.8 remains **open** (not yet run;
+harness ready — `tools/run_ab_trials.py` + `analysis/analyze_ab_trials.py`, runbook in
+`experiments/ab_multilocation/README.md`).
 
 The current roadmap also stays inside the same hardware boundary:
 
