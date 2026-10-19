@@ -90,69 +90,45 @@ Code is separated by **where it runs**:
   extractor, guardrailed own-network handshake audit, LaTeX report, and the scheduler
   calibration/replay tools (`calibrate_scheduler.py`, `replay_scheduler.py`)
 - `experiments/` — retained run data: dated `flipper_sd/devrun_*` bundles, the lesson data
-  manifest, and `experiments/scheduler_optimization/` (the auto-agent improvement record)
-- `vendor/ESP32Marauder`: clean upstream reference submodule
+  manifest, the randomised A/B harness (`ab_multilocation/`), and
+  `experiments/scheduler_optimization/` (the auto-agent improvement record)
+- `vendor/` — upstream reference trees kept read-only: `ESP32Marauder`, `FZEasyMarauderFlash`,
+  `blackmagic-esp32-s2`, `flipperzero-firmware`, `flipperzero-wifi-marauder`,
+  `unleashed-firmware`
 - `docs`: shared cross-cutting docs (architecture, validation matrix, hardware guide), the main
   LaTeX report template, and generated report fragments under `docs/generated`
 - current source-of-truth entry points:
-  - `docs/flippergotchi_architecture.md`
+  - `docs/flippergotchi_architecture.md` — system layers, service inventory, outer modes,
+    ESP32 command/telemetry surface
   - `docs/flippergotchi_validation_matrix.md`
-  - `docs/current_hardware_development_guide.md`
+  - `docs/current_hardware_development_guide.md` — hardware roadmap, deployment workflow, next
+    implementation order
   - `docs/current_hardware_bandwidth_constraints.md`
   - `pentest/docs/auto_agent_data_summary.md`
   - `AUTONOMOUS_AGENT.md` — frozen scope for the on-device Auto Agent
   - `AUTONOMOUS_AGENT_OPTIMIZATION.md` — objective, time scales, and the improvement plan
+  - `AGENTS.md` — instruction set for any AI agent working on this repo
 
 ## Flipper-Side Services
 
-The v1.0 app is organized around explicit subsystems:
+The v1.0 app is organized around explicit subsystems — the canonical per-file inventory with roles
+lives in [`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md). Highlights:
 
-- `action_registry.c/.h`: unified action catalog, category metadata, transport/output kind, risk,
-  manual eligibility, profile/allowlist requirements
-- `auto_policy.c/.h`: integrated auto-agent selection policy
-- `capability_state.c/.h`: `fgcap` feature tracking
-- `channel_scheduler.c/.h`: information-gain channel scoring, next-channel selection, dwell choice
-- `telemetry_parser.c/.h`: AP/beacon/CSI/router capability and status parsing
-- `host_stream.c/.h`: structured NDJSON mirroring over Flipper USB CDC
-- `uart_link.c/.h`: Flipper ↔ ESP32 UART transport
-- `router_session.c/.h`: staged Wi-Fi session command builder for router actions
-- `router_speed_test_config.c/.h`: SD-backed router speed-test parameters
-- `wifi_profiles.c/.h`: Flipper SD-backed Wi-Fi profiles
-- `active_targets_config.c/.h`: owned-lab AP target allowlist
-- `active_trials.c/.h`: owned-network active-action allowlist validation
+- `action_registry.c/.h`: unified action catalog — 23 actions with category, transport/output kind,
+  risk, manual eligibility, profile/allowlist requirements
+- `auto_policy.c/.h`: integrated auto-agent selection policy (readiness ladder + belief survey)
+- `agent_belief.c/.h`: per (instrument, channel) belief state and value-per-second scoring
 - `mission_state.c/.h`: three-mission model (Survey / Owned Link / Protocol Lab); the mission kind
   follows the operator's selected outer mode and is never inferred from observations
-- `storage_log.c/.h`: unique-per-run log file allocation and writing
+- `channel_scheduler.c/.h`: information-gain channel scoring, next-channel selection, dwell choice
+- `telemetry_parser.c/.h`: AP/beacon/CSI/router capability and status parsing
+- `capability_state.c/.h`: `fgcap` feature tracking
 
 ## ESP32 API
 
-The preferred additive Flipper-to-ESP32 API is:
-
-- `fgcap`
-- `fgscan -type active [-ssid <ssid>] -channel <n> -duration <ms>`
-- `wifi -connect -n <ssid> -p <password>`
-- `wifi -status`
-- `wifi -disconnect`
-- `wifi -maintain -ping <hz> -rssi <hz>`
-- `wifi -ping -target <gw|ip> -count <n>`
-- `wifi -throughput -proto <udp|tcp> -target <ip> -port <n> -duration <ms>`
-- `csi -start/-status/-stop` with `-duration <sec>` and `-filter-mac <mac>`
-
-The firmware still keeps older Marauder commands available, including `join -s` as a fallback
-compatibility path.
-
-ESP32-to-Flipper structured lines include:
-
-- `FGCAP API:2 FLAGS:CSI,WIFI_SESSION,LINK_RSSI,RAW_CSI`
-- `FGSCAN RESULT ...`
-- `FGPKT_SUM ...`
-- `CSI_SUM ...`
-- `CSI_DATA,...`
-- `RSSI_LINK RSSI:<dbm> ...`
-- `LINK_PING ...`
-- `SPEED_TEST ...`
-- `WIFI_STATUS STATE:<...> ...`
-- `WIFI_EVENT EVENT:<...> ...`
+The preferred additive Flipper-to-ESP32 API and the ESP32→Flipper structured lines are listed in
+[`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md). The firmware still
+keeps older Marauder commands available, including `join -s` as a fallback compatibility path.
 
 ## Flipper Wi-Fi Ownership
 
@@ -166,11 +142,10 @@ Owned-target runtime config now also lives on Flipper SD in:
 - `/ext/apps_data/flippergotchi/active_targets.txt`
 - `/ext/apps_data/flippergotchi/router_speed_test.txt`
 
-The owned-network active trial defaults now target:
-
-- SSID: `<redacted-target>`
-- BSSID: `<redacted-bssid>`
-- channel: `1`
+The owned-network active trial defaults live in `app_config.h`
+(`FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID/BSSID/CHANNEL` primary, `_2` variants secondary) and are
+overridable at runtime through `/ext/apps_data/flippergotchi/active_targets.txt`. Edit the header
+to change the stored defaults.
 
 Active use in the auto-agent is governed by runtime readiness (selected profile, router
 session, allowlist, capabilities) rather than compile-time gates; every action is
@@ -224,27 +199,14 @@ Or build the intended v1.0 release artifacts in one pass (the helper script keep
 powershell -ExecutionPolicy Bypass -File tools\build_v08_release.ps1
 ```
 
-Build the owned Marauder clone for Flipper runtime:
+The full ESP32 build profiles (validated Flipper runtime + USB-debug), the release packaging and
+the field update path are documented in
+[`docs/current_hardware_development_guide.md`](docs/current_hardware_development_guide.md).
 
-```powershell
-C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
-  --libraries C:\fg\arduino-user\libraries `
-  --library C:\fg\arduino-user\libraries\EspSoftwareSerial `
-  --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=default,UploadMode=cdc `
-  --build-property "compiler.cpp.extra_flags=-DMARAUDER_FLIPPER -DMARAUDER_DEBUG_USB_BOOT" `
-  --build-path C:\fg\b_flipper_uart_dbg `
-  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
-```
-
-This is the validated Flipper runtime profile for FlipperGotchi. `CDCOnBoot=default` keeps
-the Marauder console on the ESP32 UART pins so the Flipper app can talk to it, while
-`UploadMode=cdc` still lets you flash over the ESP32-S2 native USB port.
-
-On the current May 23, 2026 hardware path, the Flipper-UART image built with
-`-DMARAUDER_DEBUG_USB_BOOT` is the validated end-to-end runtime image. The flagless
-experimental build at `C:\fg\b_flipper_uart\esp32_marauder.ino.bin` still hits
-`BROWN_OUT_RST` loops during Flipper-path smoke tests, so it is not the default deployment
-profile at this time.
+One hardware caution kept here because it cost real debugging time: on the current board the
+Flipper-path image built with `-DMARAUDER_DEBUG_USB_BOOT` is the validated end-to-end runtime
+image; the flagless experimental build still hits `BROWN_OUT_RST` loops during Flipper-path smoke
+tests, so it is not the default deployment profile.
 
 ## Default Update Path
 
@@ -255,7 +217,7 @@ The default v1.0 field update path is now:
 - Flipper app installed as `/ext/apps/GPIO/flippergotchi.fap`
 - ESP32 flashed from Flipper `ESP Flasher`
 
-The helper flow is:
+The helper flow:
 
 ```powershell
 python tools\package_esp_flasher_bundle.py --build-dir C:\fg\b_flipper_uart_dbg
@@ -271,23 +233,8 @@ inside is the current v1.0 build):
 - `/ext/apps_data/esp_flasher/flippergotchi_v0_8/Firmware.bin`
 - `/ext/apps_data/esp_flasher/flippergotchi_v0_8/README.txt`
 
-Direct `computer USB -> ESP32` flashing remains a development fallback only.
-
-Build the owned Marauder clone for direct USB debugging:
-
-```powershell
-C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
-  --libraries C:\fg\arduino-user\libraries `
-  --library C:\fg\arduino-user\libraries\EspSoftwareSerial `
-  --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=cdc,UploadMode=cdc `
-  --build-property compiler.cpp.extra_flags=-DMARAUDER_FLIPPER `
-  --build-path C:\fg\b_usb_debug `
-  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
-```
-
-Use the USB-debug profile only when the ESP32 is connected directly to a PC. It is useful for
-low-level CSI bring-up, but the Flipper app will not see Marauder CLI traffic on GPIO UART while
-the firmware console is bound to USB CDC.
+Direct `computer USB -> ESP32` flashing remains a development fallback only; the exact steps are
+in the development guide.
 
 ## Host USB Stream
 

@@ -10,7 +10,8 @@ parameters for an information-gain-driven scheduler:
   * score-term renormalization                     -> weights that do not let a
                                                       saturated term dominate
 
-This makes no firmware change. It is the evidence step before Phase 2.
+This makes no firmware change. It is the offline evidence step behind the
+information-gain-driven scheduler now built into the firmware.
 
 Usage
 -----

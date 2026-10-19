@@ -19,7 +19,7 @@ The current product and curriculum stay inside this stack:
 
 - `Flipper Zero`
 - `current ESP32 Wi-Fi board`
-- `current v0.8 FlipperGotchi app`
+- `current v1.0 FlipperGotchi app`
 - `current owned Marauder-compatible firmware`
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
@@ -34,7 +34,8 @@ The top-level source-of-truth set is now intentionally small:
 - `README.md`
   - product overview, build basics, and repo entry points
 - `docs/flippergotchi_architecture.md`
-  - how the Flipper app, ESP32 firmware, logs, and analyzer fit together
+  - how the Flipper app, ESP32 firmware, logs, and analyzer fit together; the canonical service
+    inventory, outer-mode map, and ESP32 command/telemetry surface
 - `docs/flippergotchi_validation_matrix.md`
   - what is accepted, partial, or still missing on current hardware
 - `docs/current_hardware_development_guide.md`
@@ -43,19 +44,25 @@ The top-level source-of-truth set is now intentionally small:
   - raw-ish capture and UART/USB/SD retention limits
 - `pentest/docs/auto_agent_data_summary.md`
   - compact signal/dataset summary for the next auto-agent design pass
+- `AUTONOMOUS_AGENT.md`
+  - frozen scope decision for the on-device Auto Agent
+- `AUTONOMOUS_AGENT_OPTIMIZATION.md`
+  - agent objective, belief model, and the improvement plan
+- `AGENTS.md`
+  - instruction set for any AI agent working on this repo
 - `learning/study_guides/flippergotchi_wifi_study_plan.md`
   - lesson order and curriculum boundary
 - `learning/notes/`
   - lesson-by-lesson theory plus curated retained data
 
-Everything else should either support one of those files or stay close to the lesson/data it
-describes.
+Each fact lives in exactly one of those files; the others link to it. Everything else should
+either support one of those files or stay close to the lesson/data it describes.
 
 ## Current Accepted State
 
 As of `2026-06-18`, the current stack already has these real current-hardware results:
 
-- unified `v0.8` Flipper-side action catalog
+- unified `v1.0` Flipper-side action catalog
 - two-level `outer mode -> inner action` on-device menu
 - per-action parameter pane on the inner action screen
 - accepted `Lesson 13` manual reconnect EAPOL evidence
@@ -186,7 +193,7 @@ done when the normal `Flipper -> UART -> ESP32` path can retain it.
 
 ### P3: Keep The Operational UI Consistent
 
-The current app now ships with a two-level menu:
+The current app now ships with a two-level menu of eight outer modes (three missions):
 
 - `Auto`
 - `Discovery`
@@ -197,6 +204,10 @@ The current app now ships with a two-level menu:
   - `WiFi Profiles`
   - `Logs/Session`
   - `Help`
+- `Owned Link` — router-transport-only mission
+- `Protocol Lab` — passive-only, authorization-gated mission
+
+The full mode → action mapping is canonical in `docs/flippergotchi_architecture.md`.
 
 Important UI rules to preserve:
 
@@ -246,10 +257,11 @@ cd firmware/flipper_app
 ufbt
 ```
 
-For the release helper flow:
+For the release helper flow (the script keeps its historical `v08` name and emits the v1.0
+build):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\build_v07_release.ps1
+powershell -ExecutionPolicy Bypass -File tools\build_v08_release.ps1
 ```
 
 ### 2. Build the Validated ESP32 Runtime Image
@@ -271,16 +283,17 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
 
 ```powershell
 python tools\package_esp_flasher_bundle.py --build-dir C:\fg\b_flipper_uart_dbg
-python tools\push_v07_release_to_flipper.py
+python tools\push_v08_release_to_flipper.py
 ```
 
-That stages:
+That stages (the flasher bundle folder keeps its historical `flippergotchi_v0_8` name; the FAP
+inside is the current v1.0 build):
 
 - `/ext/apps/GPIO/flippergotchi.fap`
-- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/esp32_marauder.ino.bootloader.bin`
-- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/esp32_marauder.ino.partitions.bin`
-- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/Firmware.bin`
-- `/ext/apps_data/esp_flasher/flippergotchi_v0_7/README.txt`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_8/esp32_marauder.ino.bootloader.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_8/esp32_marauder.ino.partitions.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_8/Firmware.bin`
+- `/ext/apps_data/esp_flasher/flippergotchi_v0_8/README.txt`
 
 The push helper already uses the safer app-replacement flow:
 
@@ -292,9 +305,9 @@ The push helper already uses the safer app-replacement flow:
 
 On the Flipper:
 
-1. confirm the app title shows `v0.8`
+1. confirm the app title / Help shows `v1.0`
 2. open `ESP Flasher`
-3. choose `flippergotchi_v0_7`
+3. choose `flippergotchi_v0_8`
 4. flash:
    - bootloader
    - partitions

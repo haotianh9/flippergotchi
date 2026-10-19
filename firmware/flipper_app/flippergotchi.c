@@ -237,7 +237,7 @@ typedef struct {
     uint32_t bssid_snapshot;
     /** Channel the current decision was scored against, for belief attribution. */
     uint8_t survey_channel_used;
-    /** Phase 3/5: mission budget and autonomous stop. */
+    /** Mission budget and autonomous stop. */
     FlipperGotchiMissionState mission;
     FlipperGotchiCapabilityState capabilities;
     FlipperGotchiWindowStats window;
@@ -4107,10 +4107,11 @@ static int32_t flippergotchi_module_command_worker(void* context) {
 /**
  * Derive how an action actually ended, replacing the old `!stop_requested`.
  *
- * Only signals that are unambiguous are wired. Everything else stays `Unknown`,
- * because a guessed "valid" would teach the policy something false, which is
- * worse than admitting no signal exists. Phase 2 of the agent roadmap wires the
- * remaining actions.
+ * Observation is derived for every passive / router / EAPOL instrument from the
+ * telemetry-event delta (nonzero = Valid, zero = Empty). Only the pure utility
+ * actions stay `Unknown`, because a guessed "valid" would teach the policy
+ * something false, which is worse than admitting no signal exists. Execution is
+ * classified separately by the auto loop's Phase-1 health check.
  */
 static FlipperGotchiActionOutcome
     flippergotchi_action_outcome(const FlipperGotchiApp* app, FlipperGotchiActionKind action) {
@@ -4510,7 +4511,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
             deauth_reason,
             sizeof(deauth_reason));
 
-        /* Phase 3: hand the policy the belief it should be selecting against. */
+        /* Hand the policy the belief it should be selecting against. */
         uint8_t scheduler_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
         policy_context.belief = &app->belief;
         policy_context.survey_channel = scheduler_channel;
@@ -4604,8 +4605,9 @@ static int32_t flippergotchi_automation_worker(void* context) {
             outcome.observation = FlipperGotchiObservationFailed;
         }
 
-        /* Phase-2 belief: record where we looked and how the run ended. The event
-           count is deliberately UNKNOWN until Phase 3 wires per-action counters. */
+        /* Belief: record where we looked and how the run ended. The event count is
+           this cycle's telemetry delta, so a busy channel is never reported as
+           quiet. */
         uint8_t belief_channel = app->survey_channel_used;
         if(belief_channel < 1 || belief_channel > FLIPPERGOTCHI_BELIEF_CHANNEL_COUNT) {
             belief_channel = app->active_channel;

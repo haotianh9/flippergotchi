@@ -115,7 +115,6 @@ uint8_t flippergotchi_channel_scheduler_current(const FlipperGotchiChannelSchedu
 uint8_t flippergotchi_channel_scheduler_next(FlipperGotchiChannelScheduler* scheduler) {
     if(!scheduler || scheduler->channel_count == 0) return 0;
 
-    scheduler->decisions++;
     scheduler->previous_channel = flippergotchi_channel_scheduler_current(scheduler);
 
     size_t best_unvisited_index = scheduler->channel_count;

@@ -614,11 +614,5 @@ void flippergotchi_action_config_init(
     if(!config) return;
 
     memset(config, 0, sizeof(FlipperGotchiActionConfig));
-    const FlipperGotchiActionDescriptor* descriptor = flippergotchi_action_descriptor(kind);
-    config->kind = descriptor->kind;
-    config->strategy = descriptor->strategy;
-    config->dwell_ms = descriptor->dwell_ms;
-    config->limit_ms = descriptor->dwell_ms;
-    config->allowlist_required = descriptor->requires_allowlist;
-    config->allowlist_ok = !descriptor->requires_allowlist;
+    config->allowlist_ok = !flippergotchi_action_requires_allowlist(kind);
 }

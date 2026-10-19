@@ -6,7 +6,7 @@
 #include "action_registry.h"
 
 /**
- * Compact agent Belief State (Phase 2 of the agent roadmap).
+ * Compact agent Belief State.
  *
  * The contract that makes this tractable on 256 KB of shared SRAM:
  *
@@ -45,9 +45,9 @@ typedef enum {
  * Pass this when the caller has no real event count for the run.
  *
  * The alternative — passing 0 — would drive the rate estimate toward zero and make
- * a busy channel look quiet. Until Phase 3 wires per-action telemetry counters,
- * unknown is the only honest value, so exposure and observation state are recorded
- * and the rate is deliberately left alone.
+ * a busy channel look quiet. The auto loop passes a real telemetry delta; this
+ * sentinel remains for callers that genuinely have no count, where exposure and
+ * observation state are recorded and the rate is deliberately left alone.
  */
 #define FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN 0xFFFFFFFFu
 
@@ -64,8 +64,6 @@ typedef struct {
     uint32_t exposure_ms;
     /** Number of observations of this class on this channel. */
     uint32_t visit_count;
-    /** furi_get_tick() at the most recent observation. */
-    uint32_t last_visit_tick;
     /** EWMA of observed events per second, x100. */
     int32_t rate_x100;
     /** EWMA of |sample - rate|, x100. An uncertainty proxy, not a variance. */
@@ -78,9 +76,9 @@ typedef struct {
      * True once the rate has been seeded by a real event-bearing sample.
      *
      * Separate from `measured`: a cell can have several count-only observations
-     * (no event counter wired yet) before the first sample that carries a count,
-     * and seeding on the literal first observation would make that sample fold
-     * into an EWMA from zero instead of becoming the estimate.
+     * (no event counter wired for that instrument) before the first sample that
+     * carries a count, and seeding on the literal first observation would make
+     * that sample fold into an EWMA from zero instead of becoming the estimate.
      */
     bool rate_seeded;
     /** New entities (BSSIDs) first seen at this cell, cumulative. */
@@ -92,17 +90,12 @@ typedef struct {
 } FlipperGotchiBeliefCell;
 
 typedef struct {
-    uint32_t schema_version;
     FlipperGotchiBeliefCell cells[FLIPPERGOTCHI_BELIEF_CELL_COUNT];
-    uint32_t update_count;
-    uint32_t model_version_bump;
 } FlipperGotchiBelief;
 
 /** Which instrument an action is. Pure classification, no side effects. */
 FlipperGotchiObservationClass flippergotchi_observation_class_for_action(
     FlipperGotchiActionKind action);
-
-const char* flippergotchi_observation_class_name(FlipperGotchiObservationClass klass);
 
 void flippergotchi_belief_reset(FlipperGotchiBelief* belief);
 
@@ -122,30 +115,6 @@ void flippergotchi_belief_observe(
     uint32_t novelty,
     uint32_t exposure_ms,
     FlipperGotchiObservationOutcome observation_state);
-
-/**
- * Staleness in ticks. Used as the scarcity term of the exploration bonus; a cell
- * with a high rate that has not been visited recently is still worth revisiting.
- */
-uint32_t flippergotchi_belief_staleness(
-    const FlipperGotchiBelief* belief,
-    FlipperGotchiActionKind action,
-    uint8_t channel,
-    uint32_t now_tick);
-
-/** Compact per-class summary of the best-known channel, for logging and UI. */
-typedef struct {
-    FlipperGotchiObservationClass klass;
-    uint8_t channel;
-    int32_t rate_x100;
-    uint32_t visit_count;
-    uint32_t exposure_ms;
-    bool measured;
-} FlipperGotchiBeliefHighlight;
-
-FlipperGotchiBeliefHighlight flippergotchi_belief_best_cell(
-    const FlipperGotchiBelief* belief,
-    FlipperGotchiObservationClass klass);
 
 /** Fixed-size digest written into the module log. Never grows with history. */
 typedef struct {

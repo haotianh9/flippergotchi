@@ -190,25 +190,10 @@ void flippergotchi_auto_policy_note_result(
         /* Timeout, execution error, or untrustworthy data: a real malfunction. */
         state->fault_count[action]++;
     } else {
+        /* Clean completion (or an operator stop). "Saw nothing" is a result, not
+           a malfunction: counting it as a fault would teach the policy to avoid
+           quiet channels that simply had nothing to show. */
         state->fault_count[action] = 0;
-    }
-
-    if(outcome) {
-        switch(outcome->observation) {
-        case FlipperGotchiObservationValid:
-            state->observed_count[action]++;
-            break;
-        case FlipperGotchiObservationEmpty:
-            /* Ran cleanly, saw nothing. A result, not a malfunction: it must never
-               be conflated with a fault, or the policy learns to avoid quiet
-               channels that simply had nothing to show. */
-            state->empty_count[action]++;
-            break;
-        case FlipperGotchiObservationUnknown:
-        case FlipperGotchiObservationFailed:
-        default:
-            break;
-        }
     }
 
     state->last_cycle_by_action[action] = state->cycles_started;

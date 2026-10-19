@@ -28,10 +28,13 @@
 | `build-firmware` | Flipper build, ESP32 build, release packaging, flashing |
 | `audit-own-network` | Lesson 21 own-AP handshake audit (guardrailed) |
 
-## Project State: v0.8
+## Project State: v1.0
 
-The app uses a unified action catalog with a two-level menu (outer mode → inner action).
-Every action goes through the same action browser, logging path, and parameter pane.
+The app uses a unified action catalog with a two-level menu (outer mode → inner action). Every action
+goes through the same action browser, logging path, and parameter pane. The eight outer modes resolve
+to **three missions** — Survey (default), Owned Link (router-transport only), and Protocol Lab
+(passive-only, authorization-gated). The mission kind follows the selected mode and is never inferred
+from observations.
 
 ```
 Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + window JSONL
@@ -45,21 +48,11 @@ Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + 
 
 ### Source Files
 
-| File | Role |
-|------|------|
-| `firmware/flipper_app/flippergotchi.c` | Main app lifecycle, UI, worker dispatch, JSONL writers |
-| `firmware/flipper_app/services/action_registry.c/.h` | Unified action catalog with transport/risk/prereq metadata |
-| `firmware/flipper_app/services/auto_policy.c/.h` | Auto-agent selection policy engine |
-| `firmware/flipper_app/services/active_trials.c/.h` | Owned-lab action plans (deauth, targeted beacon sniff, EAPOL) |
-| `firmware/flipper_app/services/telemetry_parser.c/.h` | UART line → structured telemetry normalization |
-| `firmware/flipper_app/services/channel_scheduler.c/.h` | Channel candidate scoring and next-window selection |
-| `firmware/flipper_app/services/router_session.c/.h` | Wi-Fi profile staging and router-session command building |
-| `firmware/flipper_app/services/wifi_profiles.c/.h` | Flipper SD-backed Wi-Fi profile persistence |
-| `firmware/flipper_app/services/host_stream.c/.h` | NDJSON mirroring over Flipper USB CDC |
-| `firmware/flipper_app/services/uart_link.c/.h` | UART lifecycle and RX worker |
-| `firmware/flipper_app/services/storage_log.c/.h` | SD card log file management |
-| `firmware/flipper_app/services/text_util.c/.h` | JSON string escaping + `key=value` line trimming, shared by the telemetry writers and both config readers |
-| `firmware/flipper_app/services/app_config.h` | Compile-time action/UART/auto-policy config |
+The per-file service inventory is canonical in
+[`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md) — it lists every
+service under `firmware/flipper_app/services/` with its role, plus the outer-mode → action mapping
+and the ESP32 command/telemetry surface. Do not re-list them here; update the architecture doc
+when a service changes.
 
 ## Implementation Rules
 
@@ -81,7 +74,7 @@ cd firmware/flipper_app
 ufbt
 ```
 
-### Build v0.8 release artifacts (Flipper app + ESP32 firmware + flasher bundle)
+### Build v1.0 release artifacts (Flipper app + ESP32 firmware + flasher bundle; script keeps its historical `v08` name)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/build_v08_release.ps1
@@ -113,19 +106,9 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
 `CDCOnBoot=default` keeps the Marauder console on ESP32 UART pins so the Flipper can talk to it.
 `UploadMode=cdc` still allows flashing over ESP32-S2 native USB.
 
-### USB-debug path (development only)
-
-```powershell
-C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
-  --libraries C:\fg\arduino-user\libraries `
-  --library C:\fg\arduino-user\libraries\EspSoftwareSerial `
-  --fqbn esp32:esp32:esp32s2:PartitionScheme=min_spiffs,FlashSize=4M,PSRAM=enabled,CDCOnBoot=cdc,UploadMode=cdc `
-  --build-property compiler.cpp.extra_flags=-DMARAUDER_FLIPPER `
-  --build-path C:\fg\b_usb_debug `
-  firmware\esp32_firmware\ESP32Marauder\esp32_marauder
-```
-
-Use only when ESP32 is connected directly to PC. The Flipper app won't see CLI traffic on GPIO UART while console is on USB CDC.
+The USB-debug profile (console on USB CDC, Flipper-path radio blind) and the full field update
+procedure are in
+[`docs/current_hardware_development_guide.md`](docs/current_hardware_development_guide.md).
 
 ## Hardware Connection
 
@@ -187,16 +170,9 @@ python tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/f
 
 ## Action Catalog
 
-### Outer Modes → Actions
-
-| Mode | Actions |
-|------|---------|
-| Auto | Auto Agent, Scheduler Benchmark |
-| Discovery | AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Targeted Beacon Sniffer, EAPOL Capture Manual |
-| CSI | Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw |
-| Connect | Router Link Check, Router Speed Test |
-| Active | Active Scan, Directed Active Scan, EAPOL Capture Deauth Lab, Active Deauth |
-| Utility | WiFi Profiles, Logs/Session, Help |
+The outer-mode → action mapping, the ESP32 command surface, and the structured UART telemetry
+lines are canonical in
+[`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md).
 
 ### On-Device Controls
 
@@ -206,46 +182,6 @@ python tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/f
 | Inner action | Left/Right = change action, OK = start, Back = return |
 | Parameter pane | Hold OK = open, Up/Down = select, Left/Right = edit, OK = edit text, Back = close |
 | Running | OK or Back = stop |
-
-### ESP32 API Commands
-
-The Flipper app sends these to the ESP32:
-
-| Command | Purpose |
-|---------|---------|
-| `fgcap` | Probe capabilities |
-| `scanall` | Passive AP scan |
-| `sniffbeacon` | Beacon sniffing |
-| `sniffraw -serial` | Raw packet sniffing |
-| `sniffpmkid [-serial] [-d] [-l] [-c <ch>]` | EAPOL/PMKID capture |
-| `fgscan -type active [-ssid <ssid>] -channel <n> -duration <ms>` | Active scan |
-| `channel -s <n>` | Set channel |
-| `wifi -connect -n <ssid> -p <password>` | Join router |
-| `wifi -status` | Check session state |
-| `wifi -disconnect` | Leave router |
-| `wifi -maintain -ping <hz> -rssi <hz>` | Maintain link with periodic ping/RSSI |
-| `wifi -ping -target <gw|ip> -count <n>` | Gateway/target ping |
-| `wifi -throughput -proto <udp|tcp> -target <ip> -port <n> -duration <ms>` | Speed test |
-| `csi -start/-status/-stop` | CSI collection with `-src`, `-fmt`, `-sample`, `-filter-mac`, `-ping` |
-| `stopscan` | Stop current scan/sniff |
-| `attack -t deauth -s <bssid> -d <client>` | Deauth frame injection |
-| `clearlist -a` / `clearlist -c` | Clear AP/STA allowlist |
-| `add -a -b <bssid> -ch <ch>` / `add -c <mac>` | Add to allowlist |
-| `join -s` | Legacy connection diagnostic fallback |
-
-### Structured UART Lines (ESP32 → Flipper)
-
-| Line | Meaning |
-|------|---------|
-| `FGCAP API:<n> FLAGS:<...>` | Capability response |
-| `FGSCAN RESULT ...` / `FGSCAN DONE ...` | Active scan results |
-| `FGPKT_SUM ...` | Packet summary |
-| `CSI_SUM ...` / `CSI_DATA,...` | CSI data |
-| `RSSI_LINK ...` | Link RSSI measurement |
-| `LINK_PING ...` | Ping result |
-| `SPEED_TEST ...` | Throughput result |
-| `WIFI_STATUS STATE:<...> ...` | WiFi session status |
-| `WIFI_EVENT EVENT:<...> ...` | WiFi session event |
 
 ## Run Actions
 
@@ -328,12 +264,26 @@ python analysis/write_flippergotchi_latex_report.py experiments/flipper_sd/<pull
 
 ## Auto-Agent Configuration
 
-All actions are auto-eligible by default. The auto-policy engine in `auto_policy.c`
-selects actions based on runtime readiness (profile, router session, allowlist,
-capabilities, scheduling intervals) — no compile-time gating flags remain.
+The auto-policy engine in `auto_policy.c` selects actions from runtime readiness (profile, router
+session, allowlist, capabilities, scheduling intervals) — no compile-time gating flags remain. Mission
+safety is separate from the policy: **Protocol Lab** is gated by `protocol_lab_authorized`, **Owned
+Link** is router-transport-only, and deauth stays a manual action. Phase-1 fault backoff stretches a
+faulting action's interval and excludes it after `FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER` (5)
+consecutive faults.
 
 Owned-target defaults for active trials are in `app_config.h`:
 `FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID/BSSID/CHANNEL` (primary) and `_2` variants (secondary).
+
+## Validation & Experiments
+
+- Outcome records (`modules/module_N.jsonl`, `"type":"outcome"`) carry `execution`
+  (`completed/stopped/timeout/error`), `observation` (`valid/empty/unknown/failed`), and a per-run
+  `health{rx_bytes,uart_dropped,parser_errors}` object.
+- Randomised multi-location A/B (adaptive `Auto` vs baseline `Bench`):
+  `python tools/run_ab_trials.py --location <name> --trials-per-arm 5 --budget-seconds 120`
+  then `python analysis/analyze_ab_trials.py experiments/ab_multilocation`. Runbook:
+  `experiments/ab_multilocation/README.md`. The experiment is **not yet run**; no discovery win is
+  claimed until the pooled 95% CI excludes zero with ≥3 trials per arm.
 
 ## Safety Measures Retained
 

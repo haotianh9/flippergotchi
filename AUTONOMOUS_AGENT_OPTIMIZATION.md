@@ -46,7 +46,12 @@ PC switched off.
 
 ## 2. Where v0.8 Actually Stands
 
-Measured against the definition above, the current implementation is a **periodic rule engine with a
+> **Historical baseline.** This section is the v0.8 snapshot that motivated the vNext work — the
+> action count and the first-match-wins policy below describe v0.8, not the current v1.0 tree.
+> The gaps it names are closed in the phases marked *implemented* in §4.4, §5.3, §5.3.1 and §6.2;
+> read those for what the code does now.
+
+Measured against the definition above, the v0.8 implementation was a **periodic rule engine with a
 channel-level feedback loop**. That is a legitimate foundation, not a failure — but the gaps are
 specific and worth naming precisely.
 
@@ -180,7 +185,6 @@ Each cell carries:
 
 | Field | Meaning |
 | --- | --- |
-| `last_visit_tick` | staleness |
 | `total_exposure_ms` | effective observation time |
 | `visit_count` | confidence and exploration bonus |
 | `rate_estimate` / `rate_variance` | activity estimate and its uncertainty |
@@ -420,9 +424,9 @@ Concretely, and in the tree now:
 - `services/action_outcome.h/.c` — `FlipperGotchiExecutionOutcome` (completed / stopped / timeout /
   error) and `FlipperGotchiObservationOutcome` (unknown / valid / empty / failed), plus
   `flippergotchi_outcome_is_fault()`.
-- `auto_policy_note_result()` no longer takes a bool. It increments `fault_count` only for a real fault,
-  counts `empty_count` separately, and counts `observed_count` for valid observations. `failure_count`
-  was removed; the three counters replace it.
+- `auto_policy_note_result()` no longer takes a bool. It raises `fault_count` only for a real fault;
+  a clean run — including one that observed nothing — resets the streak, because "saw nothing" is a
+  result, not a malfunction. The old boolean `failure_count` is gone.
 - The auto loop derives the outcome from per-action state that `start_run()` already resets, and writes
   a `{"type":"outcome"}` record to the module log. Existing `action` records are unchanged.
 - `analysis/analyze_flippergotchi.py` parses outcome records and reports valid / empty / fault per

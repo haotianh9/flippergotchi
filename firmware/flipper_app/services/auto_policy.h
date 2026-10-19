@@ -12,10 +12,6 @@ typedef struct {
     uint32_t last_cycle_by_action[FlipperGotchiActionKindCount];
     /** Runs that produced nothing trustworthy: timeout, error, failed observation. */
     uint32_t fault_count[FlipperGotchiActionKindCount];
-    /** Runs that completed cleanly and observed nothing. Not a fault; a data point. */
-    uint32_t empty_count[FlipperGotchiActionKindCount];
-    /** Runs that produced a usable observation. */
-    uint32_t observed_count[FlipperGotchiActionKindCount];
 } FlipperGotchiAutoPolicyState;
 
 typedef struct {
@@ -24,7 +20,7 @@ typedef struct {
     bool has_selected_profile;
     bool active_deauth_ready;
     /**
-     * Phase 3: the belief the selector may consult. Optional — when NULL the
+     * The belief the selector may consult. Optional — when NULL the
      * policy behaves exactly like the v0.8 periodic baseline, which is what the
      * controlled comparison against the new policy needs.
      */
@@ -52,9 +48,8 @@ void flippergotchi_auto_policy_reset(FlipperGotchiAutoPolicyState* state);
  * Record how an action actually ended.
  *
  * Only faults raise the failure counter. A clean run that observed nothing
- * increments `empty_count` instead, because "saw nothing" is a result, not a
- * malfunction — conflating the two is what made the old boolean feedback
- * useless for learning.
+ * resets it, because "saw nothing" is a result, not a malfunction — conflating
+ * the two is what made the old boolean feedback useless for learning.
  */
 void flippergotchi_auto_policy_note_result(
     FlipperGotchiAutoPolicyState* state,

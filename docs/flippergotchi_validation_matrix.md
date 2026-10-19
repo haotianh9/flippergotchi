@@ -1,6 +1,6 @@
 # FlipperGotchi Validation Matrix
 
-This is the current-hardware validation map for `v0.8`.
+This is the current-hardware validation map for `v1.0`.
 
 Status labels used here:
 

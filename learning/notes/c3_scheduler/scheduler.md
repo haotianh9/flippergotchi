@@ -1,7 +1,7 @@
 # Scheduler & Automation — Learning Cluster
 
 This document merges the scheduler and auto-agent material (former Lesson 8) into one note.
-Everything here runs on the current hardware — `Flipper Zero + current ESP32 Wi-Fi board + v0.8 app` —
+Everything here runs on the current hardware — `Flipper Zero + current ESP32 Wi-Fi board + v1.0 app` —
 and everything here is **passive by default**: the scheduler decides *where to listen*, not *what to
 attack*. The one transmitting action that the auto loop can reach (`Active Deauth`) is allowlist-gated
 and belongs to the *Owned Link & Security Audit* cluster; it is only mentioned here as a scheduling row.
@@ -76,28 +76,42 @@ from "the radio saw more traffic today".
 
 ## 3. The Selection Order (code truth)
 
-`flippergotchi_auto_policy_select()` evaluates rows top-down and returns the **first** match. The table
-below is the implemented order, not an idealised one.
+`flippergotchi_auto_policy_select()` (`services/auto_policy.c`) decides in three stages:
 
-| # | Action | Gate | Interval (cycles) | Transmits? |
-| --- | --- | --- | ---: | --- |
-| 0 | `AP Scan` | no channel candidates yet (bootstrap) | — | no |
-| 1 | `Router Link Check` | selected profile + router session | 6 | joins your AP |
-| 2 | `Passive CSI Summary` | capability `CSI` | 4 | no |
-| 3 | `Router CSI Summary` | selected profile + router session | 8 | joins your AP |
-| 4 | `Targeted Beacon Sniffer` | always (locks to the configured target channel, else the preview channel) | 12 | no |
-| 5 | `Active Deauth` | **allowlisted** owned target — auto-eligible once allowlisted | 20 | **yes** |
-| 6 | `Packet Sniffer` | always | 5 | no |
-| 7 | `Beacon Sniffer` | always (baseline fallback) | — | no |
+1. **Bootstrap** — no channel candidates yet → `AP Scan`.
+2. **Readiness ladder** — `Router Link Check` → `Passive CSI Summary` → `Router CSI Summary` →
+   `Targeted Beacon Sniffer` → `Active Deauth Trial` → `Packet Sniffer`. Each step must pass its
+   capability / profile / session gate *and* its per-action interval; `benchmark_mode` skips the
+   router, CSI-target and deauth steps.
+3. **Belief survey fallback** — the passive instruments the ladder already permits are scored by
+   *value per second of real time* (EWMA reward + exploration bonus, dwell charged as cost, dwell
+   ladder chosen jointly with the instrument). In `benchmark_mode` — or when the belief pointer is
+   NULL — this arm reproduces the v0.8 scheduler-behaviour baseline, which is exactly what the
+   retained `Scheduler Benchmark` runs measure.
+
+| # | Stage | What it picks | Gate |
+| --- | --- | --- | --- |
+| 0 | Bootstrap | `AP Scan` | no channel candidates yet |
+| 1 | Readiness ladder | `Router Link Check` | selected profile + router session, interval due (skipped in bench) |
+| 2 | Readiness ladder | `Passive CSI Summary` | capability `CSI`, interval due |
+| 3 | Readiness ladder | `Router CSI Summary` | profile + session, interval due (skipped in bench) |
+| 4 | Readiness ladder | `Targeted Beacon Sniffer` | interval due (skipped in bench) |
+| 5 | Readiness ladder | `Active Deauth Trial` | allowlisted owned target, interval due (skipped in bench) — **the only transmitting row** |
+| 6 | Readiness ladder | `Packet Sniffer` | interval due |
+| 7 | Belief survey | best passive candidate by value-per-second | belief state present |
 
 Notes that matter for reading the retained runs:
 
-- `benchmark_mode` (`Scheduler Benchmark`) skips rows 1, 3, 4 and 5, so it can only land on rows 0, 2,
-  6 and 7. That is exactly what the retained bench trace shows.
-- Rows 0–4 and 6–7 are passive: they receive only. Row 5 is the only transmitting row, and the
-  allowlist is what makes it *eligible* rather than an extra opt-in.
-- The fallback is never "do nothing": if nothing else is due, `Beacon Sniffer` runs. A quiet cycle still
-  produces evidence.
+- The fallback is never "do nothing": if nothing else is due, the belief survey (or, in bench mode,
+  the v0.8 baseline) runs a passive dwell. A quiet cycle still produces evidence.
+- Ladder rows except row 5 are passive: they receive only. Row 5 is the only transmitting row, and
+  the allowlist is what makes it *eligible* rather than an extra opt-in.
+- **Phase-1 fault backoff**: a faulting action's effective interval is multiplied by its fault
+  streak, and an action is excluded for the rest of the session after
+  `FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER` (5) consecutive faults.
+- The v0.8-era traces below (sessions `81`, `118`) predate the belief-survey fallback; their
+  action sequences still follow stages 1–2 of the ladder. The full scoring rule is canonical in
+  `AUTONOMOUS_AGENT_OPTIMIZATION.md` §5.3.
 
 ---
 

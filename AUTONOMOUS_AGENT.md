@@ -1,7 +1,7 @@
-# FlipperGotchi — Autonomous Agent Scope (final)
+# FlipperGotchi — Autonomous Agent Scope (v1.0)
 
 This is the decision record for what ships as the **autonomous agent**. There are two layers, and
-both are now frozen for v0.8.
+both are frozen for **v1.0**.
 
 - **Layer A — on-device autonomous agent**: the FlipperGotchi `Auto Agent` action and its policy
   engine (`auto_policy.c`). Runs on the Flipper with no PC attached.
@@ -22,32 +22,45 @@ engine decides purely from runtime state.
 - whether a router session is available
 - per-action scheduling interval and channel candidates
 
-### Selection order (first match wins)
-| # | Action | Gate | Interval (cycles) |
-|---|--------|------|-------------------|
-| 0 | `AP Scan` | no channel candidates yet (bootstrap) | — |
-| 1 | `Router Link Check` | selected profile + router session | 6 |
-| 2 | `Passive CSI Summary` | capability CSI | 4 |
-| 3 | `Router CSI Summary` | selected profile + router session | 8 |
-| 4 | `Targeted Beacon Sniffer` | always (passive; locks to the configured target channel, else the preview channel) | 12 |
-| 5 | `Active Deauth` | **allowlisted** owned target — auto-eligible once allowlisted | 20 |
-| 6 | `Packet Sniffer` | always | 5 |
-| 7 | `Beacon Sniffer` | always (baseline fallback) | — |
+### Selection order (code truth: `flippergotchi_auto_policy_select()`)
 
-`benchmark_mode` (Scheduler Benchmark) skips rows 1, 3, 4 and 5 and lands on the
-`Beacon Sniffer` fallback.
+1. **Bootstrap**: no channel candidates yet → `AP Scan`.
+2. **Readiness ladder** (each step needs its capability/profile/session gate *and* its per-action
+   interval to be due; skipped entirely in `benchmark_mode` where noted):
+   `Router Link Check` (skip in bench) → `Passive CSI Summary` → `Router CSI Summary` (skip in
+   bench) → `Targeted Beacon Sniffer` (skip in bench) → `Active Deauth Trial` (skip in bench,
+   allowlisted) → `Packet Sniffer`.
+3. **Belief survey** (the fallback, not "do nothing"): the passive instruments the ladder already
+   permits are scored by *value per second of real time* — EWMA reward plus an exploration bonus,
+   minus dwell cost, with the dwell ladder chosen jointly with the instrument. In `benchmark_mode`
+   (or with `belief == NULL`) this arm reproduces the v0.8 scheduler-beacon baseline, which is the
+   control the A/B experiment compares against.
 
-Rows 0–4 and 6–7 are **passive**: they receive only and never inject frames, so none of them
-carries an allowlist gate. Row 5 is the only transmitting action in the auto loop, and the
-allowlist is what makes it auto-eligible — it is not an extra opt-in.
+The full rule — scoring arithmetic, caps, attribution — is canonical in
+`AUTONOMOUS_AGENT_OPTIMIZATION.md` §5.3; this section only records the scope decision.
+
+`benchmark_mode` (Scheduler Benchmark) skips the router/CSI-target/deauth ladder steps and lands on
+the survey fallback, which is the v0.8 baseline arm.
+
+Rows in the ladder are **passive except `Active Deauth Trial`**: they receive only and never inject
+frames, so none of them carries an allowlist gate. The deauth trial is the only transmitting action
+in the auto loop, and the allowlist is what makes it auto-eligible — it is not an extra opt-in.
 
 ### Included subsystems
-- unified action catalog (`action_registry.c`) — 21 actions with transport/risk/prereq metadata
+- unified action catalog (`action_registry.c`) — 23 actions with transport/risk/prereq metadata
 - channel scheduler (`channel_scheduler.c`) — candidate scoring and next-window selection
 - telemetry parser (`telemetry_parser.c`) — UART → structured events
 - router session (`router_session.c`) — staged Wi-Fi profile command builder
 - Wi-Fi profiles (`wifi_profiles.c`) — SD-backed profile persistence
-- logging — raw log + telemetry JSONL + window JSONL + module JSONL on the Flipper SD
+- belief state (`agent_belief.c/.h`) — per (instrument, channel) rate/reward model, dwell ladder,
+  value-per-second scoring
+- mission state (`mission_state.c/.h`) — Survey / Owned Link / Protocol Lab kind + resource budget
+  and autonomous stop rules
+- capability state (`capability_state.c/.h`) — `fgcap` feature tracking
+- outcome model (`action_outcome.c/.h`) — execution / observation levels + fault predicate
+- compile-time config (`app_config.h`) — action, UART, auto-policy and owned-target parameters
+- logging (`storage_log.c/.h`) — raw log + telemetry JSONL + window JSONL + module JSONL on the
+  Flipper SD
 - host stream (`host_stream.c`) — NDJSON mirroring over USB CDC
 
 ### Retained guardrails (non-negotiable)
@@ -94,13 +107,14 @@ allowlist is what makes it auto-eligible — it is not an extra opt-in.
 
 ---
 
-## Definition of Done for v0.8
+## Definition of Done for v1.0
 
 - [x] `firmware/` builds clean and passes APPCHK (Target 7, API 87.1)
 - [x] no compile-time auto-allow gating flags; no dead `auto_allowed` field
-- [x] app verified running on real hardware (full Auto Agent cycle, ESP32 API v2, all caps)
+- [x] app verified running on real hardware (all three missions, ESP32 API v2, all caps)
 - [x] CLI key injection documented and fixed (press → short → release)
 - [x] repo separated into `firmware/` · `tools/` · `analysis/`
-- [x] Lesson 21 audit implemented, self-tested, and validated against a real own-network capture
-- [x] agent workflow (AGENTS.md + 5 skills) in place
-- [ ] git remote configured and pushed (blocked: no remote URL yet)
+- [x] belief-driven selection + joint dwell implemented and hardware-verified
+- [ ] randomised multi-location A/B run (harness ready; see
+      `AUTONOMOUS_AGENT_OPTIMIZATION.md` §9.3 for the honest status)
+- [x] git remote configured and pushed (`origin` → `haotianh9/flippergotchi`)

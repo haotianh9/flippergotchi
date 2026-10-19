@@ -83,14 +83,15 @@ typedef struct {
     bool opens_logs;
 } FlipperGotchiActionDescriptor;
 
+/**
+ * Resolved configuration of the selected action.
+ *
+ * Everything an action needs beyond its descriptor lives here. Currently that is
+ * only the allowlist verdict: the descriptor already carries the static facts
+ * (dwell, transport, capabilities), so copying them into a second struct would
+ * just be a second source of truth to keep in sync.
+ */
 typedef struct {
-    FlipperGotchiActionKind kind;
-    const char* strategy;
-    const char* target_bssid;
-    const char* target_ssid;
-    uint32_t dwell_ms;
-    uint32_t limit_ms;
-    bool allowlist_required;
     bool allowlist_ok;
 } FlipperGotchiActionConfig;
 

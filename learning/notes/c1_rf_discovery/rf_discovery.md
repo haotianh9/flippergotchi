@@ -174,7 +174,7 @@ flowchart LR
   `known_repeat = 81`, `score = 24.99`.
 - Benchmark and auto windows show why beacon-rich channels get revisited: channels 1 and 11 are both
   strong, while channel 3 is weaker in the auto run.
-- The current v0.8 stack proves the active-scan command path is real: `fgscan -type active ...` is
+- The current v1.0 stack proves the active-scan command path is real: `fgscan -type active ...` is
   emitted, `FGSCAN DONE COUNT:<n>` is returned, and module metadata carries `transport_kind=active`.
   The current retained runs returned `COUNT:0`, so active discovery is not automatically richer than
   passive inventory — channel, target, and firmware behavior matter.

@@ -7,7 +7,7 @@ Current boundary:
 
 - `Flipper Zero`
 - `current ESP32 Wi-Fi board`
-- `current v0.8 FlipperGotchi app`
+- `current v1.0 FlipperGotchi app`
 - `current owned Marauder-compatible firmware`
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`

@@ -5,7 +5,7 @@ Mirrors `firmware/flipper_app/services/agent_belief.c` exactly, including its
 integer arithmetic, so the retained hardware logs can be replayed and the
 resulting digest compared with what the firmware itself wrote.
 
-That comparison is the Phase 2 gate: if the C implementation and this model
+That comparison is the parity gate: if the C implementation and this model
 disagree on the same input, the firmware is wrong (or this file is), and the
 belief state cannot be trusted to drive a policy.
 
@@ -90,7 +90,6 @@ def c_div(a: int, b: int) -> int:
 class Cell:
     exposure_ms: int = 0
     visit_count: int = 0
-    last_visit_tick: int = 0
     rate_x100: int = 0
     spread_x100: int = 0
     observation_state: str = UNKNOWN
@@ -141,7 +140,6 @@ def cell_value_x100(cell: Cell) -> int:
 @dataclass
 class Belief:
     cells: list[Cell] = field(default_factory=lambda: [Cell() for _ in range(CELL_COUNT)])
-    update_count: int = 0
 
     @staticmethod
     def index(klass: int, channel: int) -> int:
@@ -155,7 +153,6 @@ class Belief:
         novelty: int,
         exposure_ms: int,
         observation_state: str,
-        tick: int = 0,
     ) -> None:
         klass = ACTION_CLASS.get(action, APSCAN)
         if channel < 1 or channel > CHANNEL_COUNT:
@@ -166,7 +163,6 @@ class Belief:
         # Exposure and visit count always advance, exactly as in the firmware.
         cell.exposure_ms += exposure_ms
         cell.visit_count += 1
-        cell.last_visit_tick = tick
         cell.observation_state = observation_state
 
         if observation_state in (UNKNOWN, FAILED):
@@ -200,7 +196,6 @@ class Belief:
             cell.score_seeded = True
         else:
             cell.score_x100 += c_div(EWMA_NUM * (reward - cell.score_x100), EWMA_DEN)
-        self.update_count += 1
 
     def digest(self) -> dict[str, int]:
         measured = empty = fault = 0
@@ -349,7 +344,6 @@ def replay(path: Path) -> int:
             novelty=int(record.get("novelty") or 0),
             exposure_ms=int(record.get("dwell_ms") or 0),
             observation_state=str(record.get("observation") or UNKNOWN),
-            tick=int(record.get("tick") or 0),
         )
         rows += 1
         digest = belief.digest()
@@ -373,21 +367,21 @@ def replay(path: Path) -> int:
 
 def selftest() -> int:
     belief = Belief()
-    belief.observe("APScan", 6, EVENTS_UNKNOWN, 0, 15000, VALID, tick=100)
+    belief.observe("APScan", 6, EVENTS_UNKNOWN, 0, 15000, VALID)
     assert belief.digest() == {
         "measured": 1, "empty": 0, "fault": 0,
         "unmeasured": CELL_COUNT - 1, "exposure_ms": 15000,
         "novelty_count": 0, "best_score_x100": 0,
     }, "exposure/measured mismatch"
 
-    belief.observe("Beacon", 1, EVENTS_UNKNOWN, 0, 5000, EMPTY, tick=200)
+    belief.observe("Beacon", 1, EVENTS_UNKNOWN, 0, 5000, EMPTY)
     assert belief.digest()["empty"] == 1
     assert belief.digest()["exposure_ms"] == 20000
 
     # A failed run records the cost and the latest state, but must not erase the
     # evidence an earlier good run produced: `measured` is sticky by design, while
     # `observation_state` always reflects the most recent attempt.
-    belief.observe("Beacon", 1, EVENTS_UNKNOWN, 0, 5000, FAILED, tick=300)
+    belief.observe("Beacon", 1, EVENTS_UNKNOWN, 0, 5000, FAILED)
     assert belief.digest()["fault"] == 1
     assert belief.digest()["exposure_ms"] == 25000
     assert belief.cells[belief.index(BEACON, 1)].measured is True
@@ -395,32 +389,32 @@ def selftest() -> int:
 
     # Out-of-range channel is ignored entirely.
     before = belief.digest()
-    belief.observe("APScan", 99, EVENTS_UNKNOWN, 0, 9000, VALID, tick=400)
+    belief.observe("APScan", 99, EVENTS_UNKNOWN, 0, 9000, VALID)
     assert belief.digest() == before, "channel 99 must not touch the belief"
 
     # Same instrument collapses beacon/tracked/targeted into one cell.
-    belief.observe("TrackedAp", 6, EVENTS_UNKNOWN, 0, 2000, VALID, tick=500)
-    belief.observe("TgtBeacon", 6, EVENTS_UNKNOWN, 0, 2000, VALID, tick=600)
+    belief.observe("TrackedAp", 6, EVENTS_UNKNOWN, 0, 2000, VALID)
+    belief.observe("TgtBeacon", 6, EVENTS_UNKNOWN, 0, 2000, VALID)
     assert belief.cells[belief.index(BEACON, 6)].visit_count == 2
 
     # Rate stays untouched while the event count is unknown, even across repeats.
-    belief.observe("APScan", 6, EVENTS_UNKNOWN, 0, 15000, VALID, tick=700)
+    belief.observe("APScan", 6, EVENTS_UNKNOWN, 0, 15000, VALID)
     assert belief.cells[belief.index(APSCAN, 6)].rate_x100 == 0
 
     # The first *event-bearing* sample seeds the estimate outright, regardless of
     # how many count-only observations came before it.
-    belief.observe("APScan", 6, 30, 0, 10000, VALID, tick=800)
+    belief.observe("APScan", 6, 30, 0, 10000, VALID)
     cell = belief.cells[belief.index(APSCAN, 6)]
     first = c_div(30 * 100000, 10000)
     assert cell.rate_x100 == first, (cell.rate_x100, first)
 
     # Subsequent samples follow C truncating division.
-    belief.observe("APScan", 6, 70, 0, 10000, VALID, tick=900)
+    belief.observe("APScan", 6, 70, 0, 10000, VALID)
     delta = c_div(70 * 100000, 10000) - first
     assert cell.rate_x100 == first + c_div(EWMA_NUM * delta, EWMA_DEN)
 
     # A negative delta must still step by a C-truncated amount, not a floored one.
-    belief.observe("APScan", 6, 5, 0, 10000, VALID, tick=1000)
+    belief.observe("APScan", 6, 5, 0, 10000, VALID)
     after = cell.rate_x100
     d2 = c_div(5 * 100000, 10000) - (first + c_div(EWMA_NUM * delta, EWMA_DEN))
     step = c_div(EWMA_NUM * d2, EWMA_DEN)
@@ -450,21 +444,21 @@ def selftest() -> int:
     assert dwell_ms(b, "Beacon", 6) == DWELL_DEEP_MS, "fresh cell needs a deep dwell"
     assert dwell_ms(b, "APScan", 6) == 15000, "AP Scan keeps its own duration"
     assert dwell_ms(b, "CSIPSum", 6) == 15000, "CSI keeps its own duration"
-    b.observe("Beacon", 6, 100, 0, 10000, VALID, tick=1)   # 10/s, spread 0
+    b.observe("Beacon", 6, 100, 0, 10000, VALID)   # 10/s, spread 0
     assert dwell_ms(b, "Beacon", 6) == DWELL_QUICK_MS, "settled cell gets a quick dwell"
-    b.observe("Packet", 11, 300, 0, 10000, VALID, tick=2)  # 30/s, seeds the rate
+    b.observe("Packet", 11, 300, 0, 10000, VALID)  # 30/s, seeds the rate
     assert dwell_ms(b, "Packet", 11) == DWELL_QUICK_MS, "seeded but zero spread"
-    b.observe("Packet", 11, 100, 0, 10000, VALID, tick=3)  # 10/s after 30/s
+    b.observe("Packet", 11, 100, 0, 10000, VALID)  # 10/s after 30/s
     assert b.cells[b.index(PACKET, 11)].spread_x100 > SPREAD_LOW_X100, "spread tracks movement"
     assert dwell_ms(b, "Packet", 11) == DWELL_STANDARD_MS, "still-moving cell"
     # Well-sampled cell: even with high spread it falls back to QUICK. This is the
     # §9.3 fix - a saturated map must not keep re-scoring known cells DEEP.
     well = Belief()
     for i in range(VISIT_WELL_SAMPLED):
-        well.observe("Beacon", 6, 100, 0, 10000, VALID, tick=i + 10)
+        well.observe("Beacon", 6, 100, 0, 10000, VALID)
     # A big rate jump after the cell is well understood: spread blows past the DEEP
     # threshold (delta 7000 -> EWMA spread ~875), but the cell stays well-sampled.
-    well.observe("Beacon", 6, 800, 0, 10000, VALID, tick=99)
+    well.observe("Beacon", 6, 800, 0, 10000, VALID)
     assert well.cells[well.index(BEACON, 6)].spread_x100 > SPREAD_HIGH_X100, "inflated spread"
     assert well.cells[well.index(BEACON, 6)].visit_count >= VISIT_WELL_SAMPLED, "well-sampled"
     assert dwell_ms(well, "Beacon", 6) == DWELL_QUICK_MS, "well-sampled cell caps at QUICK"

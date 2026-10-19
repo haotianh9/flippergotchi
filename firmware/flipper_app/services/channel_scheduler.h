@@ -53,7 +53,6 @@ typedef struct {
     size_t channel_count;
     size_t current_index;
     uint8_t previous_channel;
-    uint32_t decisions;
     uint32_t dwell_ms;
     char last_choice_reason[48];
 } FlipperGotchiChannelScheduler;

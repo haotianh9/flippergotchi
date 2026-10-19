@@ -1,6 +1,8 @@
 # FlipperGotchi Architecture
 
-This note describes the current `v0.8` architecture of the FlipperGotchi stack.
+This note describes the current `v1.0` architecture of the FlipperGotchi stack. The eight outer modes
+resolve to three missions — Survey (default), Owned Link (router-transport only), and Protocol Lab
+(passive-only, authorization-gated).
 
 Use it together with:
 
@@ -67,35 +69,46 @@ The current app uses a two-level menu:
 - inner action selection inside that mode
 - a parameter pane inside the inner action view for per-action tuning
 
-Current outer modes:
+Current outer modes (eight, resolving to the three missions):
 
-- `Auto`
+- `Auto` — *Survey mission*
   - `Auto Agent`
   - `Scheduler Benchmark`
-- `Discovery`
+- `Discovery` — *Survey mission*
   - `AP Scan`
   - `Beacon Sniffer`
   - `Packet Sniffer`
   - `Tracked AP`
   - `Targeted Beacon Sniffer`
   - `EAPOL Capture Manual`
-- `CSI`
+- `CSI` — *Survey mission*
   - `Passive CSI Summary`
   - `Passive CSI Raw`
   - `Router CSI Summary`
   - `Router CSI Raw`
-- `Connect`
+- `Connect` — *Survey mission*
   - `Router Link Check`
   - `Router Speed Test`
-- `Active`
+- `Active` — *Survey mission*
   - `Active Scan`
   - `Directed Active Scan`
   - `EAPOL Capture Deauth Lab`
   - `Active Deauth`
-- `Utility`
+- `Utility` — *Survey mission*
   - `WiFi Profiles`
   - `Logs/Session`
   - `Help`
+- `Owned Link` — *Owned Link mission: router-transport only*
+  - `Owned Link Agent`
+  - `Router Link Check`
+  - `Router Speed Test`
+  - `Router CSI Summary`
+- `Protocol Lab` — *Protocol Lab mission: passive-only, authorization-gated*
+  - `Protocol Lab Agent`
+  - `EAPOL Capture Manual`
+
+The mission *kind* follows the operator's selected outer mode and is never inferred from what an
+action observed, so a mission can never silently promote itself into a broader one.
 
 The important architectural split is:
 
@@ -123,26 +136,49 @@ registry instead of separate legacy subsystems.
 
 ## Core Flipper Services
 
-Important source files:
+This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` is the app shell
+(main lifecycle, UI, worker dispatch, JSONL writers); everything else is one service file:
 
-- `firmware/flipper_app/flippergotchi.c`
-  - main app lifecycle, action start/stop flow, JSONL writers, and worker dispatch
-- `firmware/flipper_app/services/action_registry.c/.h`
-  - action catalog, transport/risk/prerequisite metadata, and runtime labels
-- `firmware/flipper_app/services/telemetry_parser.c/.h`
-  - normalization of UART lines into structured telemetry
-- `firmware/flipper_app/services/channel_scheduler.c/.h`
+- `services/action_registry.c/.h`
+  - unified action catalog: 23 actions with transport/output kind, risk level, and prerequisite
+    metadata; runtime labels
+- `services/auto_policy.c/.h`
+  - auto-agent selection: readiness ladder, belief-survey fallback, Phase-1 fault backoff
+- `services/agent_belief.c/.h`
+  - per (instrument, channel) belief state: EWMA rate and reward, dwell ladder, value-per-second
+    scoring; mirrored by `analysis/belief_model.py`
+- `services/mission_state.c/.h`
+  - three-mission model (Survey / Owned Link / Protocol Lab) with resource budget and autonomous
+    stop rules
+- `services/action_outcome.c/.h`
+  - execution / observation outcome levels and the fault predicate
+- `services/channel_scheduler.c/.h`
   - channel candidate scoring and next-window selection
-- `firmware/flipper_app/services/router_session.c/.h`
+- `services/telemetry_parser.c/.h`
+  - normalization of UART lines into structured telemetry
+- `services/capability_state.c/.h`
+  - `fgcap` feature tracking
+- `services/router_session.c/.h`
   - Wi-Fi profile staging and router-session command building
-- `firmware/flipper_app/services/active_trials.c/.h`
-  - owned-lab plans: deauth trial, targeted beacon sniff, EAPOL capture
-- `firmware/flipper_app/services/host_stream.c/.h`
-  - NDJSON mirroring over Flipper USB CDC
-- `firmware/flipper_app/services/wifi_profiles.c/.h`
+- `services/router_speed_test_config.c/.h`
+  - SD-backed router speed-test parameters
+- `services/wifi_profiles.c/.h`
   - Flipper SD-backed Wi-Fi profile persistence
-- `firmware/flipper_app/services/text_util.c/.h`
-  - JSON string escaping and `key=value` trimming shared by the telemetry writers and config readers
+- `services/active_targets_config.c/.h`
+  - owned-lab AP/SSID/client target allowlist on SD
+- `services/active_trials.c/.h`
+  - owned-lab plans: deauth trial, targeted beacon sniff, EAPOL capture
+- `services/host_stream.c/.h`
+  - NDJSON mirroring over Flipper USB CDC
+- `services/uart_link.c/.h`
+  - Flipper ↔ ESP32 UART transport, RX worker and health stats
+- `services/storage_log.c/.h`
+  - unique-per-run log file allocation and writing
+- `services/text_util.c/.h`
+  - JSON string escaping and `key=value` trimming, shared by the telemetry writers and both
+    config readers
+- `services/app_config.h`
+  - compile-time action, UART, auto-policy and owned-target parameters
 
 ## Structured Evidence Model
 

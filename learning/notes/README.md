@@ -74,7 +74,7 @@ It is the passive `sniffbeacon` dwell, channel-locked to one configured AP, so i
 
 ## Course Boundary
 
-- Current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v0.8 app + current owned
+- Current hardware only: `Flipper Zero + current ESP32 Wi-Fi board + current v1.0 app + current owned
   Marauder-compatible firmware + Flipper SD + Windows analysis tools`
 - No new hardware is required for any lesson in these notes
 - `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, `openwifi`, multi-node sync, WPA3/SAE attack tooling and similar

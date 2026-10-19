@@ -4,12 +4,7 @@
 #include <string.h>
 
 static bool flippergotchi_router_session_contains_quote(const char* text) {
-    if(!text) return false;
-    while(*text) {
-        if(*text == '"') return true;
-        text++;
-    }
-    return false;
+    return text && strchr(text, '"') != NULL;
 }
 
 bool flippergotchi_router_session_can_use_wifi_api(
