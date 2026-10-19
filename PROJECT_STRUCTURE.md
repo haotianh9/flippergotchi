@@ -8,7 +8,8 @@ FlipperGotchi separates code by **where it runs**, and keeps study content in tw
 
 Everything that runs on hardware.
 
-- `firmware/flipper_app/` — Flipper Zero app (unified action catalog, services, UI)
+- `firmware/flipper_app/` — Flipper Zero app (unified action catalog, three-mission agent core —
+  Survey / Owned Link / Protocol Lab, services, two-level UI)
 - `firmware/esp32_firmware/` — owned Marauder-compatible ESP32 firmware
 - `firmware/usb_cdc_probe/`, `firmware/usb_csi_probe/` — ESP32 probe sketches used during bring-up
 
@@ -17,7 +18,8 @@ Everything that runs on hardware.
 Scripts that talk to the Flipper or the ESP32 over USB/serial. They build, flash, push, pull, and
 drive actions, but they do not analyse data.
 
-- `build_v08_release.ps1` — one-pass Flipper + ESP32 release build
+- `build_v08_release.ps1` — one-pass Flipper + ESP32 release build (historical name; emits the
+  current v1.0 FAP)
 - `push_flippergotchi_fap.py`, `push_v08_release_to_flipper.py`, `blind_flash_v08_via_flipper.py`
 - `package_esp_flasher_bundle.py` — build the ESP Flasher bundle
 - `pull_flippergotchi_logs.ps1` — pull logs from the Flipper SD
@@ -113,7 +115,7 @@ Build the Flipper app:
 cd firmware/flipper_app && ufbt
 ```
 
-Build the v0.8 release artifacts (Flipper app + ESP32 firmware + flasher bundle):
+Build the v1.0 release artifacts (Flipper app + ESP32 firmware + flasher bundle):
 
 ```
 powershell -ExecutionPolicy Bypass -File tools/build_v08_release.ps1
@@ -133,3 +135,9 @@ This project supports both authorized penetration testing and educational use. S
 that prevent garbage input, runaway durations, and undefined behavior are retained. Unnecessarily
 restrictive defaults that blocked legitimate authorized use have been streamlined. Lesson 21 adds a
 narrow, code-enforced exception for auditing your **own** access point only.
+
+In v1.0 the three missions are additionally bounded: **Survey** needs no authorization, **Owned
+Link** is router-transport-only, and **Protocol Lab** is passive-only and gated by a decisive
+`protocol_lab_authorized` flag (set by a deliberate manual EAPOL capture in-session, or by
+`protocol_lab_authorized=1` in `active_targets.txt`). Deauth stays manual, bounded, owned-network
+only, and unreachable from any autonomous loop.

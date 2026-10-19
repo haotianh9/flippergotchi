@@ -14,18 +14,41 @@ This project is organized into two complementary tracks:
 Shared infrastructure remains at the root: `firmware/flipper_app/`, `firmware/esp32_firmware/`, `tools/`, `vendor/`.
 See `PROJECT_STRUCTURE.md` for the full layout.
 
-## FlipperGotchi v0.8
+## FlipperGotchi v1.0
 
-The app now uses one unified action catalog instead of separate `Legacy` and `Sensing` families.
+> **Version.** FAP `1.0` (`application.fam` `fap_version` + `FLIPPERGOTCHI_APP_VERSION` in
+> `services/app_config.h`). Built and hardware-validated on real hardware via the Flipper control CDC
+> port (**COM5**) on 2026-10-18 (smoke test) and 2026-10-19 (full v1.0 re-validation — 5 runs, all
+> PASS). Owned-Link, Protocol-Lab, and the unified v1.0 clean-state / resource-safety guarantees are
+> the headline Phases 4/5/6 delivery. See `AUTONOMOUS_AGENT_OPTIMIZATION.md` for the honest, itemised
+> phase status: Phase 1 outcome / health monitoring is still **in progress**; the randomised
+> multi-location A/B that would prove a discovery win is **not yet run**.
+
+The app uses one unified action catalog instead of separate `Legacy` and `Sensing` families.
 Every first-class function is exposed through the same action browser and logging path. The current
 UI is a two-level menu: outer modes for navigation, then inner action selection inside each mode.
 
-- `Auto`: Auto Agent, Scheduler Benchmark
-- `Discovery`: AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Targeted Beacon Sniffer, EAPOL Capture Manual
-- `CSI`: Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw
-- `Connect`: Router Link Check, Router Speed Test
-- `Active`: Active Scan, Directed Active Scan, EAPOL Capture Deauth Lab, Active Deauth
-- `Utility`: WiFi Profiles, Logs/Session, Help
+- `Auto`: Auto Agent, Scheduler Benchmark — *Survey mission*
+- `Discovery`: AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Targeted Beacon Sniffer, EAPOL Capture Manual — *Survey*
+- `CSI`: Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw — *Survey*
+- `Connect`: Router Link Check, Router Speed Test — *Survey*
+- `Active`: Active Scan, Directed Active Scan, EAPOL Capture Deauth Lab, Active Deauth — *Survey*
+- `Utility`: WiFi Profiles, Logs/Session, Help — *Survey*
+- `Owned Link`: Owned Link Agent (autonomous), Router Link Check, Router Speed Test, Router CSI Summary — *Owned Link mission, router-transport only*
+- `Protocol Lab`: Protocol Lab Agent (autonomous, authorization-gated, passive-only), EAPOL Capture Manual — *Protocol Lab mission*
+
+**Missions.** The eight outer modes share one agent core but resolve to three missions, selected by
+the operator — never inferred from what an action observed:
+
+- **Survey** (default for `Auto`/`Discovery`/`CSI`/`Connect`/`Active`/`Utility`): passive/router
+  reconnaissance, no password, no target, no extra hardware.
+- **Owned Link**: a router-transport-only loop that connects to the owner's profile AP, maintains the
+  link, and measures it. It never injects toward third parties.
+- **Protocol Lab**: a passive-only, authorization-gated loop for observing one stated protocol
+  behaviour. It cannot transmit anything the operator did not explicitly authorize (see below).
+
+The mission *kind* follows the user's selected outer mode. A mission can therefore never silently
+promote itself into a different, broader one.
 
 Current on-device controls:
 
@@ -81,7 +104,7 @@ Code is separated by **where it runs**:
 
 ## Flipper-Side Services
 
-The v0.8 app is organized around explicit subsystems:
+The v1.0 app is organized around explicit subsystems:
 
 - `action_registry.c/.h`: unified action catalog, category metadata, transport/output kind, risk,
   manual eligibility, profile/allowlist requirements
@@ -96,6 +119,8 @@ The v0.8 app is organized around explicit subsystems:
 - `wifi_profiles.c/.h`: Flipper SD-backed Wi-Fi profiles
 - `active_targets_config.c/.h`: owned-lab AP target allowlist
 - `active_trials.c/.h`: owned-network active-action allowlist validation
+- `mission_state.c/.h`: three-mission model (Survey / Owned Link / Protocol Lab); the mission kind
+  follows the operator's selected outer mode and is never inferred from observations
 - `storage_log.c/.h`: unique-per-run log file allocation and writing
 
 ## ESP32 API
@@ -150,6 +175,27 @@ Active use in the auto-agent is governed by runtime readiness (selected profile,
 session, allowlist, capabilities) rather than compile-time gates; every action is
 auto-eligible.
 
+### Authorization & Mission Safety
+
+The three missions are deliberately narrow and code-enforced. Authorization is **never** inferred
+from observation — seeing a BSSID never makes it a valid active target.
+
+- **Survey** needs no authorization: it is passive/router observation of the local environment.
+- **Owned Link** is router-transport-only. Its loop connects only to the owner's selected profile AP
+  and never injects toward third parties.
+- **Protocol Lab** is *passive-only* and *double-gated*:
+  1. `requires_allowlist` is inherited from the active-trials action family and resolves against the
+     default lab targets, so it is permissive by design — **not** the blocking control.
+  2. `protocol_lab_authorized` is the decisive gate. It is set only by a deliberate **manual EAPOL
+     capture** in the current session, or by a persisted `protocol_lab_authorized=1` line in
+     `active_targets.txt`. Without it the Protocol Lab loop refuses to run and stops.
+- **Active Deauth** and **EAPOL Capture Deauth Lab** remain *manual, bounded, owned-network only*,
+  separately logged, and unreachable from any autonomous loop. A high reward signal can never widen
+  the permission set.
+
+The config file is `active_targets.txt` (not `.cfg`) at `/ext/apps_data/flippergotchi/`, loaded by
+`flippergotchi_active_targets_config_load`.
+
 ## Main Config
 
 Edit [app_config.h](firmware/flipper_app/services/app_config.h) for:
@@ -170,7 +216,8 @@ cd firmware/flipper_app
 ufbt
 ```
 
-Or build the intended v0.8 release artifacts in one pass:
+Or build the intended v1.0 release artifacts in one pass (the helper script keeps its historical
+`v08` name):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build_v08_release.ps1
@@ -200,7 +247,7 @@ profile at this time.
 
 ## Default Update Path
 
-The default v0.8 field update path is now:
+The default v1.0 field update path is now:
 
 - `computer USB -> Flipper`
 - `Flipper UART/GPIO -> ESP32`
@@ -214,7 +261,8 @@ python tools\package_esp_flasher_bundle.py --build-dir C:\fg\b_flipper_uart_dbg
 python tools\push_v08_release_to_flipper.py
 ```
 
-That stages:
+That stages (the flasher bundle folder keeps its historical `flippergotchi_v0_8` name; the FAP
+inside is the current v1.0 build):
 
 - `/ext/apps/GPIO/flippergotchi.fap`
 - `/ext/apps_data/esp_flasher/flippergotchi_v0_8/esp32_marauder.ino.bootloader.bin`
@@ -307,7 +355,7 @@ documents — *RF & Packet Discovery*, *Owned Link & Security Audit*, and *Sched
 each merging the relevant lessons into one narrative with theory focus and exact retained files.
 
 The current course boundary is intentionally narrow: it uses only the current `Flipper Zero`,
-current ESP32 Wi-Fi board, current v0.8 app, current owned Marauder-compatible firmware, Flipper
+current ESP32 Wi-Fi board, current v1.0 app, current owned Marauder-compatible firmware, Flipper
 SD, and the Windows analysis tools. Topics such as `GPS`, `ESP32-C5`, `LoRa`, `HaLow`, and
 `openwifi` are future extensions, not part of the current lesson sequence.
 
@@ -337,7 +385,7 @@ The current codebase now also includes:
 - grouped packet-repeatability experiment helper via `tools/run_packet_repeatability.py`
 - additive `Active Scan / Directed Active Scan` action slots on the Flipper side
 
-Those are v0.8 implementation surfaces. Their current lesson status is now:
+Those landed in v0.8 and remain current in v1.0. Their lesson status is now:
 
 - `Lesson 15`: command path implemented, but still missing an accepted retained run with real
   `FGSCAN RESULT`
@@ -356,7 +404,7 @@ One in-boundary supplement now exists as an implemented-but-not-yet-recaptured f
 - `learning/notes/c1_rf_discovery/data/ap_discovery/`
 
 The `fgscan` ESP32 command surface, the Flipper `Active Scan / Directed Active Scan` actions, and
-the parser/analyzer plumbing now exist in `v0.8`. What is still missing is the fresh canonical
+the parser/analyzer plumbing now exist in `v1.0`. What is still missing is the fresh canonical
 retained dataset that turns Lesson `15` into a fully recaptured current-hardware lesson.
 
 `Targeted Beacon Sniffer` is part of the current course as an owned-target ground-truth step. `Active
@@ -364,6 +412,15 @@ Deauth` is also documented, but only as a manual controlled lab with allowlist a
 bounds; it is not part of the default auto loop.
 
 ## Current Hardware Priorities
+
+**v1.0 milestone (delivered, hardware-validated):** the unified agent core, belief state,
+belief-driven passive selection, joint dwell selection, mission budget + autonomous stop, the
+three-mission outer-mode menu, the **Owned-Link** mission (Phase 4), the **Protocol-Lab** mission
+(Phase 5, authorization-gated and passive-only), and the **unified v1.0 clean-state / resource-safety**
+guarantees (Phase 6) are all in the tree and were smoke-tested and re-validated on COM5. The §9.3
+dwell over-spend is fixed. Still **open** (not implemented or not yet proven): Phase 1 outcome /
+health monitoring (timeout detection, UART-overflow accounting, fault backoff), and the randomised
+multi-location A/B that would prove a discovery win over v0.8.
 
 The current roadmap also stays inside the same hardware boundary:
 

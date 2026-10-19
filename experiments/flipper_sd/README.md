@@ -22,6 +22,11 @@ before hunting for evidence.
   - ESP32 API v2, all four capabilities
   - retained as `module_103.jsonl` / `session_103.jsonl` / `windows_58.jsonl`
   - curated copy lives in `learning/notes/c3_scheduler/data/scheduler/v08_2026-10-17/`
+- `devrun_2026-10-18_*`, `devrun_2026-10-19_*`
+  - the v1.0 hardware smoke-test set (2026-10-18) and the full v1.0 re-validation set (2026-10-19,
+    5 runs, all PASS): Survey/Auto regression, Protocol-Lab gate blocked-then-authorized, Owned Link
+    router-transport-only, and the post-revert re-arm check. Recorded in
+    `.workbuddy-ai/memory/2026-10-19.md`.
 - `supplemental/`
   - extra teaching or debugging runs that are useful, but not part of the main retained validation baseline
 - `validation_snapshot_2026-05-23.md`
@@ -30,6 +35,10 @@ before hunting for evidence.
 ## Current Cleanup Rule
 
 Keep the top level focused on the validated retained action set.
+
+> **Accumulation note (2026-10-19):** there are now 123 `devrun_*` directories at the top level.
+> They are retained hardware evidence, not scratch output — **do not bulk-delete them**. When the
+> index grows unwieldy, archive an old date range (tar/zip) rather than removing it.
 
 Use `supplemental/` for:
 
