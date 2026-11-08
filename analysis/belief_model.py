@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,25 +45,85 @@ CHANNEL_SETTLE_MS = 300
 
 VALID, EMPTY, FAILED, UNKNOWN = "valid", "empty", "failed", "unknown"
 
-# Mirror of flippergotchi_observation_class_for_action().
+# Mirror of flippergotchi_observation_class_for_action(). Keys are exactly the
+# firmware `short_name` strings from services/action_registry.c, which are what
+# the outcome JSONL writes into its "action" field. Utilities take the C default
+# (APSCAN) because they never get their own observation cell.
+#
+# Lookup MUST be strict: a silent .get(action, APSCAN) once misclassified six
+# instruments while the digest check still reported "ok" (the digest aggregates
+# over all cells), making the parity gate blind. The selftest below compares this
+# table with the C registry so drift cannot creep back in.
 ACTION_CLASS = {
+    "Auto": APSCAN,
     "APScan": APSCAN,
     "Beacon": BEACON,
-    "TrackedAp": BEACON,
-    "TgtBeacon": BEACON,
     "Packet": PACKET,
-    "ActiveScan": PACKET,
-    "DirActiveScan": PACKET,
+    "Bench": APSCAN,
+    "TrackAP": BEACON,
+    "ActScan": PACKET,
+    "DirScan": PACKET,
     "CSIPSum": CSI,
     "CSIPRaw": CSI,
+    "RLink": ROUTER,
+    "RSpeed": ROUTER,
     "CSIRSum": CSI,
     "CSIRRaw": CSI,
-    "RLinkCheck": ROUTER,
-    "RSpeed": ROUTER,
-    "EAPOLMan": EAPOL,
-    "EAPOLDeauth": EAPOL,
+    "TgtBeacon": BEACON,
+    "EAPMan": EAPOL,
+    "EAPLab": EAPOL,
     "Deauth": DEAUTH,
+    "OLink": APSCAN,
+    "PLab": APSCAN,
+    "Profiles": APSCAN,
+    "Logs": APSCAN,
+    "Help": APSCAN,
 }
+
+# Older fixtures/selftests used descriptive names. Keep them as explicit aliases
+# instead of letting them fall through to the APSCAN default.
+LEGACY_ACTION_NAMES = {
+    "TrackedAp": "TrackAP",
+    "ActiveScan": "ActScan",
+    "DirActiveScan": "DirScan",
+    "RLinkCheck": "RLink",
+    "EAPOLMan": "EAPMan",
+    "EAPOLDeauth": "EAPLab",
+}
+
+# Hardware-validated dwell for the AP Scan and CSI families (app_config.h).
+# C returns flippergotchi_action_dwell_ms(action) for these classes, not a flat
+# 15000: raw CSI needs 10 s, while summaries and AP Scan need 15 s.
+HARDWARE_DWELL_MS = {
+    "APScan": 15000,
+    "CSIPSum": 15000,
+    "CSIPRaw": 10000,
+    "CSIRSum": 15000,
+    "CSIRRaw": 10000,
+}
+
+ACTION_REGISTRY_C = (
+    Path(__file__).resolve().parent.parent
+    / "firmware" / "flipper_app" / "services" / "action_registry.c"
+)
+
+
+def resolve_action_class(action: str) -> int:
+    """Map an outcome-record action name to its instrument class, or fail loudly."""
+    name = LEGACY_ACTION_NAMES.get(action, action)
+    try:
+        return ACTION_CLASS[name]
+    except KeyError:
+        raise ValueError(
+            f"unknown action short name {action!r}: add it to ACTION_CLASS "
+            "(must match .short_name in services/action_registry.c)"
+        ) from None
+
+
+def registry_short_names() -> set[str]:
+    """Read the firmware's short_name table so the selftest can detect drift."""
+    text = ACTION_REGISTRY_C.read_text(encoding="utf-8", errors="replace")
+    return set(re.findall(r'\.short_name\s*=\s*"([^"]+)"', text))
 
 CLASS_NAMES = {
     APSCAN: "apscan",
@@ -154,7 +215,7 @@ class Belief:
         exposure_ms: int,
         observation_state: str,
     ) -> None:
-        klass = ACTION_CLASS.get(action, APSCAN)
+        klass = resolve_action_class(action)
         if channel < 1 or channel > CHANNEL_COUNT:
             return
 
@@ -297,11 +358,11 @@ def dwell_ms(belief: "Belief", action: str, channel: int) -> int:
     AP Scan and the CSI family keep their hardware-validated durations - their
     dwell is whatever the ESP32 needs to finish a scan, not what the agent prefers.
     """
-    klass = ACTION_CLASS.get(action, APSCAN)
-    if klass == APSCAN:
-        return 15000
-    if klass == CSI:
-        return 15000
+    klass = resolve_action_class(action)
+    if klass in (APSCAN, CSI):
+        # Utilities that take the C default class are never survey candidates;
+        # only the five real instruments have hardware-validated durations.
+        return HARDWARE_DWELL_MS.get(action, DWELL_STANDARD_MS)
     if channel < 1 or channel > CHANNEL_COUNT:
         return DWELL_STANDARD_MS
     cell = belief.cells[belief.index(klass, channel)]
@@ -337,14 +398,24 @@ def replay(path: Path) -> int:
             print(f"{path}:{lineno}: malformed outcome record: {exc}", file=sys.stderr)
             return 2
 
-        belief.observe(
-            action=str(record.get("action") or ""),
-            channel=int(record.get("channel") or 0),
-            events_seen=int(record.get("events", EVENTS_UNKNOWN)),
-            novelty=int(record.get("novelty") or 0),
-            exposure_ms=int(record.get("dwell_ms") or 0),
-            observation_state=str(record.get("observation") or UNKNOWN),
-        )
+        action = str(record.get("action") or "")
+        try:
+            belief.observe(
+                action=action,
+                channel=int(record.get("channel") or 0),
+                events_seen=int(record.get("events", EVENTS_UNKNOWN)),
+                novelty=int(record.get("novelty") or 0),
+                exposure_ms=int(record.get("dwell_ms") or 0),
+                observation_state=str(record.get("observation") or UNKNOWN),
+            )
+        except ValueError as exc:
+            # An unrecognised name is a parity-gate failure, not a silent APSCAN.
+            print(f"UNKNOWN-ACTION {path}:{lineno}: {exc}", file=sys.stderr)
+            print(f"DIFF cycle={record.get('cycle')} action={action:<10} "
+                  f"ch={record.get('channel')} <unmapped action name>")
+            rows += 1
+            diffs += 1
+            continue
         rows += 1
         digest = belief.digest()
         firmware_digest = record.get("belief") or {}
@@ -492,8 +563,43 @@ def selftest() -> int:
     assert m.should_stop(0) == STOP_REQUESTED
     assert m.progress_pct(0) == 0, "no budget means unknown progress, not zero done"
 
+    # Parity gate: ACTION_CLASS must match the firmware short_name table exactly.
+    # This is what catches the six names that used to silently fall through to
+    # APSCAN while the aggregate digest still reported "ok".
+    firmware_names = registry_short_names()
+    assert firmware_names, f"could not parse {ACTION_REGISTRY_C}"
+    assert firmware_names == set(ACTION_CLASS), (
+        "ACTION_CLASS drift from action_registry.c",
+        sorted(firmware_names - set(ACTION_CLASS)),
+        sorted(set(ACTION_CLASS) - firmware_names),
+    )
+    expected = {
+        "RLink": ROUTER,
+        "TrackAP": BEACON,
+        "ActScan": PACKET,
+        "DirScan": PACKET,
+        "EAPMan": EAPOL,
+        "EAPLab": EAPOL,
+    }
+    for name, klass in expected.items():
+        assert resolve_action_class(name) == klass, f"{name} misclassified"
+        probe = Belief()
+        probe.observe(name, 6, EVENTS_UNKNOWN, 0, 5000, VALID)
+        assert probe.cells[probe.index(klass, 6)].visit_count == 1, name
+        assert probe.cells[probe.index(APSCAN, 6)].visit_count == 0, name
+    for name, value in HARDWARE_DWELL_MS.items():
+        assert dwell_ms(Belief(), name, 6) == value, f"{name} dwell drift"
+    assert dwell_ms(Belief(), "CSIPRaw", 6) == 10000, "raw CSI dwell"
+    try:
+        resolve_action_class("NotAnAction")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown action names must fail loudly")
+
     print("selftest OK: C-mirroring arithmetic, reward rule, three-state outcome "
-          "handling, instrument collapsing, channel bounds")
+          "handling, instrument collapsing, channel bounds, registry parity gate, "
+          "per-action dwell")
     return 0
 
 
