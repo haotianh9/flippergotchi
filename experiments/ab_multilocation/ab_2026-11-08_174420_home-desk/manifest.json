@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "location": "home-desk",
+  "budget_seconds": 60.0,
+  "seed": 7,
+  "trials_per_arm": 3,
+  "arms": {
+    "adaptive": "Auto",
+    "baseline": "Bench"
+  },
+  "order": [
+    "baseline",
+    "adaptive",
+    "baseline",
+    "baseline",
+    "adaptive",
+    "adaptive"
+  ],
+  "trials": [
+    {
+      "arm": "baseline",
+      "action": "Bench",
+      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "returncode": 0,
+      "error": null,
+      "index": 1,
+      "started_at": "2026-11-08T17:45:37"
+    },
+    {
+      "arm": "adaptive",
+      "action": "Auto",
+      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "returncode": 0,
+      "error": null,
+      "index": 2,
+      "started_at": "2026-11-08T17:46:54"
+    },
+    {
+      "arm": "baseline",
+      "action": "Bench",
+      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "returncode": 0,
+      "error": null,
+      "index": 3,
+      "started_at": "2026-11-08T17:48:14"
+    },
+    {
+      "arm": "baseline",
+      "action": "Bench",
+      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "returncode": 0,
+      "error": null,
+      "index": 4,
+      "started_at": "2026-11-08T17:49:28"
+    },
+    {
+      "arm": "adaptive",
+      "action": "Auto",
+      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "returncode": 0,
+      "error": null,
+      "index": 5,
+      "started_at": "2026-11-08T17:50:46"
+    },
+    {
+      "arm": "adaptive",
+      "action": "Auto",
+      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "returncode": 0,
+      "error": null,
+      "index": 6,
+      "started_at": "2026-11-08T17:52:12"
+    }
+  ]
+}

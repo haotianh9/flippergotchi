@@ -28,7 +28,12 @@ import statistics as st
 from collections import defaultdict
 from pathlib import Path
 
-# Current compile-time weights from channel_scheduler.c, for comparison.
+# SUPERSEDED v1 yield/novelty weights, kept only so this report stays reproducible
+# against the 2026-06 retained windows. The shipped `channel_scheduler.c` scores
+# information gain (discovery 1000 / refinement 400 / diversity 60 / coverage 25
+# per second of dwell), not these weights. Do NOT use these numbers to tune the
+# current firmware: any "suggested weights" below describe a formula that no
+# longer runs on the device.
 CURRENT_YIELD_WEIGHTS = {"beacons": 100, "probes": 100, "mgmt": 60, "ctrl": 40,
                          "data": 100, "eapol": 150, "unique": 20}
 CURRENT_NOVELTY_WEIGHTS = {"new_in_session": 225, "new_in_window": 100, "aps_seen": 25}
@@ -160,7 +165,8 @@ def main() -> int:
             }
             for ch, lst in sorted(per_ch.items())
         },
-        "current_weights": {
+        "weight_model": "superseded v1 yield/novelty formula — NOT the shipped channel_scheduler.c information-gain score",
+        "legacy_weights": {
             "yield": CURRENT_YIELD_WEIGHTS,
             "novelty": CURRENT_NOVELTY_WEIGHTS,
             "rssi_scale": CURRENT_RSSI_SCALE,
@@ -172,6 +178,10 @@ def main() -> int:
         print(f"wrote {args.json_out}")
 
     lines = ["# Scheduler calibration (Phase 1)", "",
+             "> **Historical model.** These figures use the superseded v1 yield/novelty reward, "
+             "not the information-gain score in the shipped `channel_scheduler.c`. Use them to "
+             "reason about the retained 2026-06 windows only, not to tune the current firmware.",
+             "",
              f"Windows analysed: **{len(rows)}** across channels {sorted(per_ch)}", "",
              f"- mean information rate: **{global_mean:.1f}** /s (sd {global_sd:.1f}, "
              f"CV {calib['reward_cv']})",

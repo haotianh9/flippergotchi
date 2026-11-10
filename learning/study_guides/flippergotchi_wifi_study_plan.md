@@ -82,7 +82,7 @@ Recommended workflow for every lesson:
 
 Lesson notes now live inside the three cluster documents under `learning/notes/`. The `Lesson`
 column below keeps the historical numbering so older references still resolve to a known topic; the
-lesson-to-cluster mapping is in [`../lesson_notes/README.md`](../lesson_notes/README.md). Lessons
+lesson-to-cluster mapping is in [`../notes/README.md`](../notes/README.md). Lessons
 `16` and `18` no longer exist as separate notes — they were boundary-only material and are now the
 Scope sections of Clusters 1 and 2.
 

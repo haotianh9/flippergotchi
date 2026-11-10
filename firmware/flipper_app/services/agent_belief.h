@@ -11,7 +11,7 @@
  * The contract that makes this tractable on 256 KB of shared SRAM:
  *
  *  1. Cells are keyed by (observation class, channel), NOT by (action, channel).
- *     There are 7 instrument classes, not 21 actions. `Beacon Sniffer`,
+ *     There are 7 instrument classes, not 23 actions. `Beacon Sniffer`,
  *     `Tracked AP` and `Targeted Beacon Sniffer` are the same instrument; treating
  *     them as separate keys would split the evidence for one measurement tool
  *     across three cells and starve all of them.

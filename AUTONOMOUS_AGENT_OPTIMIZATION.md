@@ -9,12 +9,16 @@ the three-mission
 outer-mode menu, the **Owned-Link autonomous mission** (Phase 4), the **Protocol-Lab autonomous mission**
 (Phase 5, authorization-gated and passive-only), and the **unified v1.0** clean-state/resource-safety
 guarantees (Phase 6). The §9.3 over-spend finding is **fixed** (well-sampled cells cap at `QUICK`); the
-randomised multi-location A/B that would prove a discovery win is **not yet run**. The A/B pilot does
-**not** yet show the adaptive policy beating v0.8 on discovery (see §9.3) — that remains an open
-question, not a completed win. None of Phases 4/5/6 were wired to transmit frames the operator did not
-explicitly authorise.
+randomised multi-location A/B is **still open**: a first single-location pilot ran on 2026-11-08
+(3 trials/arm, 60 s, +9.00 BSSID/min, CI [+5.33, +13.00]) and is reported as a *pilot signal only*,
+not a win, because the protocol needs at least 3 locations (see §9.3). The earlier two-run pilot does
+**not** show the adaptive policy beating v0.8 on discovery — that remains an open question, not a
+completed win. None of Phases 4/5/6 were wired to transmit frames the operator did not
+explicitly authorise. §5.6 (two-layer FSM) and §6.2 (`decisions_N.jsonl`) are **design proposals,
+not in the tree**; only sections explicitly marked *implemented* describe shipped code.
 This document replaces the earlier "parameter optimization" notes with a target contract and a staged
-plan. `AUTONOMOUS_AGENT.md` remains the record of what v0.8 actually does — do not mix the two.
+plan. `AUTONOMOUS_AGENT.md` is the frozen **v1.0** scope decision; §2 below is the historical v0.8
+baseline snapshot — do not mix the three.
 
 ---
 
@@ -48,7 +52,7 @@ PC switched off.
 
 > **Historical baseline.** This section is the v0.8 snapshot that motivated the vNext work — the
 > action count and the first-match-wins policy below describe v0.8, not the current v1.0 tree.
-> The gaps it names are closed in the phases marked *implemented* in §4.4, §5.3, §5.3.1 and §6.2;
+> The gaps it names are closed in the phases marked *implemented* in §4.4, §5.3, §5.3.1 and §6.1;
 > read those for what the code does now.
 
 Measured against the definition above, the v0.8 implementation was a **periodic rule engine with a
@@ -385,7 +389,10 @@ understood does not buy more dwell — this is the dwell-ladder fix for the §9.
 The Python reference model mirrors it and a unit test pins the transition (DEEP/STANDARD before the
 threshold, QUICK at and after it, with spread climbing past 500 the whole time).
 
-### 5.6 Two-layer control
+### 5.6 Two-layer control (design proposal — not implemented)
+
+The FSM below is a target, not shipped code: `services/mission_state.c` implements the three mission
+kinds, resource budget and stop rules, but not the `BOOTSTRAP → … → DONE` planner states.
 
 ```
 Mission Planner      →  "what is most worth knowing now?"     (slow, explainable FSM)
@@ -417,7 +424,7 @@ Rules:
 - **`failed` must not retry forever.** Repeated failure raises the action's interval and eventually
   excludes it for the session.
 
-### 6.2 Implemented in this phase
+### 6.1 Implemented in this phase
 
 Concretely, and in the tree now:
 
@@ -447,13 +454,18 @@ interval by `fault_streak + 1` (capped at `FLIPPERGOTCHI_AUTO_FAULT_BACKOFF_MAX`
 faulting action is never retried forever.
 
 **Hardware status.** On COM5 the `completed`, `stopped`, `valid` and `empty` paths and the `health`
-counters are verified on real runs. The `timeout` / `error` branches are implemented and code-reviewed
-but were **not force-triggered** on hardware (that needs an unresponsive radio or an induced overflow),
-so they are verified-by-construction rather than hardware-verified.
+counters are verified on real runs. The **`error` (RX-overflow) branch is now hardware-observed**:
+three outcome records in the 2026-11-08 A/B pilot reported `execution:error`,
+`observation:failed` with `uart_dropped` of 1374–2182 bytes, all from saturated `Packet Sniffer`
+windows on the baseline arm. The `timeout` branch (no UART byte at all) is still only
+verified-by-construction — forcing it needs an unresponsive radio.
 
 The old boolean signal is gone entirely: no caller passes `!stop_requested` any more.
 
-### 6.1 Decision record
+### 6.2 Decision record (design proposal — not implemented)
+
+No `decisions_N.jsonl` writer exists in the tree yet. The sketch below is the proposed additive
+stream; the existing outcome/module/window/telemetry logs are unchanged.
 
 A new `decisions_N.jsonl`, additive to the existing streams (which stay unchanged for compatibility):
 
@@ -601,8 +613,9 @@ baseline on the discovery metric.
   explores (one visit per channel), so it correctly stays `DEEP` on fresh cells — the QUICK path only
   triggers on a saturated belief, which a short run does not build.
 - The comparison is a single pilot at one location/time. The spec demands randomised run order across
-  locations before any "beats baseline" claim. That experiment is **not yet run**, so the discovery-win
-  question remains open even after the dwell fix.
+  locations before any "beats baseline" claim. A **first single-location pilot ran on 2026-11-08**
+  (3 trials per arm, 60 s, +9.00 BSSID/min, 95% CI [+5.33, +13.00]); the analyzer reports it as a
+  *pilot signal only, 1/3 locations*, so the discovery-win question remains open.
 
 Reporting rule applied: the dwell fix is implemented and verified to *execute* correctly; it is **not**
 claimed to improve discovery, because the randomised multi-location A/B that would prove it has not been
@@ -611,9 +624,11 @@ run.
 **Harness now in place (2026-10-19):** `tools/run_ab_trials.py` runs a balanced, seeded-randomised arm
 order (`Auto` = adaptive, `Bench` = v0.8 baseline) at a fixed wall-clock budget; it writes a manifest
 per location. `analysis/analyze_ab_trials.py` pools the outcome records, reports new BSSIDs/min with a
-bootstrap 95% CI, and **refuses to claim a win below 3 trials per arm** (n=1 is reported as
-"insufficient data"). Runbook: `experiments/ab_multilocation/README.md`. The experiment itself has
-**not been run** yet, so no discovery win is claimed.
+bootstrap 95% CI, and **refuses to claim a win below 3 trials per arm or fewer than 3 locations**
+(n=1 is "insufficient data"; a positive CI at one location is "pilot signal only"). Runbook:
+`experiments/ab_multilocation/README.md`. **First bundle: `ab_2026-11-08_174420_home-desk`**
+(6/6 trials succeeded, verdict *pilot signal only — not a discovery win*). Two more locations are
+still needed before any win claim.
 
 ---
 
@@ -622,7 +637,7 @@ bootstrap 95% CI, and **refuses to claim a win below 3 trials per arm** (n=1 is 
 | Phase | Deliverable | Gate (must all hold, not "feels done") | Status |
 | --- | --- | --- | --- |
 | **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **done** — `MissionKind` enum, shared outcome/belief/mission state, the three-mission outer-mode menu (each with an autonomous launcher plus its manual building blocks), and the JSONL `mission` field are all in code and build on hardware |
-| **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **done (implementation)** — execution (`completed/stopped/timeout/error`) + observation (`valid/empty/unknown/failed`); `timeout` = no UART response, `error` = RX overflow; `health{rx_bytes,uart_dropped,parser_errors}` in every outcome record; fault backoff stretches the interval and excludes after 5 consecutive faults. Hardware (COM5): completed/stopped/valid/empty + health counters verified; timeout/overflow branches verified-by-construction (not force-triggered) |
+| **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **done (implementation)** — execution (`completed/stopped/timeout/error`) + observation (`valid/empty/unknown/failed`); `timeout` = no UART response, `error` = RX overflow; `health{rx_bytes,uart_dropped,parser_errors}` in every outcome record; fault backoff stretches the interval and excludes after 5 consecutive faults. Hardware (COM5): completed/stopped/valid/empty + health counters verified; `error`/RX-overflow branch hardware-observed 2026-11-08 (3 outcome records, uart_dropped 1374–2182); `timeout` branch still verified-by-construction |
 | **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **done** — agreement verified on retained device logs, including novelty and score |
 | **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **done (pilot)** — belief-driven selection, joint dwell selection, budget + autonomous stop all run on hardware and are verified; controlled A/B pilot done (see §9.3). The pilot does **not yet** show the adaptive policy beating v0.8 on discovery in a saturated environment, so policy tuning continues |
 | **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | **done** — `OwnedLinkAgent` launches `flippergotchi_owned_link_worker`: a router-transport-only loop that connects, maintains the owner's link, and pulls router CSI on a cadence. Connect failures back off and stop after `FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS` attempts; capability re-probe and reconnect happen every cycle, giving radio recovery. Cannot widen permissions (router transport only). **Hardware smoke-test done (COM5, 2026-10-18):** connected to the owner profile router `<redacted-target>` (got IP, maintained via `RSSI_LINK`), exercised a disconnect→re-probe→reconnect cycle, and never transmitted toward third parties (`raw_frame_bytes=0`, no `scanall`/deauth) |

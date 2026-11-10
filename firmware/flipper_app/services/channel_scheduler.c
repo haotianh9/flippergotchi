@@ -257,7 +257,6 @@ uint32_t flippergotchi_channel_scheduler_record_window(
     uint32_t score = breakdown.total_x100;
     uint32_t old_score = scheduler->score_x100[channel];
 
-    scheduler->last_score_x100[channel] = score;
     scheduler->last_score_breakdown[channel] = breakdown;
     scheduler->score_x100[channel] = old_score ? ((old_score * 3U) + score) / 4U : score;
     scheduler->spent_ms[channel] += window->dwell_ms;

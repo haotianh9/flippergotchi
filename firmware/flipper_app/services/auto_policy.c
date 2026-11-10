@@ -126,7 +126,6 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
 
     int32_t best_value = 0;
     bool have_best = false;
-    int32_t best_score_x100 = 0;
     uint32_t best_dwell_ms = 0;
     for(size_t i = 0; i < candidate_count; i++) {
         FlipperGotchiActionKind candidate = candidates[i];
@@ -137,10 +136,8 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
            agent would actually pick on this channel. */
         uint32_t dwell_ms =
             flippergotchi_belief_dwell_ms(context->belief, candidate, channel);
-        uint32_t cost_ms = dwell_ms;
-        if(channel != context->current_channel) {
-            cost_ms += FLIPPERGOTCHI_CHANNEL_SETTLE_MS;
-        }
+        uint32_t cost_ms = flippergotchi_belief_candidate_cost_ms(
+            dwell_ms, channel, context->current_channel);
         int32_t value_x100 =
             flippergotchi_belief_action_value_x100(context->belief, candidate, channel);
         /* Value per second of real time, including settle. */
@@ -151,7 +148,6 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
             have_best = true;
             best_value = per_second_x100;
             best = candidate;
-            best_score_x100 = value_x100;
             best_dwell_ms = dwell_ms;
         }
     }
@@ -169,7 +165,6 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
         (unsigned long)best_dwell_ms,
         (unsigned long)flippergotchi_belief_candidate_cost_ms(
             best_dwell_ms, channel, context->current_channel));
-    (void)best_score_x100;
     FlipperGotchiAutoDecision decision = flippergotchi_auto_policy_make(best, reason);
     decision.dwell_ms = best_dwell_ms;
     return decision;

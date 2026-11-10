@@ -118,9 +118,10 @@ def bootstrap_diff(a: list[float], b: list[float], iters: int = 5000, seed: int 
 
 
 MIN_TRIALS_PER_ARM = 3
+MIN_LOCATIONS_FOR_WIN = 3
 
 
-def verdict(ci: dict[str, Any]) -> str:
+def verdict(ci: dict[str, Any], location_count: int = 1) -> str:
     n_a, n_b = int(ci.get("n_a") or 0), int(ci.get("n_b") or 0)
     if n_a < MIN_TRIALS_PER_ARM or n_b < MIN_TRIALS_PER_ARM:
         return f"insufficient data (need >= {MIN_TRIALS_PER_ARM} trials per arm)"
@@ -128,10 +129,21 @@ def verdict(ci: dict[str, Any]) -> str:
     if lo is None or hi is None:
         return "insufficient data"
     if lo > 0:
+        direction = "adaptive leads, CI > 0"
+    elif hi < 0:
+        direction = "baseline leads, CI < 0"
+    else:
+        return "inconclusive — not yet a win"
+    # The runbook requires randomised trials across >= 3 locations before any
+    # "beats baseline" claim. A positive CI at one location is only a pilot.
+    if location_count < MIN_LOCATIONS_FOR_WIN:
+        return (
+            f"pilot signal only ({direction}; "
+            f"{location_count}/{MIN_LOCATIONS_FOR_WIN} locations) — not a discovery win"
+        )
+    if lo > 0:
         return "adaptive wins (CI > 0)"
-    if hi < 0:
-        return "baseline wins (CI < 0)"
-    return "inconclusive — not yet a win"
+    return "baseline wins (CI < 0)"
 
 
 def analyze_bundle(bundle: Path, seed: int) -> dict[str, Any]:
@@ -186,7 +198,7 @@ def analyze_bundle(bundle: Path, seed: int) -> dict[str, Any]:
         "trials": trials,
         "by_arm": by_arm,
         "comparison": ci,
-        "verdict": verdict(ci),
+        "verdict": verdict(ci, 1),  # one bundle = one location
     }
 
 
@@ -197,7 +209,8 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
     lines.append(f"Bundles analysed: {len(results)}")
     lines.append("")
     lines.append("Discovery metric: **new BSSIDs per minute** at a fixed wall-clock budget.")
-    lines.append("A win is claimed only when the bootstrap 95% CI of (adaptive − baseline) excludes zero.")
+    lines.append("A win is claimed only when the pooled 95% CI of (adaptive − baseline) excludes zero")
+    lines.append(f"**and** the trials cover at least {MIN_LOCATIONS_FOR_WIN} distinct locations.")
     lines.append("")
 
     for result in results:
@@ -268,8 +281,9 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
         lines.append("**Insufficient bundles for an overall verdict.**")
     lines.append("")
     lines.append(
-        "This report does not claim a discovery win unless the pooled 95% CI excludes zero. "
-        "A single location is a pilot, not proof; use at least three locations with randomised order."
+        f"This report does not claim a discovery win unless the pooled 95% CI excludes zero "
+        f"and at least {MIN_LOCATIONS_FOR_WIN} locations contributed randomised trials. "
+        "A single location is a pilot, not proof."
     )
     lines.append("")
 
@@ -314,7 +328,13 @@ def main() -> int:
             "rx_bytes_total": sum(int(t.get("rx_bytes") or 0) for t in arm_trials),
         }
     overall_ci = bootstrap_diff(pooled_adaptive, pooled_baseline, seed=args.seed)
-    overall = {"by_arm": overall_by_arm, "comparison": overall_ci, "verdict": verdict(overall_ci)}
+    locations = {str(r["location"]) for r in results}
+    overall = {
+        "by_arm": overall_by_arm,
+        "comparison": overall_ci,
+        "locations": sorted(locations),
+        "verdict": verdict(overall_ci, len(locations)),
+    }
 
     summary = {"bundles": [r["bundle"] for r in results], "per_bundle": results, "overall": overall}
     out_dir = bundles[0].parent

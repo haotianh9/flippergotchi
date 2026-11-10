@@ -61,12 +61,21 @@ Secondary, from the same outcome stream: cycles, telemetry events, execution mix
 ## Honest reporting rule
 
 A win is claimed **only** when the bootstrap 95% confidence interval of
-`(adaptive − baseline)` in new BSSIDs/min excludes zero. Anything else is reported as
-**inconclusive — not yet a win**. A single location is a pilot, not proof.
-
-The analyzer enforces this wording; do not override it by hand.
+`(adaptive − baseline)` in new BSSIDs/min excludes zero **and** the pooled trials cover at least
+three distinct locations with ≥3 trials per arm. A positive CI at one or two locations is reported
+as **pilot signal only — not a discovery win**. The analyzer enforces this wording; do not override
+it by hand.
 
 ## Status
 
-**Harness ready; the experiment has not been run yet.** No "beats baseline" claim exists until at
-least three locations have been collected and the pooled CI excludes zero.
+**1 of 3 locations collected.** First bundle `ab_2026-11-08_174420_home-desk` (2026-11-08, COM5,
+seed 7, 3 trials/arm at 60 s, order `baseline → adaptive → baseline → baseline → adaptive →
+adaptive`, 6/6 trials succeeded): adaptive 62.0 vs baseline 53.0 new BSSIDs/min, +9.00, 95% CI
+[+5.33, +13.00]. Verdict: **pilot signal only — not a discovery win** (1/3 locations). The baseline
+arm also produced 3 `execution:error` records with `uart_dropped` 1374–2182, which is the first
+hardware observation of the Phase-1 RX-overflow branch.
+
+Still needed: two more locations at ≥3 trials/arm each (120 s budget recommended), then pool with
+`analysis/analyze_ab_trials.py experiments/ab_multilocation`. No "beats baseline" claim exists until
+the pooled CI excludes zero across those locations. Raw `devrun_*` trial captures are ignored by
+git; the manifest, report and pooled summary are retained.

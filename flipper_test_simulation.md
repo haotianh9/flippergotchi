@@ -1,5 +1,14 @@
 # FlipperGotchi EAPOL Capture Deauth Lab Test Simulation
 
+> **Historical planning note (superseded).** This document was written when no physical hardware was
+> connected, so its "we simulate" framing and "if a Flipper device becomes available" caveats no
+> longer describe the project. The app is v1.0 and was validated on COM5 on 2026-10-18/19 and again
+> on 2026-11-08. The "configurable allowlist strategies" listed here were a proposal and are **not**
+> implemented; the real gate is `active_targets.txt` + `protocol_lab_authorized` (see
+> `README.md` §*Authorization & Mission Safety*). For current status use `README.md`,
+> `docs/flippergotchi_validation_matrix.md` and `AUTONOMOUS_AGENT_OPTIMIZATION.md`. Retained for
+> historical context only.
+
 ## Current Implementation Status
 
 Based on our previous work, we have successfully implemented:

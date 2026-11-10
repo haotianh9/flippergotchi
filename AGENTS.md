@@ -267,7 +267,9 @@ python analysis/write_flippergotchi_latex_report.py experiments/flipper_sd/<pull
 The auto-policy engine in `auto_policy.c` selects actions from runtime readiness (profile, router
 session, allowlist, capabilities, scheduling intervals) — no compile-time gating flags remain. Mission
 safety is separate from the policy: **Protocol Lab** is gated by `protocol_lab_authorized`, **Owned
-Link** is router-transport-only, and deauth stays a manual action. Phase-1 fault backoff stretches a
+Link** is router-transport-only. Deauth is not in the ladder for either mission loop, but in the
+Survey/Auto ladder it is auto-eligible once a validated owned-target trial plan is ready
+(`active_deauth_ready`); see `README.md` §*Authorization & Mission Safety*. Phase-1 fault backoff stretches a
 faulting action's interval and excludes it after `FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER` (5)
 consecutive faults.
 
@@ -282,8 +284,11 @@ Owned-target defaults for active trials are in `app_config.h`:
 - Randomised multi-location A/B (adaptive `Auto` vs baseline `Bench`):
   `python tools/run_ab_trials.py --location <name> --trials-per-arm 5 --budget-seconds 120`
   then `python analysis/analyze_ab_trials.py experiments/ab_multilocation`. Runbook:
-  `experiments/ab_multilocation/README.md`. The experiment is **not yet run**; no discovery win is
-  claimed until the pooled 95% CI excludes zero with ≥3 trials per arm.
+  `experiments/ab_multilocation/README.md`. **Status (2026-11-08):** first bundle
+  `ab_2026-11-08_174420_home-desk` ran 3 trials/arm at 60 s with 6/6 successes; verdict is
+  *pilot signal only — not a discovery win* (+9.00 BSSID/min, CI [+5.33, +13.00]). No discovery win
+  is claimed until the pooled 95% CI excludes zero **and** trials cover ≥3 distinct locations with
+  ≥3 trials per arm.
 
 ## Safety Measures Retained
 

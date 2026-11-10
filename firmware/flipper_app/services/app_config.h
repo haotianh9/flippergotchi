@@ -21,26 +21,8 @@
 #define FLIPPERGOTCHI_CHANNEL_SETTLE_MS (300)
 #endif
 
-#ifndef FLIPPERGOTCHI_AUTO_SCAN_COMMAND
-#define FLIPPERGOTCHI_AUTO_SCAN_COMMAND "scanall"
-#endif
-
-#ifndef FLIPPERGOTCHI_AUTO_SCAN_DWELL_MS
-#define FLIPPERGOTCHI_AUTO_SCAN_DWELL_MS (15000)
-#endif
-
-#ifndef FLIPPERGOTCHI_AUTO_SNIFF_COMMAND
-#define FLIPPERGOTCHI_AUTO_SNIFF_COMMAND "sniffbeacon"
-#endif
-
-#ifndef FLIPPERGOTCHI_AUTO_SNIFF_DWELL_MS
-#define FLIPPERGOTCHI_AUTO_SNIFF_DWELL_MS (5000)
-#endif
-
-#ifndef FLIPPERGOTCHI_AUTO_SHORT_SNIFF_DWELL_MS
-#define FLIPPERGOTCHI_AUTO_SHORT_SNIFF_DWELL_MS (3000)
-#endif
-
+/* Superseded v0.8 periodic auto-policy command/dwell overrides were removed:
+   the action descriptor table and the belief dwell ladder are the source of truth. */
 #ifndef FLIPPERGOTCHI_AP_SCAN_COMMAND
 #define FLIPPERGOTCHI_AP_SCAN_COMMAND "scanall"
 #endif
@@ -282,10 +264,6 @@
 
 #ifndef FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER
 #define FLIPPERGOTCHI_AUTO_FAULT_EXCLUDE_AFTER (5)
-#endif
-
-#ifndef FLIPPERGOTCHI_CANONICAL_REPORT_BASENAME
-#define FLIPPERGOTCHI_CANONICAL_REPORT_BASENAME "flippergotchi_report"
 #endif
 
 /*

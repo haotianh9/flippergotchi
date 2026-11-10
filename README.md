@@ -21,9 +21,11 @@ See `PROJECT_STRUCTURE.md` for the full layout.
 > port (**COM5**) on 2026-10-18 (smoke test) and 2026-10-19 (full v1.0 re-validation — 5 runs, all
 > PASS). Owned-Link, Protocol-Lab, and the unified v1.0 clean-state / resource-safety guarantees are
 > the headline Phases 4/5/6 delivery. Phase 1 outcome / health monitoring is now **implemented**
-> (timeout + UART-overflow/parser-error accounting + fault backoff; normal paths hardware-verified).
-> See `AUTONOMOUS_AGENT_OPTIMIZATION.md` for the honest, itemised phase status: the randomised
-> multi-location A/B that would prove a discovery win is **not yet run**.
+> (timeout + UART-overflow/parser-error accounting + fault backoff; normal paths hardware-verified,
+> and the `error`/RX-overflow branch was observed on COM5 on 2026-11-08). See
+> `AUTONOMOUS_AGENT_OPTIMIZATION.md` for the honest, itemised phase status: a first single-location
+> A/B pilot ran on 2026-11-08 but the multi-location experiment needed for a discovery win is **still
+> open** (1/3 locations).
 
 The app uses one unified action catalog instead of separate `Legacy` and `Sensing` families.
 Every first-class function is exposed through the same action browser and logging path. The current
@@ -165,9 +167,13 @@ from observation — seeing a BSSID never makes it a valid active target.
   2. `protocol_lab_authorized` is the decisive gate. It is set only by a deliberate **manual EAPOL
      capture** in the current session, or by a persisted `protocol_lab_authorized=1` line in
      `active_targets.txt`. Without it the Protocol Lab loop refuses to run and stops.
-- **Active Deauth** and **EAPOL Capture Deauth Lab** remain *manual, bounded, owned-network only*,
-  separately logged, and unreachable from any autonomous loop. A high reward signal can never widen
-  the permission set.
+- **Active Deauth** and **EAPOL Capture Deauth Lab** are bounded, owned-network-only trials with
+  separate logs. In the **Survey / Auto** policy ladder, `Active Deauth Trial` is one step: it is
+  auto-eligible only when a validated owned-target trial plan is ready (`active_deauth_ready`, seeded
+  from the `app_config.h` lab defaults or `active_targets.txt`), and it is capped at ≤ 10 s. It is
+  never reached from the **Owned-Link** or **Protocol-Lab** mission loops, and `EAPOL Capture Deauth
+  Lab` is not in the ladder at all. A high reward signal can never widen the permission set or bypass
+  the allowlist.
 
 The config file is `active_targets.txt` (not `.cfg`) at `/ext/apps_data/flippergotchi/`, loaded by
 `flippergotchi_active_targets_config_load`.
@@ -356,8 +362,9 @@ the parser/analyzer plumbing now exist in `v1.0`. What is still missing is the f
 retained dataset that turns Lesson `15` into a fully recaptured current-hardware lesson.
 
 `Targeted Beacon Sniffer` is part of the current course as an owned-target ground-truth step. `Active
-Deauth` is also documented, but only as a manual controlled lab with allowlist and duration
-bounds; it is not part of the default auto loop.
+Deauth` is treated as a controlled lab lesson with allowlist and duration bounds; in the Survey/Auto
+policy ladder it is nevertheless auto-eligible once the owned-target plan is ready (see
+*Authorization & Mission Safety* above).
 
 ## Current Hardware Priorities
 
@@ -369,10 +376,13 @@ guarantees (Phase 6) are all in the tree and were smoke-tested and re-validated 
 dwell over-spend is fixed. Phase 1 outcome / health monitoring is now **implemented** (execution
 `completed/stopped/timeout/error` + observation `valid/empty/failed`,
 `health{rx_bytes,uart_dropped,parser_errors}` per outcome, fault backoff + session exclusion); its
-normal paths are hardware-verified and the timeout/overflow branches are verified-by-construction. The
-randomised multi-location A/B that would prove a discovery win over v0.8 remains **open** (not yet run;
-harness ready — `tools/run_ab_trials.py` + `analysis/analyze_ab_trials.py`, runbook in
-`experiments/ab_multilocation/README.md`).
+normal paths are hardware-verified; the `error`/RX-overflow branch was hardware-observed on
+2026-11-08 (3 outcome records with `uart_dropped` 1374–2182), while the `timeout` branch remains
+verified-by-construction. A **first single-location A/B pilot ran on 2026-11-08**
+(`experiments/ab_multilocation/ab_2026-11-08_174420_home-desk`, 3 trials/arm, 60 s):
++9.00 BSSID/min, 95% CI [+5.33, +13.00], reported as **pilot signal only — not a discovery win**
+because the protocol requires ≥3 locations (harness: `tools/run_ab_trials.py` +
+`analysis/analyze_ab_trials.py`, runbook in `experiments/ab_multilocation/README.md`).
 
 The current roadmap also stays inside the same hardware boundary:
 

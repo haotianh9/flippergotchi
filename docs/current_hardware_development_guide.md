@@ -60,7 +60,8 @@ either support one of those files or stay close to the lesson/data it describes.
 
 ## Current Accepted State
 
-As of `2026-06-18`, the current stack already has these real current-hardware results:
+Retained current-hardware results (last reviewed `2026-11-08`; the entries below date from the
+2026-06 validation campaign and remain accepted evidence):
 
 - unified `v1.0` Flipper-side action catalog
 - two-level `outer mode -> inner action` on-device menu
@@ -115,6 +116,11 @@ That is the clean practical split:
 - `with known password` -> owned-link validation and link measurement
 
 ## Highest-Value Next Work
+
+The canonical **P0–P5 priority list for v1.0** lives in `README.md` §*Current Hardware Priorities*.
+The `P*` labels below are historical engineering work-tracks from the 2026-06 campaign, **not** a
+second (or current) priority order; read them as implementation detail, and check README for what
+is actually scheduled next.
 
 ### P0: Keep One Shared Signal Model
 

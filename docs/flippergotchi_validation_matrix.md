@@ -39,8 +39,8 @@ read.
 | Surface | Status | Canonical evidence | Notes |
 | --- | --- | --- | --- |
 | `AP Scan` | accepted | `experiments/flipper_sd/devrun_2026-05-23_200337_APScan/` and Lesson 1 data | accepted passive AP inventory baseline |
-| `Active Scan` | partial | `experiments/flipper_sd/run_2026-06-08_220328/` | command path works; still missing accepted `FGSCAN RESULT` dataset |
-| `Directed Active Scan` | partial | `experiments/flipper_sd/run_2026-06-08_220419/` | structured path exists; still missing accepted `FGSCAN RESULT` dataset |
+| `Active Scan` | partial | `learning/notes/c1_rf_discovery/data/ap_discovery/ascan_2026-06-08/run_2026-06-08_220328/` | command path works; still missing accepted `FGSCAN RESULT` dataset |
+| `Directed Active Scan` | partial | `learning/notes/c1_rf_discovery/data/ap_discovery/ascan_2026-06-08/run_2026-06-08_220419/` | structured path exists; still missing accepted `FGSCAN RESULT` dataset |
 | `Beacon Sniffer` | accepted | `experiments/flipper_sd/devrun_2026-05-23_201230_Beacon/` and Lesson 2 data | accepted passive beacon/window evidence |
 | `Packet Sniffer` | accepted | `experiments/flipper_sd/devrun_2026-05-23_201302_Packet/`, `experiments/flipper_sd/devrun_2026-06-08_224621_Packet/`, Lesson 17 data | packet windows, `FGPKT_SUM`, and bounded raw-ish samples are retained |
 | `Tracked AP` | accepted | `experiments/flipper_sd/devrun_2026-05-23_171036_TrackAP/` | accepted tracked-observation baseline |
@@ -78,7 +78,9 @@ Current generated analyzer outputs already summarize:
 - ping
 - throughput
 
-Current generated references:
+Historical generated references (2026-06 campaign; the signal model itself is unchanged, but the
+file paths recorded inside these artifacts point at the pre-reorganization `docs/lesson_notes/`
+layout and should not be followed literally):
 
 - `docs/generated/signal_model_overview_2026-06-17.md`
 - `docs/generated/signal_model_full_current_hardware_2026-06-17.md`

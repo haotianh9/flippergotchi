@@ -60,3 +60,5 @@ experiments/**/flippergotchi/wifi_profiles*.txt
 
 # Regenerated hardware run captures (reproducible via tools/run_flippergotchi_action.py)
 experiments/flipper_sd/devrun_*/
+# A/B trial captures are regenerable too; keep manifest.json / ab_report.md / ab_summary.json
+experiments/ab_multilocation/ab_*/devrun_*/

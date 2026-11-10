@@ -12,35 +12,23 @@ struct FlipperGotchiHostStream {
     FuriHalUsbInterface* previous_interface;
     bool switched_interface;
     bool connected;
-    bool dtr;
     FuriMutex* mutex;
     CdcCallbacks callbacks;
 };
 
 static void flippergotchi_host_stream_set_state(
     FlipperGotchiHostStream* stream,
-    bool connected,
-    bool keep_dtr) {
+    bool connected) {
     if(!stream || !stream->mutex) return;
 
     furi_mutex_acquire(stream->mutex, FuriWaitForever);
     stream->connected = connected;
-    if(!keep_dtr) stream->dtr = false;
     furi_mutex_release(stream->mutex);
 }
 
 static void flippergotchi_host_stream_state_callback(void* context, CdcState state) {
     FlipperGotchiHostStream* stream = context;
-    flippergotchi_host_stream_set_state(stream, state == CdcStateConnected, false);
-}
-
-static void flippergotchi_host_stream_ctrl_line_callback(void* context, CdcCtrlLine ctrl_lines) {
-    FlipperGotchiHostStream* stream = context;
-    if(!stream || !stream->mutex) return;
-
-    furi_mutex_acquire(stream->mutex, FuriWaitForever);
-    stream->dtr = (ctrl_lines & CdcCtrlLineDTR) != 0;
-    furi_mutex_release(stream->mutex);
+    flippergotchi_host_stream_set_state(stream, state == CdcStateConnected);
 }
 
 FlipperGotchiHostStream* flippergotchi_host_stream_alloc(void) {
@@ -64,7 +52,6 @@ FlipperGotchiHostStream* flippergotchi_host_stream_alloc(void) {
 
     memset(&stream->callbacks, 0, sizeof(stream->callbacks));
     stream->callbacks.state_callback = flippergotchi_host_stream_state_callback;
-    stream->callbacks.ctrl_line_callback = flippergotchi_host_stream_ctrl_line_callback;
     furi_hal_cdc_set_callbacks(FLIPPERGOTCHI_HOST_STREAM_IFACE, &stream->callbacks, stream);
 
     return stream;

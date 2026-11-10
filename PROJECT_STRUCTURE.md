@@ -144,5 +144,7 @@ narrow, code-enforced exception for auditing your **own** access point only.
 In v1.0 the three missions are additionally bounded: **Survey** needs no authorization, **Owned
 Link** is router-transport-only, and **Protocol Lab** is passive-only and gated by a decisive
 `protocol_lab_authorized` flag (set by a deliberate manual EAPOL capture in-session, or by
-`protocol_lab_authorized=1` in `active_targets.txt`). Deauth stays manual, bounded, owned-network
-only, and unreachable from any autonomous loop.
+`protocol_lab_authorized=1` in `active_targets.txt`). Deauth is bounded and owned-network-only; in
+the Survey/Auto ladder it is auto-eligible only when a validated owned-target trial plan is ready,
+and it is never reached from the Owned-Link or Protocol-Lab mission loops. See
+`README.md` §*Authorization & Mission Safety* for the exact gate.

@@ -1,5 +1,13 @@
 # FlipperGotchi Development Note
 
+> **Historical planning document — not a current status source.** This note was generated at the
+> project's starting point. Sections 14 ("Concrete development order") and 15 ("Immediate next
+> actions") list tasks that are all complete today (git repo, README, `firmware/flipper_app/`, uFBT,
+> UART ping/pong, ESP32 hello-world). Its roadmap (EnvTune-like UCB, Thompson sampling, pet/mood
+> layer) is aspirational design, not shipped v1.0 code. Two sections are numbered `3` in the
+> original; the second is marked `3b` here to disambiguate. For current status see `README.md`,
+> `docs/flippergotchi_architecture.md` and `AUTONOMOUS_AGENT_OPTIMIZATION.md`.
+
 ## 0. Project direction
 
 The long-term goal is to build a **Flipper Zero + ESP32 Wi-Fi board autonomous Wi-Fi environment agent**, inspired by Pwnagotchi but not a direct clone.
@@ -239,7 +247,7 @@ reference and work in a real clone under `firmware/esp32_firmware/ESP32Marauder`
 
 ---
 
-## 3. Development environment on Windows
+## 3b. Development environment on Windows
 
 Use a hybrid setup.
 

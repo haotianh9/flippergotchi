@@ -18,7 +18,9 @@ telemetry via ``observe()``, so the port's unvisited pool drains faster than the
 device's. For what the device actually did, read the on-device ``choice_reason``
 tally, which this script prints directly from the logs rather than simulating.
 
-Every function below cites the C lines it transcribes, so drift is checkable.
+Each function names the C routine it mirrors. The inline `# C line N` comments come from the
+original 2026-06 transcription and are NOT maintained — use function names, not line numbers,
+to check drift.
 
 Usage
 -----
@@ -142,8 +144,9 @@ class Scheduler:
                         + int(window.get("unique_receiver_count", 0)))
             ) // dwell_s
         else:
-            # Current C: information-gain first, throughput at
-            # FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_WEIGHT_PCT (4) percent.
+            # Current C: information-gain first; throughput contributes
+            # FLIPPERGOTCHI_SCHEDULER_THROUGHPUT_IN_REWARD_PCT (currently 0U)
+            # percent of the reward.
             new_in_window = int(window.get("new_in_window", 0))
             new_in_session = int(window.get("new_in_session", 0))
             refinement = max(0, new_in_window - new_in_session)
