@@ -1916,10 +1916,7 @@ def print_markdown(summary: dict[str, Any], top: int) -> str:
 
 
 def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as file:
-        for record in records:
-            file.write(json.dumps(record, separators=(",", ":")) + "\n")
+    fgutil.write_jsonl(path, records)
 
 
 def main() -> int:

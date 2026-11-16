@@ -63,21 +63,16 @@ static bool flippergotchi_active_trials_parse_bssid(const char* value, uint8_t o
     return true;
 }
 
-static uint32_t flippergotchi_active_trials_capped_ms(void) {
-    uint32_t configured_ms = FLIPPERGOTCHI_ACTIVE_TRIAL_MS;
-    if(configured_ms == 0) configured_ms = 500;
-    if(configured_ms > FLIPPERGOTCHI_ACTIVE_TRIAL_MAX_MS) {
-        configured_ms = FLIPPERGOTCHI_ACTIVE_TRIAL_MAX_MS;
-    }
-    return configured_ms;
-}
-
-static uint32_t flippergotchi_targeted_beacon_sniffer_capped_ms(void) {
-    uint32_t configured_ms = FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_DWELL_MS;
-    if(configured_ms == 0) configured_ms = 5000;
-    if(configured_ms > FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_MAX_MS) {
-        configured_ms = FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_MAX_MS;
-    }
+/* One clamp for every bounded owned-lab dwell. The configured duration wins,
+   a zero value falls back to the action's historical default, and the hard
+   safety cap always applies last. Having this in one place means a new action
+   cannot accidentally ship without its cap. */
+static uint32_t flippergotchi_bounded_dwell_ms(
+    uint32_t configured_ms,
+    uint32_t fallback_ms,
+    uint32_t max_ms) {
+    if(configured_ms == 0) configured_ms = fallback_ms;
+    if(configured_ms > max_ms) configured_ms = max_ms;
     return configured_ms;
 }
 
@@ -151,15 +146,6 @@ static bool flippergotchi_active_trials_select_target(
     return false;
 }
 
-static uint32_t flippergotchi_eapol_manual_capped_ms(void) {
-    uint32_t configured_ms = FLIPPERGOTCHI_EAPOL_CAPTURE_MANUAL_DWELL_MS;
-    if(configured_ms == 0) configured_ms = 15000;
-    if(configured_ms > FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS) {
-        configured_ms = FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS;
-    }
-    return configured_ms;
-}
-
 bool flippergotchi_active_trials_build_plan(
     const FlipperGotchiActiveTargetsConfig* targets_config,
     FlipperGotchiActiveTrialPlan* plan,
@@ -180,7 +166,8 @@ bool flippergotchi_active_trials_build_plan(
     }
 
     plan->channel = target.channel;
-    plan->trial_ms = flippergotchi_active_trials_capped_ms();
+    plan->trial_ms = flippergotchi_bounded_dwell_ms(
+        FLIPPERGOTCHI_ACTIVE_TRIAL_MS, 500, FLIPPERGOTCHI_ACTIVE_TRIAL_MAX_MS);
     snprintf(plan->bssid, sizeof(plan->bssid), "%s", target.bssid);
     snprintf(plan->channel_command, sizeof(plan->channel_command), "channel -s %u", plan->channel);
     snprintf(
@@ -249,7 +236,10 @@ bool flippergotchi_targeted_beacon_sniffer_build_plan(
         return false;
     }
 
-    plan->dwell_ms = flippergotchi_targeted_beacon_sniffer_capped_ms();
+    plan->dwell_ms = flippergotchi_bounded_dwell_ms(
+        FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_DWELL_MS,
+        5000,
+        FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_MAX_MS);
     if(require_configured_target) {
         FlipperGotchiConfiguredTarget target;
         if(!flippergotchi_active_trials_select_target(
@@ -295,7 +285,10 @@ bool flippergotchi_eapol_manual_build_plan(
     }
 
     plan->requires_allowlist = false;
-    plan->dwell_ms = flippergotchi_eapol_manual_capped_ms();
+    plan->dwell_ms = flippergotchi_bounded_dwell_ms(
+        FLIPPERGOTCHI_EAPOL_CAPTURE_MANUAL_DWELL_MS,
+        15000,
+        FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS);
 
     FlipperGotchiConfiguredTarget target;
     bool have_target =
@@ -383,13 +376,10 @@ bool flippergotchi_eapol_deauth_build_plan(
     }
 
     plan->requires_allowlist = true;
-    plan->dwell_ms = FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_DWELL_MS;
-    if(plan->dwell_ms == 0U) {
-        plan->dwell_ms = 8000U;
-    }
-    if(plan->dwell_ms > FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS) {
-        plan->dwell_ms = FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS;
-    }
+    plan->dwell_ms = flippergotchi_bounded_dwell_ms(
+        FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_DWELL_MS,
+        8000U,
+        FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS);
 
     plan->channel = target.channel;
     snprintf(plan->ssid, sizeof(plan->ssid), "%s", target.ssid);

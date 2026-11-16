@@ -25,8 +25,13 @@ import argparse
 import glob
 import json
 import statistics as st
+import sys
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgutil  # noqa: E402
 
 # SUPERSEDED v1 yield/novelty weights, kept only so this report stays reproducible
 # against the 2026-06 retained windows. The shipped `channel_scheduler.c` scores
@@ -48,19 +53,11 @@ def num(d, key) -> float:
 
 
 def load_windows(root: Path) -> list[dict]:
-    rows: list[dict] = []
+    """Discover window JSONL files, then let fgutil parse/dedupe/sort them."""
+    files: list[Path] = []
     for pattern in (root / "windows" / "*.jsonl", root / "**" / "windows" / "*.jsonl"):
-        for f in glob.glob(str(pattern), recursive=True):
-            for line in open(f, encoding="utf-8", errors="ignore"):
-                if not line.strip():
-                    continue
-                try:
-                    d = json.loads(line)
-                except Exception:
-                    continue
-                if d.get("type") == "window":
-                    rows.append(d)
-    return rows
+        files.extend(Path(f) for f in glob.glob(str(pattern), recursive=True))
+    return fgutil.load_window_records(files)
 
 
 def info_proxy(d) -> float:

@@ -1,5 +1,7 @@
 #include "router_session.h"
 
+#include "app_config.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -88,11 +90,13 @@ bool flippergotchi_router_session_build_throughput_command(
 
 const char* flippergotchi_router_session_status_command(
     const FlipperGotchiCapabilityState* capabilities) {
-    return flippergotchi_router_session_can_use_wifi_api(capabilities) ? "wifi -status" : "join -s";
+    return flippergotchi_router_session_can_use_wifi_api(capabilities) ?
+               "wifi -status" :
+               FLIPPERGOTCHI_CONNECTION_DIAGNOSTIC_COMMAND;
 }
 
 const char* flippergotchi_router_session_disconnect_command(
     const FlipperGotchiCapabilityState* capabilities) {
     return flippergotchi_router_session_can_use_wifi_api(capabilities) ? "wifi -disconnect" :
-                                                                         "stopscan";
+                                                                         FLIPPERGOTCHI_STOP_COMMAND;
 }

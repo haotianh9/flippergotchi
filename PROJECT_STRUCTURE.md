@@ -108,7 +108,10 @@ See `learning/README.md` for details.
 - `vendor/` — upstream reference repos (read-only submodules)
 - `docs/` — shared cross-cutting docs (architecture, validation matrix, hardware guide, report)
 - `experiments/` — retained experiment data referenced by both tracks
-- `shared/` — protocol definitions and schemas
+- `shared/` — empty placeholder from the original development plan; no protocol
+  schemas live here. The real command/telemetry surface is defined in
+  `firmware/flipper_app/services/*.h` and documented in
+  `docs/flippergotchi_architecture.md`
 - `release/` — release artifacts
 - `out/` — build output and logs
 

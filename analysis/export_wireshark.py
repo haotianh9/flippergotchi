@@ -15,10 +15,15 @@ import csv
 import json
 import socket
 import struct
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgutil  # noqa: E402
 
 
 PCAP_MAGIC_USEC = 0xA1B2C3D4
@@ -42,33 +47,8 @@ class PacketRecord:
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    if not path.exists():
-        return rows
-
-    with path.open("r", encoding="utf-8", errors="replace") as file:
-        for line_no, line in enumerate(file, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError as error:
-                rows.append(
-                    {
-                        "type": "parse_error",
-                        "source": str(path),
-                        "line": line_no,
-                        "error": str(error),
-                        "raw": line,
-                    }
-                )
-                continue
-
-            row.setdefault("source", str(path))
-            rows.append(row)
-
-    return rows
+    """Delegate to fgutil, keeping this tool's source tagging and soft parse errors."""
+    return fgutil.load_jsonl(path, annotate_source=True, collect_parse_errors=True)
 
 
 def discover_pull_root(path: Path) -> tuple[Path, Path]:

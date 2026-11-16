@@ -512,10 +512,7 @@ def print_report(summary: dict[str, Any], backend: str, pcaps: list[Path]) -> No
 
 
 def write_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as file:
-        for record in records:
-            file.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+    fgutil.write_jsonl(path, records, ensure_ascii=False)
 
 
 def write_csv(path: Path, records: list[dict[str, Any]]) -> None:

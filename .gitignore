@@ -62,3 +62,12 @@ experiments/**/flippergotchi/wifi_profiles*.txt
 experiments/flipper_sd/devrun_*/
 # A/B trial captures are regenerable too; keep manifest.json / ab_report.md / ab_summary.json
 experiments/ab_multilocation/ab_*/devrun_*/
+
+# Scratch host-run logs. Note: 13 legacy out/*.log files were committed before
+# this rule existed and remain tracked until the operator decides to untrack them.
+out/*.log
+out/*.err.log
+out/*.txt
+
+# Live host-stream captures (runtime-created)
+experiments/live/

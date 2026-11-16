@@ -36,6 +36,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgutil  # noqa: E402
+
 # Mirrors FLIPPERGOTCHI_SCHEDULER_EXPLORATION_BONUS_X100 in app_config.h.
 EXPLORATION_BONUS_X100 = 400
 
@@ -278,7 +282,7 @@ class Scheduler:
 
 
 def load_windows(paths: list[Path]) -> list[dict[str, Any]]:
-    """Load window records from a pull dir or direct JSONL files."""
+    """Discover window JSONL files, then let fgutil parse/dedupe/sort them."""
     files: list[Path] = []
     for p in paths:
         if p.is_dir():
@@ -286,26 +290,7 @@ def load_windows(paths: list[Path]) -> list[dict[str, Any]]:
             files.extend(sorted(p.rglob("*.jsonl")))
         elif p.is_file():
             files.append(p)
-    seen: set[Path] = set()
-    rows: list[dict[str, Any]] = []
-    for f in files:
-        if f in seen:
-            continue
-        seen.add(f)
-        for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            try:
-                d = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            # only genuine window records: module records and telemetry events
-            # also carry a channel field and would double-count
-            if d.get("type") == "window":
-                rows.append(d)
-    rows.sort(key=lambda d: d.get("tick", 0))
-    return rows
+    return fgutil.load_window_records(files)
 
 
 def _pearson(a: list[float], b: list[float]) -> float:

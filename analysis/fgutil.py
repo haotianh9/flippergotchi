@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Shared helpers for the FlipperGotchi host-side analysis scripts.
 
-The PCAP reader and the 802.11 frame helpers below were previously copy-pasted
-into several scripts. They live here now so there is a single, tested
-implementation. Bodies were taken verbatim from
+The PCAP reader, 802.11 frame helpers, JSONL I/O and window-record parser below
+were previously copy-pasted into several scripts. They live here now so there is
+a single, tested implementation. Bodies were taken verbatim from
 ``analysis/inspect_raw_80211_pcap.py`` and ``analysis/analyze_flippergotchi.py``
 so behaviour is unchanged.
+
+Where two callers legitimately disagreed (soft vs strict JSONL parse errors,
+``ensure_ascii`` on write), the shared helper takes an explicit keyword instead
+of silently picking one behaviour. File discovery stays with the caller; only
+window-record parsing, deduplication and tick ordering are shared here.
 
 The scripts that use it are standalone command-line tools, so each one adds its
 own directory to ``sys.path`` before importing::
@@ -19,8 +24,11 @@ Python as well as a normal local Python.
 
 from __future__ import annotations
 
+import json
 import struct
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 # Wireshark/Linux LINKTYPE values.
 DLT_IEEE802_11 = 105
@@ -86,6 +94,100 @@ def data_header_length(frame: bytes, subtype: int) -> int:
     if is_qos_data_subtype(subtype):
         header_len += 2
     return header_len
+
+
+def load_jsonl(
+    path: Path,
+    *,
+    annotate_source: bool = False,
+    collect_parse_errors: bool = False,
+) -> list[dict[str, Any]]:
+    """Read a JSONL file into a list of dicts.
+
+    The two analysis scripts that used to carry their own copies disagreed on
+    malformed lines: ``export_wireshark.py`` recorded a ``parse_error`` row and
+    kept going, while the LaTeX report let ``json.loads`` raise. Both behaviours
+    are selectable here so neither tool changes semantics.
+
+    ``annotate_source`` adds a ``source`` key (without overwriting an existing
+    one), matching the export script's provenance tagging.
+    """
+    rows: list[dict[str, Any]] = []
+    path = Path(path)
+    if not path.exists():
+        return rows
+
+    with path.open("r", encoding="utf-8", errors="replace") as file:
+        for line_no, line in enumerate(file, start=1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as error:
+                if not collect_parse_errors:
+                    raise
+                rows.append(
+                    {
+                        "type": "parse_error",
+                        "source": str(path),
+                        "line": line_no,
+                        "error": str(error),
+                        "raw": line,
+                    }
+                )
+                continue
+            if annotate_source:
+                row.setdefault("source", str(path))
+            rows.append(row)
+    return rows
+
+
+def write_jsonl(
+    path: Path,
+    records: Iterable[dict[str, Any]],
+    *,
+    ensure_ascii: bool = True,
+) -> None:
+    """Write compact JSONL; ``ensure_ascii=False`` preserves non-ASCII text.
+
+    ``inspect_wireshark.py`` used ``ensure_ascii=False`` while
+    ``analyze_flippergotchi.py`` used the default. Both now share this helper
+    with their original setting preserved.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as file:
+        for record in records:
+            file.write(json.dumps(record, ensure_ascii=ensure_ascii, separators=(",", ":")) + "\n")
+
+
+def load_window_records(files: Iterable[Path]) -> list[dict[str, Any]]:
+    """Parse ``type == "window"`` records from JSONL files in deterministic order.
+
+    File discovery stays with the caller (calibrate_scheduler uses glob patterns,
+    replay_scheduler accepts paths); the parsing, deduplication and tick sort
+    live here so the two tools cannot drift on what counts as a window.
+    """
+    seen: set[Path] = set()
+    rows: list[dict[str, Any]] = []
+    for f in files:
+        f = Path(f)
+        if f in seen:
+            continue
+        seen.add(f)
+        for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(d, dict) and d.get("type") == "window":
+                rows.append(d)
+    rows.sort(key=lambda d: d.get("tick", 0))
+    return rows
 
 
 def executable_exists(path: str | Path | None) -> str | None:

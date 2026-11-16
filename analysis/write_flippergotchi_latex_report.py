@@ -6,9 +6,14 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fgutil  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CANONICAL_REPORT_DIR = REPO_ROOT / "docs"
@@ -28,17 +33,8 @@ def load_json(path: Path) -> dict[str, Any]:
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    if not path.exists():
-        return rows
-
-    with path.open("r", encoding="utf-8", errors="replace") as file:
-        for line in file:
-            line = line.strip()
-            if not line:
-                continue
-            rows.append(json.loads(line))
-    return rows
+    """Delegate to fgutil; this report keeps the strict (raising) parse behaviour."""
+    return fgutil.load_jsonl(path)
 
 
 def load_device_windows(app_dir: Path) -> list[dict[str, Any]]:
