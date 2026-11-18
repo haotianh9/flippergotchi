@@ -17,14 +17,23 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
 import belief_model as bm  # noqa: E402
 OUT = ROOT / "tests" / "fixtures" / "minimal_run"
+TEXT_SUFFIXES = {".json", ".jsonl", ".log", ".txt", ".csv", ".md"}
+
+
+def canonical_bytes(path: Path) -> bytes:
+    """Hash text artifacts with LF endings so Windows and Linux agree."""
+    data = path.read_bytes()
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return data
 
 
 def write_jsonl(name: str, rows: list[dict]) -> None:
     path = OUT / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows), encoding="utf-8"
-    )
+    with path.open("w", encoding="utf-8", newline="\n") as file:
+        for row in rows:
+            file.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
 def make_pcap() -> None:
@@ -173,11 +182,10 @@ def main() -> None:
 
     log_path = OUT / "logs" / "session_901.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(
-        "[fixture] synthetic beacon sniffer run\n[fixture] 2 beacons on channel 6\n",
-        encoding="utf-8",
-    )
-    (OUT / "start_debug.txt").write_text("[fixture] no device state\n", encoding="utf-8")
+    with log_path.open("w", encoding="utf-8", newline="\n") as file:
+        file.write("[fixture] synthetic beacon sniffer run\n[fixture] 2 beacons on channel 6\n")
+    with (OUT / "start_debug.txt").open("w", encoding="utf-8", newline="\n") as file:
+        file.write("[fixture] no device state\n")
     make_pcap()
 
     artifacts = {
@@ -196,13 +204,12 @@ def main() -> None:
         "wait_seconds": 5.0,
         "artifacts": artifacts,
         "checksums": {
-            name: hashlib.sha256(artifact_path(name).read_bytes()).hexdigest()
+            name: hashlib.sha256(canonical_bytes(artifact_path(name))).hexdigest()
             for name in artifacts.values()
         },
     }
-    (OUT / "run_info.json").write_text(
-        json.dumps(run_info, indent=2) + "\n", encoding="utf-8"
-    )
+    with (OUT / "run_info.json").open("w", encoding="utf-8", newline="\n") as file:
+        file.write(json.dumps(run_info, indent=2) + "\n")
     print(f"fixture written to {OUT}")
 
 

@@ -19,6 +19,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "minimal_run" / "run_info.json"
 SEARCH_SUBDIRS = ("", "flippergotchi", "modules", "telemetry", "windows", "raw_frames", "logs")
+TEXT_SUFFIXES = {".json", ".jsonl", ".log", ".txt", ".csv", ".md"}
+
+
+def canonical_bytes(path: Path) -> bytes:
+    """Hash text artifacts with LF endings so Windows and Linux checkouts agree."""
+    data = path.read_bytes()
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return data
 
 
 def find_artifact(run_dir: Path, name: str) -> Path | None:
@@ -48,7 +57,7 @@ def verify(manifest: Path) -> tuple[bool, str]:
             continue
         expected = checksums.get(name)
         if expected:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            digest = hashlib.sha256(canonical_bytes(path)).hexdigest()
             if digest != expected:
                 failures.append(f"{name}: SHA-256 mismatch")
         elif path.stat().st_size == 0:
