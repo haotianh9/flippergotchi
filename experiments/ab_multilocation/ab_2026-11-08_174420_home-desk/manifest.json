@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "run_dir_style": "bundle-relative",
   "location": "home-desk",
   "budget_seconds": 60.0,
   "seed": 7,
@@ -20,7 +21,7 @@
     {
       "arm": "baseline",
       "action": "Bench",
-      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "run_dir": "devrun_2026-11-08_174420_Bench",
       "returncode": 0,
       "error": null,
       "index": 1,
@@ -29,7 +30,7 @@
     {
       "arm": "adaptive",
       "action": "Auto",
-      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "run_dir": "devrun_2026-11-08_174537_Auto",
       "returncode": 0,
       "error": null,
       "index": 2,
@@ -38,7 +39,7 @@
     {
       "arm": "baseline",
       "action": "Bench",
-      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "run_dir": "devrun_2026-11-08_174654_Bench",
       "returncode": 0,
       "error": null,
       "index": 3,
@@ -47,7 +48,7 @@
     {
       "arm": "baseline",
       "action": "Bench",
-      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "run_dir": "devrun_2026-11-08_174814_Bench",
       "returncode": 0,
       "error": null,
       "index": 4,
@@ -56,7 +57,7 @@
     {
       "arm": "adaptive",
       "action": "Auto",
-      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "run_dir": "devrun_2026-11-08_174928_Auto",
       "returncode": 0,
       "error": null,
       "index": 5,
@@ -65,7 +66,7 @@
     {
       "arm": "adaptive",
       "action": "Auto",
-      "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+      "run_dir": "devrun_2026-11-08_175046_Auto",
       "returncode": 0,
       "error": null,
       "index": 6,

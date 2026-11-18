@@ -13,8 +13,10 @@ a fixed wall-clock budget.
 Honest reporting rule
 ---------------------
 A win is claimed only when the bootstrap 95% confidence interval of
-(adaptive - baseline) excludes zero. Anything else is reported as
-"inconclusive / not yet a win", never as a win.
+(adaptive - baseline) excludes zero, the trials cover at least three locations,
+and the arms do not differ in UART reliability. A positive CI from an arm that
+dropped bytes while the other did not is reported as reliability-confounded,
+not as a pure discovery-policy win.
 """
 
 from __future__ import annotations
@@ -23,10 +25,23 @@ import argparse
 import json
 import random
 import statistics
+import sys
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fgutil  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
 ARMS = ("adaptive", "baseline")
+
+
+def repo_display(path: Path) -> str:
+    """Prefer a repo-relative path so committed summaries are relocatable."""
+    try:
+        return path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def load_outcomes(run_dir: Path) -> list[dict[str, Any]]:
@@ -94,6 +109,56 @@ def summarize(values: list[float]) -> dict[str, Any]:
     }
 
 
+def reliability_summary(trials: list[dict[str, Any]]) -> dict[str, Any]:
+    """Describe whether the arms shared the same transport reliability.
+
+    UART drops are the dominant observed fault in the first pilot. When one arm
+    drops bytes and the other does not, the discovery-rate difference mixes
+    policy quality with RX-overflow avoidance and must not be read as a pure
+    algorithm win.
+    """
+    per_arm: dict[str, Any] = {}
+    for arm in ARMS:
+        arm_trials = [
+            t for t in trials if t.get("arm") == arm and "rate_per_min" in t
+        ]
+        dropped = [t for t in arm_trials if int(t.get("uart_dropped") or 0) > 0]
+        per_arm[arm] = {
+            "trials": len(arm_trials),
+            "trials_with_uart_drops": len(dropped),
+            "uart_dropped_total": sum(int(t.get("uart_dropped") or 0) for t in arm_trials),
+        }
+    confounded = any(
+        per_arm[a]["trials_with_uart_drops"] > 0
+        and per_arm[b]["trials_with_uart_drops"] == 0
+        for a, b in (("adaptive", "baseline"), ("baseline", "adaptive"))
+    )
+    per_arm["confounded"] = confounded
+    return per_arm
+
+
+def reliability_strata(trials: list[dict[str, Any]]) -> dict[str, Any]:
+    """Split trials by UART drops so policy-only and fault-affected views coexist."""
+    strata: dict[str, Any] = {}
+    for label, wants_drops in (("drop_free", False), ("with_drops", True)):
+        subset = [
+            t
+            for t in trials
+            if "rate_per_min" in t
+            and (int(t.get("uart_dropped") or 0) > 0) == wants_drops
+        ]
+        rates = {
+            arm: [float(t["rate_per_min"]) for t in subset if t.get("arm") == arm]
+            for arm in ARMS
+        }
+        strata[label] = {
+            arm: {"trials": len(values), "rate_per_min": summarize(values)}
+            for arm, values in rates.items()
+        }
+        strata[label]["comparison"] = bootstrap_diff(rates["adaptive"], rates["baseline"])
+    return strata
+
+
 def bootstrap_diff(a: list[float], b: list[float], iters: int = 5000, seed: int = 0) -> dict[str, Any]:
     """Bootstrap 95% CI for mean(a) - mean(b)."""
     if not a or not b:
@@ -121,32 +186,50 @@ MIN_TRIALS_PER_ARM = 3
 MIN_LOCATIONS_FOR_WIN = 3
 
 
-def verdict(ci: dict[str, Any], location_count: int = 1) -> str:
+def verdict(
+    ci: dict[str, Any],
+    location_count: int = 1,
+    reliability: dict[str, Any] | None = None,
+) -> str:
+    confounded = bool(reliability and reliability.get("confounded"))
     n_a, n_b = int(ci.get("n_a") or 0), int(ci.get("n_b") or 0)
     if n_a < MIN_TRIALS_PER_ARM or n_b < MIN_TRIALS_PER_ARM:
-        return f"insufficient data (need >= {MIN_TRIALS_PER_ARM} trials per arm)"
-    lo, hi = ci.get("ci_low"), ci.get("ci_high")
-    if lo is None or hi is None:
-        return "insufficient data"
-    if lo > 0:
-        direction = "adaptive leads, CI > 0"
-    elif hi < 0:
-        direction = "baseline leads, CI < 0"
+        result = f"insufficient data (need >= {MIN_TRIALS_PER_ARM} trials per arm)"
     else:
-        return "inconclusive — not yet a win"
-    # The runbook requires randomised trials across >= 3 locations before any
-    # "beats baseline" claim. A positive CI at one location is only a pilot.
-    if location_count < MIN_LOCATIONS_FOR_WIN:
-        return (
-            f"pilot signal only ({direction}; "
-            f"{location_count}/{MIN_LOCATIONS_FOR_WIN} locations) — not a discovery win"
-        )
-    if lo > 0:
-        return "adaptive wins (CI > 0)"
-    return "baseline wins (CI < 0)"
+        lo, hi = ci.get("ci_low"), ci.get("ci_high")
+        if lo is None or hi is None:
+            result = "insufficient data"
+        elif lo > 0:
+            direction = "adaptive leads, CI > 0"
+            result = (
+                f"pilot signal only ({direction}; "
+                f"{location_count}/{MIN_LOCATIONS_FOR_WIN} locations) — not a discovery win"
+                if location_count < MIN_LOCATIONS_FOR_WIN
+                else "adaptive wins (CI > 0)"
+            )
+        elif hi < 0:
+            direction = "baseline leads, CI < 0"
+            result = (
+                f"pilot signal only ({direction}; "
+                f"{location_count}/{MIN_LOCATIONS_FOR_WIN} locations) — not a discovery win"
+                if location_count < MIN_LOCATIONS_FOR_WIN
+                else "baseline wins (CI < 0)"
+            )
+        else:
+            result = "inconclusive — not yet a win"
+
+    if confounded:
+        if "wins (" in result:
+            return result + " — not claimed: UART reliability confounded"
+        return result + " (UART reliability confounded)"
+    return result
 
 
-def analyze_bundle(bundle: Path, seed: int) -> dict[str, Any]:
+def analyze_bundle(
+    bundle: Path,
+    seed: int,
+    data_root: Path | None = None,
+) -> dict[str, Any]:
     manifest_path = bundle / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     budget = float(manifest.get("budget_seconds") or 0.0)
@@ -155,18 +238,20 @@ def analyze_bundle(bundle: Path, seed: int) -> dict[str, Any]:
     trials: list[dict[str, Any]] = []
     for trial in manifest.get("trials", []):
         arm = str(trial.get("arm") or "")
-        run_dir = trial.get("run_dir")
+        raw_run_dir = trial.get("run_dir")
+        resolved = fgutil.resolve_bundle_run_dir(raw_run_dir, bundle, data_root)
         record: dict[str, Any] = {
             "index": trial.get("index"),
             "arm": arm,
             "action": trial.get("action"),
-            "run_dir": run_dir,
-            "ok": bool(run_dir),
+            "run_dir": raw_run_dir,
+            "ok": resolved is not None,
         }
-        if run_dir and Path(run_dir).exists():
-            record.update(trial_metrics(Path(run_dir), budget))
+        if resolved is not None:
+            record.update(trial_metrics(resolved, budget))
         else:
             record["error"] = trial.get("error")
+            record["missing_run_dir"] = raw_run_dir
         trials.append(record)
 
     by_arm: dict[str, dict[str, Any]] = {}
@@ -190,15 +275,18 @@ def analyze_bundle(bundle: Path, seed: int) -> dict[str, Any]:
     adaptive_rates = [float(t["rate_per_min"]) for t in trials if t["arm"] == "adaptive" and t.get("ok") and "rate_per_min" in t]
     baseline_rates = [float(t["rate_per_min"]) for t in trials if t["arm"] == "baseline" and t.get("ok") and "rate_per_min" in t]
     ci = bootstrap_diff(adaptive_rates, baseline_rates, seed=seed)
+    reliability = reliability_summary(trials)
 
     return {
-        "bundle": str(bundle),
+        "bundle": repo_display(bundle),
         "location": location,
         "budget_seconds": budget,
         "trials": trials,
         "by_arm": by_arm,
         "comparison": ci,
-        "verdict": verdict(ci, 1),  # one bundle = one location
+        "reliability": reliability,
+        "reliability_strata": reliability_strata(trials),
+        "verdict": verdict(ci, 1, reliability),  # one bundle = one location
     }
 
 
@@ -210,7 +298,10 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
     lines.append("")
     lines.append("Discovery metric: **new BSSIDs per minute** at a fixed wall-clock budget.")
     lines.append("A win is claimed only when the pooled 95% CI of (adaptive − baseline) excludes zero")
-    lines.append(f"**and** the trials cover at least {MIN_LOCATIONS_FOR_WIN} distinct locations.")
+    lines.append(
+        f"**and** the trials cover at least {MIN_LOCATIONS_FOR_WIN} distinct locations with "
+        "comparable UART reliability."
+    )
     lines.append("")
 
     for result in results:
@@ -272,6 +363,45 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
                 f"rx bytes {stats['rx_bytes_total']}"
             )
         lines.append("")
+        reliability = overall.get("reliability")
+        if reliability and reliability.get("confounded"):
+            lines.append("## Reliability confound")
+            lines.append("")
+            for arm in ARMS:
+                stats = reliability[arm]
+                lines.append(
+                    f"- {arm}: {stats['trials_with_uart_drops']}/{stats['trials']} trials had UART "
+                    f"drops ({stats['uart_dropped_total']} bytes dropped in total)"
+                )
+            lines.append("")
+            lines.append(
+                "The arms did not share the same transport reliability. The observed rate difference "
+                "therefore mixes policy quality with RX-overflow avoidance; it is **not** a pure "
+                "measure of algorithm benefit. Re-run with matched drop-free transport before "
+                "claiming a discovery win."
+            )
+            lines.append("")
+
+        strata = overall.get("reliability_strata", {}).get("drop_free", {})
+        if strata:
+            lines.append("## Policy-only view (drop-free trials)")
+            lines.append("")
+            for arm in ARMS:
+                arm_stats = strata[arm]
+                mean = arm_stats["rate_per_min"].get("mean")
+                lines.append(
+                    f"- {arm}: {arm_stats['trials']} drop-free trial(s)"
+                    + (f", {mean:.2f} BSSID/min mean" if mean is not None else "")
+                )
+            clean_ci = strata.get("comparison", {})
+            if clean_ci.get("mean_diff") is None:
+                lines.append("- comparison: insufficient drop-free trials in one or both arms")
+            else:
+                lines.append(
+                    f"- difference **{clean_ci['mean_diff']:+.2f} BSSID/min**, "
+                    f"95% CI [{clean_ci['ci_low']:+.2f}, {clean_ci['ci_high']:+.2f}]"
+                )
+            lines.append("")
 
     lines.append("## Honest conclusion")
     lines.append("")
@@ -281,9 +411,9 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
         lines.append("**Insufficient bundles for an overall verdict.**")
     lines.append("")
     lines.append(
-        f"This report does not claim a discovery win unless the pooled 95% CI excludes zero "
-        f"and at least {MIN_LOCATIONS_FOR_WIN} locations contributed randomised trials. "
-        "A single location is a pilot, not proof."
+        f"This report does not claim a discovery win unless the pooled 95% CI excludes zero, "
+        f"at least {MIN_LOCATIONS_FOR_WIN} locations contributed randomised trials, and the arms "
+        "were UART-reliability-matched. A single location is a pilot, not proof."
     )
     lines.append("")
 
@@ -294,6 +424,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("paths", nargs="+", type=Path, help="ab_* bundle dirs (or a parent containing them)")
     parser.add_argument("--seed", type=int, default=0, help="bootstrap RNG seed")
+    parser.add_argument(
+        "--data-root",
+        type=Path,
+        help="relocated capture root for manifests whose run_dir is no longer at its recorded path",
+    )
     args = parser.parse_args()
 
     bundles: list[Path] = []
@@ -305,7 +440,9 @@ def main() -> int:
     if not bundles:
         raise SystemExit("No ab_* bundle with manifest.json found")
 
-    results = [analyze_bundle(bundle, args.seed) for bundle in bundles]
+    results = [
+        analyze_bundle(bundle, args.seed, args.data_root) for bundle in bundles
+    ]
 
     # Pool every trial across bundles for the overall comparison.
     pooled_adaptive: list[float] = []
@@ -327,16 +464,24 @@ def main() -> int:
             "parser_errors_total": sum(int(t.get("parser_errors") or 0) for t in arm_trials),
             "rx_bytes_total": sum(int(t.get("rx_bytes") or 0) for t in arm_trials),
         }
+    pooled_trials = [t for r in results for t in r["trials"]]
+    overall_reliability = reliability_summary(pooled_trials)
     overall_ci = bootstrap_diff(pooled_adaptive, pooled_baseline, seed=args.seed)
     locations = {str(r["location"]) for r in results}
     overall = {
         "by_arm": overall_by_arm,
         "comparison": overall_ci,
+        "reliability": overall_reliability,
+        "reliability_strata": reliability_strata(pooled_trials),
         "locations": sorted(locations),
-        "verdict": verdict(overall_ci, len(locations)),
+        "verdict": verdict(overall_ci, len(locations), overall_reliability),
     }
 
-    summary = {"bundles": [r["bundle"] for r in results], "per_bundle": results, "overall": overall}
+    summary = {
+        "bundles": [r["bundle"] for r in results],
+        "per_bundle": results,
+        "overall": overall,
+    }
     out_dir = bundles[0].parent
     (out_dir / "ab_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     write_report(bundles[0], results, overall)

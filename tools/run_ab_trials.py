@@ -31,6 +31,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "analysis"))
+import fgutil  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUN_TOOL = REPO_ROOT / "tools" / "run_flippergotchi_action.py"
 
@@ -99,6 +102,7 @@ def main() -> int:
 
     manifest = {
         "schema_version": 1,
+        "run_dir_style": "bundle-relative",
         "location": args.location,
         "budget_seconds": args.budget_seconds,
         "seed": args.seed,
@@ -120,6 +124,8 @@ def main() -> int:
         action = ARMS[arm]
         print(f"[{index}/{len(order)}] {arm} ({action}) ...", flush=True)
         trial = run_trial(arm, action, args.budget_seconds, args.control_port, ab_dir)
+        if trial["run_dir"]:
+            trial["run_dir"] = fgutil.bundle_relative_run_dir(trial["run_dir"], ab_dir)
         trial["index"] = index
         trial["started_at"] = datetime.now().isoformat(timespec="seconds")
         manifest["trials"].append(trial)

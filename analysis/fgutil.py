@@ -196,3 +196,55 @@ def executable_exists(path: str | Path | None) -> str | None:
         return None
     candidate = Path(path).expanduser()
     return str(candidate) if candidate.is_file() else None
+
+
+def bundle_relative_run_dir(run_dir: str | Path, bundle: str | Path) -> str:
+    """Store a run directory relative to its A/B bundle when possible.
+
+    Older manifests recorded absolute Windows paths, which made the committed
+    summary impossible to reproduce from a fresh clone. New manifests use this
+    helper so the path survives relocation.
+    """
+    path = Path(run_dir)
+    bundle_path = Path(bundle)
+    try:
+        return path.resolve().relative_to(bundle_path.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def resolve_bundle_run_dir(
+    raw: str | None,
+    bundle: str | Path,
+    data_root: str | Path | None = None,
+) -> Path | None:
+    """Resolve a manifest ``run_dir`` using relocatable paths first.
+
+    Accepts the new relative form, the legacy absolute form (when it still
+    exists on this machine), and a ``data_root`` override for a relocated
+    capture tree.
+    """
+    if not raw:
+        return None
+    path = Path(raw)
+    bundle_path = Path(bundle)
+    candidates: list[Path] = []
+    if path.is_absolute():
+        candidates.append(path)
+        if data_root:
+            root = Path(data_root)
+            parts = tuple(path.parts)
+            bundle_name = bundle_path.name
+            if bundle_name in parts:
+                candidates.append(root / Path(*parts[parts.index(bundle_name) :]))
+            elif "ab_multilocation" in parts:
+                idx = parts.index("ab_multilocation")
+                candidates.append(root / Path(*parts[idx:]))
+    else:
+        candidates.append(bundle_path / path)
+        if data_root:
+            root = Path(data_root)
+            candidates.append(root / bundle_path.name / path)
+            candidates.append(root / path)
+        candidates.append(path)
+    return next((candidate for candidate in candidates if candidate.is_dir()), None)

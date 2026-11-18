@@ -16,6 +16,26 @@ transport yet not require an allowlist when it is an undirected broadcast
 (`Active Scan`); a named-target action such as `Directed Active Scan` does
 require one. The old phrase "all Active actions require allowlist" was wrong.
 
+## Mission contracts
+
+| Mission | Autonomous scope | Default stop |
+|---|---|---|
+| **Survey** | Operator picks no mission target or password. Survey Auto may select any of the eight `auto_eligible` actions below, including `RLink`/`CSIRSum` when a router session already exists and `Deauth` only when a validated owned-target trial plan is ready. | 600 s budget or 60 cycles. The marginal-value floor is **off by default** (`MARGINAL_FLOOR_X100 = 0`); it only applies when explicitly configured above zero. |
+| **Owned Link** | Router-transport-only loop launched by `OwnedLinkAgent`; it connects to the owner's selected profile AP and never injects toward third parties. `Deauth` is not auto-eligible here. | Shared budget/cycle limits plus owned-link completion rules. |
+| **Protocol Lab** | Passive-only, authorization-gated loop launched by `ProtocolLabAgent`. No transmission, no deauth, and no auto-escalation. | Shared budget/cycle limits plus the specified passive evidence check. |
+
+The mission kind comes from the operator's outer-mode selection; it is never
+inferred from what an action observed. Authorization is never inferred from
+observation either: seeing a BSSID does not create a valid active target.
+
+### Selection granularity
+
+`channel_scheduler` first proposes `survey_channel`; the belief selector then
+compares actions on that channel and chooses `action + dwell` jointly. The
+current architecture therefore implements **action–dwell joint selection on a
+scheduler-selected channel**, not a global search over all
+`(action, channel, dwell)` combinations.
+
 ## Survey Auto eligible actions
 
 These are exactly the descriptors with `auto_eligible = true`:

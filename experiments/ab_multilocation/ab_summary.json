@@ -1,10 +1,10 @@
 {
   "bundles": [
-    "experiments\\ab_multilocation\\ab_2026-11-08_174420_home-desk"
+    "experiments/ab_multilocation/ab_2026-11-08_174420_home-desk"
   ],
   "per_bundle": [
     {
-      "bundle": "experiments\\ab_multilocation\\ab_2026-11-08_174420_home-desk",
+      "bundle": "experiments/ab_multilocation/ab_2026-11-08_174420_home-desk",
       "location": "home-desk",
       "budget_seconds": 60.0,
       "trials": [
@@ -12,7 +12,7 @@
           "index": 1,
           "arm": "baseline",
           "action": "Bench",
-          "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+          "run_dir": "devrun_2026-11-08_174420_Bench",
           "ok": true,
           "outcome_records": 6,
           "cycles": 6,
@@ -36,7 +36,7 @@
           "index": 2,
           "arm": "adaptive",
           "action": "Auto",
-          "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+          "run_dir": "devrun_2026-11-08_174537_Auto",
           "ok": true,
           "outcome_records": 4,
           "cycles": 4,
@@ -58,7 +58,7 @@
           "index": 3,
           "arm": "baseline",
           "action": "Bench",
-          "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+          "run_dir": "devrun_2026-11-08_174654_Bench",
           "ok": true,
           "outcome_records": 6,
           "cycles": 6,
@@ -82,7 +82,7 @@
           "index": 4,
           "arm": "baseline",
           "action": "Bench",
-          "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+          "run_dir": "devrun_2026-11-08_174814_Bench",
           "ok": true,
           "outcome_records": 6,
           "cycles": 6,
@@ -106,7 +106,7 @@
           "index": 5,
           "arm": "adaptive",
           "action": "Auto",
-          "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+          "run_dir": "devrun_2026-11-08_174928_Auto",
           "ok": true,
           "outcome_records": 4,
           "cycles": 4,
@@ -128,7 +128,7 @@
           "index": 6,
           "arm": "adaptive",
           "action": "Auto",
-          "run_dir": "C:\\Users\\<user>\\<redacted-cloud-path>",
+          "run_dir": "devrun_2026-11-08_175046_Auto",
           "ok": true,
           "outcome_records": 4,
           "cycles": 4,
@@ -233,7 +233,74 @@
         "ci_high": 13.0,
         "iters": 5000
       },
-      "verdict": "pilot signal only (adaptive leads, CI > 0; 1/3 locations) \u2014 not a discovery win"
+      "reliability": {
+        "adaptive": {
+          "trials": 3,
+          "trials_with_uart_drops": 0,
+          "uart_dropped_total": 0
+        },
+        "baseline": {
+          "trials": 3,
+          "trials_with_uart_drops": 3,
+          "uart_dropped_total": 5573
+        },
+        "confounded": true
+      },
+      "reliability_strata": {
+        "drop_free": {
+          "adaptive": {
+            "trials": 3,
+            "rate_per_min": {
+              "n": 3,
+              "mean": 62.0,
+              "median": 62.0,
+              "sd": 1.0,
+              "min": 61.0,
+              "max": 63.0
+            }
+          },
+          "baseline": {
+            "trials": 0,
+            "rate_per_min": {
+              "n": 0
+            }
+          },
+          "comparison": {
+            "n_a": 3,
+            "n_b": 0,
+            "mean_diff": null,
+            "ci_low": null,
+            "ci_high": null
+          }
+        },
+        "with_drops": {
+          "adaptive": {
+            "trials": 0,
+            "rate_per_min": {
+              "n": 0
+            }
+          },
+          "baseline": {
+            "trials": 3,
+            "rate_per_min": {
+              "n": 3,
+              "mean": 53.0,
+              "median": 53.0,
+              "sd": 4.0,
+              "min": 49.0,
+              "max": 57.0
+            }
+          },
+          "comparison": {
+            "n_a": 0,
+            "n_b": 3,
+            "mean_diff": null,
+            "ci_low": null,
+            "ci_high": null
+          }
+        }
+      },
+      "verdict": "pilot signal only (adaptive leads, CI > 0; 1/3 locations) \u2014 not a discovery win (UART reliability confounded)"
     }
   ],
   "overall": {
@@ -275,9 +342,76 @@
       "ci_high": 13.0,
       "iters": 5000
     },
+    "reliability": {
+      "adaptive": {
+        "trials": 3,
+        "trials_with_uart_drops": 0,
+        "uart_dropped_total": 0
+      },
+      "baseline": {
+        "trials": 3,
+        "trials_with_uart_drops": 3,
+        "uart_dropped_total": 5573
+      },
+      "confounded": true
+    },
+    "reliability_strata": {
+      "drop_free": {
+        "adaptive": {
+          "trials": 3,
+          "rate_per_min": {
+            "n": 3,
+            "mean": 62.0,
+            "median": 62.0,
+            "sd": 1.0,
+            "min": 61.0,
+            "max": 63.0
+          }
+        },
+        "baseline": {
+          "trials": 0,
+          "rate_per_min": {
+            "n": 0
+          }
+        },
+        "comparison": {
+          "n_a": 3,
+          "n_b": 0,
+          "mean_diff": null,
+          "ci_low": null,
+          "ci_high": null
+        }
+      },
+      "with_drops": {
+        "adaptive": {
+          "trials": 0,
+          "rate_per_min": {
+            "n": 0
+          }
+        },
+        "baseline": {
+          "trials": 3,
+          "rate_per_min": {
+            "n": 3,
+            "mean": 53.0,
+            "median": 53.0,
+            "sd": 4.0,
+            "min": 49.0,
+            "max": 57.0
+          }
+        },
+        "comparison": {
+          "n_a": 0,
+          "n_b": 3,
+          "mean_diff": null,
+          "ci_low": null,
+          "ci_high": null
+        }
+      }
+    },
     "locations": [
       "home-desk"
     ],
-    "verdict": "pilot signal only (adaptive leads, CI > 0; 1/3 locations) \u2014 not a discovery win"
+    "verdict": "pilot signal only (adaptive leads, CI > 0; 1/3 locations) \u2014 not a discovery win (UART reliability confounded)"
   }
 }

@@ -9,7 +9,7 @@ on:
 jobs:
   repo-integrity:
     runs-on: ubuntu-latest
-    name: "docs links and credential scan"
+    name: "repository integrity checks"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -20,11 +20,20 @@ jobs:
         with:
           python-version: "3.13"
       - name: Check markdown links
+        if: always()
         run: python tools/check_doc_links.py
       - name: Check reward config parity
+        if: always()
         run: python tools/check_reward_parity.py
       - name: Check tracked files for credentials
+        if: always()
         run: python tools/check_no_secrets.py --staged-only-if-staged
+      - name: Verify evidence manifest and tracked fixture
+        if: always()
+        run: python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.json
+      - name: Run analysis regression self-tests
+        if: always()
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
 
   ufbt-build:
     runs-on: ubuntu-latest

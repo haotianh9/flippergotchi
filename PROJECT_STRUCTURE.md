@@ -147,8 +147,10 @@ that prevent garbage input, runaway durations, and undefined behavior are retain
 restrictive defaults that blocked legitimate authorized use have been streamlined. Lesson 21 adds a
 narrow, code-enforced exception for auditing your **own** access point only.
 
-In v1.0 the three missions are additionally bounded: **Survey** needs no authorization, **Owned
-Link** is router-transport-only, and **Protocol Lab** is passive-only and gated by a decisive
+In v1.0 the three missions are additionally bounded: **Survey** needs no authorization for passive
+observation, but its Auto policy may select a ready router-link action or an allowlisted
+`Active Deauth Trial`; **Owned Link** is router-transport-only, and **Protocol Lab** is passive-only
+and gated by a decisive
 `protocol_lab_authorized` flag (set by a deliberate manual EAPOL capture in-session, or by
 `protocol_lab_authorized=1` in `active_targets.txt`). Deauth is bounded and owned-network-only; in
 the Survey/Auto ladder it is auto-eligible only when a validated owned-target trial plan is ready,

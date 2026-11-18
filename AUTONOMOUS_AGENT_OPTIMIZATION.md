@@ -11,7 +11,8 @@ outer-mode menu, the **Owned-Link autonomous mission** (Phase 4), the **Protocol
 guarantees (Phase 6). The §9.3 over-spend finding is **fixed** (well-sampled cells cap at `QUICK`); the
 randomised multi-location A/B is **still open**: a first single-location pilot ran on 2026-11-08
 (3 trials/arm, 60 s, +9.00 BSSID/min, CI [+5.33, +13.00]) and is reported as a *pilot signal only*,
-not a win, because the protocol needs at least 3 locations (see §9.3). The earlier two-run pilot does
+not a win, because the protocol needs at least 3 locations **and** the arms had different UART
+reliability (baseline dropped 5,573 bytes, adaptive dropped none). The earlier two-run pilot does
 **not** show the adaptive policy beating v0.8 on discovery — that remains an open question, not a
 completed win. None of Phases 4/5/6 were wired to transmit frames the operator did not
 explicitly authorise. §5.6 (two-layer FSM) and §6.2 (`decisions_N.jsonl`) are **design proposals,
@@ -85,15 +86,20 @@ permitted actions, and stop condition.
 
 | Mission | Question it answers | Default behaviour | Completion |
 | --- | --- | --- | --- |
-| **Survey** | What is the local RF environment, and which conclusions are reliable? | passive scan / beacon / packet, conditional CSI | time budget or marginal value below threshold |
+| **Survey** | What is the local RF environment, and which conclusions are reliable? | passive scan / beacon / packet, conditional CSI, ready router-link actions, and authorization-gated `Active Deauth Trial` | 600 s budget or 60 cycles by default; marginal-value floor only when configured above zero |
 | **Owned Link** | Is *my* AP reachable, stable, and how good is the link? | router link, `RSSI_LINK`, ping, router CSI | enough repeated link measurements |
 | **Protocol Lab** | How does one specified protocol behaviour occur? | user-specified steps inside a stated scope | specified test done, evidence retained |
 
-`Survey` is the default: no password, no target, no extra hardware.
+`Survey` is the default: no password and no operator-supplied mission target. It is passive/router
+observation by default, but Survey **Auto** may additionally select the router-session-gated
+`RLink`/`CSIRSum` actions and the standalone `Deauth` action when a validated owned-target trial plan
+is ready. The full per-action gates are in
+[`docs/agent_action_contract.md`](docs/agent_action_contract.md).
 
 `Protocol Lab` is **never** auto-escalated. Actions that can interrupt a connection (deauth, forced
-reconnect) require explicit per-run approval and stay out of the autonomous action set. A high reward
-signal must never be able to widen the permission set.
+reconnect) stay out of the Protocol-Lab loop. In Survey Auto, `Active Deauth Trial` is a separate,
+bounded action with its own allowlist and duration cap; a high reward signal must never widen that
+permission set.
 
 ### 3.1 Architecture principle: one core, three definitions
 
@@ -319,6 +325,12 @@ file evidence under the wrong cell.
 
 #### 5.3.1 Dwell is chosen jointly with the action (implemented, hardware-verified)
 
+Scope: `channel_scheduler` first proposes `survey_channel`; this selector compares candidate actions
+on that channel. The implemented search is therefore **action–dwell joint selection on a
+scheduler-selected channel**, not a global joint search over every `(action, channel, dwell)`
+combination. This layering is deliberate; describing it as full global optimisation would be
+inaccurate.
+
 The dwell is part of the candidate, not a fixed property of the action. For each passive
 candidate the selector computes
 
@@ -360,7 +372,9 @@ with no budget it returns 0, meaning "unknown", never "all done".
 
 Defaults: **600 s wall-clock budget, 60 cycles**, value floor off. `0` disables any rule.
 They live in `app_config.h` as `#ifndef` overrides, so a shorter run can be built without
-editing the source.
+editing the source. With the shipped defaults, a Survey run stops on the **budget or cycle
+limit**; it does **not** stop merely because marginal information value fell, because
+`FLIPPERGOTCHI_AUTO_MARGINAL_FLOOR_X100` is `0` and the low-value rule is skipped.
 
 Verified on hardware with a temporary 45 s override (`devrun_2026-10-18_144354_Auto`):
 the agent stopped itself after 4 cycles and recorded
@@ -616,19 +630,28 @@ baseline on the discovery metric.
   locations before any "beats baseline" claim. A **first single-location pilot ran on 2026-11-08**
   (3 trials per arm, 60 s, +9.00 BSSID/min, 95% CI [+5.33, +13.00]); the analyzer reports it as a
   *pilot signal only, 1/3 locations*, so the discovery-win question remains open.
+- The arms are **not reliability-matched**: all 3 baseline trials had UART drops (1,374–2,182 bytes
+  each; 5,573 total) while all 3 adaptive trials had zero. The analyzer now records this as
+  `reliability.confounded = true` and appends *UART reliability confounded* to the verdict. The
+  positive CI therefore cannot separate better information selection from avoiding RX overflow;
+  both may be real improvements, but they are different mechanisms and need a matched transport
+  rerun.
 
 Reporting rule applied: the dwell fix is implemented and verified to *execute* correctly; it is **not**
 claimed to improve discovery, because the randomised multi-location A/B that would prove it has not been
-run.
+run with reliability-matched arms.
 
 **Harness now in place (2026-10-19):** `tools/run_ab_trials.py` runs a balanced, seeded-randomised arm
 order (`Auto` = adaptive, `Bench` = v0.8 baseline) at a fixed wall-clock budget; it writes a manifest
 per location. `analysis/analyze_ab_trials.py` pools the outcome records, reports new BSSIDs/min with a
 bootstrap 95% CI, and **refuses to claim a win below 3 trials per arm or fewer than 3 locations**
-(n=1 is "insufficient data"; a positive CI at one location is "pilot signal only"). Runbook:
-`experiments/ab_multilocation/README.md`. **First bundle: `ab_2026-11-08_174420_home-desk`**
-(6/6 trials succeeded, verdict *pilot signal only — not a discovery win*). Two more locations are
-still needed before any win claim.
+(n=1 is "insufficient data"; a positive CI at one location is "pilot signal only"). Manifests store
+`run_dir` relative to the bundle (`run_dir_style: bundle-relative`), and the analyzer accepts
+`--data-root` when captures are moved. Runbook: `experiments/ab_multilocation/README.md`.
+**First bundle: `ab_2026-11-08_174420_home-desk`**
+(6/6 trials succeeded, verdict *pilot signal only — not a discovery win (UART reliability
+confounded)*). Two more locations with matched UART reliability are still needed before any win
+claim. `tests/test_analysis.py` pins the location gate, confound wording and replay behaviour in CI.
 
 ---
 
@@ -639,7 +662,7 @@ still needed before any win claim.
 | **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **done** — `MissionKind` enum, shared outcome/belief/mission state, the three-mission outer-mode menu (each with an autonomous launcher plus its manual building blocks), and the JSONL `mission` field are all in code and build on hardware |
 | **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **done (implementation)** — execution (`completed/stopped/timeout/error`) + observation (`valid/empty/unknown/failed`); `timeout` = no UART response, `error` = RX overflow; `health{rx_bytes,uart_dropped,parser_errors}` in every outcome record; fault backoff stretches the interval and excludes after 5 consecutive faults. Hardware (COM5): completed/stopped/valid/empty + health counters verified; `error`/RX-overflow branch hardware-observed 2026-11-08 (3 outcome records, uart_dropped 1374–2182); `timeout` branch still verified-by-construction |
 | **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **done** — agreement verified on retained device logs, including novelty and score |
-| **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **done (pilot)** — belief-driven selection, joint dwell selection, budget + autonomous stop all run on hardware and are verified; controlled A/B pilot done (see §9.3). The pilot does **not yet** show the adaptive policy beating v0.8 on discovery in a saturated environment, so policy tuning continues |
+| **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **done (pilot)** — belief-driven selection, action–dwell joint selection on a scheduler-selected channel, budget + autonomous stop all run on hardware and are verified; controlled A/B pilot done (see §9.3). The pilot does **not yet** show the adaptive policy beating v0.8 on discovery in a saturated environment, and the arms were not UART-reliability-matched, so policy tuning and a matched rerun remain open |
 | **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | **done** — `OwnedLinkAgent` launches `flippergotchi_owned_link_worker`: a router-transport-only loop that connects, maintains the owner's link, and pulls router CSI on a cadence. Connect failures back off and stop after `FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS` attempts; capability re-probe and reconnect happen every cycle, giving radio recovery. Cannot widen permissions (router transport only). **Hardware smoke-test done (COM5, 2026-10-18):** connected to the owner profile router `<redacted-target>` (got IP, maintained via `RSSI_LINK`), exercised a disconnect→re-probe→reconnect cycle, and never transmitted toward third parties (`raw_frame_bytes=0`, no `scanall`/deauth) |
 | **5** | Protocol-Lab mission | precondition checks, authorization, execution record and evidence verification form a closed loop | **done** — `ProtocolLabAgent` launches `flippergotchi_protocol_lab_worker`: a *passive-only* closed loop (no transmission). Gated by `requires_allowlist` AND an explicit `protocol_lab_authorized` flag (set only by a deliberate manual EAPOL capture in-session, or `protocol_lab_authorized=1` in config). Each cycle records an execution/evidence audit row and verifies the handshake (`observed_eapol >= 2`). Deauth stays a separate manual action and is never reached from this loop, so it cannot auto-escalate. **Hardware smoke-test done (COM5, 2026-10-18):** (1) with no authorization the loop refused and stopped (`start→protocol-lab-blocked→stop`, `raw_frame_bytes=0`, no `scanall`/deauth); (2) with `protocol_lab_authorized=1` written to `active_targets.txt` it ran the passive sniffer (`sniffpmkid -serial -l -c 6`), captured 24 raw bytes and wrote the `"Protocol Lab (Auto)"` audit row (`eapol-missed`, `handshake=no authorized=yes`); the test config was then deleted and PLab re-blocked, confirming the gate re-arms |
 | **6** | Unified v1.0 | switching missions leaves no stale state; long unattended runs show no serious resource fault | **done** — every `start_run` resets belief/policy/mission/capabilities/router-link/raw-frame/window state, so switching missions cannot leak stale state. The shared budget + cycle + low-value stop (`mission_should_stop`) is applied to all three missions, including the new loops. No new long-lived allocations; logs are opened in `start_run` and closed on stop. **Hardware smoke-test done (COM5, 2026-10-18):** Survey/Auto regression ran clean (ESP32 handshake `CSI,WIFI_SESSION,LINK_RSSI,RAW_CSI`, survey `scanall` then `stopscan`); the three missions share the same launch/config path (`action=OLink`/`PLab`/`Auto` resolved case-insensitively) with no stale-state or crash observed across sequential runs |
@@ -649,8 +672,9 @@ reliable closed loop*; policy performance keeps iterating afterwards.
 
 ### 10.1 Version definitions
 
-- **v0.9 — Adaptive Survey Agent**: offline, belief-carrying, jointly selects action/channel/dwell,
-  updates from realised value, respects budget, stops on its own, and is comparable against v0.8.
+- **v0.9 — Adaptive Survey Agent**: offline, belief-carrying, jointly selects action/dwell for the
+  scheduler-selected channel, updates from realised value, respects budget, stops on its own, and is
+  comparable against v0.8. It does **not** perform a global `(action, channel, dwell)` search.
 - **v1.0 — Mission-Driven Autonomous Agent**: adds Owned-Link, long-term memory, mission completion
   judgement, fault recovery, confidence reporting, and stable long unattended runs.
 

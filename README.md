@@ -43,8 +43,10 @@ UI is a two-level menu: outer modes for navigation, then inner action selection 
 **Missions.** The eight outer modes share one agent core but resolve to three missions, selected by
 the operator — never inferred from what an action observed:
 
-- **Survey** (default for `Auto`/`Discovery`/`CSI`/`Connect`/`Active`/`Utility`): passive/router
-  reconnaissance, no password, no target, no extra hardware.
+- **Survey** (default for `Auto`/`Discovery`/`CSI`/`Connect`/`Active`/`Utility`): environment
+  observation with no password and no operator-supplied mission target. Survey Auto may additionally
+  select a ready router-link action or an authorization-gated `Active Deauth Trial`; see the contract
+  below.
 - **Owned Link**: a router-transport-only loop that connects to the owner's profile AP, maintains the
   link, and measures it. It never injects toward third parties.
 - **Protocol Lab**: a passive-only, authorization-gated loop for observing one stated protocol
@@ -158,7 +160,10 @@ auto-eligible.
 The three missions are deliberately narrow and code-enforced. Authorization is **never** inferred
 from observation — seeing a BSSID never makes it a valid active target.
 
-- **Survey** needs no authorization: it is passive/router observation of the local environment.
+- **Survey** needs no authorization for passive/router observation. In the Auto ladder it may also
+  choose `RLink`/`CSIRSum` when a router session already exists, and `Active Deauth Trial` only when a
+  validated owned-target trial plan is ready. These gates are listed in the authoritative
+  [`docs/agent_action_contract.md`](docs/agent_action_contract.md).
 - **Owned Link** is router-transport-only. Its loop connects only to the owner's selected profile AP
   and never injects toward third parties.
 - **Protocol Lab** is *passive-only* and *double-gated*:
@@ -389,8 +394,10 @@ normal paths are hardware-verified; the `error`/RX-overflow branch was hardware-
 verified-by-construction. A **first single-location A/B pilot ran on 2026-11-08**
 (`experiments/ab_multilocation/ab_2026-11-08_174420_home-desk`, 3 trials/arm, 60 s):
 +9.00 BSSID/min, 95% CI [+5.33, +13.00], reported as **pilot signal only — not a discovery win**
-because the protocol requires ≥3 locations (harness: `tools/run_ab_trials.py` +
-`analysis/analyze_ab_trials.py`, runbook in `experiments/ab_multilocation/README.md`).
++because the protocol requires ≥3 locations **and** because all three baseline trials dropped UART
++bytes (5,573 total) while the adaptive trials dropped none. That reliability imbalance confounds the
++rate difference; it is not yet a clean measure of policy benefit (harness: `tools/run_ab_trials.py`
+++ `analysis/analyze_ab_trials.py`, runbook in `experiments/ab_multilocation/README.md`).
 
 The current roadmap also stays inside the same hardware boundary:
 

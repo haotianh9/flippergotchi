@@ -11,7 +11,7 @@ question honestly:
 
 | Arm | Action | What it runs |
 | --- | --- | --- |
-| `adaptive` | `Auto` | belief-driven action/channel/dwell selection |
+| `adaptive` | `Auto` | belief-driven action/dwell selection on the scheduler-chosen channel |
 | `baseline` | `Bench` | v0.8 periodic scheduler (`benchmark_mode`, no belief) |
 
 Both arms run through the same launcher and are stopped at the **same wall-clock budget**, so the
@@ -61,10 +61,12 @@ Secondary, from the same outcome stream: cycles, telemetry events, execution mix
 ## Honest reporting rule
 
 A win is claimed **only** when the bootstrap 95% confidence interval of
-`(adaptive − baseline)` in new BSSIDs/min excludes zero **and** the pooled trials cover at least
-three distinct locations with ≥3 trials per arm. A positive CI at one or two locations is reported
-as **pilot signal only — not a discovery win**. The analyzer enforces this wording; do not override
-it by hand.
+`(adaptive − baseline)` in new BSSIDs/min excludes zero, the pooled trials cover at least
+three distinct locations with ≥3 trials per arm, **and** the arms have comparable UART
+reliability. A positive CI at one or two locations is reported as **pilot signal only — not a
+discovery win**. If one arm drops UART bytes and the other does not, the analyzer appends
+`UART reliability confounded` to the verdict; the difference may reflect overflow avoidance as much
+as policy quality. Do not override either rule by hand.
 
 ## Status
 
@@ -73,9 +75,16 @@ seed 7, 3 trials/arm at 60 s, order `baseline → adaptive → baseline → base
 adaptive`, 6/6 trials succeeded): adaptive 62.0 vs baseline 53.0 new BSSIDs/min, +9.00, 95% CI
 [+5.33, +13.00]. Verdict: **pilot signal only — not a discovery win** (1/3 locations). The baseline
 arm also produced 3 `execution:error` records with `uart_dropped` 1374–2182, which is the first
-hardware observation of the Phase-1 RX-overflow branch.
+hardware observation of the Phase-1 RX-overflow branch. Because **all** baseline trials dropped
+bytes and **none** of the adaptive trials did, the summary additionally marks the comparison
+`UART reliability confounded`; the +9 figure cannot isolate algorithm quality from avoiding
+overflow. `ab_summary.json` also carries `reliability_strata.drop_free`; here it has adaptive n=3,
+baseline n=0, so **no policy-only confidence interval exists**.
 
-Still needed: two more locations at ≥3 trials/arm each (120 s budget recommended), then pool with
-`analysis/analyze_ab_trials.py experiments/ab_multilocation`. No "beats baseline" claim exists until
-the pooled CI excludes zero across those locations. Raw `devrun_*` trial captures are ignored by
-git; the manifest, report and pooled summary are retained.
+Still needed: two more locations at ≥3 trials/arm each with matched UART reliability (120 s budget
+recommended), then pool with `analysis/analyze_ab_trials.py experiments/ab_multilocation`. Use
+`--data-root <dir>` if the raw captures are relocated. No "beats baseline" claim exists until the
+pooled CI excludes zero across those locations **and** the reliability gate passes. Raw `devrun_*`
+trial captures are ignored by git; the manifest, report and pooled summary are retained. Manifests
+store `run_dir` relative to their bundle (`run_dir_style: bundle-relative`) so the summary is
+reproducible from another clone once captures are restored.

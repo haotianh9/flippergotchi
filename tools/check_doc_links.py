@@ -4,6 +4,11 @@
 Run from anywhere: ``python tools/check_doc_links.py``. The check is deliberately
 conservative: only inline Markdown links are resolved, plus a small allowlisted
 set of path strings that must not reappear in current docs.
+
+Relative links into ``OPTIONAL_DEPENDENCY_ROOTS`` are reported separately as
+uninitialized external dependencies instead of being treated as broken repo
+links. This keeps the check strict for owned paths without requiring a fresh
+clone to initialize the gitignored Marauder working tree.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LINK_RE = re.compile(r"\]\(([^)#]+?)(?:#[^)]*)?\)")
 SKIP_DIRS = {"vendor", ".tooling", ".git", "node_modules", "__pycache__", ".workbuddy-ai"}
+OPTIONAL_DEPENDENCY_ROOTS = ("ESP32Marauder", "vendor/ESP32Marauder")
 
 # These literals only survive in explicitly historical notes.
 STALE_LITERALS = {
@@ -32,8 +38,20 @@ def tracked_markdown() -> list[Path]:
     return [ROOT / rel for rel in out if not any(part in SKIP_DIRS for part in Path(rel).parts)]
 
 
+def is_optional_dependency(target: str) -> bool:
+    """True for paths that only exist after an external dependency is initialized."""
+    posix = target.replace("\\", "/")
+    if posix.startswith("./"):
+        posix = posix[2:]
+    return any(
+        posix == root or posix.startswith(root + "/")
+        for root in OPTIONAL_DEPENDENCY_ROOTS
+    )
+
+
 def main() -> int:
     problems: list[str] = []
+    skipped_optional = 0
     files = tracked_markdown()
     for path in files:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -52,6 +70,9 @@ def main() -> int:
             if resolved == base or base not in resolved.parents:
                 continue
             if not resolved.exists():
+                if is_optional_dependency(target):
+                    skipped_optional += 1
+                    continue
                 problems.append(
                     f"{path.relative_to(ROOT)}: broken link {target!r}"
                 )
@@ -61,7 +82,12 @@ def main() -> int:
         for problem in problems:
             print(f"  {problem}")
         return 1
-    print(f"doc link check OK ({len(files)} markdown files)")
+    suffix = (
+        f"; {skipped_optional} uninitialized external-dependency path(s) skipped"
+        if skipped_optional
+        else ""
+    )
+    print(f"doc link check OK ({len(files)} markdown files{suffix})")
     return 0
 
 

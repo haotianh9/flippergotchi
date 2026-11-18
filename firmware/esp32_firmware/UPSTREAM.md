@@ -1,7 +1,7 @@
 # ESP32 Marauder Upstream Notes
 
 The working ESP32 firmware repo is a real local Marauder clone at
-[esp32_firmware/ESP32Marauder](ESP32Marauder). The sketch we build lives at
+`esp32_firmware/ESP32Marauder` (a gitignored external dependency). The sketch we build lives at
 `esp32_firmware/ESP32Marauder/esp32_marauder`.
 
 Keep `vendor/ESP32Marauder` clean as the pinned upstream reference submodule.
