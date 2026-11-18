@@ -25,6 +25,7 @@
 #include "services/mission_state.h"
 #include "services/app_config.h"
 #include "services/action_outcome.h"
+#include "services/action_outcome_derive.h"
 #include "services/text_util.h"
 #include "services/capability_state.h"
 #include "services/channel_scheduler.h"
@@ -4106,65 +4107,21 @@ static int32_t flippergotchi_module_command_worker(void* context) {
 }
 
 /**
- * Derive how an action actually ended, replacing the old `!stop_requested`.
- *
- * Observation is derived for every passive / router / EAPOL instrument from the
- * telemetry-event delta (nonzero = Valid, zero = Empty). Only the pure utility
- * actions stay `Unknown`, because a guessed "valid" would teach the policy
- * something false, which is worse than admitting no signal exists. Execution is
- * classified separately by the auto loop's Phase-1 health check.
+ * Collect the app's per-run signals and delegate to the pure derivation.
+ * Kept here only as an adapter; the decision itself is in
+ * services/action_outcome_derive.c so it can be tested without hardware.
  */
 static FlipperGotchiActionOutcome
     flippergotchi_action_outcome(const FlipperGotchiApp* app, FlipperGotchiActionKind action) {
-    FlipperGotchiActionOutcome outcome;
-    outcome.execution = app->stop_requested ? FlipperGotchiExecutionStopped :
-                                             FlipperGotchiExecutionCompleted;
-    outcome.observation = FlipperGotchiObservationUnknown;
-
-    /* start_run() resets each of these per action, so a true value means the
-       signal was seen during *this* run, not left over from an earlier one. */
-    switch(action) {
-    case FlipperGotchiActionKindTargetedBeaconSniffer:
-        outcome.observation = app->sniff_target_seen ? FlipperGotchiObservationValid :
-                                                     FlipperGotchiObservationEmpty;
-        break;
-    case FlipperGotchiActionKindRouterLinkCheck:
-        /* A join that produced no IP is an empty observation, not a fault. */
-        outcome.observation = app->router_join_ip_seen ? FlipperGotchiObservationValid :
-                                                         FlipperGotchiObservationEmpty;
-        break;
-    case FlipperGotchiActionKindRouterSpeedTest:
-        outcome.observation = app->latest_speed_test_seen ? FlipperGotchiObservationValid :
-                                                            FlipperGotchiObservationEmpty;
-        break;
-    /* Passive instruments have no dedicated validity flag, but they do have a real
-       event counter. Events arriving during the dwell *is* the observation: nonzero
-       means the instrument saw something, zero means it looked and saw nothing.
-       Leaving these `Unknown` would exclude every passive run from learning, which
-       is exactly the behaviour that made the old feedback useless. */
-    case FlipperGotchiActionKindApScan:
-    case FlipperGotchiActionKindBeaconSniffer:
-    case FlipperGotchiActionKindTrackedAp:
-    case FlipperGotchiActionKindPacketSniffer:
-    case FlipperGotchiActionKindActiveScan:
-    case FlipperGotchiActionKindDirectedActiveScan:
-    case FlipperGotchiActionKindPassiveCsiSummary:
-    case FlipperGotchiActionKindPassiveCsiRaw:
-    case FlipperGotchiActionKindRouterCsiSummary:
-    case FlipperGotchiActionKindRouterCsiRaw:
-    case FlipperGotchiActionKindEapolCaptureManual:
-    case FlipperGotchiActionKindEapolCaptureDeauthLab:
-    case FlipperGotchiActionKindActiveDeauthTrial:
-        outcome.observation =
-            (app->telemetry_events > app->event_snapshot) ?
-                FlipperGotchiObservationValid :
-                FlipperGotchiObservationEmpty;
-        break;
-    default:
-        break;
-    }
-
-    return outcome;
+    FlipperGotchiOutcomeSignals signals = {
+        .stopped = app->stop_requested,
+        .target_seen = app->sniff_target_seen,
+        .router_ip_seen = app->router_join_ip_seen,
+        .speed_test_seen = app->latest_speed_test_seen,
+        .telemetry_events = app->telemetry_events,
+        .event_snapshot = app->event_snapshot,
+    };
+    return flippergotchi_action_outcome_from_signals(&signals, action);
 }
 
 /**

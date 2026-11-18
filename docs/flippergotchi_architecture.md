@@ -141,7 +141,9 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
 
 - `services/action_registry.c/.h`
   - unified action catalog: 23 actions with transport/output kind, risk level, and prerequisite
-    metadata; runtime labels
+    metadata (including `auto_eligible`); runtime labels
+- `services/action_outcome_derive.c/.h`
+  - pure outcome classification, extracted from the app shell so it can be tested without hardware
 - `services/auto_policy.c/.h`
   - auto-agent selection: readiness ladder, belief-survey fallback, Phase-1 fault backoff
 - `services/agent_belief.c/.h`
@@ -179,6 +181,11 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
     config readers
 - `services/app_config.h`
   - compile-time action, UART, auto-policy and owned-target parameters
+
+`flippergotchi.c` remains the largest file (app lifecycle, UI, worker dispatch, JSONL writers).
+The intended refactor is incremental: extract only stable, side-effect-free decisions into a
+service (as `action_outcome_derive.c` was), rebuild and replay after each step, and never move
+UI/worker ownership in the same change as a policy or log-format edit.
 
 ## Structured Evidence Model
 
