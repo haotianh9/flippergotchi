@@ -672,6 +672,13 @@ Three hypotheses, all testable on the current hardware:
 - **H3** — Expensive observations (CSI, router join, raw capture) are only worth their cost when they
   demonstrably improve a mission judgement.
 
+Configuration rule: Python-side copies of shipped scheduler constants live only in
+`analysis/reward_config.py`; `analysis/replay_scheduler.py` and
+`analysis/calibrate_scheduler.py` import from there. `tools/check_reward_parity.py`
+fails the build if those numbers drift from `app_config.h` / `channel_scheduler.c`.
+The superseded v1 yield/novelty table stays in the same module under an explicit
+`LEGACY_V1_` prefix and is never used to tune current firmware.
+
 Reporting rule: never write a planned feature as implemented, and never write a reward increase as an
 information-gain increase.
 

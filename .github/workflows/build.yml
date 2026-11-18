@@ -21,6 +21,8 @@ jobs:
           python-version: "3.13"
       - name: Check markdown links
         run: python tools/check_doc_links.py
+      - name: Check reward config parity
+        run: python tools/check_reward_parity.py
       - name: Check tracked files for credentials
         run: python tools/check_no_secrets.py --staged-only-if-staged
 

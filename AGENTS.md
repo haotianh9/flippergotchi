@@ -278,8 +278,9 @@ Owned-target defaults for active trials are in `app_config.h`:
 
 ## Validation & Experiments
 
-- Repository integrity checks (no hardware needed): `python tools/check_doc_links.py` and
-  `python tools/check_no_secrets.py`. Both run in root `.github/workflows/build.yml` on every push/PR.
+- Repository integrity checks (no hardware needed): `python tools/check_doc_links.py`,
+  `python tools/check_reward_parity.py`, and `python tools/check_no_secrets.py`. All run in root
+  `.github/workflows/build.yml` on every push/PR.
   The credential scan is a hygiene net; treat any real passphrase ever committed as exposed.
 - Outcome records (`modules/module_N.jsonl`, `"type":"outcome"`) carry `execution`
   (`completed/stopped/timeout/error`), `observation` (`valid/empty/unknown/failed`), and a per-run

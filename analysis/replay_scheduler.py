@@ -39,9 +39,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fgutil  # noqa: E402
-
-# Mirrors FLIPPERGOTCHI_SCHEDULER_EXPLORATION_BONUS_X100 in app_config.h.
-EXPLORATION_BONUS_X100 = 400
+from reward_config import EXPLORATION_BONUS_X100  # noqa: E402
 
 MAX_CHANNELS = 16
 ARRAY_LEN = 15  # per-channel arrays are [15]; valid channels are 1..14

@@ -39,10 +39,11 @@ import fgutil  # noqa: E402
 # per second of dwell), not these weights. Do NOT use these numbers to tune the
 # current firmware: any "suggested weights" below describe a formula that no
 # longer runs on the device.
-CURRENT_YIELD_WEIGHTS = {"beacons": 100, "probes": 100, "mgmt": 60, "ctrl": 40,
-                         "data": 100, "eapol": 150, "unique": 20}
-CURRENT_NOVELTY_WEIGHTS = {"new_in_session": 225, "new_in_window": 100, "aps_seen": 25}
-CURRENT_RSSI_SCALE = 0.5
+from reward_config import (  # noqa: E402
+    LEGACY_V1_NOVELTY_WEIGHTS as CURRENT_NOVELTY_WEIGHTS,
+    LEGACY_V1_RSSI_SCALE as CURRENT_RSSI_SCALE,
+    LEGACY_V1_YIELD_WEIGHTS as CURRENT_YIELD_WEIGHTS,
+)
 
 EVENT_KEYS = ("eapol", "eapol_frames", "pmkid", "deauth")
 
