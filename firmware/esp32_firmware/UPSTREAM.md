@@ -6,6 +6,10 @@ The working ESP32 firmware repo is a real local Marauder clone at
 
 Keep `vendor/ESP32Marauder` clean as the pinned upstream reference submodule.
 
+**Fresh clones:** the working fork is gitignored and must be initialised at a
+pinned commit before building a flasher bundle. See [DEPENDENCIES.md](DEPENDENCIES.md)
+and `tools/init_esp32_firmware.ps1`.
+
 ## Upstream Base
 
 - Upstream repo: `https://github.com/justcallmekoko/ESP32Marauder`
