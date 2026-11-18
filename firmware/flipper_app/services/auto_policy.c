@@ -134,11 +134,15 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
     }
 
     int32_t best_value = 0;
+    int32_t runner_up_value = 0;
     bool have_best = false;
+    uint8_t eligible_count = 0;
+    FlipperGotchiActionKind runner_up_action = best;
     uint32_t best_dwell_ms = 0;
     for(size_t i = 0; i < candidate_count; i++) {
         FlipperGotchiActionKind candidate = candidates[i];
         if(!flippergotchi_auto_policy_action_ready(context, candidate)) continue;
+        eligible_count++;
 
         /* Joint choice: dwell is part of the candidate, not a fixed property of the
            action, so the value-per-time below already accounts for the dwell the
@@ -153,11 +157,20 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
         int32_t per_second_x100 =
             (int32_t)(((int64_t)value_x100 * 1000) / (cost_ms ? cost_ms : 1));
 
-        if(!have_best || per_second_x100 > best_value) {
+        if(!have_best) {
             have_best = true;
             best_value = per_second_x100;
             best = candidate;
             best_dwell_ms = dwell_ms;
+        } else if(per_second_x100 > best_value) {
+            runner_up_value = best_value;
+            runner_up_action = best;
+            best_value = per_second_x100;
+            best = candidate;
+            best_dwell_ms = dwell_ms;
+        } else if(per_second_x100 > runner_up_value) {
+            runner_up_value = per_second_x100;
+            runner_up_action = candidate;
         }
     }
 
@@ -176,6 +189,14 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
             best_dwell_ms, channel, context->current_channel));
     FlipperGotchiAutoDecision decision = flippergotchi_auto_policy_make(best, reason);
     decision.dwell_ms = best_dwell_ms;
+    decision.selected_per_second_x100 = best_value;
+    decision.runner_up_per_second_x100 = runner_up_value;
+    decision.candidate_count = eligible_count;
+    decision.survey_channel = channel;
+    strlcpy(
+        decision.runner_up_action,
+        flippergotchi_action_short_name(runner_up_action),
+        sizeof(decision.runner_up_action));
     return decision;
 }
 

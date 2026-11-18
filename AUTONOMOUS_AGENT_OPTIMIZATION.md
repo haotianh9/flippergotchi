@@ -352,6 +352,14 @@ matches it exactly (verified `devrun_2026-10-18_154115_Auto`, `devrun_2026-10-18
 The belief exposure now uses the true executed dwell too, so the Python replay agrees with the
 firmware on every cycle (8/8) including `exposure_ms`.
 
+Each Survey Auto metadata row now also carries `decision_value_x100`,
+`decision_runner_up_x100`, `decision_candidate_count`, `decision_channel` and
+`decision_runner_up_action`. These explain the comparison among candidates that actually passed the
+readiness/allowlist/capability gates; gated-out actions are not scored and are therefore not listed.
+Verified on COM5 in `devrun_2026-11-18_213852_Auto` (Beacon on ch1/ch11, selected 0.19/0.20 per
+second, single eligible candidate, zero UART drops). A dedicated `decisions_N.jsonl` stream remains
+a future design, not shipped.
+
 ### 5.4 Mission, budget and autonomous stop
 
 `services/mission_state.{h,c}` carries the `MissionKind` enum from Phase 0 plus the
@@ -636,6 +644,14 @@ baseline on the discovery metric.
   positive CI therefore cannot separate better information selection from avoiding RX overflow;
   both may be real improvements, but they are different mechanisms and need a matched transport
   rerun.
+- `analysis/audit_uart_health.py` reconstructs per-cycle deltas from the retained logs. It attributes
+  every first drop in the three baseline trials to the **Packet Sniffer** cycle (9.7–10.3 kB/s,
+  1,374–2,182 bytes), with no drops in adaptive trials. The committed report
+  `experiments/ab_multilocation/uart_health_audit.md` also lists what the logs cannot prove:
+  burst timing, sequence gaps, RX-buffer occupancy, SD rate and host-stream state.
+- The analyzer now also reports a paired within-location cluster bootstrap. On this pilot the paired
+  difference is also +9.00 BSSID/min (3 pairs, cluster CI [+6.00, +12.00]) — still one location and
+  still reliability-confounded, so the verdict is unchanged.
 
 Reporting rule applied: the dwell fix is implemented and verified to *execute* correctly; it is **not**
 claimed to improve discovery, because the randomised multi-location A/B that would prove it has not been

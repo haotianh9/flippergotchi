@@ -1,6 +1,7 @@
 # A/B multi-location report
 
 Bundles analysed: 1
+Comparison scope: not declared
 
 Discovery metric: **new BSSIDs per minute** at a fixed wall-clock budget.
 A win is claimed only when the pooled 95% CI of (adaptive − baseline) excludes zero
@@ -22,6 +23,7 @@ Difference (adaptive − baseline): **+9.00 BSSID/min**, 95% CI [+5.33, +13.00] 
 - adaptive: 3 trials, 62.00 BSSID/min mean
 - baseline: 3 trials, 53.00 BSSID/min mean
 - difference **+9.00 BSSID/min**, 95% CI [+5.33, +13.00]
+- paired within-location difference: 3 pair(s) across 1 location(s), +9.00 BSSID/min, cluster 95% CI [+6.00, +12.00]
 - **verdict: pilot signal only (adaptive leads, CI > 0; 1/3 locations) — not a discovery win (UART reliability confounded)**
 
 ## System health

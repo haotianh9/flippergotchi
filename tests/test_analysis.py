@@ -8,7 +8,9 @@ synthetic data, so they pass on a fresh clone without hardware captures.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +22,17 @@ sys.path.insert(0, str(ROOT / "analysis"))
 import analyze_ab_trials as ab  # noqa: E402
 import replay_scheduler as rs  # noqa: E402
 from reward_config import EXPLORATION_BONUS_X100  # noqa: E402
+
+
+def load_tool(name: str):
+    for folder in ("tools", "analysis"):
+        path = ROOT / folder / f"{name}.py"
+        if path.is_file():
+            break
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class BeliefReplayTest(unittest.TestCase):
@@ -59,6 +72,100 @@ class BeliefReplayTest(unittest.TestCase):
 
     def test_replay_uses_shared_reward_config(self) -> None:
         self.assertEqual(rs.EXPLORATION_BONUS_X100, EXPLORATION_BONUS_X100)
+
+    def test_belief_model_selftest(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "analysis" / "belief_model.py"), "--selftest"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("selftest OK", result.stdout)
+
+
+class SecretScanTest(unittest.TestCase):
+    def test_findings_never_echo_candidate_secret(self) -> None:
+        scanner = load_tool("check_no_secrets")
+        findings = scanner.scan_text(
+            "notes.md", "wifi connect --ssid Demo -p SuperSecret123\n"
+        )
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0], "notes.md:1: wifi-cli-passphrase")
+        self.assertNotIn("SuperSecret123", findings[0])
+
+    def test_placeholder_is_ignored(self) -> None:
+        scanner = load_tool("check_no_secrets")
+        self.assertEqual(
+            scanner.scan_text("notes.md", 'wifi_password="<redacted>"\n'), []
+        )
+
+
+class EvidenceManifestTest(unittest.TestCase):
+    def test_checksum_and_missing_artifacts(self) -> None:
+        evidence = load_tool("verify_evidence_manifest")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.txt").write_text("hello\n", encoding="utf-8")
+            manifest_path = root / "run_info.json"
+            manifest = {
+                "artifacts": {"a": "a.txt"},
+                "checksums": {"a.txt": "0" * 64},
+            }
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            ok, detail = evidence.verify(manifest_path)
+            self.assertFalse(ok)
+            self.assertIn("SHA-256 mismatch", detail)
+
+            manifest = {"artifacts": {"a": "missing.txt"}, "checksums": {}}
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            ok, detail = evidence.verify(manifest_path)
+            self.assertTrue(ok)
+            self.assertIn("absent locally", detail)
+
+
+class UartAuditTest(unittest.TestCase):
+    def test_attributes_first_drop_to_preceding_action(self) -> None:
+        audit_tool = load_tool("audit_uart_health")
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "ab_test_uart"
+            modules = bundle / "devrun_01" / "modules"
+            modules.mkdir(parents=True)
+            rows = [
+                {
+                    "type": "action",
+                    "phase": "cycle",
+                    "tick": 100,
+                    "action": "Packet Sniffer",
+                    "policy_reason": "test",
+                    "raw_frame_bytes": 0,
+                    "raw_frame_truncated": False,
+                },
+                {
+                    "type": "outcome",
+                    "tick": 1000,
+                    "cycle": 1,
+                    "action": "Packet",
+                    "execution": "error",
+                    "observation": "failed",
+                    "dwell_ms": 5000,
+                    "events": 5,
+                    "novelty": 0,
+                    "health": {"rx_bytes": 20000, "uart_dropped": 100, "parser_errors": 0},
+                },
+            ]
+            (modules / "module.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+            )
+            result = audit_tool.audit_trial(
+                bundle,
+                {"arm": "baseline", "action": "Bench", "run_dir": "devrun_01", "index": 1},
+                60.0,
+            )
+            self.assertTrue(result["available"])
+            self.assertEqual(result["first_drop"]["preceding_action"], "Packet Sniffer")
+            self.assertEqual(result["first_drop"]["rx_bytes_per_s"], 4000.0)
+            self.assertEqual(result["first_drop"]["uart_dropped_delta"], 100)
 
 
 class ABAnalyzerTest(unittest.TestCase):
@@ -150,6 +257,14 @@ class ABAnalyzerTest(unittest.TestCase):
                 ab.reliability_strata(trials)["drop_free"]["comparison"]["mean_diff"],
                 9.0,
             )
+            paired_by_location = {
+                r["location"]: [p["diff"] for p in r["paired"]["pairs"]]
+                for r in results
+            }
+            paired = ab.paired_bootstrap(paired_by_location, seed=0)
+            self.assertEqual(paired["n_locations"], 3)
+            self.assertEqual(paired["n_pairs"], 9)
+            self.assertEqual(paired["mean_diff"], 9.0)
 
 
 if __name__ == "__main__":

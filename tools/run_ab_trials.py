@@ -23,6 +23,7 @@ Example
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import re
@@ -39,6 +40,31 @@ RUN_TOOL = REPO_ROOT / "tools" / "run_flippergotchi_action.py"
 
 ARMS = {"adaptive": "Auto", "baseline": "Bench"}
 SAVED_RE = re.compile(r"Run saved to (.+)")
+CONFIG_FILES = (
+    "firmware/flipper_app/services/app_config.h",
+    "firmware/flipper_app/services/action_registry.c",
+    "firmware/flipper_app/services/auto_policy.c",
+    "firmware/flipper_app/services/channel_scheduler.c",
+)
+
+
+def source_metadata() -> dict[str, str]:
+    """Record what actually ran, without inventing firmware version details."""
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
+    )
+    digest = hashlib.sha256()
+    for rel in CONFIG_FILES:
+        path = ROOT / rel
+        if path.is_file():
+            digest.update(rel.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+    return {
+        "git_head": head.stdout.strip() if head.returncode == 0 else "unavailable",
+        "config_sha256": digest.hexdigest(),
+        "firmware_version": "not recorded by harness",
+    }
 
 
 def run_trial(
@@ -103,6 +129,10 @@ def main() -> int:
     manifest = {
         "schema_version": 1,
         "run_dir_style": "bundle-relative",
+        "harness_version": 2,
+        "comparison_scope": "end-to-end mode comparison (Auto vs Bench); algorithm-only isolation requires a firmware experiment policy",
+        "control_port": args.control_port,
+        "source": source_metadata(),
         "location": args.location,
         "budget_seconds": args.budget_seconds,
         "seed": args.seed,
@@ -120,6 +150,7 @@ def main() -> int:
     print(f"Order      : {' -> '.join(order)}")
     print()
 
+    pair_counts = {"adaptive": 0, "baseline": 0}
     for index, arm in enumerate(order, start=1):
         action = ARMS[arm]
         print(f"[{index}/{len(order)}] {arm} ({action}) ...", flush=True)
@@ -127,6 +158,8 @@ def main() -> int:
         if trial["run_dir"]:
             trial["run_dir"] = fgutil.bundle_relative_run_dir(trial["run_dir"], ab_dir)
         trial["index"] = index
+        pair_counts[arm] += 1
+        trial["pair_id"] = pair_counts[arm]
         trial["started_at"] = datetime.now().isoformat(timespec="seconds")
         manifest["trials"].append(trial)
         if trial["run_dir"]:

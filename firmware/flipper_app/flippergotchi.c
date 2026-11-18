@@ -276,6 +276,11 @@ typedef struct {
     char active_mode[FLIPPERGOTCHI_MODE_SIZE];
     char active_strategy[FLIPPERGOTCHI_STRATEGY_SIZE];
     char active_policy_reason[FLIPPERGOTCHI_POLICY_REASON_SIZE];
+    int32_t decision_value_x100;
+    int32_t decision_runner_up_x100;
+    uint8_t decision_candidate_count;
+    uint8_t decision_channel;
+    char decision_runner_up_action[24];
     char line_buf[FLIPPERGOTCHI_LINE_SIZE];
     char escaped_ssid[128];
     char escaped_bssid[40];
@@ -2981,6 +2986,9 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         "\"runnable\":%s,\"requires_profile\":%s,"
         "\"requires_router_session\":%s,\"requires_allowlist\":%s,\"auto_eligible\":%s,\"allowlist_ok\":%s,"
         "\"policy_reason\":\"%s\","
+        "\"decision_value_x100\":%ld,\"decision_runner_up_x100\":%ld,"
+        "\"decision_candidate_count\":%u,\"decision_channel\":%u,"
+        "\"decision_runner_up_action\":\"%s\","
         "\"raw_frame_bytes\":%lu,\"raw_frame_truncated\":%s,"
         "\"raw_log\":\"%s\",\"raw_frame_log\":\"%s\",\"telemetry_log\":\"%s\",\"windows_log\":\"%s\"}\n",
         flippergotchi_outer_mode_name(flippergotchi_action_outer_mode(descriptor->kind)),
@@ -3002,6 +3010,11 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         bool_str(descriptor->auto_eligible),
         bool_str(app->action_config.allowlist_ok),
         app->active_policy_reason,
+        (long)app->decision_value_x100,
+        (long)app->decision_runner_up_x100,
+        (unsigned int)app->decision_candidate_count,
+        (unsigned int)app->decision_channel,
+        app->decision_runner_up_action,
         (unsigned long)flippergotchi_storage_log_bytes_written(app->raw_frame_log),
         bool_str(app->raw_frame_truncated),
         flippergotchi_storage_log_is_open(app->raw_log) ?
@@ -4500,6 +4513,14 @@ static int32_t flippergotchi_automation_worker(void* context) {
             !flippergotchi_action_requires_allowlist(decision.action) ||
             policy_context.active_deauth_ready;
         strlcpy(app->active_policy_reason, decision.reason, sizeof(app->active_policy_reason));
+        app->decision_value_x100 = decision.selected_per_second_x100;
+        app->decision_runner_up_x100 = decision.runner_up_per_second_x100;
+        app->decision_candidate_count = decision.candidate_count;
+        app->decision_channel = decision.survey_channel;
+        strlcpy(
+            app->decision_runner_up_action,
+            decision.runner_up_action,
+            sizeof(app->decision_runner_up_action));
         flippergotchi_write_module_metadata_locked(app, "cycle");
         furi_mutex_release(app->io_mutex);
 
@@ -4726,6 +4747,11 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     snprintf(app->active_mode, sizeof(app->active_mode), "starting");
         strlcpy(app->active_strategy, flippergotchi_action_strategy(action), sizeof(app->active_strategy));
     app->active_policy_reason[0] = '\0';
+    app->decision_value_x100 = 0;
+    app->decision_runner_up_x100 = 0;
+    app->decision_candidate_count = 0;
+    app->decision_channel = 0;
+    app->decision_runner_up_action[0] = '\0';
     flippergotchi_session_id_new(app);
 
     bool ready = flippergotchi_storage_log_ensure_dirs(app->raw_log) &&
@@ -5675,6 +5701,11 @@ static FlipperGotchiApp* flippergotchi_app_alloc(void) {
             flippergotchi_action_strategy(app->selected_action),
             sizeof(app->active_strategy));
     app->active_policy_reason[0] = '\0';
+    app->decision_value_x100 = 0;
+    app->decision_runner_up_x100 = 0;
+    app->decision_candidate_count = 0;
+    app->decision_channel = 0;
+    app->decision_runner_up_action[0] = '\0';
 
     view_set_draw_callback(app->view, flippergotchi_draw_callback);
     view_set_input_callback(app->view, flippergotchi_input_callback);

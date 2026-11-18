@@ -2,11 +2,16 @@
   "bundles": [
     "experiments/ab_multilocation/ab_2026-11-08_174420_home-desk"
   ],
+  "comparison_scopes": [
+    "not declared"
+  ],
   "per_bundle": [
     {
       "bundle": "experiments/ab_multilocation/ab_2026-11-08_174420_home-desk",
       "location": "home-desk",
       "budget_seconds": 60.0,
+      "comparison_scope": "not declared",
+      "source": null,
       "trials": [
         {
           "index": 1,
@@ -30,7 +35,8 @@
           "observations": {
             "valid": 5,
             "failed": 1
-          }
+          },
+          "pair_id": 1
         },
         {
           "index": 2,
@@ -52,7 +58,8 @@
           },
           "observations": {
             "valid": 4
-          }
+          },
+          "pair_id": 1
         },
         {
           "index": 3,
@@ -76,7 +83,8 @@
           "observations": {
             "valid": 5,
             "failed": 1
-          }
+          },
+          "pair_id": 2
         },
         {
           "index": 4,
@@ -100,7 +108,8 @@
           "observations": {
             "valid": 5,
             "failed": 1
-          }
+          },
+          "pair_id": 3
         },
         {
           "index": 5,
@@ -122,7 +131,8 @@
           },
           "observations": {
             "valid": 4
-          }
+          },
+          "pair_id": 2
         },
         {
           "index": 6,
@@ -144,7 +154,8 @@
           },
           "observations": {
             "valid": 4
-          }
+          },
+          "pair_id": 3
         }
       ],
       "by_arm": {
@@ -232,6 +243,36 @@
         "ci_low": 5.333333333333336,
         "ci_high": 13.0,
         "iters": 5000
+      },
+      "paired": {
+        "pairs": [
+          {
+            "pair_id": 1,
+            "adaptive": 62.0,
+            "baseline": 53.0,
+            "diff": 9.0
+          },
+          {
+            "pair_id": 2,
+            "adaptive": 63.0,
+            "baseline": 57.0,
+            "diff": 6.0
+          },
+          {
+            "pair_id": 3,
+            "adaptive": 61.0,
+            "baseline": 49.0,
+            "diff": 12.0
+          }
+        ],
+        "bootstrap": {
+          "n_locations": 1,
+          "n_pairs": 3,
+          "mean_diff": 9.0,
+          "ci_low": 6.0,
+          "ci_high": 12.0,
+          "iters": 5000
+        }
       },
       "reliability": {
         "adaptive": {
@@ -340,6 +381,14 @@
       "mean_diff": 9.0,
       "ci_low": 5.333333333333336,
       "ci_high": 13.0,
+      "iters": 5000
+    },
+    "paired": {
+      "n_locations": 1,
+      "n_pairs": 3,
+      "mean_diff": 9.0,
+      "ci_low": 6.0,
+      "ci_high": 12.0,
       "iters": 5000
     },
     "reliability": {

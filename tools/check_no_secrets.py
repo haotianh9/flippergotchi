@@ -3,7 +3,9 @@
 
 This is a hygiene net, not a proof of safety. It looks for command-line and
 key/value forms that would expose a real passphrase in a commit, diff, or
-commit message; synthetic fixtures are excluded explicitly.
+commit message; synthetic fixtures are excluded explicitly. Findings report
+only file, line and rule name — never the candidate secret itself — so the
+scanner cannot leak credentials into CI logs.
 
 Usage:
     python tools/check_no_secrets.py
@@ -20,12 +22,47 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {"vendor", ".tooling", ".git", "node_modules", "__pycache__", ".workbuddy-ai"}
-EXEMPT_PATHS = {"tests/fixtures", "learning/notes/lesson_21_handshake_audit/data/selfcheck.hc22000"}
+EXEMPT_PATHS = {
+    "tests/fixtures",
+    "tests/test_analysis.py",  # intentionally contains synthetic candidate-secret strings
+    "learning/notes/lesson_21_handshake_audit/data/selfcheck.hc22000",
+}
 TEXT_SUFFIXES = {".md", ".py", ".ps1", ".sh", ".txt", ".json", ".yaml", ".yml", ".c", ".h", ".tex"}
 PATTERNS = [
-    re.compile(r"(?i)\bwifi\s+[^\n]{0,80}?\s-p\s+(?P<secret>[^\s\"']{8,63})"),
-    re.compile(r"(?i)\b(?:passphrase|wpa[-_ ]?psk|wifi[-_ ]?password)\s*[:=]\s*\"?(?P<secret>[^\s\"',}]{8,63})"),
+    (
+        "wifi-cli-passphrase",
+        re.compile(r"(?i)\bwifi\s+[^\n]{0,80}?\s-p\s+(?P<secret>[^\s\"']{8,63})"),
+    ),
+    (
+        "key-value-passphrase",
+        re.compile(
+            r"(?i)\b(?:passphrase|wpa[-_ ]?psk|wifi[-_ ]?password)\s*[:=]\s*\"?(?P<secret>[^\s\"',}]{8,63})"
+        ),
+    ),
 ]
+
+PLACEHOLDERS = {
+    "password", "passphrase", "yourpassword", "xxxxxxxx", "redacted",
+    "<password>", "<passphrase>", "<redacted>",
+}
+
+
+def scan_text(rel: str, text: str) -> list[str]:
+    """Return location + rule name only; never echo candidate secret material."""
+    findings: list[str] = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        for rule_name, pattern in PATTERNS:
+            match = pattern.search(line)
+            if not match:
+                continue
+            secret = match.group("secret").strip("`,;}:")
+            if secret.lower() in PLACEHOLDERS or (
+                secret.startswith("<") and secret.endswith(">")
+            ):
+                continue
+            findings.append(f"{rel}:{line_no}: {rule_name}")
+            break
+    return findings
 
 
 def candidates(staged_only_if_staged: bool) -> list[Path]:
@@ -61,21 +98,7 @@ def main() -> int:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for line_no, line in enumerate(text.splitlines(), 1):
-            for pattern in PATTERNS:
-                match = pattern.search(line)
-                if not match:
-                    continue
-                secret = match.group("secret").strip("`,;}:")
-                # Obvious placeholders are not credentials.
-                placeholders = {
-                    "password", "passphrase", "yourpassword", "xxxxxxxx", "redacted",
-                    "<password>", "<passphrase>", "<redacted>",
-                }
-                if secret.lower() in placeholders or secret.startswith("<") and secret.endswith(">"):
-                    continue
-                findings.append(f"{rel}:{line_no}: possible passphrase in {line.strip()[:120]}")
-                break
+        findings.extend(scan_text(rel, text))
 
     if findings:
         print(f"credential scan FAILED ({len(findings)} finding(s)):")

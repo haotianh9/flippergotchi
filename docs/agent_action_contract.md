@@ -76,3 +76,20 @@ Success is never inferred from `!stop_requested`. Each run produces a
 starts". The selector checks it through `context.router_session_ready`; the
 mission layer owns connect/reconnect. This makes the flag's meaning identical
 for manual and auto execution.
+
+## Decision explanation record
+
+Every Survey Auto `type:action` metadata row now carries:
+
+- `decision_value_x100` — value/second of the selected candidate;
+- `decision_runner_up_x100` — value/second of the best **other eligible** candidate;
+- `decision_candidate_count` — candidates remaining after readiness/allowlist/capability gates;
+- `decision_channel` — the channel the scores were computed against;
+- `decision_runner_up_action` — short name of that runner-up (same as the winner when only one
+  candidate was eligible).
+
+These fields explain *what the policy compared*, not unobserved counterfactuals: a candidate that
+was gated out by an interval, capability or allowlist is not scored and is therefore absent.
+Verified on COM5 in `experiments/flipper_sd/devrun_2026-11-18_213852_Auto`: Beacon decisions on
+ch1/ch11 recorded selected values 0.19/0.20 per second with one eligible candidate and zero UART
+drops.

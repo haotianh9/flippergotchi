@@ -58,6 +58,13 @@ Secondary, from the same outcome stream: cycles, telemetry events, execution mix
 (`completed/stopped/timeout/error`), observation mix (`valid/empty/failed`), and the Phase-1
 `health{rx_bytes, uart_dropped, parser_errors}` totals (system robustness).
 
+`analyze_ab_trials.py` additionally pairs the k-th adaptive trial with the k-th baseline trial
+inside each location (`pair_id`, derived for older manifests) and reports a cluster bootstrap that
+resamples locations first, then pairs. This is supplementary evidence: the verdict still uses the
+trial-level CI, the ≥3-location gate and the reliability gate. New manifests from
+`run_ab_trials.py` record `comparison_scope`, `git_head`, a config SHA-256 and the control port;
+the historical bundle predates that metadata and is reported as `not declared`.
+
 ## Honest reporting rule
 
 A win is claimed **only** when the bootstrap 95% confidence interval of
@@ -79,7 +86,9 @@ hardware observation of the Phase-1 RX-overflow branch. Because **all** baseline
 bytes and **none** of the adaptive trials did, the summary additionally marks the comparison
 `UART reliability confounded`; the +9 figure cannot isolate algorithm quality from avoiding
 overflow. `ab_summary.json` also carries `reliability_strata.drop_free`; here it has adaptive n=3,
-baseline n=0, so **no policy-only confidence interval exists**.
+baseline n=0, so **no policy-only confidence interval exists**. The paired within-location
+difference is also +9.00 BSSID/min (3 pairs, cluster 95% CI [+6.00, +12.00]), which is still one
+location and still reliability-confounded.
 
 Still needed: two more locations at ≥3 trials/arm each with matched UART reliability (120 s budget
 recommended), then pool with `analysis/analyze_ab_trials.py experiments/ab_multilocation`. Use
@@ -88,3 +97,13 @@ pooled CI excludes zero across those locations **and** the reliability gate pass
 trial captures are ignored by git; the manifest, report and pooled summary are retained. Manifests
 store `run_dir` relative to their bundle (`run_dir_style: bundle-relative`) so the summary is
 reproducible from another clone once captures are restored.
+
+## UART health audit
+
+`analysis/audit_uart_health.py` reconstructs per-cycle RX/drop deltas from the retained outcome
+records. [`uart_health_audit.md`](uart_health_audit.md) and `uart_health_audit.json` are committed.
+All three baseline trials first dropped bytes in the **Packet Sniffer** cycle (cycle 5,
+9.7–10.3 kB/s, 1,374–2,182 bytes dropped each); adaptive trials dropped none. The audit explicitly
+lists missing evidence (per-byte sequence numbers, RX-buffer occupancy, SD and host-stream rates),
+so it does not claim burst-level causation. This is the measurement basis for PR `uart-health-audit`;
+it does not replace the planned synthetic ESP32→Flipper throughput test.

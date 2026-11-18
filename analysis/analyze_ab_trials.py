@@ -26,6 +26,7 @@ import json
 import random
 import statistics
 import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +160,70 @@ def reliability_strata(trials: list[dict[str, Any]]) -> dict[str, Any]:
     return strata
 
 
+def paired_differences(trials: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pair the k-th adaptive trial with the k-th baseline trial within a bundle."""
+    counts = {"adaptive": 0, "baseline": 0}
+    for trial in trials:
+        arm = trial.get("arm")
+        if not trial.get("pair_id") and arm in counts:
+            counts[arm] += 1
+            trial["pair_id"] = counts[arm]
+
+    pairs: dict[int, dict[str, float]] = defaultdict(dict)
+    for trial in trials:
+        if trial.get("arm") not in ARMS or "rate_per_min" not in trial:
+            continue
+        pairs[int(trial.get("pair_id") or 0)][trial["arm"]] = float(trial["rate_per_min"])
+    return [
+        {
+            "pair_id": pair_id,
+            "adaptive": values["adaptive"],
+            "baseline": values["baseline"],
+            "diff": values["adaptive"] - values["baseline"],
+        }
+        for pair_id, values in sorted(pairs.items())
+        if "adaptive" in values and "baseline" in values
+    ]
+
+
+def paired_bootstrap(
+    by_location: dict[str, list[float]],
+    iters: int = 5000,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Cluster bootstrap: resample locations, then pairs within each location."""
+    locations = sorted(loc for loc, diffs in by_location.items() if diffs)
+    if not locations:
+        return {
+            "n_locations": 0,
+            "n_pairs": 0,
+            "mean_diff": None,
+            "ci_low": None,
+            "ci_high": None,
+            "iters": iters,
+        }
+    all_diffs = [d for loc in locations for d in by_location[loc]]
+    rng = random.Random(seed)
+    means: list[float] = []
+    for _ in range(iters):
+        sampled: list[float] = []
+        for location in (rng.choice(locations) for _ in locations):
+            diffs = by_location[location]
+            sampled.extend(rng.choice(diffs) for _ in diffs)
+        means.append(statistics.mean(sampled))
+    means.sort()
+    lo = means[max(0, int(0.025 * len(means)))]
+    hi = means[min(len(means) - 1, int(0.975 * len(means)))]
+    return {
+        "n_locations": len(locations),
+        "n_pairs": len(all_diffs),
+        "mean_diff": statistics.mean(all_diffs),
+        "ci_low": lo,
+        "ci_high": hi,
+        "iters": iters,
+    }
+
+
 def bootstrap_diff(a: list[float], b: list[float], iters: int = 5000, seed: int = 0) -> dict[str, Any]:
     """Bootstrap 95% CI for mean(a) - mean(b)."""
     if not a or not b:
@@ -276,14 +341,19 @@ def analyze_bundle(
     baseline_rates = [float(t["rate_per_min"]) for t in trials if t["arm"] == "baseline" and t.get("ok") and "rate_per_min" in t]
     ci = bootstrap_diff(adaptive_rates, baseline_rates, seed=seed)
     reliability = reliability_summary(trials)
+    pairs = paired_differences(trials)
+    paired_ci = paired_bootstrap({location: [p["diff"] for p in pairs]}, seed=seed)
 
     return {
         "bundle": repo_display(bundle),
         "location": location,
         "budget_seconds": budget,
+        "comparison_scope": str(manifest.get("comparison_scope") or "not declared"),
+        "source": manifest.get("source"),
         "trials": trials,
         "by_arm": by_arm,
         "comparison": ci,
+        "paired": {"pairs": pairs, "bootstrap": paired_ci},
         "reliability": reliability,
         "reliability_strata": reliability_strata(trials),
         "verdict": verdict(ci, 1, reliability),  # one bundle = one location
@@ -295,6 +365,9 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
     lines.append("# A/B multi-location report")
     lines.append("")
     lines.append(f"Bundles analysed: {len(results)}")
+    scopes = sorted({str(r.get("comparison_scope") or "not declared") for r in results})
+    if scopes:
+        lines.append(f"Comparison scope: {'; '.join(scopes)}")
     lines.append("")
     lines.append("Discovery metric: **new BSSIDs per minute** at a fixed wall-clock budget.")
     lines.append("A win is claimed only when the pooled 95% CI of (adaptive − baseline) excludes zero")
@@ -350,6 +423,13 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
             lines.append(
                 f"- difference **{comp['mean_diff']:+.2f} BSSID/min**, "
                 f"95% CI [{comp['ci_low']:+.2f}, {comp['ci_high']:+.2f}]"
+            )
+        paired = overall.get("paired", {})
+        if paired.get("n_pairs"):
+            lines.append(
+                f"- paired within-location difference: {paired['n_pairs']} pair(s) across "
+                f"{paired['n_locations']} location(s), {paired['mean_diff']:+.2f} BSSID/min, "
+                f"cluster 95% CI [{paired['ci_low']:+.2f}, {paired['ci_high']:+.2f}]"
             )
         lines.append(f"- **verdict: {overall['verdict']}**")
         lines.append("")
@@ -467,10 +547,15 @@ def main() -> int:
     pooled_trials = [t for r in results for t in r["trials"]]
     overall_reliability = reliability_summary(pooled_trials)
     overall_ci = bootstrap_diff(pooled_adaptive, pooled_baseline, seed=args.seed)
+    paired_by_location = {
+        str(r["location"]): [p["diff"] for p in r["paired"]["pairs"]] for r in results
+    }
+    overall_paired = paired_bootstrap(paired_by_location, seed=args.seed)
     locations = {str(r["location"]) for r in results}
     overall = {
         "by_arm": overall_by_arm,
         "comparison": overall_ci,
+        "paired": overall_paired,
         "reliability": overall_reliability,
         "reliability_strata": reliability_strata(pooled_trials),
         "locations": sorted(locations),
@@ -479,6 +564,9 @@ def main() -> int:
 
     summary = {
         "bundles": [r["bundle"] for r in results],
+        "comparison_scopes": sorted(
+            {str(r.get("comparison_scope") or "not declared") for r in results}
+        ),
         "per_bundle": results,
         "overall": overall,
     }

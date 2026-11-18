@@ -43,6 +43,14 @@ typedef struct {
     uint32_t dwell_ms;
     bool valid;
     char reason[96];
+    /** Explanability fields: value of the winner and runner-up, in x100 per second. */
+    int32_t selected_per_second_x100;
+    int32_t runner_up_per_second_x100;
+    /** Eligible candidates considered after readiness/allowlist gates. */
+    uint8_t candidate_count;
+    /** Channel the scores were computed against. */
+    uint8_t survey_channel;
+    char runner_up_action[24];
 } FlipperGotchiAutoDecision;
 
 void flippergotchi_auto_policy_reset(FlipperGotchiAutoPolicyState* state);
