@@ -38,6 +38,8 @@ engine decides purely from runtime state.
 
 The full rule — scoring arithmetic, caps, attribution — is canonical in
 `AUTONOMOUS_AGENT_OPTIMIZATION.md` §5.3; this section only records the scope decision.
+The authoritative permission table (UI category vs RF vs allowlist vs `auto_eligible`) is
+`docs/agent_action_contract.md`.
 
 `benchmark_mode` (Scheduler Benchmark) skips the router/CSI-target/deauth ladder steps and lands on
 the survey fallback, which is the v0.8 baseline arm.
@@ -47,7 +49,7 @@ frames, so none of them carries an allowlist gate. The deauth trial is the only 
 in the auto loop, and the allowlist is what makes it auto-eligible — it is not an extra opt-in.
 
 ### Included subsystems
-- unified action catalog (`action_registry.c`) — 23 actions with transport/risk/prereq metadata
+- unified action catalog (`action_registry.c`) — 23 actions with transport/risk/prereq/`auto_eligible` metadata
 - channel scheduler (`channel_scheduler.c`) — candidate scoring and next-window selection
 - telemetry parser (`telemetry_parser.c`) — UART → structured events
 - router session (`router_session.c`) — staged Wi-Fi profile command builder

@@ -77,6 +77,8 @@ typedef struct {
     bool requires_profile;
     bool requires_router_session;
     bool requires_allowlist;
+    /** Survey Auto may select this action; independent of UI category or RF. */
+    bool auto_eligible;
     bool writes_windows;
     bool uses_scheduler;
     bool opens_profiles;
@@ -119,6 +121,9 @@ uint32_t flippergotchi_action_dwell_ms(FlipperGotchiActionKind kind);
 bool flippergotchi_action_is_runnable(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_requires_allowlist(FlipperGotchiActionKind kind);
+
+/** Survey Auto eligibility is explicit metadata, never inferred from the action name. */
+bool flippergotchi_action_auto_eligible(FlipperGotchiActionKind kind);
 
 bool flippergotchi_action_writes_windows(FlipperGotchiActionKind kind);
 

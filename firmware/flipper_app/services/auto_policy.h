@@ -18,6 +18,9 @@ typedef struct {
     FlipperGotchiCapabilityState capabilities;
     bool has_channel_candidates;
     bool has_selected_profile;
+    /** A WiFi session must already exist for router actions; the mission layer
+        owns connect/reconnect, so the selector only observes readiness. */
+    bool router_session_ready;
     bool active_deauth_ready;
     /**
      * The belief the selector may consult. Optional — when NULL the

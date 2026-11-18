@@ -2978,7 +2978,7 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         "\"phase\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
         "\"action\":\"%s\",\"strategy\":\"%s\",\"manual_allowed\":%s,"
         "\"runnable\":%s,\"requires_profile\":%s,"
-        "\"requires_router_session\":%s,\"requires_allowlist\":%s,\"allowlist_ok\":%s,"
+        "\"requires_router_session\":%s,\"requires_allowlist\":%s,\"auto_eligible\":%s,\"allowlist_ok\":%s,"
         "\"policy_reason\":\"%s\","
         "\"raw_frame_bytes\":%lu,\"raw_frame_truncated\":%s,"
         "\"raw_log\":\"%s\",\"raw_frame_log\":\"%s\",\"telemetry_log\":\"%s\",\"windows_log\":\"%s\"}\n",
@@ -2998,6 +2998,7 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
         bool_str(descriptor->requires_profile),
         bool_str(descriptor->requires_router_session),
         bool_str(descriptor->requires_allowlist),
+        bool_str(descriptor->auto_eligible),
         bool_str(app->action_config.allowlist_ok),
         app->active_policy_reason,
         (unsigned long)flippergotchi_storage_log_bytes_written(app->raw_frame_log),
@@ -4505,6 +4506,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
             flippergotchi_channel_scheduler_current(&app->scheduler) > 0;
         policy_context.has_selected_profile =
             flippergotchi_wifi_profiles_selected(app->wifi_profiles) != NULL;
+        policy_context.router_session_ready = app->router_session_ready;
         policy_context.active_deauth_ready = flippergotchi_module_allowlist_ready(
             app,
             FlipperGotchiActionKindActiveDeauthTrial,

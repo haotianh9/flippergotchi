@@ -40,7 +40,16 @@ static bool flippergotchi_auto_policy_action_ready(
     if(!context) return false;
     const FlipperGotchiActionDescriptor* descriptor = flippergotchi_action_descriptor(action);
 
+    /* One authoritative gate: the registry, not the menu category or action name.
+       Active Deauth is auto-eligible here; the allowlist/bounds checks below keep
+       it owned-network-only and bounded. */
+    if(!descriptor->auto_eligible) return false;
+    if(!descriptor->runnable) return false;
+
     if(descriptor->requires_profile && !context->has_selected_profile) return false;
+    /* `requires_router_session` means a session must already exist before the
+       action starts; the mission layer owns connect/reconnect. */
+    if(descriptor->requires_router_session && !context->router_session_ready) return false;
 
     /* Only transmitting actions carry the owned-target allowlist gate.
        Targeted Beacon Sniffer is a passive `sniffbeacon` dwell, so it is
@@ -54,7 +63,7 @@ static bool flippergotchi_auto_policy_action_ready(
         return false;
     }
 
-    return descriptor->runnable;
+    return true;
 }
 
 static FlipperGotchiAutoDecision flippergotchi_auto_policy_make(

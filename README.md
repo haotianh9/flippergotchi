@@ -173,7 +173,8 @@ from observation — seeing a BSSID never makes it a valid active target.
   from the `app_config.h` lab defaults or `active_targets.txt`), and it is capped at ≤ 10 s. It is
   never reached from the **Owned-Link** or **Protocol-Lab** mission loops, and `EAPOL Capture Deauth
   Lab` is not in the ladder at all. A high reward signal can never widen the permission set or bypass
-  the allowlist.
+  the allowlist. The authoritative per-action permission table is
+  [`docs/agent_action_contract.md`](docs/agent_action_contract.md).
 
 The config file is `active_targets.txt` (not `.cfg`) at `/ext/apps_data/flippergotchi/`, loaded by
 `flippergotchi_active_targets_config_load`.
