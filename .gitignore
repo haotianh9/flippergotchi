@@ -47,6 +47,12 @@ experiments/logs/
 *.csv
 *.jsonl
 
+# Minimal synthetic fixtures are deliberately tracked so fresh clones can test.
+!tests/fixtures/**/*.jsonl
+!tests/fixtures/**/*.pcap
+!tests/fixtures/**/*.pcapng
+!tests/fixtures/**/*.csv
+
 # Temporary
 tmp/
 release/

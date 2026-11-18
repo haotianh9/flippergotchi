@@ -287,6 +287,13 @@ also live beside the corresponding lesson notes under `learning/notes/<cluster>/
 including the accepted manual reconnect EAPOL path and accepted `Lesson 20A/20B` router-link
 performance bundles from `2026-06-17`.
 
+## Evidence and Data Policy
+
+Raw JSONL/PCAP/CSV captures are gitignored, so a fresh clone has manifests but no hardware
+captures. See [`docs/evidence_policy.md`](docs/evidence_policy.md) for the three-layer model
+(canonical raw runs, tracked synthetic test fixtures, teaching references) and
+`python tools/verify_evidence_manifest.py` for integrity checks.
+
 ## Wi-Fi Study Guide
 
 If you want to use the retained current-hardware evidence as a theory-first Wi-Fi learning path,

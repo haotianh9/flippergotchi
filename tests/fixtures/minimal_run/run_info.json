@@ -1,0 +1,23 @@
+{
+  "run_id": "synthetic-minimal-901",
+  "canonical_source": "tests/fixtures/minimal_run",
+  "action": "Beacon Sniffer",
+  "control_port": null,
+  "wait_seconds": 5.0,
+  "artifacts": {
+    "session_log": "session_901.log",
+    "session_jsonl": "session_901.jsonl",
+    "module_jsonl": "module_901.jsonl",
+    "window_jsonl": "windows_901.jsonl",
+    "raw_frame_pcap": "session_901.pcap",
+    "start_debug": "start_debug.txt"
+  },
+  "checksums": {
+    "session_901.log": "025565f60c8e9e7622ba4dde74c1572374a1fff2476974dabc9edbcbce6850f6",
+    "session_901.jsonl": "24b77969d5dbad56e1b152ba0f5141f3eb27c8b3ddfd3187a667fdad0c87ea7f",
+    "module_901.jsonl": "0c3b902640cb09f87613c80d017404d6eb6c85225a12528cc702131cb2954304",
+    "windows_901.jsonl": "35174be00450985227feea67b424931d581074682e1d7e2112fc6c5aa6cdf2e1",
+    "session_901.pcap": "89bde831d8fe0ec93c75942eaddd641527f3e009f0043deb63fbeeebed76b590",
+    "start_debug.txt": "6ab1ae92929222cf10434c0492f014794e2112015b074938ad5e3f830b8c948f"
+  }
+}

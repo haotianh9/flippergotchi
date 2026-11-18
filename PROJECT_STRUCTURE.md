@@ -68,6 +68,9 @@ import fgutil
 
 ### 4. `experiments/` — retained run data
 
+Raw JSONL/PCAP/CSV files are gitignored here; a fresh clone keeps manifests only. The tracked
+synthetic substitute is `tests/fixtures/minimal_run/`. See `docs/evidence_policy.md`.
+
 - `flipper_sd/` — dated `devrun_*` bundles plus `supplemental/`
 - `experiments/flipper_sd/CAPTURES.md` — index of every `raw_frames/*.pcap`: frames, EAPOL-Key
   count, mode-22000 records, SSID. Only one of 25 carries a handshake, so check here before
