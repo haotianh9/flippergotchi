@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy the FlipperGotchi v0.7 app and ESP flasher bundle onto Flipper storage."""
+"""Copy the FlipperGotchi v0.8 app and ESP flasher bundle onto Flipper storage."""
 
 from __future__ import annotations
 

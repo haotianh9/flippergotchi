@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create an ESP Flasher bundle for FlipperGotchi v0.7."""
+"""Create an ESP Flasher bundle for FlipperGotchi v0.8."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def main() -> int:
     shutil.copy2(partitions, out_dir / partitions.name)
     shutil.copy2(firmware, out_dir / "Firmware.bin")
     (out_dir / "README.txt").write_text(
-        "FlipperGotchi v0.7 ESP Flasher bundle\n"
+        "FlipperGotchi v0.8 ESP Flasher bundle\n"
         f"Build source: {build_dir}\n"
         f"{args.board_note}\n",
         encoding="utf-8",

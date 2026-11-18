@@ -54,6 +54,6 @@ if ($LASTEXITCODE -ne 0) {
     throw "ESP flasher bundle packaging failed"
 }
 
-Write-Host "v0.7 build artifacts ready:"
+Write-Host "v0.8 build artifacts ready:"
 Write-Host "  FAP: firmware\flipper_app\dist\flippergotchi.fap"
 Write-Host "  Bundle: $BundleOut"

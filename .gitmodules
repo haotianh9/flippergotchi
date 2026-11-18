@@ -13,9 +13,6 @@
 [submodule "vendor/blackmagic-esp32-s2"]
 	path = vendor/blackmagic-esp32-s2
 	url = https://github.com/flipperdevices/blackmagic-esp32-s2.git
-[submodule "firmware/esp32_firmware/vendor/FZEasyMarauderFlash"]
-	path = firmware/esp32_firmware/vendor/FZEasyMarauderFlash
-	url = https://github.com/SkeletonMan03/FZEasyMarauderFlash.git
 [submodule "vendor/FZEasyMarauderFlash"]
 	path = vendor/FZEasyMarauderFlash
 	url = https://github.com/SkeletonMan03/FZEasyMarauderFlash.git
