@@ -284,7 +284,7 @@ Owned-target defaults for active trials are in `app_config.h`:
   The credential scan is a hygiene net; treat any real passphrase ever committed as exposed.
 - Outcome records (`modules/module_N.jsonl`, `"type":"outcome"`) carry `execution`
   (`completed/stopped/timeout/error`), `observation` (`valid/empty/unknown/failed`), and a per-run
-  `health{rx_bytes,uart_dropped,parser_errors}` object.
+  `health{rx_bytes,uart_dropped,rx_consumed,rx_callbacks,rx_queue_peak,rx_max_chunk,parser_errors}` object.
 - Randomised multi-location A/B (adaptive `Auto` vs baseline `Bench`):
   `python tools/run_ab_trials.py --location <name> --trials-per-arm 5 --budget-seconds 120`
   then `python analysis/analyze_ab_trials.py experiments/ab_multilocation`. Runbook:

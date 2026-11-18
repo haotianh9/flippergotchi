@@ -22,6 +22,14 @@ struct FlipperGotchiUartLink {
     void* rx_context;
     volatile uint32_t rx_bytes;
     volatile uint32_t rx_dropped;
+    /* IRQ writes rx_queued_bytes; the worker removes from it. The other
+       counters are written only by the worker or only by the IRQ, so a 32-bit
+       aligned read is sufficient for diagnostics. */
+    volatile uint32_t rx_queued_bytes;
+    volatile uint32_t rx_queue_high_watermark;
+    volatile uint32_t rx_consumed_bytes;
+    volatile uint32_t rx_callbacks;
+    volatile uint32_t rx_max_chunk;
 };
 
 static void flippergotchi_uart_link_on_irq(
@@ -38,6 +46,12 @@ static void flippergotchi_uart_link_on_irq(
            silently losing the byte. */
         if(furi_stream_buffer_send(uart->rx_stream, &data, 1, 0) != 1) {
             uart->rx_dropped++;
+        } else {
+            uint32_t queued =
+                __atomic_fetch_add(&uart->rx_queued_bytes, 1U, __ATOMIC_RELAXED) + 1U;
+            if(queued > uart->rx_queue_high_watermark) {
+                uart->rx_queue_high_watermark = queued;
+            }
         }
         furi_thread_flags_set(
             furi_thread_get_id(uart->worker_thread), FlipperGotchiUartWorkerEventRx);
@@ -59,6 +73,14 @@ static int32_t flippergotchi_uart_link_worker(void* context) {
             do {
                 len = furi_stream_buffer_receive(
                     uart->rx_stream, uart->rx_buf, sizeof(uart->rx_buf), 0);
+                if(len > 0) {
+                    __atomic_fetch_sub(&uart->rx_queued_bytes, (uint32_t)len, __ATOMIC_RELAXED);
+                    uart->rx_consumed_bytes += (uint32_t)len;
+                    uart->rx_callbacks++;
+                    if(len > uart->rx_max_chunk) {
+                        uart->rx_max_chunk = len;
+                    }
+                }
                 if(len > 0 && uart->rx_callback) {
                     uart->rx_callback(uart->rx_buf, len, uart->rx_context);
                 }
@@ -79,6 +101,11 @@ FlipperGotchiUartLink*
     uart->serial_handle = NULL;
     uart->rx_bytes = 0;
     uart->rx_dropped = 0;
+    uart->rx_queued_bytes = 0;
+    uart->rx_queue_high_watermark = 0;
+    uart->rx_consumed_bytes = 0;
+    uart->rx_callbacks = 0;
+    uart->rx_max_chunk = 0;
     uart->rx_stream = furi_stream_buffer_alloc(FLIPPERGOTCHI_UART_STREAM_SIZE, 1);
     uart->worker_thread = furi_thread_alloc();
 
@@ -161,10 +188,19 @@ void flippergotchi_uart_link_get_stats(
     if(!uart || !stats) return;
     stats->rx_bytes = uart->rx_bytes;
     stats->rx_dropped = uart->rx_dropped;
+    stats->rx_consumed_bytes = uart->rx_consumed_bytes;
+    stats->rx_callbacks = uart->rx_callbacks;
+    stats->rx_max_chunk = uart->rx_max_chunk;
+    stats->rx_queue_high_watermark = uart->rx_queue_high_watermark;
 }
 
 void flippergotchi_uart_link_reset_stats(FlipperGotchiUartLink* uart) {
     if(!uart) return;
     uart->rx_bytes = 0;
     uart->rx_dropped = 0;
+    uart->rx_consumed_bytes = 0;
+    uart->rx_callbacks = 0;
+    uart->rx_max_chunk = 0;
+    /* The live backlog is not cleared; a reset must not hide queued bytes. */
+    uart->rx_queue_high_watermark = __atomic_load_n(&uart->rx_queued_bytes, __ATOMIC_RELAXED);
 }

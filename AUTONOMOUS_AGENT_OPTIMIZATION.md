@@ -393,6 +393,18 @@ Worth noticing in that same log: `best_score_x100` went **22 → 45** when a bea
 ch11 found 4 new BSSIDs. The reward responds to discovery exactly as the rule says, which
 is the first evidence the belief is actually steering anything.
 
+The optional floor has now been calibrated offline on the six retained pilot trials
+(`analysis/calibrate_marginal_floor.py`). This is a simulation of the existing stop rule, not a
+new hardware result. It found no candidate that passes the conservative screening gate of
+≥90% retained discoveries in *every* stopped trial and ≥10% median time saved. A floor of
+60 with streak 4 retained at least 98.2% of discoveries but saved only 9.2% median time;
+streak 2 saved ~76% but dropped as low as 71.4% coverage. The default therefore stays
+off. Report: `experiments/ab_multilocation/ab_2026-11-08_174420_home-desk/marginal_floor_calibration.md`.
+
+The UART health record now also carries `rx_consumed`, `rx_callbacks`, `rx_queue_peak` and
+`rx_max_chunk`. They are **build-verified only**; no hardware run has produced them yet, so the
+existing audit still lists RX-buffer occupancy as missing evidence until a new capture exists.
+
 ### 5.5 Dwell is discrete first
 
 Start with three dwells — **3 s / 5 s / 10 s** for beacon and packet modes — rather than optimising a
@@ -676,7 +688,7 @@ claim. `tests/test_analysis.py` pins the location gate, confound wording and rep
 | Phase | Deliverable | Gate (must all hold, not "feels done") | Status |
 | --- | --- | --- | --- |
 | **0** | Unified Agent Core: one Mission API, shared belief/planner/outcome/budget, executor constraints | three missions share the interface; action authorization is independent of the algorithm; every run is correctly classified as valid / empty / fault | **done** — `MissionKind` enum, shared outcome/belief/mission state, the three-mission outer-mode menu (each with an autonomous launcher plus its manual building blocks), and the JSONL `mission` field are all in code and build on hardware |
-| **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **done (implementation)** — execution (`completed/stopped/timeout/error`) + observation (`valid/empty/unknown/failed`); `timeout` = no UART response, `error` = RX overflow; `health{rx_bytes,uart_dropped,parser_errors}` in every outcome record; fault backoff stretches the interval and excludes after 5 consecutive faults. Hardware (COM5): completed/stopped/valid/empty + health counters verified; `error`/RX-overflow branch hardware-observed 2026-11-08 (3 outcome records, uart_dropped 1374–2182); `timeout` branch still verified-by-construction |
+| **1** | Reliable outcomes + health monitoring | can distinguish clean-empty, failed, timed-out, dropped and operator-stopped; no infinite retry on a faulting action | **done (implementation)** — execution (`completed/stopped/timeout/error`) + observation (`valid/empty/unknown/failed`); `timeout` = no UART response, `error` = RX overflow; `health{rx_bytes,uart_dropped,rx_consumed,rx_callbacks,rx_queue_peak,rx_max_chunk,parser_errors}` in every outcome record; fault backoff stretches the interval and excludes after 5 consecutive faults. Hardware (COM5): completed/stopped/valid/empty + health counters verified; `error`/RX-overflow branch hardware-observed 2026-11-08 (3 outcome records, uart_dropped 1374–2182); `timeout` branch still verified-by-construction |
 | **2** | Compact belief state + offline calibration | Python reference model reconstructs state from JSONL; C and Python agree on headline statistics | **done** — agreement verified on retained device logs, including novelty and score |
 | **3** | Autonomous Survey (v0.9) | runs with no PC, updates its policy from real feedback, stops on its own, and has completed a controlled comparison against v0.8 | **done (pilot)** — belief-driven selection, action–dwell joint selection on a scheduler-selected channel, budget + autonomous stop all run on hardware and are verified; controlled A/B pilot done (see §9.3). The pilot does **not yet** show the adaptive policy beating v0.8 on discovery in a saturated environment, and the arms were not UART-reliability-matched, so policy tuning and a matched rerun remain open |
 | **4** | Owned-Link mission | runs standalone; handles connect failure, channel occupation and radio recovery | **done** — `OwnedLinkAgent` launches `flippergotchi_owned_link_worker`: a router-transport-only loop that connects, maintains the owner's link, and pulls router CSI on a cadence. Connect failures back off and stop after `FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS` attempts; capability re-probe and reconnect happen every cycle, giving radio recovery. Cannot widen permissions (router transport only). **Hardware smoke-test done (COM5, 2026-10-18):** connected to the owner profile router `<redacted-target>` (got IP, maintained via `RSSI_LINK`), exercised a disconnect→re-probe→reconnect cycle, and never transmitted toward third parties (`raw_frame_bytes=0`, no `scanall`/deauth) |

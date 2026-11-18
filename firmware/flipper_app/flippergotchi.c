@@ -4164,7 +4164,9 @@ static void flippergotchi_write_action_outcome_locked(
         "\"action\":\"%s\",\"execution\":\"%s\",\"observation\":\"%s\","
         "\"channel\":%u,\"dwell_ms\":%lu,\"policy_reason\":\"%s\","
         "\"events\":%lu,\"novelty\":%lu,"
-        "\"health\":{\"rx_bytes\":%lu,\"uart_dropped\":%lu,\"parser_errors\":%lu},"
+        "\"health\":{\"rx_bytes\":%lu,\"uart_dropped\":%lu,\"rx_consumed\":%lu,"
+        "\"rx_callbacks\":%lu,\"rx_queue_peak\":%lu,\"rx_max_chunk\":%lu,"
+        "\"parser_errors\":%lu},"
         "\"belief\":{\"measured\":%lu,\"empty\":%lu,\"fault\":%lu,\"unmeasured\":%lu,"
         "\"exposure_ms\":%lu,\"novelty_count\":%lu,\"best_score_x100\":%ld}}\n",
         app->session_id,
@@ -4180,6 +4182,10 @@ static void flippergotchi_write_action_outcome_locked(
         (unsigned long)(app->unique_bssids - app->bssid_snapshot),
         (unsigned long)health.rx_bytes,
         (unsigned long)health.rx_dropped,
+        (unsigned long)health.rx_consumed_bytes,
+        (unsigned long)health.rx_callbacks,
+        (unsigned long)health.rx_queue_high_watermark,
+        (unsigned long)health.rx_max_chunk,
         (unsigned long)app->parser_errors,
         (unsigned long)(digest ? digest->measured_cells : 0),
         (unsigned long)(digest ? digest->empty_cells : 0),

@@ -56,7 +56,7 @@ Primary: **new BSSIDs per minute** (`novelty` summed from the outcome records ÷
 
 Secondary, from the same outcome stream: cycles, telemetry events, execution mix
 (`completed/stopped/timeout/error`), observation mix (`valid/empty/failed`), and the Phase-1
-`health{rx_bytes, uart_dropped, parser_errors}` totals (system robustness).
+`health{rx_bytes, uart_dropped, rx_consumed, rx_callbacks, rx_queue_peak, rx_max_chunk, parser_errors}` totals (system robustness).
 
 `analyze_ab_trials.py` additionally pairs the k-th adaptive trial with the k-th baseline trial
 inside each location (`pair_id`, derived for older manifests) and reports a cluster bootstrap that
@@ -106,4 +106,17 @@ All three baseline trials first dropped bytes in the **Packet Sniffer** cycle (c
 9.7–10.3 kB/s, 1,374–2,182 bytes dropped each); adaptive trials dropped none. The audit explicitly
 lists missing evidence (per-byte sequence numbers, RX-buffer occupancy, SD and host-stream rates),
 so it does not claim burst-level causation. This is the measurement basis for PR `uart-health-audit`;
-it does not replace the planned synthetic ESP32→Flipper throughput test.
+it does not replace the planned synthetic ESP32→Flipper throughput test. The firmware now records
+`rx_consumed`, `rx_callbacks`, `rx_queue_peak` and `rx_max_chunk` for the next capture; those
+counters are build-verified only, so the committed audit still reports RX-buffer occupancy as
+missing until a new hardware run exists. The audit tool detects the fields automatically.
+
+## Marginal-value stop calibration
+
+`analysis/calibrate_marginal_floor.py` replays the retained outcomes and simulates the firmware's
+low-value streak rule without enabling it. The generated
+[`marginal_floor_calibration.md`](ab_2026-11-08_174420_home-desk/marginal_floor_calibration.md)
+and JSON report show that no candidate floor/streak pair passes the conservative gate on this
+pilot: safer settings retained discoveries but saved too little time, while settings that saved
+time lost too much coverage. The firmware default (`AUTO_MARGINAL_FLOOR_X100=0`) therefore stays
+off. This is an offline screening result, not evidence about rare events in new environments.

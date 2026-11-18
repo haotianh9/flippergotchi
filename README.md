@@ -388,7 +388,7 @@ three-mission outer-mode menu, the **Owned-Link** mission (Phase 4), the **Proto
 guarantees (Phase 6) are all in the tree and were smoke-tested and re-validated on COM5. The §9.3
 dwell over-spend is fixed. Phase 1 outcome / health monitoring is now **implemented** (execution
 `completed/stopped/timeout/error` + observation `valid/empty/failed`,
-`health{rx_bytes,uart_dropped,parser_errors}` per outcome, fault backoff + session exclusion); its
+`health{rx_bytes,uart_dropped,rx_consumed,rx_callbacks,rx_queue_peak,rx_max_chunk,parser_errors}` per outcome, fault backoff + session exclusion); its
 normal paths are hardware-verified; the `error`/RX-overflow branch was hardware-observed on
 2026-11-08 (3 outcome records with `uart_dropped` 1374–2182), while the `timeout` branch remains
 verified-by-construction. A **first single-location A/B pilot ran on 2026-11-08**

@@ -1,0 +1,439 @@
+{
+  "schema_version": 1,
+  "source": {
+    "bundle": "experiments/ab_multilocation/ab_2026-11-08_174420_home-desk",
+    "data_root": null,
+    "trials": 6,
+    "missing_run_dirs": []
+  },
+  "decay": {
+    "retained_discovery_by_time_fraction": {
+      "25pct": {
+        "n": 6,
+        "mean": 0.816409593184753,
+        "median": 0.8389279208951339,
+        "min": 0.6129032258064516,
+        "max": 0.9811320754716981
+      },
+      "50pct": {
+        "n": 6,
+        "mean": 0.9296912517500343,
+        "median": 0.9674185463659147,
+        "min": 0.7580645161290323,
+        "max": 1.0
+      },
+      "75pct": {
+        "n": 6,
+        "mean": 0.9970760233918129,
+        "median": 1.0,
+        "min": 0.9824561403508771,
+        "max": 1.0
+      }
+    },
+    "seconds_to_90pct_discovery": {
+      "n": 6,
+      "mean": 11.43,
+      "median": 10.6425,
+      "min": 0.0,
+      "max": 20.946
+    },
+    "observed_best_score_x100": {
+      "n": 30,
+      "mean": 42.333333333333336,
+      "median": 45.0,
+      "min": 21.0,
+      "max": 55.0
+    }
+  },
+  "stop_rules": [
+    {
+      "floor_x100": 0,
+      "streak_limit": 2,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 0,
+      "streak_limit": 4,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 0,
+      "streak_limit": 8,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 20,
+      "streak_limit": 2,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 20,
+      "streak_limit": 4,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 20,
+      "streak_limit": 8,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 45,
+      "streak_limit": 2,
+      "trials": 6,
+      "trials_stopped": 2,
+      "retained_coverage": {
+        "n": 2,
+        "mean": 0.898763301696865,
+        "median": 0.898763301696865,
+        "min": 0.8852459016393442,
+        "max": 0.9122807017543859
+      },
+      "time_saved_pct": {
+        "n": 2,
+        "mean": 74.70909226207075,
+        "median": 74.70909226207075,
+        "min": 65.77292718683825,
+        "max": 83.64525733730328
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 45,
+      "streak_limit": 4,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 45,
+      "streak_limit": 8,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 50,
+      "streak_limit": 2,
+      "trials": 6,
+      "trials_stopped": 4,
+      "retained_coverage": {
+        "n": 4,
+        "mean": 0.8769930179759287,
+        "median": 0.898763301696865,
+        "min": 0.7580645161290323,
+        "max": 0.9523809523809523
+      },
+      "time_saved_pct": {
+        "n": 4,
+        "mean": 71.42095719713357,
+        "median": 68.1328221321964,
+        "min": 65.77292718683825,
+        "max": 83.64525733730328
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 50,
+      "streak_limit": 4,
+      "trials": 6,
+      "trials_stopped": 4,
+      "retained_coverage": {
+        "n": 4,
+        "mean": 0.9956140350877193,
+        "median": 1.0,
+        "min": 0.9824561403508771,
+        "max": 1.0
+      },
+      "time_saved_pct": {
+        "n": 4,
+        "mean": 4.745700917542687,
+        "median": 0.0,
+        "min": 0.0,
+        "max": 18.98280367017075
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 50,
+      "streak_limit": 8,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 55,
+      "streak_limit": 2,
+      "trials": 6,
+      "trials_stopped": 4,
+      "retained_coverage": {
+        "n": 4,
+        "mean": 0.8769930179759287,
+        "median": 0.898763301696865,
+        "min": 0.7580645161290323,
+        "max": 0.9523809523809523
+      },
+      "time_saved_pct": {
+        "n": 4,
+        "mean": 71.42095719713357,
+        "median": 68.1328221321964,
+        "min": 65.77292718683825,
+        "max": 83.64525733730328
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 55,
+      "streak_limit": 4,
+      "trials": 6,
+      "trials_stopped": 4,
+      "retained_coverage": {
+        "n": 4,
+        "mean": 0.9956140350877193,
+        "median": 1.0,
+        "min": 0.9824561403508771,
+        "max": 1.0
+      },
+      "time_saved_pct": {
+        "n": 4,
+        "mean": 4.745700917542687,
+        "median": 0.0,
+        "min": 0.0,
+        "max": 18.98280367017075
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 55,
+      "streak_limit": 8,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 60,
+      "streak_limit": 2,
+      "trials": 6,
+      "trials_stopped": 6,
+      "retained_coverage": {
+        "n": 6,
+        "mean": 0.8672316436101879,
+        "median": 0.898763301696865,
+        "min": 0.7142857142857143,
+        "max": 0.9811320754716981
+      },
+      "time_saved_pct": {
+        "n": 6,
+        "mean": 75.47399312082216,
+        "median": 75.89732457247008,
+        "min": 65.77292718683825,
+        "max": 83.72198120028924
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 60,
+      "streak_limit": 4,
+      "trials": 6,
+      "trials_stopped": 6,
+      "retained_coverage": {
+        "n": 6,
+        "mean": 0.9970760233918129,
+        "median": 1.0,
+        "min": 0.9824561403508771,
+        "max": 1.0
+      },
+      "time_saved_pct": {
+        "n": 6,
+        "mean": 9.48226877726176,
+        "median": 9.21510562950299,
+        "min": 0.0,
+        "max": 19.480597734393832
+      },
+      "passes_conservative_gate": false
+    },
+    {
+      "floor_x100": 60,
+      "streak_limit": 8,
+      "trials": 6,
+      "trials_stopped": 0,
+      "retained_coverage": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "time_saved_pct": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "passes_conservative_gate": false
+    }
+  ],
+  "gate": {
+    "min_retained_coverage": 0.9,
+    "min_median_time_saved_pct": 10.0,
+    "note": "A candidate rule must stop in at least one trial, retain at least 90% of discovered BSSIDs in every stopped trial, and save a median of at least 10% of the run. This is a screening gate, not proof about rare events."
+  },
+  "caveats": [
+    "best_score_x100 is a reward proxy, not measured information in bits.",
+    "Only retained trials are replayed; no new hardware run was performed.",
+    "A stop that preserves aggregate novelty can still miss rare events in a new environment.",
+    "The firmware default remains AUTO_MARGINAL_FLOOR_X100=0; this report does not enable it."
+  ]
+}

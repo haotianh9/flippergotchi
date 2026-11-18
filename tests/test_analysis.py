@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
 
 import analyze_ab_trials as ab  # noqa: E402
+import calibrate_marginal_floor as cal  # noqa: E402
 import replay_scheduler as rs  # noqa: E402
 from reward_config import EXPLORATION_BONUS_X100  # noqa: E402
 
@@ -151,7 +152,15 @@ class UartAuditTest(unittest.TestCase):
                     "dwell_ms": 5000,
                     "events": 5,
                     "novelty": 0,
-                    "health": {"rx_bytes": 20000, "uart_dropped": 100, "parser_errors": 0},
+                    "health": {
+                        "rx_bytes": 20000,
+                        "uart_dropped": 100,
+                        "rx_consumed": 19900,
+                        "rx_callbacks": 80,
+                        "rx_queue_peak": 512,
+                        "rx_max_chunk": 256,
+                        "parser_errors": 0,
+                    },
                 },
             ]
             (modules / "module.jsonl").write_text(
@@ -166,6 +175,10 @@ class UartAuditTest(unittest.TestCase):
             self.assertEqual(result["first_drop"]["preceding_action"], "Packet Sniffer")
             self.assertEqual(result["first_drop"]["rx_bytes_per_s"], 4000.0)
             self.assertEqual(result["first_drop"]["uart_dropped_delta"], 100)
+            self.assertEqual(result["first_drop"]["rx_consumed_delta"], 19900)
+            self.assertEqual(result["first_drop"]["rx_callbacks_delta"], 80)
+            self.assertEqual(result["first_drop"]["rx_queue_peak"], 512)
+            self.assertTrue(all(result["available_diagnostics"].values()))
 
 
 class ABAnalyzerTest(unittest.TestCase):
@@ -265,6 +278,63 @@ class ABAnalyzerTest(unittest.TestCase):
             self.assertEqual(paired["n_locations"], 3)
             self.assertEqual(paired["n_pairs"], 9)
             self.assertEqual(paired["mean_diff"], 9.0)
+
+
+class MarginalFloorCalibrationTest(unittest.TestCase):
+    def test_discovery_curve_uses_reported_novelty_count(self) -> None:
+        outcomes = [
+            {"tick": 1000, "cycle": 1, "novelty": 4, "belief": {"novelty_count": 4, "best_score_x100": 50}},
+            {"tick": 11000, "cycle": 2, "novelty": 9, "belief": {"novelty_count": 13, "best_score_x100": 40}},
+        ]
+        curve = cal.discovery_curve(outcomes)
+        self.assertEqual(curve["budget_s"], 10.0)
+        self.assertEqual(curve["total_novelty"], 13)
+        self.assertEqual([p["novelty_cumulative"] for p in curve["points"]], [4, 13])
+
+    def test_stop_rule_is_disabled_at_floor_zero(self) -> None:
+        curve = {
+            "points": [
+                {"cycle": 1, "elapsed_s": 0.0, "novelty_cumulative": 20, "best_score_x100": 10},
+                {"cycle": 2, "elapsed_s": 10.0, "novelty_cumulative": 30, "best_score_x100": 10},
+            ],
+            "budget_s": 10.0,
+            "total_novelty": 30,
+        }
+        result = cal.simulate_stop_rule(curve, 0, 2)
+        self.assertFalse(result["stopped"])
+        self.assertEqual(result["retained_coverage"], 1.0)
+        self.assertEqual(result["time_saved_s"], 0.0)
+
+    def test_stop_rule_streak_and_coverage(self) -> None:
+        curve = {
+            "points": [
+                {"cycle": 1, "elapsed_s": 0.0, "novelty_cumulative": 10, "best_score_x100": 55},
+                {"cycle": 2, "elapsed_s": 10.0, "novelty_cumulative": 20, "best_score_x100": 45},
+                {"cycle": 3, "elapsed_s": 20.0, "novelty_cumulative": 25, "best_score_x100": 45},
+            ],
+            "budget_s": 20.0,
+            "total_novelty": 25,
+        }
+        result = cal.simulate_stop_rule(curve, 50, 2)
+        self.assertTrue(result["stopped"])
+        self.assertEqual(result["stop_cycle"], 3)
+        self.assertAlmostEqual(result["retained_coverage"], 1.0)
+        self.assertEqual(result["time_saved_s"], 0.0)
+
+    def test_conservative_gate_needs_coverage_and_savings(self) -> None:
+        curve = {
+            "points": [
+                {"cycle": 1, "elapsed_s": 0.0, "novelty_cumulative": 95, "best_score_x100": 55},
+                {"cycle": 2, "elapsed_s": 10.0, "novelty_cumulative": 98, "best_score_x100": 45},
+                {"cycle": 3, "elapsed_s": 20.0, "novelty_cumulative": 99, "best_score_x100": 45},
+                {"cycle": 4, "elapsed_s": 40.0, "novelty_cumulative": 100, "best_score_x100": 45},
+            ],
+            "budget_s": 40.0,
+            "total_novelty": 100,
+        }
+        rows = {r["floor_x100"]: r for r in cal.evaluate_rules([curve], (0, 50), (2,))}
+        self.assertFalse(rows[0]["passes_conservative_gate"])
+        self.assertTrue(rows[50]["passes_conservative_gate"])
 
 
 if __name__ == "__main__":
