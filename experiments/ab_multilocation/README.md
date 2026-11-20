@@ -109,7 +109,22 @@ so it does not claim burst-level causation. This is the measurement basis for PR
 it does not replace the planned synthetic ESP32→Flipper throughput test. The firmware now records
 `rx_consumed`, `rx_callbacks`, `rx_queue_peak` and `rx_max_chunk` for the next capture; those
 counters are build-verified only, so the committed audit still reports RX-buffer occupancy as
-missing until a new hardware run exists. The audit tool detects the fields automatically.
+missing for the **historical 2026-11-08 logs** until a new hardware run exists. The audit tool
+detects the fields automatically.
+
+### 2026-11-20 hardware validation (Experiment 1)
+
+The new counters have since been validated on real hardware (COM5, git HEAD `aa5eeae`) across the
+12-trial matrix in the
+[2026-11-20 roadmap](../../docs/next_experiments_2026-11-20.md):
+[`uart_diagnostics.md`](../uart_diagnostics_2026-11-20/uart_diagnostics.md) and
+`uart_diagnostics.json` are committed. All four counters appeared in real outcome records; low/medium
+traffic stayed drop-free with queue peaks ≤137 bytes, while all six Packet Sniffer trials (fixed ch1)
+hit the 2048-byte RX cap and dropped 1,165–4,033 bytes with byte conservation intact. This attributes
+the historical baseline drops to RX-buffer saturation but does **not** change the A/B verdict: the
+pilot remains 1/3 locations and reliability-confounded. It does not by itself separate a sustained
+average-rate limit from short bursts or a slow consumer thread — the synthetic framed UART test
+(Experiment 2) is still outstanding.
 
 ## Marginal-value stop calibration
 

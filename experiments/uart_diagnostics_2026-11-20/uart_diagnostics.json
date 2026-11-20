@@ -1,0 +1,359 @@
+{
+  "experiment": "Experiment 1 — UART diagnostic counter validation",
+  "date": "2026-11-20",
+  "git_head": "aa5eeaebbb724c8e26d93f26e81bfdf62937a151",
+  "fap_sha256": "38651eaec19f27c9a9e756b0034fb9887cde81f784ba17a4a5ddf9755b714213",
+  "control_port": "COM5",
+  "rx_buffer_bytes": 2048,
+  "rows": [
+    {
+      "bundle": "devrun_2026-11-20_004743_APScan",
+      "status": "ok",
+      "action": "APScan",
+      "wait_seconds": 15.0,
+      "channel": null,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 994,
+        "uart_dropped": 0,
+        "rx_consumed": 967,
+        "rx_callbacks": 37,
+        "rx_queue_peak": 115,
+        "rx_max_chunk": 115,
+        "parser_errors": 0
+      },
+      "residual_bytes": 27,
+      "conservation_ok": true,
+      "queue_hit_cap": false,
+      "drop_rate": 0.0
+    },
+    {
+      "bundle": "devrun_2026-11-20_004824_APScan",
+      "status": "ok",
+      "action": "APScan",
+      "wait_seconds": 15.0,
+      "channel": null,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 384,
+        "uart_dropped": 0,
+        "rx_consumed": 384,
+        "rx_callbacks": 22,
+        "rx_queue_peak": 87,
+        "rx_max_chunk": 87,
+        "parser_errors": 0
+      },
+      "residual_bytes": 0,
+      "conservation_ok": true,
+      "queue_hit_cap": false,
+      "drop_rate": 0.0
+    },
+    {
+      "bundle": "devrun_2026-11-20_004848_APScan",
+      "status": "ok",
+      "action": "APScan",
+      "wait_seconds": 15.0,
+      "channel": null,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 769,
+        "uart_dropped": 0,
+        "rx_consumed": 769,
+        "rx_callbacks": 30,
+        "rx_queue_peak": 137,
+        "rx_max_chunk": 137,
+        "parser_errors": 0
+      },
+      "residual_bytes": 0,
+      "conservation_ok": true,
+      "queue_hit_cap": false,
+      "drop_rate": 0.0
+    },
+    {
+      "bundle": "devrun_2026-11-20_004920_Beacon",
+      "status": "ok",
+      "action": "Beacon",
+      "wait_seconds": 5.0,
+      "channel": null,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 246,
+        "uart_dropped": 0,
+        "rx_consumed": 246,
+        "rx_callbacks": 9,
+        "rx_queue_peak": 84,
+        "rx_max_chunk": 84,
+        "parser_errors": 0
+      },
+      "residual_bytes": 0,
+      "conservation_ok": true,
+      "queue_hit_cap": false,
+      "drop_rate": 0.0
+    },
+    {
+      "bundle": "devrun_2026-11-20_004951_Beacon",
+      "status": "incomplete_capture",
+      "reason": "run_info.json missing (run was interrupted before pull)"
+    },
+    {
+      "bundle": "devrun_2026-11-20_005244_Beacon",
+      "status": "incomplete_capture",
+      "reason": "run_info.json missing (run was interrupted before pull)"
+    },
+    {
+      "bundle": "devrun_2026-11-20_005629_Beacon",
+      "status": "ok",
+      "action": "Beacon",
+      "wait_seconds": 5.0,
+      "channel": null,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 250,
+        "uart_dropped": 0,
+        "rx_consumed": 250,
+        "rx_callbacks": 15,
+        "rx_queue_peak": 66,
+        "rx_max_chunk": 66,
+        "parser_errors": 0
+      },
+      "residual_bytes": 0,
+      "conservation_ok": true,
+      "queue_hit_cap": false,
+      "drop_rate": 0.0
+    },
+    {
+      "bundle": "devrun_2026-11-20_005710_Beacon",
+      "status": "ok",
+      "action": "Beacon",
+      "wait_seconds": 5.0,
+      "channel": null,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 328,
+        "uart_dropped": 0,
+        "rx_consumed": 328,
+        "rx_callbacks": 14,
+        "rx_queue_peak": 112,
+        "rx_max_chunk": 112,
+        "parser_errors": 0
+      },
+      "residual_bytes": 0,
+      "conservation_ok": true,
+      "queue_hit_cap": false,
+      "drop_rate": 0.0
+    },
+    {
+      "bundle": "devrun_2026-11-20_005804_Packet",
+      "status": "ok",
+      "action": "Packet",
+      "wait_seconds": 5.0,
+      "channel": 1,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 15643,
+        "uart_dropped": 2611,
+        "rx_consumed": 13023,
+        "rx_callbacks": 68,
+        "rx_queue_peak": 2048,
+        "rx_max_chunk": 256,
+        "parser_errors": 0
+      },
+      "residual_bytes": 9,
+      "conservation_ok": true,
+      "queue_hit_cap": true,
+      "drop_rate": 0.1669
+    },
+    {
+      "bundle": "devrun_2026-11-20_005852_Packet",
+      "status": "ok",
+      "action": "Packet",
+      "wait_seconds": 5.0,
+      "channel": 1,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 15673,
+        "uart_dropped": 1819,
+        "rx_consumed": 13854,
+        "rx_callbacks": 76,
+        "rx_queue_peak": 2050,
+        "rx_max_chunk": 256,
+        "parser_errors": 0
+      },
+      "residual_bytes": 0,
+      "conservation_ok": true,
+      "queue_hit_cap": true,
+      "drop_rate": 0.1161
+    },
+    {
+      "bundle": "devrun_2026-11-20_005933_Packet",
+      "status": "ok",
+      "action": "Packet",
+      "wait_seconds": 5.0,
+      "channel": 1,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 12098,
+        "uart_dropped": 1165,
+        "rx_consumed": 10513,
+        "rx_callbacks": 50,
+        "rx_queue_peak": 2048,
+        "rx_max_chunk": 256,
+        "parser_errors": 0
+      },
+      "residual_bytes": 420,
+      "conservation_ok": true,
+      "queue_hit_cap": true,
+      "drop_rate": 0.0963
+    },
+    {
+      "bundle": "devrun_2026-11-20_010013_Packet",
+      "status": "ok",
+      "action": "Packet",
+      "wait_seconds": 10.0,
+      "channel": 1,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 55407,
+        "uart_dropped": 2685,
+        "rx_consumed": 52722,
+        "rx_callbacks": 333,
+        "rx_queue_peak": 2048,
+        "rx_max_chunk": 256,
+        "parser_errors": 0
+      },
+      "residual_bytes": 0,
+      "conservation_ok": true,
+      "queue_hit_cap": true,
+      "drop_rate": 0.0485
+    },
+    {
+      "bundle": "devrun_2026-11-20_010053_Packet",
+      "status": "ok",
+      "action": "Packet",
+      "wait_seconds": 10.0,
+      "channel": 1,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 54036,
+        "uart_dropped": 2989,
+        "rx_consumed": 51047,
+        "rx_callbacks": 316,
+        "rx_queue_peak": 2048,
+        "rx_max_chunk": 256,
+        "parser_errors": 0
+      },
+      "residual_bytes": 0,
+      "conservation_ok": true,
+      "queue_hit_cap": true,
+      "drop_rate": 0.0553
+    },
+    {
+      "bundle": "devrun_2026-11-20_010137_Packet",
+      "status": "ok",
+      "action": "Packet",
+      "wait_seconds": 10.0,
+      "channel": 1,
+      "control_port": "COM5",
+      "health": {
+        "rx_bytes": 7214,
+        "uart_dropped": 4033,
+        "rx_consumed": 1825,
+        "rx_callbacks": 14,
+        "rx_queue_peak": 2048,
+        "rx_max_chunk": 256,
+        "parser_errors": 0
+      },
+      "residual_bytes": 1356,
+      "conservation_ok": true,
+      "queue_hit_cap": true,
+      "drop_rate": 0.5591
+    }
+  ],
+  "summary": [
+    {
+      "condition": "APScan 15s (chNone)",
+      "trials": 3,
+      "valid_trials": 3,
+      "failed_captures": 0,
+      "trials_with_drops": 0,
+      "total_dropped_bytes": 0,
+      "max_dropped_bytes": 0,
+      "mean_drop_rate": 0.0,
+      "max_queue_peak": 137,
+      "mean_queue_peak": 113,
+      "queue_cap_hits": 0,
+      "conservation_ok_trials": 3,
+      "parser_errors": 0
+    },
+    {
+      "condition": "Beacon 5s (chNone)",
+      "trials": 3,
+      "valid_trials": 3,
+      "failed_captures": 0,
+      "trials_with_drops": 0,
+      "total_dropped_bytes": 0,
+      "max_dropped_bytes": 0,
+      "mean_drop_rate": 0.0,
+      "max_queue_peak": 112,
+      "mean_queue_peak": 87.3,
+      "queue_cap_hits": 0,
+      "conservation_ok_trials": 3,
+      "parser_errors": 0
+    },
+    {
+      "condition": "Packet 10s (ch1)",
+      "trials": 3,
+      "valid_trials": 3,
+      "failed_captures": 0,
+      "trials_with_drops": 3,
+      "total_dropped_bytes": 9707,
+      "max_dropped_bytes": 4033,
+      "mean_drop_rate": 0.221,
+      "max_queue_peak": 2048,
+      "mean_queue_peak": 2048,
+      "queue_cap_hits": 3,
+      "conservation_ok_trials": 3,
+      "parser_errors": 0
+    },
+    {
+      "condition": "Packet 5s (ch1)",
+      "trials": 3,
+      "valid_trials": 3,
+      "failed_captures": 0,
+      "trials_with_drops": 3,
+      "total_dropped_bytes": 5595,
+      "max_dropped_bytes": 2611,
+      "mean_drop_rate": 0.1264,
+      "max_queue_peak": 2050,
+      "mean_queue_peak": 2048.7,
+      "queue_cap_hits": 3,
+      "conservation_ok_trials": 3,
+      "parser_errors": 0
+    },
+    {
+      "condition": "capture_failures",
+      "trials": 2,
+      "valid_trials": 0,
+      "failed_captures": 2
+    }
+  ],
+  "verdict": {
+    "checks": {
+      "new_counters_present_on_hardware": true,
+      "low_medium_traffic_drop_free": true,
+      "byte_conservation_holds": true,
+      "high_load_queue_cap_reproduced": true,
+      "parser_errors_zero": true
+    },
+    "all_pass": true,
+    "interpretation": "The 2048-byte RX queue saturates under Packet Sniffer on the confirmed-active channel: every high-load trial reached the cap and dropped 1165-4033 bytes, while all low/medium trials stayed below 137 bytes with zero drops. Byte conservation holds. This attributes the historical baseline drops to RX-buffer saturation, but does NOT by itself separate a sustained average-rate limit from short bursts or a slow consumer thread - that needs the synthetic framed UART test."
+  },
+  "evidence_gaps": [
+    "counters are cumulative per outcome; per-burst timing is not retained",
+    "no per-byte sequence numbers or CRC failure counters in these logs",
+    "sustained average-rate limit vs short burst vs slow consumer cannot be separated here",
+    "host-stream on/off comparison and wider dwell sweep not yet run",
+    "single location only; no cross-environment claim",
+    "synthetic ESP32→Flipper framed throughput test (Experiment 2) not yet executed"
+  ]
+}

@@ -181,6 +181,56 @@ class UartAuditTest(unittest.TestCase):
             self.assertTrue(all(result["available_diagnostics"].values()))
 
 
+class UartDiagnosticsMatrixTest(unittest.TestCase):
+    def _bundle(self, base: Path, name: str, *, action: str, wait: float, channel, health: dict):
+        bundle = base / name
+        modules = bundle / "flippergotchi" / "modules"
+        modules.mkdir(parents=True)
+        (bundle / "run_info.json").write_text(
+            json.dumps({"action": action, "wait_seconds": wait, "channel": channel, "control_port": "COM5"}),
+            encoding="utf-8",
+        )
+        row = {"type": "outcome", "health": health}
+        (modules / "module_1.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+        return bundle
+
+    def test_conservation_queue_cap_and_verdicts(self) -> None:
+        tool = load_tool("audit_uart_diagnostics")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            low = {"rx_bytes": 1000, "rx_consumed": 1000, "uart_dropped": 0, "rx_callbacks": 20,
+                   "rx_queue_peak": 100, "rx_max_chunk": 100, "parser_errors": 0}
+            high = {"rx_bytes": 20000, "rx_consumed": 17500, "uart_dropped": 2450, "rx_callbacks": 90,
+                    "rx_queue_peak": tool.RX_BUFFER_BYTES, "rx_max_chunk": 256, "parser_errors": 0}
+            self._bundle(base, "devrun_2026-11-20_low", action="Beacon", wait=5, channel=None, health=low)
+            self._bundle(base, "devrun_2026-11-20_high", action="Packet", wait=5, channel=1, health=high)
+            rows = [tool.audit_bundle(b) for b in sorted(base.glob("devrun_*"))]
+            high_row = next(r for r in rows if r["action"] == "Packet")
+            low_row = next(r for r in rows if r["action"] == "Beacon")
+            self.assertTrue(low_row["conservation_ok"] and low_row["health"]["uart_dropped"] == 0)
+            self.assertTrue(high_row["conservation_ok"])  # 20000 - 17500 - 2450 = 50 residual
+            self.assertTrue(high_row["queue_hit_cap"])
+            verdict = tool.verdicts(rows, tool.summarise(rows))
+            self.assertTrue(verdict["all_pass"])
+            self.assertTrue(verdict["checks"]["high_load_queue_cap_reproduced"])
+
+    def test_incomplete_capture_and_broken_conservation(self) -> None:
+        tool = load_tool("audit_uart_diagnostics")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "devrun_2026-11-20_broken").mkdir()
+            bad = {"rx_bytes": 10000, "rx_consumed": 100, "uart_dropped": 100, "rx_callbacks": 5,
+                   "rx_queue_peak": 50, "rx_max_chunk": 50, "parser_errors": 0}
+            self._bundle(base, "devrun_2026-11-20_bad", action="Packet", wait=5, channel=1, health=bad)
+            rows = [tool.audit_bundle(b) for b in sorted(base.glob("devrun_*"))]
+            broken = next(r for r in rows if r["status"] == "incomplete_capture")
+            bad_row = next(r for r in rows if r.get("action") == "Packet")
+            self.assertEqual(broken["status"], "incomplete_capture")
+            self.assertFalse(bad_row["conservation_ok"])  # residual 9800 exceeds the 2048-byte queue
+            verdict = tool.verdicts(rows, tool.summarise(rows))
+            self.assertFalse(verdict["all_pass"])
+
+
 class ABAnalyzerTest(unittest.TestCase):
     def _write_bundle(
         self,
