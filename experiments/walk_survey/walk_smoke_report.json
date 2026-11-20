@@ -1,0 +1,399 @@
+{
+  "type": "walk_survey_analysis",
+  "bundle": "experiments/walk_survey/walk_2026-11-20_012835_smoke2",
+  "exported_at": "2026-11-20T01:29:05.683773+01:00",
+  "control_port": "COM5",
+  "overlap_threshold": 0.5,
+  "discovery": {
+    "unique_bssids_total": 70,
+    "points": [
+      {
+        "tick": 1637543,
+        "elapsed_ms": 186,
+        "unique_bssids": 1
+      },
+      {
+        "tick": 1637642,
+        "elapsed_ms": 285,
+        "unique_bssids": 2
+      },
+      {
+        "tick": 1638495,
+        "elapsed_ms": 1138,
+        "unique_bssids": 3
+      },
+      {
+        "tick": 1639226,
+        "elapsed_ms": 1869,
+        "unique_bssids": 4
+      },
+      {
+        "tick": 1640480,
+        "elapsed_ms": 3123,
+        "unique_bssids": 5
+      },
+      {
+        "tick": 1640486,
+        "elapsed_ms": 3129,
+        "unique_bssids": 6
+      },
+      {
+        "tick": 1640501,
+        "elapsed_ms": 3144,
+        "unique_bssids": 7
+      },
+      {
+        "tick": 1640528,
+        "elapsed_ms": 3171,
+        "unique_bssids": 8
+      },
+      {
+        "tick": 1640568,
+        "elapsed_ms": 3211,
+        "unique_bssids": 9
+      },
+      {
+        "tick": 1640593,
+        "elapsed_ms": 3236,
+        "unique_bssids": 10
+      },
+      {
+        "tick": 1640622,
+        "elapsed_ms": 3265,
+        "unique_bssids": 11
+      },
+      {
+        "tick": 1640641,
+        "elapsed_ms": 3284,
+        "unique_bssids": 12
+      },
+      {
+        "tick": 1640647,
+        "elapsed_ms": 3290,
+        "unique_bssids": 13
+      },
+      {
+        "tick": 1640721,
+        "elapsed_ms": 3364,
+        "unique_bssids": 14
+      },
+      {
+        "tick": 1640810,
+        "elapsed_ms": 3453,
+        "unique_bssids": 15
+      },
+      {
+        "tick": 1641422,
+        "elapsed_ms": 4065,
+        "unique_bssids": 16
+      },
+      {
+        "tick": 1645039,
+        "elapsed_ms": 7682,
+        "unique_bssids": 17
+      },
+      {
+        "tick": 1645382,
+        "elapsed_ms": 8025,
+        "unique_bssids": 18
+      },
+      {
+        "tick": 1645511,
+        "elapsed_ms": 8154,
+        "unique_bssids": 19
+      },
+      {
+        "tick": 1645527,
+        "elapsed_ms": 8170,
+        "unique_bssids": 20
+      },
+      {
+        "tick": 1645543,
+        "elapsed_ms": 8186,
+        "unique_bssids": 21
+      },
+      {
+        "tick": 1645550,
+        "elapsed_ms": 8193,
+        "unique_bssids": 22
+      },
+      {
+        "tick": 1645563,
+        "elapsed_ms": 8206,
+        "unique_bssids": 23
+      },
+      {
+        "tick": 1645592,
+        "elapsed_ms": 8235,
+        "unique_bssids": 24
+      },
+      {
+        "tick": 1645697,
+        "elapsed_ms": 8340,
+        "unique_bssids": 25
+      },
+      {
+        "tick": 1645713,
+        "elapsed_ms": 8356,
+        "unique_bssids": 26
+      },
+      {
+        "tick": 1645924,
+        "elapsed_ms": 8567,
+        "unique_bssids": 27
+      },
+      {
+        "tick": 1646045,
+        "elapsed_ms": 8688,
+        "unique_bssids": 28
+      },
+      {
+        "tick": 1646116,
+        "elapsed_ms": 8759,
+        "unique_bssids": 29
+      },
+      {
+        "tick": 1647608,
+        "elapsed_ms": 10251,
+        "unique_bssids": 30
+      },
+      {
+        "tick": 1649536,
+        "elapsed_ms": 12179,
+        "unique_bssids": 31
+      },
+      {
+        "tick": 1649554,
+        "elapsed_ms": 12197,
+        "unique_bssids": 32
+      },
+      {
+        "tick": 1649560,
+        "elapsed_ms": 12203,
+        "unique_bssids": 33
+      },
+      {
+        "tick": 1649566,
+        "elapsed_ms": 12209,
+        "unique_bssids": 34
+      },
+      {
+        "tick": 1649589,
+        "elapsed_ms": 12232,
+        "unique_bssids": 35
+      },
+      {
+        "tick": 1649605,
+        "elapsed_ms": 12248,
+        "unique_bssids": 36
+      },
+      {
+        "tick": 1649669,
+        "elapsed_ms": 12312,
+        "unique_bssids": 37
+      },
+      {
+        "tick": 1649675,
+        "elapsed_ms": 12318,
+        "unique_bssids": 38
+      },
+      {
+        "tick": 1649690,
+        "elapsed_ms": 12333,
+        "unique_bssids": 39
+      },
+      {
+        "tick": 1649708,
+        "elapsed_ms": 12351,
+        "unique_bssids": 40
+      },
+      {
+        "tick": 1649714,
+        "elapsed_ms": 12357,
+        "unique_bssids": 41
+      },
+      {
+        "tick": 1649721,
+        "elapsed_ms": 12364,
+        "unique_bssids": 42
+      },
+      {
+        "tick": 1649785,
+        "elapsed_ms": 12428,
+        "unique_bssids": 43
+      },
+      {
+        "tick": 1649800,
+        "elapsed_ms": 12443,
+        "unique_bssids": 44
+      },
+      {
+        "tick": 1649829,
+        "elapsed_ms": 12472,
+        "unique_bssids": 45
+      },
+      {
+        "tick": 1649870,
+        "elapsed_ms": 12513,
+        "unique_bssids": 46
+      },
+      {
+        "tick": 1649885,
+        "elapsed_ms": 12528,
+        "unique_bssids": 47
+      },
+      {
+        "tick": 1649900,
+        "elapsed_ms": 12543,
+        "unique_bssids": 48
+      },
+      {
+        "tick": 1649974,
+        "elapsed_ms": 12617,
+        "unique_bssids": 49
+      },
+      {
+        "tick": 1649990,
+        "elapsed_ms": 12633,
+        "unique_bssids": 50
+      },
+      {
+        "tick": 1650068,
+        "elapsed_ms": 12711,
+        "unique_bssids": 51
+      },
+      {
+        "tick": 1650246,
+        "elapsed_ms": 12889,
+        "unique_bssids": 52
+      },
+      {
+        "tick": 1650263,
+        "elapsed_ms": 12906,
+        "unique_bssids": 53
+      },
+      {
+        "tick": 1650535,
+        "elapsed_ms": 13178,
+        "unique_bssids": 54
+      },
+      {
+        "tick": 1664053,
+        "elapsed_ms": 26696,
+        "unique_bssids": 55
+      },
+      {
+        "tick": 1664100,
+        "elapsed_ms": 26743,
+        "unique_bssids": 56
+      },
+      {
+        "tick": 1664678,
+        "elapsed_ms": 27321,
+        "unique_bssids": 57
+      },
+      {
+        "tick": 1664895,
+        "elapsed_ms": 27538,
+        "unique_bssids": 58
+      },
+      {
+        "tick": 1666419,
+        "elapsed_ms": 29062,
+        "unique_bssids": 59
+      },
+      {
+        "tick": 1667367,
+        "elapsed_ms": 30010,
+        "unique_bssids": 60
+      },
+      {
+        "tick": 1675789,
+        "elapsed_ms": 38432,
+        "unique_bssids": 61
+      },
+      {
+        "tick": 1696286,
+        "elapsed_ms": 58929,
+        "unique_bssids": 62
+      },
+      {
+        "tick": 1700056,
+        "elapsed_ms": 62699,
+        "unique_bssids": 63
+      },
+      {
+        "tick": 1706335,
+        "elapsed_ms": 68978,
+        "unique_bssids": 64
+      },
+      {
+        "tick": 1709130,
+        "elapsed_ms": 71773,
+        "unique_bssids": 65
+      },
+      {
+        "tick": 1713424,
+        "elapsed_ms": 76067,
+        "unique_bssids": 66
+      },
+      {
+        "tick": 1713469,
+        "elapsed_ms": 76112,
+        "unique_bssids": 67
+      },
+      {
+        "tick": 1713566,
+        "elapsed_ms": 76209,
+        "unique_bssids": 68
+      },
+      {
+        "tick": 1713593,
+        "elapsed_ms": 76236,
+        "unique_bssids": 69
+      },
+      {
+        "tick": 1730177,
+        "elapsed_ms": 92820,
+        "unique_bssids": 70
+      }
+    ],
+    "rationale": "Cumulative unique BSSIDs by first observation. Elapsed time uses device ticks; this is a discovery curve, not a policy comparison."
+  },
+  "rf_context": {
+    "segments": [
+      {
+        "reference_tick": 1720352,
+        "bssid_count": 69,
+        "overlap_with_previous": null,
+        "rf_context_segment": 0,
+        "walk_segment_tag": 1
+      }
+    ],
+    "segment_count": 1,
+    "on_device_segment_tags": 1,
+    "method": "reference-scan BSSID fingerprint Jaccard overlap",
+    "note": "RF context change is not proof of a distinct physical location. Channel changes, occlusion and AP load can also alter fingerprints; confirm sites with MARK or an independent time/location label."
+  },
+  "reliability": {
+    "health_records": 4,
+    "outcome_records": 11,
+    "uart_dropped_max_cumulative": 2833,
+    "rx_queue_peak_max": 2050,
+    "parser_errors_max": 0,
+    "battery_pct_min": 93,
+    "battery_pct_max": 94,
+    "sd_free_bytes_min": 62913511424,
+    "queue_cap_bytes": 2048,
+    "queue_cap_hit": true,
+    "note": "Counters are cumulative per record. A rising uart_dropped and a 2048-byte queue peak indicate RX saturation, which confounds any discovery-rate comparison for the affected windows."
+  },
+  "marks": [],
+  "record_counts": {
+    "walk": 4,
+    "outcome": 11,
+    "telemetry": 1587,
+    "window": 146
+  },
+  "ab_note": "No controlled A/B conclusion is drawn. Multi-site stationary A/B (Issue #1 stage 6) requires separate randomised AB/BA blocks with confirmed stable sites; continuous walk data is exploratory only."
+}

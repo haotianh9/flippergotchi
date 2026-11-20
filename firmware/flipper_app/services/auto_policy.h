@@ -22,6 +22,10 @@ typedef struct {
         owns connect/reconnect, so the selector only observes readiness. */
     bool router_session_ready;
     bool active_deauth_ready;
+    /** Walk Survey: forbid every non-passive or session-dependent action. Set by
+        the launcher, never inferred, so passive mode cannot drift into active
+        testing even if an allowlist later becomes ready. */
+    bool passive_only;
     /**
      * The belief the selector may consult. Optional — when NULL the
      * policy behaves exactly like the v0.8 periodic baseline, which is what the

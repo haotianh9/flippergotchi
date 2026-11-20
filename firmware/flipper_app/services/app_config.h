@@ -227,6 +227,24 @@
 #define FLIPPERGOTCHI_AUTO_LOW_VALUE_STREAK_LIMIT (8)
 #endif
 
+/* Walk Survey (Issue #1 MVP): one-start, unbounded, strictly passive long survey.
+ *
+ * Standard passive reference scan cadence. Every N survey cycles the walk worker
+ * runs a strategy-independent AP Scan on the scheduler channel so that RF-context
+ * segmentation does not depend on the belief policy's action choices. The scan is
+ * tagged in the module log (phase "reference"); the analyser uses those tagged
+ * observations, not the policy-selected windows, to detect environment changes.
+ */
+#ifndef FLIPPERGOTCHI_WALK_REFERENCE_INTERVAL_CYCLES
+#define FLIPPERGOTCHI_WALK_REFERENCE_INTERVAL_CYCLES (6)
+#endif
+
+/** How often to append a device-health record (battery, charging, OTG, SD free,
+    UART totals) during a Walk Survey, in survey cycles. */
+#ifndef FLIPPERGOTCHI_WALK_HEALTH_INTERVAL_CYCLES
+#define FLIPPERGOTCHI_WALK_HEALTH_INTERVAL_CYCLES (6)
+#endif
+
 /* Phase 4 Owned-Link mission tuning. The mission tends the owner's own router:
  * connect, keep the link, and periodically pull router CSI. */
 #ifndef FLIPPERGOTCHI_OWNED_LINK_MAX_CONNECT_FAILS

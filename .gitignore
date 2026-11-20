@@ -68,6 +68,8 @@ experiments/**/flippergotchi/wifi_profiles*.txt
 experiments/flipper_sd/devrun_*/
 # A/B trial captures are regenerable too; keep manifest.json / ab_report.md / ab_summary.json
 experiments/ab_multilocation/ab_*/devrun_*/
+# Walk Survey exports are regenerable from the Flipper; keep only derived reports
+experiments/walk_survey/walk_*/
 
 # Scratch host-run logs. The 13 legacy out/ files were untracked on 2026-11-18
 # (copies remain on disk and in git history); do not re-add them.

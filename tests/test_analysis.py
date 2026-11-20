@@ -231,6 +231,76 @@ class UartDiagnosticsMatrixTest(unittest.TestCase):
             self.assertFalse(verdict["all_pass"])
 
 
+class WalkSurveyAnalysisTest(unittest.TestCase):
+    def _telemetry(self, tick_bssids):
+        return [
+            {"type": "event", "tick": tick, "bssid": bssid}
+            for tick, bssid in tick_bssids
+        ]
+
+    def test_discovery_curve_dedupes_bssids(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        telemetry = self._telemetry([
+            (100, "aa"), (200, "bb"), (300, "aa"), (400, "cc"),
+        ])
+        curve = tool.discovery_curve(telemetry)
+        self.assertEqual(curve["unique_bssids_total"], 3)
+        self.assertEqual([p["unique_bssids"] for p in curve["points"]], [1, 2, 3])
+        self.assertEqual(curve["points"][0]["elapsed_ms"], 0)
+
+    def test_rf_segmentation_splits_on_fingerprint_change(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        walk = [
+            {"walk_event": "reference", "tick": 100, "walk_segment": 0},
+            {"walk_event": "reference", "tick": 200, "walk_segment": 1},
+            {"walk_event": "reference", "tick": 300, "walk_segment": 2},
+        ]
+        # First window: aa,bb. Second: aa,bb,cc (overlap 2/3). Third: all new (overlap 0).
+        telemetry = self._telemetry([
+            (100, "aa"), (100, "bb"),
+            (200, "aa"), (200, "bb"), (200, "cc"),
+            (300, "xx"), (300, "yy"),
+        ])
+        result = tool.segment_rf_context(walk, telemetry, 0.5)
+        self.assertEqual(result["segment_count"], 2)
+        self.assertEqual(result["segments"][0]["rf_context_segment"], 0)
+        self.assertEqual(result["segments"][2]["rf_context_segment"], 1)
+        self.assertIn("not proof", result["note"])
+
+    def test_reliability_and_marks(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        walk = [
+            {"walk_event": "start", "uart_dropped": 0, "rx_queue_peak": 100,
+             "battery_pct": 90, "sd_free_bytes": 1000, "parser_errors": 0},
+            {"walk_event": "health", "uart_dropped": 500, "rx_queue_peak": 2048,
+             "battery_pct": 70, "sd_free_bytes": 800, "parser_errors": 2},
+            {"walk_event": "mark", "tick": 50, "elapsed_ms": 50, "walk_segment": 1,
+             "detail": "mark #1"},
+        ]
+        rel = tool.reliability(walk, [])
+        self.assertTrue(rel["queue_cap_hit"])
+        self.assertEqual(rel["uart_dropped_max_cumulative"], 500)
+        self.assertEqual(rel["battery_pct_min"], 70)
+        self.assertEqual(rel["parser_errors_max"], 2)
+        self.assertEqual(len(tool.marks(walk)), 1)
+
+    def test_export_selection_keeps_windows_across_index_spaces(self) -> None:
+        exporter = load_tool("export_walk_survey")
+        listing = {
+            "logs": ["session_183.log", "session_184.log"],
+            "telemetry": ["session_183.jsonl", "session_184.jsonl"],
+            "modules": ["module_183.jsonl", "module_184.jsonl"],
+            "windows": ["windows_132.jsonl"],
+            "raw_frames": ["session_54.pcap"],
+        }
+        selected = exporter.select_export_files(listing, 183)
+        self.assertEqual(selected["modules"], ["module_184.jsonl"])
+        self.assertEqual(selected["logs"], ["session_184.log"])
+        # Independent counters: windows_132 and raw frame must still be pulled.
+        self.assertEqual(selected["windows"], ["windows_132.jsonl"])
+        self.assertEqual(selected["raw_frames"], ["session_54.pcap"])
+
+
 class ABAnalyzerTest(unittest.TestCase):
     def _write_bundle(
         self,

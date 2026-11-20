@@ -46,6 +46,15 @@ static bool flippergotchi_auto_policy_action_ready(
     if(!descriptor->auto_eligible) return false;
     if(!descriptor->runnable) return false;
 
+    /* Walk Survey's authoritative passive gate: a passive survey may use only
+       passive-transport instruments. This is evaluated before every other
+       readiness check, so a router session or an active-test allowlist that
+       becomes ready mid-walk can never expand the action set. */
+    if(context->passive_only &&
+       descriptor->transport_kind != FlipperGotchiActionTransportPassive) {
+        return false;
+    }
+
     if(descriptor->requires_profile && !context->has_selected_profile) return false;
     /* `requires_router_session` means a session must already exist before the
        action starts; the mission layer owns connect/reconnect. */

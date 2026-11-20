@@ -56,6 +56,7 @@ VALID, EMPTY, FAILED, UNKNOWN = "valid", "empty", "failed", "unknown"
 # table with the C registry so drift cannot creep back in.
 ACTION_CLASS = {
     "Auto": APSCAN,
+    "Walk": APSCAN,  # Walk Survey launcher: passive, same neutral class as Auto/Bench
     "APScan": APSCAN,
     "Beacon": BEACON,
     "Packet": PACKET,

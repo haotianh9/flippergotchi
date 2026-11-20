@@ -34,6 +34,9 @@ typedef enum {
 
 typedef enum {
     FlipperGotchiActionKindAutoAgent,
+    /** Walk Survey: one-start, unbounded, strictly passive long-duration survey.
+        This is a launcher like AutoAgent (not itself auto-eligible). */
+    FlipperGotchiActionKindWalkSurvey,
     FlipperGotchiActionKindApScan,
     FlipperGotchiActionKindBeaconSniffer,
     FlipperGotchiActionKindPacketSniffer,
