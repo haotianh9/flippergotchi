@@ -33,6 +33,10 @@ tests. Walk Survey instead:
 4. **Up (short)** = `MARK` — tags a moment without stopping capture.
 5. **OK / Back** = stop. The session footer and final counters are written before close.
 
+> If a Walk Survey stopped immediately with `cycles=0`, a duplicated short OK from the
+> start press was being treated as a stop 38 ms later. Firmware now ignores stop keys
+> for 500 ms after a run starts. A deliberate stop after that window still works.
+
 For unattended validation, the launcher can inject MARKs at fixed offsets from session
 start instead of pressing Up:
 

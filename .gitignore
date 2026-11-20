@@ -72,6 +72,8 @@ experiments/ab_multilocation/ab_*/devrun_*/
 experiments/walk_survey/walk_*/
 # Unattended Walk Survey devruns are regenerable; keep derived reports instead
 experiments/walk_survey_realtime/
+# Short hardware probe runs are regenerable
+experiments/fgcheck/
 
 # Scratch host-run logs. The 13 legacy out/ files were untracked on 2026-11-18
 # (copies remain on disk and in git history); do not re-add them.

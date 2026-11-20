@@ -127,6 +127,10 @@ typedef enum {
 } FlipperGotchiProfileEditStage;
 
 #define FLIPPERGOTCHI_WALK_MAX_SCRIPTED_MARKS (16U)
+/* Ignore a stop key that arrives immediately after autostart. A long OK press
+   in the action menu can emit an extra short OK on release, which otherwise
+   stops the run ~40 ms after it starts with no data collected. */
+#define FLIPPERGOTCHI_RUN_STOP_DEBOUNCE_MS (500U)
 
 typedef struct {
     bool has_action;
@@ -251,6 +255,7 @@ typedef struct {
     FlipperGotchiWindowStats window;
     volatile bool stop_requested;
     bool running;
+    uint32_t run_start_tick;
     bool outer_menu_visible;
     bool params_visible;
     FlipperGotchiOuterMode selected_outer_mode;
@@ -5319,6 +5324,7 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
             flippergotchi_write_walk_event_locked(app, "start", "walk survey started");
         }
         app->running = true;
+        app->run_start_tick = furi_get_tick();
     }
     furi_mutex_release(app->io_mutex);
 
@@ -6102,6 +6108,11 @@ static void flippergotchi_start_selected_action(FlipperGotchiApp* app) {
     flippergotchi_start_selected_module(app);
 }
 
+static bool flippergotchi_stop_too_early(const FlipperGotchiApp* app) {
+    return app->running &&
+           (furi_get_tick() - app->run_start_tick) < FLIPPERGOTCHI_RUN_STOP_DEBOUNCE_MS;
+}
+
 static bool flippergotchi_input_callback(InputEvent* event, void* context) {
     FlipperGotchiApp* app = context;
 
@@ -6115,7 +6126,9 @@ static bool flippergotchi_input_callback(InputEvent* event, void* context) {
 
     if(event->type == InputTypeShort && event->key == InputKeyOk) {
         if(app->running) {
-            flippergotchi_stop_run(app);
+            if(!flippergotchi_stop_too_early(app)) {
+                flippergotchi_stop_run(app);
+            }
         } else if(app->outer_menu_visible) {
             app->outer_menu_visible = false;
             flippergotchi_refresh_selection_model(app, FlipperGotchiRunStateIdle, NULL);
@@ -6193,7 +6206,9 @@ static bool flippergotchi_input_callback(InputEvent* event, void* context) {
 
     if(event->type == InputTypeShort && event->key == InputKeyBack) {
         if(app->running) {
-            flippergotchi_stop_run(app);
+            if(!flippergotchi_stop_too_early(app)) {
+                flippergotchi_stop_run(app);
+            }
         } else if(app->params_visible) {
             app->params_visible = false;
             flippergotchi_refresh_selection_model(app, FlipperGotchiRunStateIdle, NULL);
