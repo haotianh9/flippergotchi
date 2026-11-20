@@ -187,6 +187,7 @@ def launch_action(
     delay_ms: int,
     clear_start_debug: bool,
     channel: int | None,
+    mark_ms: list[int],
 ) -> dict[str, str]:
     storage = open_storage_with_retry(port)
     try:
@@ -212,6 +213,8 @@ def launch_action(
                 launch_args = f'action={action},start=1,delay={delay_ms}'
                 if channel is not None:
                     launch_args += f",channel={channel}"
+                for mark in mark_ms:
+                    launch_args += f" mark={mark}"
                 storage.send_and_wait_prompt(
                     f'loader open "{APP_PATH}" {launch_args}\r'
                 )
@@ -431,6 +434,13 @@ def main() -> int:
         type=int,
         help="Optional fixed channel override passed to the Flipper app launch config",
     )
+    parser.add_argument(
+        "--mark-ms",
+        type=int,
+        action="append",
+        default=[],
+        help="Walk Survey MARK at this many ms after start; repeat up to 16 times",
+    )
     parser.add_argument("--wait-seconds", type=float, default=20.0, help="How long to let the action run before pulling artifacts")
     parser.add_argument(
         "--destination-root",
@@ -454,6 +464,11 @@ def main() -> int:
         help="Skip pulling start_debug.txt after the run",
     )
     args = parser.parse_args()
+
+    if len(args.mark_ms) > 16:
+        parser.error("--mark-ms supports at most 16 marks per run")
+    if any(mark <= 0 for mark in args.mark_ms):
+        parser.error("--mark-ms values must be positive")
 
     control_port = args.control_port
     stream_port = args.stream_port
@@ -482,6 +497,7 @@ def main() -> int:
         delay_ms=args.delay_ms,
         clear_start_debug=not args.keep_start_debug,
         channel=args.channel,
+        mark_ms=args.mark_ms,
     )
 
     if capture_after_launch:
@@ -519,6 +535,7 @@ def main() -> int:
         "wait_seconds": args.wait_seconds,
         "delay_ms": args.delay_ms,
         "channel": args.channel,
+        "mark_ms": args.mark_ms,
         "capture_stream": args.capture_stream,
         "artifacts": {
             "session_log": artifacts.session_log,

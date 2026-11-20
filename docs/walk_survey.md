@@ -4,11 +4,11 @@ Walk Survey is the on-device, one-start collector described in
 [GitHub Issue #1 — One-start walk-along passive multi-site Survey](https://github.com/haotianh9/flippergotchi/issues/1).
 It is a distinct receive-only Survey capture profile, **not** the ordinary Auto mission.
 
-> **Status (2026-11-20): schema v2 implemented and build-verified; hardware smoke of the
-> earlier MVP passed.** The expanded schema, pseudonymous export, AB/BA crossover, safety
-> stops and analysis gates are implemented and test-covered. A new hardware run with the
-> v2 firmware is required before claiming those additions are field-validated. The ≥30-minute
-> walk, synthetic UART stress run and multi-site confirmatory A/B remain **not executed**.
+> **Status (2026-11-20): schema v2 implemented and hardware-validated in a 220 s
+> unattended run.** The run exercised pseudonymous telemetry, scripted MARKs, AB/BA
+> crossover, reference scans, export/manifest verification and analysis. The ≥30-minute
+> *walking* field walk, manual MARK button press, synthetic UART stress run and
+> multi-site confirmatory A/B remain **not executed**.
 
 ## Why a separate mode
 
@@ -32,6 +32,19 @@ tests. Walk Survey instead:
 3. Walk normally. No laptop or phone is needed. Data is continuously appended to the SD card.
 4. **Up (short)** = `MARK` — tags a moment without stopping capture.
 5. **OK / Back** = stop. The session footer and final counters are written before close.
+
+For unattended validation, the launcher can inject MARKs at fixed offsets from session
+start instead of pressing Up:
+
+```bash
+python tools/run_flippergotchi_action.py --action Walk --control-port COM5 \
+  --wait-seconds 220 --mark-ms 20000 --mark-ms 80000 --mark-ms 150000 \
+  --capture-stream --destination-root experiments/walk_survey_realtime
+```
+
+Up to 16 `--mark-ms` values are accepted; they use the same record writer as the button,
+with `source=scripted` in the MARK detail. Manual button MARKs remain available during an
+unattended run.
 
 `Walk → UART Stress Sink` is a diagnostic sink for the synthetic ESP32 link test; it sends
 no radio commands, only holds the Flipper RX path open for a fixed window.
@@ -136,12 +149,20 @@ Firmware floor stays **off** unless that gate passes.
 | --- | --- | --- |
 | P0 | UART diagnostic hardware acceptance | Done — 2026-11-20 Experiment 1 |
 | P0 | Synthetic ESP32→Flipper UART stress | Tooling implemented; hardware run pending |
-| P1 | Walk Survey passive profile, one-start, persistent SD | Implemented; MVP smoke passed, v2 run pending |
+| P1 | Walk Survey passive profile, one-start, persistent SD | Implemented; v2 run validated on hardware |
 | P1 | Portable export + analysis with checksums/fixtures | Implemented; CI tests green |
-| P2 | Automated moving AB/BA crossover | Implemented; hardware validation pending |
+| P2 | Automated moving AB/BA crossover | Implemented; 4 arm starts seen in v2 hardware run |
 | P2 | Confirmatory sites with ground truth | Analysis gate implemented; field data not collected |
 | P3 | Stop/novelty shadow evaluation | Implemented; floor remains off |
-| P3 | Regression/release, soak, cross-mission | Unit/CI coverage in place; 30-min soak and field logs pending |
+| P3 | Regression/release, soak, cross-mission | Unit/CI coverage in place; 30-min walk and field logs pending |
+
+### v2 hardware validation (COM5, 2026-11-20)
+
+- 220 s unattended run with MARKs at 20/80/150 s: 3 scripted MARK records, 4 arm starts,
+  3 reference scans, 3 health records, complete stop/footer.
+- Export verified 144 checksums; analyser found 67 pseudonymous BSSIDs, 1 RF segment and
+  3 MARKs. AB/BA remains explicitly exploratory (reliability gate false, no ground truth).
+- Host stream captured 1,729/1,729 valid NDJSON lines after the 63-byte CDC chunk fix.
 
 ### Earlier hardware smoke (COM5, pre-v2)
 

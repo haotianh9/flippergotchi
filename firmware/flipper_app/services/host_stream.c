@@ -4,22 +4,29 @@
 #include <furi_hal_usb.h>
 #include <furi_hal_usb_cdc.h>
 
-#include <furi/core/semaphore.h>
 #include <string.h>
 
 #define FLIPPERGOTCHI_HOST_STREAM_IFACE (1U)
 /* furi_hal_cdc_send() forwards straight to a USB IN endpoint whose max packet
    is 64 bytes. Larger writes are silently truncated, so every NDJSON line must
    be split into endpoint-sized packets. */
-#define FLIPPERGOTCHI_HOST_STREAM_CHUNK_SIZE (64U)
-#define FLIPPERGOTCHI_HOST_STREAM_TX_TIMEOUT_MS (50U)
+/* Stay one byte below the 64-byte endpoint packet so a full packet never
+   needs a separate zero-length termination packet. */
+#define FLIPPERGOTCHI_HOST_STREAM_CHUNK_SIZE (63U)
+/* Larger than any JSON scratch buffer in the Flipper app (3072 bytes). */
+#define FLIPPERGOTCHI_HOST_STREAM_LINE_MAX (4096U)
 
 struct FlipperGotchiHostStream {
     FuriHalUsbInterface* previous_interface;
     bool switched_interface;
     bool connected;
     FuriMutex* mutex;
-    FuriSemaphore* tx_done;
+    /* One in-flight line. The TX callback emits the next chunk, so the caller
+       never waits on USB and its scratch buffer cannot be overwritten mid-send. */
+    bool tx_active;
+    size_t tx_len;
+    size_t tx_offset;
+    char tx_line[FLIPPERGOTCHI_HOST_STREAM_LINE_MAX];
     CdcCallbacks callbacks;
 };
 
@@ -30,6 +37,13 @@ static void flippergotchi_host_stream_set_state(
 
     furi_mutex_acquire(stream->mutex, FuriWaitForever);
     stream->connected = connected;
+    if(!connected) {
+        /* A disconnect can strand an in-flight line because no TX callback
+           will follow. Drop it so the next connection starts clean. */
+        stream->tx_active = false;
+        stream->tx_len = 0;
+        stream->tx_offset = 0;
+    }
     furi_mutex_release(stream->mutex);
 }
 
@@ -38,14 +52,31 @@ static void flippergotchi_host_stream_state_callback(void* context, CdcState sta
     flippergotchi_host_stream_set_state(stream, state == CdcStateConnected);
 }
 
-/* The TX callback is the only reliable "endpoint free again" signal. USB CDC
-   writes are non-blocking and a write issued while the previous packet is
-   still in flight is dropped, so chunked sends must wait for this callback. */
-static void flippergotchi_host_stream_tx_callback(void* context) {
-    FlipperGotchiHostStream* stream = context;
-    if(stream && stream->tx_done) {
-        furi_semaphore_release(stream->tx_done);
+/* Emit the next 64-byte chunk of the in-flight line. Called both by the sender
+   and by the CDC TX completion callback, always under the stream mutex. */
+static void flippergotchi_host_stream_send_next_chunk(FlipperGotchiHostStream* stream) {
+    if(!stream || !stream->mutex) return;
+
+    furi_mutex_acquire(stream->mutex, FuriWaitForever);
+    if(stream->tx_active && stream->tx_offset < stream->tx_len) {
+        size_t offset = stream->tx_offset;
+        size_t chunk = stream->tx_len - offset;
+        if(chunk > FLIPPERGOTCHI_HOST_STREAM_CHUNK_SIZE) {
+            chunk = FLIPPERGOTCHI_HOST_STREAM_CHUNK_SIZE;
+        }
+        stream->tx_offset = offset + chunk;
+        furi_hal_cdc_send(
+            FLIPPERGOTCHI_HOST_STREAM_IFACE,
+            (uint8_t*)stream->tx_line + offset,
+            (uint16_t)chunk);
+    } else {
+        stream->tx_active = false;
     }
+    furi_mutex_release(stream->mutex);
+}
+
+static void flippergotchi_host_stream_tx_callback(void* context) {
+    flippergotchi_host_stream_send_next_chunk(context);
 }
 
 FlipperGotchiHostStream* flippergotchi_host_stream_alloc(void) {
@@ -55,13 +86,6 @@ FlipperGotchiHostStream* flippergotchi_host_stream_alloc(void) {
     memset(stream, 0, sizeof(*stream));
     stream->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     if(!stream->mutex) {
-        free(stream);
-        return NULL;
-    }
-    /* One token means the endpoint is free before the first packet. */
-    stream->tx_done = furi_semaphore_alloc(1, 1);
-    if(!stream->tx_done) {
-        furi_mutex_free(stream->mutex);
         free(stream);
         return NULL;
     }
@@ -89,9 +113,6 @@ void flippergotchi_host_stream_free(FlipperGotchiHostStream* stream) {
     if(stream->switched_interface && stream->previous_interface) {
         furi_hal_usb_set_config(stream->previous_interface, NULL);
     }
-    if(stream->tx_done) {
-        furi_semaphore_free(stream->tx_done);
-    }
     if(stream->mutex) {
         furi_mutex_free(stream->mutex);
     }
@@ -109,46 +130,33 @@ bool flippergotchi_host_stream_ready(const FlipperGotchiHostStream* stream) {
 }
 
 bool flippergotchi_host_stream_send_line(FlipperGotchiHostStream* stream, const char* line) {
-    if(!stream || !stream->mutex || !stream->tx_done || !line) return false;
+    if(!stream || !stream->mutex || !line) return false;
 
     size_t len = strlen(line);
     if(len == 0) return false;
-
-    /* Keep the whole line inside one critical section so two producers cannot
-       interleave packets from different records on the same CDC endpoint. */
-    furi_mutex_acquire(stream->mutex, FuriWaitForever);
-    bool connected = stream->connected;
-    bool sent = false;
-
-    if(connected) {
-        size_t offset = 0;
-        sent = true;
-        while(offset < len) {
-            size_t chunk = len - offset;
-            if(chunk > FLIPPERGOTCHI_HOST_STREAM_CHUNK_SIZE) {
-                chunk = FLIPPERGOTCHI_HOST_STREAM_CHUNK_SIZE;
-            }
-            if(furi_semaphore_acquire(stream->tx_done, FLIPPERGOTCHI_HOST_STREAM_TX_TIMEOUT_MS) !=
-               FuriStatusOk) {
-                sent = false;
-                break;
-            }
-            furi_hal_cdc_send(
-                FLIPPERGOTCHI_HOST_STREAM_IFACE, (uint8_t*)line + offset, (uint16_t)chunk);
-            offset += chunk;
-        }
-
-        if(sent && line[len - 1] != '\n') {
-            uint8_t newline = '\n';
-            if(furi_semaphore_acquire(
-                   stream->tx_done, FLIPPERGOTCHI_HOST_STREAM_TX_TIMEOUT_MS) == FuriStatusOk) {
-                furi_hal_cdc_send(FLIPPERGOTCHI_HOST_STREAM_IFACE, &newline, 1);
-            } else {
-                sent = false;
-            }
-        }
+    if(len >= FLIPPERGOTCHI_HOST_STREAM_LINE_MAX) {
+        len = FLIPPERGOTCHI_HOST_STREAM_LINE_MAX - 1;
     }
 
+    bool start_send = false;
+    furi_mutex_acquire(stream->mutex, FuriWaitForever);
+    if(stream->connected && !stream->tx_active) {
+        memcpy(stream->tx_line, line, len);
+        if(stream->tx_line[len - 1] != '\n') {
+            stream->tx_line[len++] = '\n';
+        }
+        stream->tx_line[len] = '\0';
+        stream->tx_len = len;
+        stream->tx_offset = 0;
+        stream->tx_active = true;
+        start_send = true;
+    }
     furi_mutex_release(stream->mutex);
-    return sent;
+
+    if(!start_send) return false;
+
+    /* First packet goes out after the mutex is released so the TX callback can
+       safely take the lock when the endpoint becomes free again. */
+    flippergotchi_host_stream_send_next_chunk(stream);
+    return true;
 }

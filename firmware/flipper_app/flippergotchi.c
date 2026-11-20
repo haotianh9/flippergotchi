@@ -126,6 +126,8 @@ typedef enum {
     FlipperGotchiProfileEditRouterSpeedTcpPort,
 } FlipperGotchiProfileEditStage;
 
+#define FLIPPERGOTCHI_WALK_MAX_SCRIPTED_MARKS (16U)
+
 typedef struct {
     bool has_action;
     bool autostart;
@@ -133,6 +135,8 @@ typedef struct {
     uint32_t startup_delay_ms;
     bool has_channel;
     uint8_t channel;
+    uint32_t scripted_marks_ms[FLIPPERGOTCHI_WALK_MAX_SCRIPTED_MARKS];
+    uint8_t scripted_mark_count;
 } FlipperGotchiLaunchConfig;
 
 typedef struct {
@@ -272,6 +276,11 @@ typedef struct {
         schema, bounded fingerprint sketch and crossover logic stay out of the
         already-large application file. */
     FlipperGotchiWalkSession walk;
+    /** Optional unattended MARK schedule from `loader open ... mark=<ms>`.
+        Manual Up presses and scripted marks share the same record writer. */
+    uint32_t scripted_marks_ms[FLIPPERGOTCHI_WALK_MAX_SCRIPTED_MARKS];
+    uint8_t scripted_mark_count;
+    uint8_t scripted_mark_next;
     uint32_t dwell_ms;
     uint8_t active_channel;
     uint8_t passive_csi_channel;
@@ -303,6 +312,10 @@ typedef struct {
     char telemetry_json[1536];
     char window_json[1152];
     char module_json[3072];
+    /** Guards the shared JSON scratch buffers while a line is being streamed.
+        CDC writes are chunked and can wait for USB TX completion, so callers
+        must not overwrite the source buffer mid-send. */
+    FuriMutex* json_mutex;
     char session_id[FLIPPERGOTCHI_SESSION_ID_SIZE];
     char profile_ssid_buf[FLIPPERGOTCHI_WIFI_SSID_SIZE];
     char profile_password_buf[FLIPPERGOTCHI_WIFI_PASSWORD_SIZE];
@@ -807,6 +820,15 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
                 flippergotchi_equals_case_insensitive(key, "run") ||
                 flippergotchi_equals_case_insensitive(key, "autostart")) {
                 config.autostart = flippergotchi_parse_bool_token(value);
+            } else if(
+                flippergotchi_equals_case_insensitive(key, "mark") ||
+                flippergotchi_equals_case_insensitive(key, "mark_ms")) {
+                if(config.scripted_mark_count < FLIPPERGOTCHI_WALK_MAX_SCRIPTED_MARKS) {
+                    uint32_t mark_ms = flippergotchi_parse_u32_token(value, 0);
+                    if(mark_ms > 0) {
+                        config.scripted_marks_ms[config.scripted_mark_count++] = mark_ms;
+                    }
+                }
             }
             continue;
         }
@@ -1568,19 +1590,23 @@ static void flippergotchi_write_json_and_stream(
     size_t buf_size,
     const char* fmt,
     ...) {
-    if(!log || !flippergotchi_storage_log_is_open(log)) return;
+    if(!app || !app->json_mutex || !log || !flippergotchi_storage_log_is_open(log)) return;
+
+    furi_mutex_acquire(app->json_mutex, FuriWaitForever);
 
     va_list args;
     va_start(args, fmt);
     int len = vsnprintf(buf, buf_size, fmt, args);
     va_end(args);
 
-    if(len <= 0) return;
+    if(len > 0) {
+        size_t to_write = (size_t)len;
+        if(to_write >= buf_size) to_write = buf_size - 1;
+        flippergotchi_storage_log_write(log, (const uint8_t*)buf, to_write);
+        flippergotchi_host_stream_send_locked(app, buf);
+    }
 
-    size_t to_write = (size_t)len;
-    if(to_write >= buf_size) to_write = buf_size - 1;
-    flippergotchi_storage_log_write(log, (const uint8_t*)buf, to_write);
-    flippergotchi_host_stream_send_locked(app, buf);
+    furi_mutex_release(app->json_mutex);
 }
 
 static const char* flippergotchi_idle_default_status(const FlipperGotchiApp* app) {
@@ -3223,6 +3249,25 @@ static void flippergotchi_write_walk_event_locked(
 }
 
 /**
+ * Manual Up presses and scripted launch marks both land here so every MARK has
+ * identical provenance and sequence numbering.
+ */
+static void flippergotchi_write_walk_mark_locked(FlipperGotchiApp* app, const char* source) {
+    if(!app || !app->walk.active) return;
+    app->walk.marks++;
+    char detail[64];
+    snprintf(
+        detail,
+        sizeof(detail),
+        "mark #%lu segment %u arm %s source=%s",
+        (unsigned long)app->walk.marks,
+        (unsigned)app->walk.segments,
+        flippergotchi_walk_arm_name(app->walk.arm),
+        source ? source : "unknown");
+    flippergotchi_write_walk_event_locked(app, "mark", detail);
+}
+
+/**
  * Per-window record: one traceable row for a decision/dwell, including planned
  * vs actual dwell, observed channel, outcome, bounded frame summaries and the
  * link deltas for that window. Joins to the existing action/outcome rows by
@@ -4847,6 +4892,17 @@ static int32_t flippergotchi_automation_worker(void* context) {
             }
         }
 
+        if(walk_mode && app->scripted_mark_next < app->scripted_mark_count) {
+            uint32_t elapsed_ms =
+                (uint32_t)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick());
+            if(elapsed_ms >= app->scripted_marks_ms[app->scripted_mark_next]) {
+                furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+                flippergotchi_write_walk_mark_locked(app, "scripted");
+                furi_mutex_release(app->io_mutex);
+                app->scripted_mark_next++;
+            }
+        }
+
         if(walk_mode && flippergotchi_walk_advance_crossover(&app->walk)) {
             /* Each arm starts from the same belief/policy state. Reference scans
                are common to both arms and never update belief (see below). */
@@ -5211,6 +5267,7 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
         FLIPPERGOTCHI_BUILD_ID,
         FLIPPERGOTCHI_WALK_CONFIG_HASH);
     app->walk.active = walk_active;
+    app->scripted_mark_next = 0;
     if(app->walk.active) {
         /* Walk Survey is operator-stopped only: no 10-minute / 60-cycle cap and
            no marginal-value stop (Issue #1), so a walk is never cut short. */
@@ -6081,16 +6138,7 @@ static bool flippergotchi_input_callback(InputEvent* event, void* context) {
     if(event->type == InputTypeShort && event->key == InputKeyUp && app->running &&
        app->walk.active) {
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-        app->walk.marks++;
-        char detail[64];
-        snprintf(
-            detail,
-            sizeof(detail),
-            "mark #%lu segment %u arm %s",
-            (unsigned long)app->walk.marks,
-            (unsigned)app->walk.segments,
-            flippergotchi_walk_arm_name(app->walk.arm));
-        flippergotchi_write_walk_event_locked(app, "mark", detail);
+        flippergotchi_write_walk_mark_locked(app, "button");
         furi_mutex_release(app->io_mutex);
         return true;
     }
@@ -6183,6 +6231,7 @@ static FlipperGotchiApp* flippergotchi_app_alloc(void) {
     app->help_text_box = text_box_alloc();
     app->text_input = text_input_alloc();
     app->io_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+    app->json_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
 #if FLIPPERGOTCHI_HOST_STREAM_ENABLED
     app->host_stream = flippergotchi_host_stream_alloc();
 #else
@@ -6334,6 +6383,7 @@ static void flippergotchi_app_free(FlipperGotchiApp* app) {
     submenu_free(app->profiles_submenu);
     view_free(app->view);
 
+    furi_mutex_free(app->json_mutex);
     furi_mutex_free(app->io_mutex);
 
     furi_record_close(RECORD_STORAGE);
@@ -6359,6 +6409,12 @@ int32_t flippergotchi_app(void* p) {
 
     FlipperGotchiApp* app = flippergotchi_app_alloc();
     if(app) {
+        app->scripted_mark_count = launch_config.scripted_mark_count;
+        memcpy(
+            app->scripted_marks_ms,
+            launch_config.scripted_marks_ms,
+            sizeof(app->scripted_marks_ms));
+
         if(launch_config.has_action) {
             flippergotchi_select_action(app, launch_config.action);
             app->outer_menu_visible = false;
