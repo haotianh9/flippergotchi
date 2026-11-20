@@ -79,3 +79,5 @@ out/*.txt
 
 # Live host-stream captures (runtime-created)
 experiments/live/
+# Hardware crash/truncation probes are regenerable; keep only derived reports
+experiments/crash_probe/
