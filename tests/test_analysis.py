@@ -295,10 +295,118 @@ class WalkSurveyAnalysisTest(unittest.TestCase):
         }
         selected = exporter.select_export_files(listing, 183)
         self.assertEqual(selected["modules"], ["module_184.jsonl"])
-        self.assertEqual(selected["logs"], ["session_184.log"])
-        # Independent counters: windows_132 and raw frame must still be pulled.
+        # Privacy default: raw UART logs and PCAP are opt-in only.
+        self.assertNotIn("logs", selected)
+        self.assertNotIn("raw_frames", selected)
         self.assertEqual(selected["windows"], ["windows_132.jsonl"])
-        self.assertEqual(selected["raw_frames"], ["session_54.pcap"])
+
+        with_raw = exporter.select_export_files(listing, 183, include_raw=True)
+        self.assertEqual(with_raw["logs"], ["session_184.log"])
+        # Independent counters: windows_132 and raw frame must still be pulled.
+        self.assertEqual(with_raw["windows"], ["windows_132.jsonl"])
+        self.assertEqual(with_raw["raw_frames"], ["session_54.pcap"])
+
+
+class IssueOneGatesTest(unittest.TestCase):
+    """Checks for the remaining Issue #1 code-side gates."""
+
+    def test_crossover_pairs_and_reliability_gate(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        windows = []
+        for i in range(1, 6):
+            for arm, value in (("baseline", 1), ("adaptive", 3)):
+                windows.append(
+                    {
+                        "tick": i * 100,
+                        "arm": arm,
+                        "pair_id": f"p{i:02d}",
+                        "warmup": False,
+                        "reference": False,
+                        "observation": "valid",
+                        "new_in_session": value,
+                        "rx_dropped_delta": 0,
+                    }
+                )
+        result = tool.crossover_analysis(windows)
+        self.assertEqual(result["paired_differences"], 5)
+        self.assertGreater(result["adaptive_minus_baseline_mean"], 0)
+        self.assertTrue(result["reliability_gate_passed"])
+
+        windows[0]["rx_dropped_delta"] = 99
+        dirty = tool.crossover_analysis(windows)
+        self.assertFalse(dirty["reliability_gate_passed"])
+
+    def test_stable_site_requires_ground_truth(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        cross = {"reliability_gate_passed": True, "pairs": []}
+        none = tool.site_ground_truth([], [], cross)
+        self.assertFalse(none["confirmatory_gate_passed"])
+        anns = [
+            {"site_id": s, "stable": True, "pair_ids": [f"p{i:02d}" for i in range(5)]}
+            for s in ("a", "b", "c")
+        ]
+        pairs = [
+            {"pair_id": f"p{i:02d}"}
+            for i in range(5)
+        ]
+        cross_with_pairs = {"reliability_gate_passed": True, "pairs": pairs}
+        good = tool.site_ground_truth([], anns, cross_with_pairs)
+        self.assertTrue(good["confirmatory_gate_passed"])
+        self.assertEqual(good["distinct_stable_sites"], 3)
+
+    def test_manifest_verifier_rejects_raw_in_default_export(self) -> None:
+        verifier = load_tool("verify_walk_manifest")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "flippergotchi" / "modules"
+            data.mkdir(parents=True)
+            artifact = data / "module_1.jsonl"
+            artifact.write_text('{"type":"walk_window"}\n', encoding="utf-8")
+            rel = "flippergotchi/modules/module_1.jsonl"
+            digest = verifier.sha256_file(artifact)
+            manifest = {
+                "include_raw": False,
+                "artifact_sha256": {rel: digest},
+            }
+            (root / "run_info.json").write_text(json.dumps(manifest), encoding="utf-8")
+            ok, errors = verifier.verify(root)
+            self.assertTrue(ok, errors)
+            manifest["artifact_sha256"]["flippergotchi/logs/session_1.log"] = digest
+            (root / "run_info.json").write_text(json.dumps(manifest), encoding="utf-8")
+            ok, errors = verifier.verify(root)
+            self.assertFalse(ok)
+            self.assertTrue(any("raw artifact" in e for e in errors))
+
+    def test_uart_stress_parser_detects_gap_and_checksum(self) -> None:
+        verifier = load_tool("verify_uart_stress")
+        payload1 = "ab" * 16
+        payload3 = "cd" * 16
+        lines = [
+            "FGSTRESS_START,5000,32,10000",
+            f"FGSTRESS,1,32,{sum(payload1.encode()) % 65521},{payload1}",
+            f"FGSTRESS,3,32,{sum(payload3.encode()) % 65521 + 1},{payload3}",
+            "FGSTRESS_END,3,10000000",
+        ]
+        result = verifier.parse_stress_lines(lines)
+        self.assertEqual(result["frames_parsed"], 2)
+        self.assertEqual(result["missing_frames"], 1)
+        self.assertEqual(len(result["errors"]), 1)
+
+    def test_shadow_stop_keeps_conservative_default(self) -> None:
+        tool = load_tool("shadow_stop_eval")
+        windows = [
+            {
+                "tick": i,
+                "new_in_session": 10 if i in (0, 1, 2, 8) else 0,
+                "decision_value_x100": 70 if i < 3 else 10,
+                "actual_dwell_ms": 1000,
+            }
+            for i in range(10)
+        ]
+        out = tool.evaluate_session(windows, 60, 2)
+        self.assertTrue(out["stopped"])
+        self.assertLess(out["retention"], 0.9)
+        self.assertFalse(out["gate_passed"])
 
 
 class ABAnalyzerTest(unittest.TestCase):

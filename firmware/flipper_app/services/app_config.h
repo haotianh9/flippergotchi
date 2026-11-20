@@ -227,9 +227,30 @@
 #define FLIPPERGOTCHI_AUTO_LOW_VALUE_STREAK_LIMIT (8)
 #endif
 
-/* Walk Survey (Issue #1 MVP): one-start, unbounded, strictly passive long survey.
+/* Walk Survey (Issue #1): one-start, unbounded, strictly passive long survey.
  *
- * Standard passive reference scan cadence. Every N survey cycles the walk worker
+ * A compile-time build id is recorded in the session header; the host exporter
+ * records the FAP SHA-256 in the portable manifest. */
+#ifndef FLIPPERGOTCHI_BUILD_ID
+#define FLIPPERGOTCHI_BUILD_ID (__DATE__ " " __TIME__)
+#endif
+
+/** Hash of the Walk-relevant config knobs. Update when changing any of them. */
+#ifndef FLIPPERGOTCHI_WALK_CONFIG_HASH
+#define FLIPPERGOTCHI_WALK_CONFIG_HASH ("walk-v2-passive-crossover")
+#endif
+
+/** Optional operator duration budget in ms. 0 = operator stop only. */
+#ifndef FLIPPERGOTCHI_WALK_DURATION_LIMIT_MS
+#define FLIPPERGOTCHI_WALK_DURATION_LIMIT_MS (0)
+#endif
+
+/** Automated balanced AB/BA blocks; false leaves the exploratory passive stream. */
+#ifndef FLIPPERGOTCHI_WALK_CROSSOVER_ENABLED
+#define FLIPPERGOTCHI_WALK_CROSSOVER_ENABLED (true)
+#endif
+
+/* Standard passive reference scan cadence. Every N survey cycles the walk worker
  * runs a strategy-independent AP Scan on the scheduler channel so that RF-context
  * segmentation does not depend on the belief policy's action choices. The scan is
  * tagged in the module log (phase "reference"); the analyser uses those tagged
@@ -237,6 +258,11 @@
  */
 #ifndef FLIPPERGOTCHI_WALK_REFERENCE_INTERVAL_CYCLES
 #define FLIPPERGOTCHI_WALK_REFERENCE_INTERVAL_CYCLES (6)
+#endif
+
+/** Diagnostic sink duration for the synthetic ESP32 UART stress mode. */
+#ifndef FLIPPERGOTCHI_UART_STRESS_SINK_MS
+#define FLIPPERGOTCHI_UART_STRESS_SINK_MS (60000)
 #endif
 
 /** How often to append a device-health record (battery, charging, OTG, SD free,

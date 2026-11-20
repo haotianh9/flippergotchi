@@ -57,6 +57,7 @@ VALID, EMPTY, FAILED, UNKNOWN = "valid", "empty", "failed", "unknown"
 ACTION_CLASS = {
     "Auto": APSCAN,
     "Walk": APSCAN,  # Walk Survey launcher: passive, same neutral class as Auto/Bench
+    "StressSink": APSCAN,  # diagnostic UART sink, passive telemetry
     "APScan": APSCAN,
     "Beacon": BEACON,
     "Packet": PACKET,

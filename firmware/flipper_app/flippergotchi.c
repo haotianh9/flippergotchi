@@ -35,6 +35,7 @@
 #include "services/storage_log.h"
 #include "services/telemetry_parser.h"
 #include "services/uart_link.h"
+#include "services/walk_session.h"
 #include "services/wifi_profiles.h"
 
 #define TAG "FlipperGotchi"
@@ -259,16 +260,18 @@ typedef struct {
     uint32_t parser_errors;
     uint32_t rx_snapshot;
     uint32_t dropped_snapshot;
+    uint32_t rx_consumed_snapshot;
+    uint32_t rx_callbacks_snapshot;
+    uint32_t parser_snapshot;
+    uint32_t sd_written_snapshot;
     uint32_t unique_bssids;
     uint32_t windows;
     uint32_t last_score_x100;
     uint32_t cycle_count;
-    /** Walk Survey state (Issue #1 MVP). `walk_active` is set for the whole run
-        so a passive launch cannot be confused with a normal Auto mission. */
-    bool walk_active;
-    uint32_t walk_marks;
-    uint32_t walk_references;
-    uint8_t walk_segment;
+    /** Walk Survey state (Issue #1). Held in a focused service so the session
+        schema, bounded fingerprint sketch and crossover logic stay out of the
+        already-large application file. */
+    FlipperGotchiWalkSession walk;
     uint32_t dwell_ms;
     uint8_t active_channel;
     uint8_t passive_csi_channel;
@@ -423,6 +426,7 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_auto_actions[] = {
 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_walk_actions[] = {
     FlipperGotchiActionKindWalkSurvey,
+    FlipperGotchiActionKindUartStressSink,
 };
 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_discovery_actions[] = {
@@ -2437,8 +2441,20 @@ static void flippergotchi_write_telemetry_locked(
     const FlipperGotchiTelemetry* telemetry) {
     if(!flippergotchi_storage_log_is_open(app->telemetry_log)) return;
 
-    flippergotchi_json_escape(app->escaped_ssid, sizeof(app->escaped_ssid), telemetry->ssid);
-    flippergotchi_json_escape(app->escaped_bssid, sizeof(app->escaped_bssid), telemetry->bssid);
+    bool pseudo = app->walk.active && app->walk.privacy_pseudonymous;
+    if(pseudo && telemetry->bssid[0] != '\0') {
+        /* Session-scoped pseudonym: enough to count revisits and build RF
+           fingerprints, not a redistribution of a real MAC identifier. */
+        snprintf(
+            app->escaped_bssid,
+            sizeof(app->escaped_bssid),
+            "ap_%08x",
+            (unsigned)flippergotchi_hash_bssid(telemetry->bssid));
+        app->escaped_ssid[0] = '\0';
+    } else {
+        flippergotchi_json_escape(app->escaped_bssid, sizeof(app->escaped_bssid), telemetry->bssid);
+        flippergotchi_json_escape(app->escaped_ssid, sizeof(app->escaped_ssid), telemetry->ssid);
+    }
     flippergotchi_json_escape(
         app->escaped_source, sizeof(app->escaped_source), telemetry->csi_source);
     flippergotchi_json_escape(app->escaped_status, sizeof(app->escaped_status), telemetry->status);
@@ -2446,6 +2462,12 @@ static void flippergotchi_write_telemetry_locked(
     flippergotchi_json_escape(app->escaped_ip, sizeof(app->escaped_ip), telemetry->ip);
     flippergotchi_json_escape(
         app->escaped_gateway, sizeof(app->escaped_gateway), telemetry->gateway);
+    if(pseudo) {
+        /* Summary-first: raw detail/IP fields can echo parsed identifiers. */
+        app->escaped_detail[0] = '\0';
+        app->escaped_ip[0] = '\0';
+        app->escaped_gateway[0] = '\0';
+    }
 
     flippergotchi_write_json_and_stream(
         app,
@@ -2454,7 +2476,8 @@ static void flippergotchi_write_telemetry_locked(
         sizeof(app->telemetry_json),
         "{\"type\":\"event\",\"record_type\":\"%s\",\"kind\":\"%s\",\"outer_mode\":\"%s\","
         "\"transport_kind\":\"%s\",\"output_kind\":\"%s\",\"risk_level\":\"%s\","
-        "\"api_version\":%u,\"session_id\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
+        "\"api_version\":%u,\"session_id\":\"%s\",\"privacy_mode\":\"%s\","
+        "\"tick\":%lu,\"cycle\":%lu,"
         "\"action\":\"%s\",\"strategy\":\"%s\",\"stage\":\"%s\",\"policy_reason\":\"%s\","
         "\"active_channel\":%u,"
         "\"reported_channel\":%d,\"channel\":%d,\"channel_mismatch\":%s,"
@@ -2481,6 +2504,7 @@ static void flippergotchi_write_telemetry_locked(
             flippergotchi_action_descriptor(app->running_action)->risk_level),
         app->capabilities.api_version,
         app->session_id,
+        pseudo ? "pseudonymous" : "raw",
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
         flippergotchi_running_name(app),
@@ -2509,7 +2533,7 @@ static void flippergotchi_write_telemetry_locked(
         app->escaped_detail,
         app->escaped_ip,
         app->escaped_gateway,
-        telemetry->target_ip,
+        pseudo ? "" : telemetry->target_ip,
         telemetry->target_port,
         telemetry->result,
         (unsigned long)telemetry->mgmt_frames,
@@ -3050,18 +3074,27 @@ static void flippergotchi_write_module_metadata_locked(FlipperGotchiApp* app, co
 }
 
 /**
- * Walk Survey event record (Issue #1 MVP).
+ * Walk Survey event record (Issue #1 schema v2).
  *
- * Emitted into the module JSONL alongside action/outcome records so a single
- * export captures decisions, MARKs, reference scans and device health. Uses the
- * `type:"action"` shape plus a `walk_event` tag, so existing analysers that only
- * look for action/outcome records keep working unchanged.
+ * Emitted into the module JSONL alongside action/outcome records. It carries
+ * session provenance, sequence numbers, arm/crossover information, per-record
+ * counter deltas and device-health state. Existing analysers that only know
+ * action/outcome records keep working because the `type:"action"` shape is kept.
  */
+static uint64_t flippergotchi_walk_sd_bytes_locked(const FlipperGotchiApp* app) {
+    if(!app) return 0;
+    return (uint64_t)flippergotchi_storage_log_bytes_written(app->action_log) +
+           (uint64_t)flippergotchi_storage_log_bytes_written(app->telemetry_log) +
+           (uint64_t)flippergotchi_storage_log_bytes_written(app->windows_log) +
+           (uint64_t)flippergotchi_storage_log_bytes_written(app->raw_log) +
+           (uint64_t)flippergotchi_storage_log_bytes_written(app->raw_frame_log);
+}
+
 static void flippergotchi_write_walk_event_locked(
     FlipperGotchiApp* app,
     const char* event,
     const char* detail) {
-    if(!app->walk_active || !flippergotchi_storage_log_is_open(app->action_log)) return;
+    if(!app->walk.active || !flippergotchi_storage_log_is_open(app->action_log)) return;
 
     uint64_t sd_total = 0;
     uint64_t sd_free = 0;
@@ -3070,36 +3103,233 @@ static void flippergotchi_write_walk_event_locked(
     FlipperGotchiUartStats uart_stats;
     flippergotchi_uart_link_get_stats(app->uart, &uart_stats);
 
+    DateTime now;
+    furi_hal_rtc_get_datetime(&now);
+    char utc[32] = "";
+    app->walk.utc_valid = now.year >= 2020U && now.year <= 2100U;
+    if(app->walk.utc_valid) {
+        snprintf(
+            utc,
+            sizeof(utc),
+            "%04u-%02u-%02uT%02u:%02u:%02uZ",
+            (unsigned)now.year,
+            (unsigned)now.month,
+            (unsigned)now.day,
+            (unsigned)now.hour,
+            (unsigned)now.minute,
+            (unsigned)now.second);
+        strlcpy(app->walk.start_utc, utc, sizeof(app->walk.start_utc));
+    }
+
+    uint64_t sd_written = flippergotchi_walk_sd_bytes_locked(app);
+    uint32_t seq = flippergotchi_walk_next_seq(&app->walk);
+    uint32_t elapsed_ms = (uint32_t)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick());
+
+    app->walk.battery_min_pct = MIN(app->walk.battery_min_pct, (uint32_t)furi_hal_power_get_pct());
+    app->walk.sd_free_min_bytes = MIN(app->walk.sd_free_min_bytes, sd_free);
+
     flippergotchi_write_json_and_stream(
         app,
         app->action_log,
         app->module_json,
         sizeof(app->module_json),
         "{\"type\":\"action\",\"phase\":\"walk\",\"walk_event\":\"%s\","
-        "\"session_id\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
-        "\"walk_segment\":%u,\"walk_marks\":%lu,\"walk_references\":%lu,"
-        "\"elapsed_ms\":%lu,\"battery_pct\":%u,\"charging\":%s,\"otg_enabled\":%s,"
+        "\"schema_version\":%u,\"seq\":%lu,\"session_id\":\"%s\","
+        "\"boot_id\":%u,\"build_id\":\"%s\",\"config_hash\":\"%s\","
+        "\"utc_valid\":%s,\"utc_time\":\"%s\",\"receive_only\":%s,"
+        "\"privacy_mode\":\"%s\",\"scan_band\":\"2.4GHz\","
+        "\"duration_limit_ms\":%lu,\"tick\":%lu,\"cycle\":%lu,"
+        "\"elapsed_ms\":%lu,\"walk_segment\":%u,\"segment_overlap_x100\":%lu,"
+        "\"segment_evidence\":%s,\"walk_marks\":%lu,\"walk_references\":%lu,"
+        "\"arm\":\"%s\",\"pair_id\":\"%s\",\"arm_order\":\"%s\",\"warmup\":%s,"
+        "\"bssid_table_count\":%lu,\"bssid_table_saturated\":%s,"
+        "\"battery_pct\":%u,\"battery_min_pct\":%u,\"charging\":%s,\"otg_enabled\":%s,"
         "\"sd_total_bytes\":%llu,\"sd_free_bytes\":%llu,"
-        "\"rx_bytes\":%lu,\"uart_dropped\":%lu,\"rx_queue_peak\":%lu,"
-        "\"parser_errors\":%lu,\"detail\":\"%s\"}\n",
+        "\"sd_bytes_written\":%llu,\"sd_bytes_delta\":%llu,"
+        "\"rx_bytes\":%lu,\"rx_consumed\":%lu,\"rx_callbacks\":%lu,"
+        "\"rx_max_chunk\":%lu,\"rx_queue_peak\":%lu,\"parser_errors\":%lu,"
+        "\"rx_bytes_delta\":%lu,\"rx_consumed_delta\":%lu,\"rx_dropped_delta\":%lu,"
+        "\"rx_callbacks_delta\":%lu,\"parser_errors_delta\":%lu,"
+        "\"uart_dropped\":%lu,\"invalid_samples\":%lu,"
+        "\"completion_reason\":\"%s\",\"detail\":\"%s\"}\n",
         event ? event : "",
+        (unsigned)FLIPPERGOTCHI_WALK_SCHEMA_VERSION,
+        (unsigned long)seq,
         app->session_id,
+        (unsigned)app->walk.boot_id,
+        app->walk.build_id,
+        app->walk.config_hash,
+        bool_str(app->walk.utc_valid),
+        app->walk.utc_valid ? utc : "",
+        bool_str(app->walk.receive_only),
+        app->walk.privacy_pseudonymous ? "pseudonymous" : "raw",
+        (unsigned long)app->walk.duration_limit_ms,
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
-        (unsigned int)app->walk_segment,
-        (unsigned long)app->walk_marks,
-        (unsigned long)app->walk_references,
-        (unsigned long)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick()),
+        (unsigned long)elapsed_ms,
+        (unsigned int)app->walk.segments,
+        (unsigned long)app->walk.last_overlap_x100,
+        bool_str(app->walk.segment_evidence),
+        (unsigned long)app->walk.marks,
+        (unsigned long)app->walk.references,
+        flippergotchi_walk_arm_name(app->walk.arm),
+        app->walk.pair_id,
+        app->walk.arm_order,
+        bool_str(app->walk.warmup),
+        (unsigned long)app->seen_bssid_hash_count,
+        bool_str(app->seen_bssid_hash_count >= COUNT_OF(app->seen_bssid_hashes)),
         (unsigned int)furi_hal_power_get_pct(),
+        (unsigned int)app->walk.battery_min_pct,
         bool_str(furi_hal_power_is_charging()),
         bool_str(furi_hal_power_is_otg_enabled()),
         (unsigned long long)sd_total,
         (unsigned long long)sd_free,
+        (unsigned long long)sd_written,
+        (unsigned long long)(sd_written > app->walk.last_sd_written ?
+                                 sd_written - app->walk.last_sd_written :
+                                 0),
         (unsigned long)uart_stats.rx_bytes,
-        (unsigned long)uart_stats.rx_dropped,
+        (unsigned long)uart_stats.rx_consumed_bytes,
+        (unsigned long)uart_stats.rx_callbacks,
+        (unsigned long)uart_stats.rx_max_chunk,
         (unsigned long)uart_stats.rx_queue_high_watermark,
         (unsigned long)app->parser_errors,
+        (unsigned long)(uart_stats.rx_bytes > app->walk.last_rx_bytes ?
+                            uart_stats.rx_bytes - app->walk.last_rx_bytes :
+                            0),
+        (unsigned long)(uart_stats.rx_consumed_bytes > app->walk.last_rx_consumed ?
+                            uart_stats.rx_consumed_bytes - app->walk.last_rx_consumed :
+                            0),
+        (unsigned long)(uart_stats.rx_dropped > app->walk.last_rx_dropped ?
+                            uart_stats.rx_dropped - app->walk.last_rx_dropped :
+                            0),
+        (unsigned long)(uart_stats.rx_callbacks > app->walk.last_rx_callbacks ?
+                            uart_stats.rx_callbacks - app->walk.last_rx_callbacks :
+                            0),
+        (unsigned long)(app->parser_errors > app->walk.last_parser_errors ?
+                            app->parser_errors - app->walk.last_parser_errors :
+                            0),
+        (unsigned long)uart_stats.rx_dropped,
+        (unsigned long)app->walk.invalid_samples,
+        app->walk.stop_reason,
         detail ? detail : "");
+
+    app->walk.last_rx_bytes = uart_stats.rx_bytes;
+    app->walk.last_rx_consumed = uart_stats.rx_consumed_bytes;
+    app->walk.last_rx_dropped = uart_stats.rx_dropped;
+    app->walk.last_rx_callbacks = uart_stats.rx_callbacks;
+    app->walk.last_parser_errors = app->parser_errors;
+    app->walk.last_sd_written = sd_written;
+}
+
+/**
+ * Per-window record: one traceable row for a decision/dwell, including planned
+ * vs actual dwell, observed channel, outcome, bounded frame summaries and the
+ * link deltas for that window. Joins to the existing action/outcome rows by
+ * (session_id, cycle, tick).
+ */
+static void flippergotchi_write_walk_window_locked(
+    FlipperGotchiApp* app,
+    FlipperGotchiActionKind action,
+    const FlipperGotchiActionOutcome* outcome,
+    const char* reason,
+    bool reference,
+    uint32_t actual_dwell_ms) {
+    if(!app->walk.active || !flippergotchi_storage_log_is_open(app->action_log)) return;
+
+    FlipperGotchiUartStats uart_stats;
+    flippergotchi_uart_link_get_stats(app->uart, &uart_stats);
+    uint64_t sd_written = flippergotchi_walk_sd_bytes_locked(app);
+    uint32_t seq = flippergotchi_walk_next_seq(&app->walk);
+    int32_t rssi_mean = app->window.rssi_count > 0 ?
+                            (int32_t)(app->window.rssi_sum / (int32_t)app->window.rssi_count) :
+                            0;
+    uint32_t rssi_missing =
+        app->window.rssi_count > 0 ?
+            (uint32_t)MAX(0, (int32_t)app->window.aps_seen - (int32_t)app->window.rssi_count) :
+            (uint32_t)app->window.aps_seen;
+
+    flippergotchi_write_json_and_stream(
+        app,
+        app->action_log,
+        app->module_json,
+        sizeof(app->module_json),
+        "{\"type\":\"walk_window\",\"schema_version\":%u,\"seq\":%lu,"
+        "\"session_id\":\"%s\",\"tick\":%lu,\"cycle\":%lu,"
+        "\"segment\":%u,\"arm\":\"%s\",\"pair_id\":\"%s\",\"warmup\":%s,"
+        "\"reference\":%s,\"action\":\"%s\",\"channel\":%u,\"observed_channel\":%u,"
+        "\"requested_dwell_ms\":%lu,\"actual_dwell_ms\":%lu,"
+        "\"elapsed_ms\":%lu,\"candidate_count\":%u,"
+        "\"decision_value_x100\":%ld,\"runner_up_x100\":%ld,\"runner_up_action\":\"%s\","
+        "\"policy_reason\":\"%s\",\"execution\":\"%s\",\"observation\":\"%s\","
+        "\"aps_seen\":%u,\"new_in_window\":%u,\"new_in_session\":%u,\"known_repeat\":%u,"
+        "\"mgmt_frames\":%u,\"ctrl_frames\":%u,\"data_frames\":%u,\"eapol\":%u,"
+        "\"unique_transmitter_count\":%u,\"unique_receiver_count\":%u,"
+        "\"rssi_mean\":%ld,\"rssi_min\":%d,\"rssi_max\":%d,\"rssi_count\":%u,"
+        "\"rssi_missing\":%lu,\"bssid_sketch_count\":%lu,\"bssid_sketch_saturated\":%s,"
+        "\"rx_bytes_delta\":%lu,\"rx_consumed_delta\":%lu,\"rx_dropped_delta\":%lu,"
+        "\"rx_callbacks_delta\":%lu,\"rx_queue_peak\":%lu,\"parser_errors_delta\":%lu,"
+        "\"sd_bytes_delta\":%llu,\"raw_truncated\":%s}\n",
+        (unsigned)FLIPPERGOTCHI_WALK_SCHEMA_VERSION,
+        (unsigned long)seq,
+        app->session_id,
+        (unsigned long)furi_get_tick(),
+        (unsigned long)app->cycle_count,
+        (unsigned int)app->walk.segments,
+        flippergotchi_walk_arm_name(app->walk.arm),
+        app->walk.pair_id,
+        bool_str(app->walk.warmup),
+        bool_str(reference),
+        action < FlipperGotchiActionKindCount ? flippergotchi_action_short_name(action) : "",
+        (unsigned int)app->survey_channel_used,
+        (unsigned int)(app->active_channel > 0 ? app->active_channel : app->survey_channel_used),
+        (unsigned long)app->dwell_ms,
+        (unsigned long)actual_dwell_ms,
+        (unsigned long)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick()),
+        (unsigned int)app->decision_candidate_count,
+        (long)app->decision_value_x100,
+        (long)app->decision_runner_up_x100,
+        app->decision_runner_up_action,
+        reason ? reason : "",
+        flippergotchi_execution_outcome_name(outcome->execution),
+        flippergotchi_observation_outcome_name(outcome->observation),
+        (unsigned int)app->window.aps_seen,
+        (unsigned int)app->window.new_in_window,
+        (unsigned int)app->window.new_in_session,
+        (unsigned int)app->window.known_repeat,
+        (unsigned int)app->window.mgmt_frames,
+        (unsigned int)app->window.ctrl_frames,
+        (unsigned int)app->window.data_frames,
+        (unsigned int)app->window.eapol,
+        (unsigned int)app->window.unique_transmitter_count,
+        (unsigned int)app->window.unique_receiver_count,
+        (long)rssi_mean,
+        (int)app->window.rssi_min,
+        (int)app->window.rssi_max,
+        (unsigned int)app->window.rssi_count,
+        (unsigned long)rssi_missing,
+        (unsigned long)app->window.bssid_hash_count,
+        bool_str(app->window.bssid_hash_count >= COUNT_OF(app->window.bssid_hashes)),
+        (unsigned long)(uart_stats.rx_bytes > app->rx_snapshot ?
+                            uart_stats.rx_bytes - app->rx_snapshot :
+                            0),
+        (unsigned long)(uart_stats.rx_consumed_bytes > app->rx_consumed_snapshot ?
+                            uart_stats.rx_consumed_bytes - app->rx_consumed_snapshot :
+                            0),
+        (unsigned long)(uart_stats.rx_dropped > app->dropped_snapshot ?
+                            uart_stats.rx_dropped - app->dropped_snapshot :
+                            0),
+        (unsigned long)(uart_stats.rx_callbacks > app->rx_callbacks_snapshot ?
+                            uart_stats.rx_callbacks - app->rx_callbacks_snapshot :
+                            0),
+        (unsigned long)uart_stats.rx_queue_high_watermark,
+        (unsigned long)(app->parser_errors > app->parser_snapshot ?
+                            app->parser_errors - app->parser_snapshot :
+                            0),
+        (unsigned long long)(sd_written > app->sd_written_snapshot ?
+                                 sd_written - app->sd_written_snapshot :
+                                 0),
+        bool_str(app->raw_frame_truncated));
 }
 
 static bool flippergotchi_wait_or_stop(FlipperGotchiApp* app, uint32_t delay_ms) {
@@ -4468,6 +4698,44 @@ static int32_t flippergotchi_protocol_lab_worker(void* context) {
     return 0;
 }
 
+/**
+ * Synthetic UART stress sink. It sends no commands to the radio: the ESP32 runs
+ * a numbered/checksummed stream sketch on its UART TX while this worker keeps
+ * the Flipper RX path, counters and raw log writing for a fixed window.
+ */
+static int32_t flippergotchi_uart_stress_sink_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    const uint32_t duration_ms = FLIPPERGOTCHI_UART_STRESS_SINK_MS;
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    app->running_action = FlipperGotchiActionKindUartStressSink;
+    app->dwell_ms = duration_ms;
+    strlcpy(
+        app->active_policy_reason,
+        "uart-stress: numbered synthetic frames, no RF commands",
+        sizeof(app->active_policy_reason));
+    flippergotchi_write_module_metadata_locked(app, "stress-start");
+    furi_mutex_release(app->io_mutex);
+
+    app->event_snapshot = app->telemetry_events;
+    app->bssid_snapshot = app->unique_bssids;
+    FlipperGotchiUartStats before;
+    flippergotchi_uart_link_get_stats(app->uart, &before);
+    app->rx_snapshot = before.rx_bytes;
+    app->dropped_snapshot = before.rx_dropped;
+    app->rx_consumed_snapshot = before.rx_consumed_bytes;
+    app->rx_callbacks_snapshot = before.rx_callbacks;
+    app->parser_snapshot = app->parser_errors;
+    app->sd_written_snapshot = (uint32_t)flippergotchi_walk_sd_bytes_locked(app);
+
+    flippergotchi_wait_or_stop(app, duration_ms);
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    flippergotchi_write_module_metadata_locked(app, "stress-stop");
+    furi_mutex_release(app->io_mutex);
+    return 0;
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
@@ -4508,6 +4776,10 @@ static int32_t flippergotchi_automation_worker(void* context) {
         return flippergotchi_router_or_csi_worker(context);
     }
 
+    if(selected_action == FlipperGotchiActionKindUartStressSink) {
+        return flippergotchi_uart_stress_sink_worker(context);
+    }
+
     if(selected_action != FlipperGotchiActionKindAutoAgent &&
        selected_action != FlipperGotchiActionKindSchedulerBenchmark &&
        selected_action != FlipperGotchiActionKindWalkSurvey) {
@@ -4516,7 +4788,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
     bool walk_mode = selected_action == FlipperGotchiActionKindWalkSurvey;
     bool benchmark_mode = selected_action == FlipperGotchiActionKindSchedulerBenchmark;
-    app->walk_active = walk_mode;
+    app->walk.active = walk_mode;
     flippergotchi_reset_sensing_capabilities(app);
     flippergotchi_set_stage(
         app,
@@ -4548,6 +4820,45 @@ static int32_t flippergotchi_automation_worker(void* context) {
             break;
         }
 
+        if(walk_mode) {
+            char safety_reason[128] = "";
+            uint64_t sd_total = 0;
+            uint64_t sd_free = 0;
+            storage_common_fs_info(app->storage, EXT_PATH("apps_data"), &sd_total, &sd_free);
+            if(flippergotchi_walk_safety_stop(
+                   &app->walk,
+                   (uint32_t)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick()),
+                   furi_hal_power_get_pct(),
+                   furi_hal_power_is_charging(),
+                   sd_free,
+                   safety_reason,
+                   sizeof(safety_reason))) {
+                furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+                strlcpy(app->walk.stop_reason, safety_reason, sizeof(app->walk.stop_reason));
+                strlcpy(
+                    app->active_policy_reason,
+                    safety_reason,
+                    sizeof(app->active_policy_reason));
+                flippergotchi_write_walk_event_locked(app, "safety-stop", safety_reason);
+                flippergotchi_write_module_metadata_locked(app, "safety-stop");
+                furi_mutex_release(app->io_mutex);
+                app->stop_requested = true;
+                break;
+            }
+        }
+
+        if(walk_mode && flippergotchi_walk_advance_crossover(&app->walk)) {
+            /* Each arm starts from the same belief/policy state. Reference scans
+               are common to both arms and never update belief (see below). */
+            flippergotchi_belief_reset(&app->belief);
+            flippergotchi_auto_policy_reset(&app->auto_policy);
+            furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            flippergotchi_write_walk_event_locked(app, "arm-start", app->walk.arm_order);
+            furi_mutex_release(app->io_mutex);
+        }
+        bool walk_baseline_arm =
+            walk_mode && app->walk.arm == FlipperGotchiWalkArmBaseline;
+
         char deauth_reason[FLIPPERGOTCHI_ACTIVE_TRIAL_REASON_SIZE];
         FlipperGotchiAutoPolicyContext policy_context;
         memset(&policy_context, 0, sizeof(policy_context));
@@ -4572,15 +4883,17 @@ static int32_t flippergotchi_automation_worker(void* context) {
         policy_context.survey_channel = scheduler_channel;
         policy_context.current_channel = app->active_channel;
 
-        FlipperGotchiAutoDecision decision =
-            flippergotchi_auto_policy_select(&app->auto_policy, &policy_context, benchmark_mode);
+        FlipperGotchiAutoDecision decision = flippergotchi_auto_policy_select(
+            &app->auto_policy, &policy_context, benchmark_mode || walk_baseline_arm);
 
         /* Walk Survey: inject a strategy-independent standard passive reference
            scan every N cycles. This observation is NOT chosen by the belief
            policy, so RF-context segmentation does not depend on action scores.
            It is tagged in the reason and counted for the analysis pipeline. */
+        bool is_reference = false;
         if(walk_mode && decision.valid && app->mission.cycles > 0 &&
            (app->mission.cycles % FLIPPERGOTCHI_WALK_REFERENCE_INTERVAL_CYCLES) == 0) {
+            is_reference = true;
             memset(&decision, 0, sizeof(decision));
             decision.action = FlipperGotchiActionKindApScan;
             decision.valid = true;
@@ -4637,6 +4950,12 @@ static int32_t flippergotchi_automation_worker(void* context) {
         flippergotchi_uart_link_get_stats(app->uart, &uart_stats_before);
         app->rx_snapshot = uart_stats_before.rx_bytes;
         app->dropped_snapshot = uart_stats_before.rx_dropped;
+        app->rx_consumed_snapshot = uart_stats_before.rx_consumed_bytes;
+        app->rx_callbacks_snapshot = uart_stats_before.rx_callbacks;
+        app->parser_snapshot = app->parser_errors;
+        app->sd_written_snapshot = (uint32_t)flippergotchi_walk_sd_bytes_locked(app);
+        uint32_t cycle_start_ms =
+            (uint32_t)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick());
         /* Remember which channel this decision was scored against. The scheduler
            rotates channels, so attributing the observation to "whatever is active
            now" would file the evidence under the wrong belief cell. */
@@ -4698,14 +5017,19 @@ static int32_t flippergotchi_automation_worker(void* context) {
             belief_channel = 1;
         }
 
-        flippergotchi_belief_observe(
-            &app->belief,
-            decision.action,
-            belief_channel,
-            app->telemetry_events - app->event_snapshot,
-            app->unique_bssids - app->bssid_snapshot,
-            app->dwell_ms,
-            outcome.observation);
+        /* A reference scan is common to both arms and is not an action the
+           policy chose. Feeding it into belief would leak one arm's observations
+           into the other, so it is recorded but excluded from learning. */
+        if(!is_reference) {
+            flippergotchi_belief_observe(
+                &app->belief,
+                decision.action,
+                belief_channel,
+                app->telemetry_events - app->event_snapshot,
+                app->unique_bssids - app->bssid_snapshot,
+                app->dwell_ms,
+                outcome.observation);
+        }
 
         FlipperGotchiBeliefDigest digest = flippergotchi_belief_digest(&app->belief);
 
@@ -4714,21 +5038,35 @@ static int32_t flippergotchi_automation_worker(void* context) {
             app, decision.action, &outcome, &digest, belief_channel);
         furi_mutex_release(app->io_mutex);
 
-        flippergotchi_auto_policy_note_result(
-            &app->auto_policy, decision.action, &outcome);
+        if(!is_reference) {
+            flippergotchi_auto_policy_note_result(
+                &app->auto_policy, decision.action, &outcome);
+        }
 
-        /* Walk Survey: persist reference scans, periodic device health, and
-           advance the best-effort RF-context segment. Segmentation is advisory
-           on-device; the authoritative split is computed offline from the
-           reference scans by analysis/analyze_walk_survey.py. */
+        /* Walk Survey: one per-window trace row, plus periodic common reference
+           scans / device health. On-device segmentation is advisory; the offline
+           analyser uses the reference fingerprints as the authoritative split. */
         if(walk_mode) {
-            bool is_reference = strstr(decision.reason, "walk-reference:") == decision.reason;
             furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            flippergotchi_write_walk_window_locked(
+                app,
+                decision.action,
+                &outcome,
+                decision.reason,
+                is_reference,
+                (uint32_t)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick()) -
+                    cycle_start_ms);
+
             if(is_reference) {
-                app->walk_references++;
-                /* A fresh reference scan may indicate a new RF context; the
-                   offline analyser refines this using BSSID fingerprint overlap. */
-                app->walk_segment++;
+                app->walk.references++;
+                flippergotchi_walk_fp_rotate(&app->walk);
+                if(app->walk.segment_evidence) {
+                    app->walk.segments++;
+                }
+            } else {
+                for(size_t i = 0; i < app->window.bssid_hash_count; i++) {
+                    flippergotchi_walk_fp_add(&app->walk, app->window.bssid_hashes[i]);
+                }
             }
             if(is_reference ||
                (app->mission.cycles % FLIPPERGOTCHI_WALK_HEALTH_INTERVAL_CYCLES) == 0) {
@@ -4843,6 +5181,10 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     app->parser_errors = 0;
     app->rx_snapshot = 0;
     app->dropped_snapshot = 0;
+    app->rx_consumed_snapshot = 0;
+    app->rx_callbacks_snapshot = 0;
+    app->parser_snapshot = 0;
+    app->sd_written_snapshot = 0;
     flippergotchi_uart_link_reset_stats(app->uart);
     app->unique_bssids = 0;
     app->windows = 0;
@@ -4860,11 +5202,16 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     app->mission.max_cycles = FLIPPERGOTCHI_AUTO_MISSION_MAX_CYCLES;
     app->mission.marginal_floor_x100 = FLIPPERGOTCHI_AUTO_MARGINAL_FLOOR_X100;
     app->mission.low_value_streak_limit = FLIPPERGOTCHI_AUTO_LOW_VALUE_STREAK_LIMIT;
-    app->walk_active = action == FlipperGotchiActionKindWalkSurvey;
-    app->walk_marks = 0;
-    app->walk_references = 0;
-    app->walk_segment = 0;
-    if(app->walk_active) {
+    bool walk_active = action == FlipperGotchiActionKindWalkSurvey;
+    flippergotchi_walk_session_reset(
+        &app->walk,
+        walk_active && FLIPPERGOTCHI_WALK_CROSSOVER_ENABLED,
+        FLIPPERGOTCHI_WALK_DURATION_LIMIT_MS,
+        (uint16_t)(furi_get_tick() & 0xFFFFU),
+        FLIPPERGOTCHI_BUILD_ID,
+        FLIPPERGOTCHI_WALK_CONFIG_HASH);
+    app->walk.active = walk_active;
+    if(app->walk.active) {
         /* Walk Survey is operator-stopped only: no 10-minute / 60-cycle cap and
            no marginal-value stop (Issue #1), so a walk is never cut short. */
         app->mission.budget_ms = 0;
@@ -4910,7 +5257,8 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
 
     if(ready) {
         flippergotchi_write_module_metadata_locked(app, "start");
-        if(app->walk_active) {
+        if(app->walk.active) {
+            flippergotchi_write_walk_event_locked(app, "header", "walk session header");
             flippergotchi_write_walk_event_locked(app, "start", "walk survey started");
         }
         app->running = true;
@@ -4990,9 +5338,26 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
     app->running_action = app->selected_action;
     flippergotchi_window_finish_locked(app, "stop");
     flippergotchi_write_module_metadata_locked(app, "stop");
-    if(app->walk_active) {
-        flippergotchi_write_walk_event_locked(app, "stop", "walk survey stopped");
-        app->walk_active = false;
+    if(app->walk.active) {
+        if(strncmp(app->walk.stop_reason, "running", 7) == 0) {
+            strlcpy(
+                app->walk.stop_reason,
+                app->stop_requested ? "operator-stop" : "completed",
+                sizeof(app->walk.stop_reason));
+        }
+        char footer_detail[96];
+        snprintf(
+            footer_detail,
+            sizeof(footer_detail),
+            "cycles=%lu refs=%lu segments=%lu marks=%lu arms=%lu",
+            (unsigned long)app->mission.cycles,
+            (unsigned long)app->walk.references,
+            (unsigned long)app->walk.segments,
+            (unsigned long)app->walk.marks,
+            (unsigned long)app->walk.arm_index);
+        flippergotchi_write_walk_event_locked(app, "stop", app->walk.stop_reason);
+        flippergotchi_write_walk_event_locked(app, "footer", footer_detail);
+        app->walk.active = false;
     }
 
     /* Single-shot runs never entered the automation loop, so they never got an
@@ -5714,11 +6079,17 @@ static bool flippergotchi_input_callback(InputEvent* event, void* context) {
 
     /* Walk Survey: Up = MARK while running, without stopping collection. */
     if(event->type == InputTypeShort && event->key == InputKeyUp && app->running &&
-       app->walk_active) {
+       app->walk.active) {
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
-        app->walk_marks++;
-        char detail[48];
-        snprintf(detail, sizeof(detail), "mark #%lu", (unsigned long)app->walk_marks);
+        app->walk.marks++;
+        char detail[64];
+        snprintf(
+            detail,
+            sizeof(detail),
+            "mark #%lu segment %u arm %s",
+            (unsigned long)app->walk.marks,
+            (unsigned)app->walk.segments,
+            flippergotchi_walk_arm_name(app->walk.arm));
         flippergotchi_write_walk_event_locked(app, "mark", detail);
         furi_mutex_release(app->io_mutex);
         return true;

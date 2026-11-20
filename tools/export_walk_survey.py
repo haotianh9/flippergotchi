@@ -8,20 +8,24 @@ most recent Walk Survey (or the sessions newer than a given index) into a
 self-contained bundle with a ``run_info.json`` manifest.
 
 Usage:
-    python tools/export_walk_survey.py [--control-port COM5] [--label home-loop]
+    python tools/export_walk_survey.py --control-port COM5 --label home-loop
+    python tools/export_walk_survey.py --session-id fg_2026... --label site-2
     python tools/export_walk_survey.py --since-index 170 --label session-2
 
 The bundle lands under ``experiments/walk_survey/walk_<timestamp>_<label>/`` and is
-consumed by ``analysis/analyze_walk_survey.py``. Raw captures are git-ignored;
-the manifest and derived reports are the retained evidence.
+consumed by ``analysis/analyze_walk_survey.py``. By default only pseudonymous
+summary logs are exported; ``--include-raw`` opts into raw UART/PCAP artifacts.
+Raw captures are git-ignored; the manifest and derived reports are retained.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +48,10 @@ def filename_index(name: str) -> int:
 APP_DATA_ROOT = "/ext/apps_data/flippergotchi"
 
 SUBDIRS = ("logs", "telemetry", "modules", "windows", "raw_frames")
+# Default export is summary-first (Issue #1 privacy contract): raw UART logs and
+# raw PCAP frames can contain real MACs/SSIDs and are opt-in via --include-raw.
+PRIVATE_SUBDIRS = ("logs", "raw_frames")
+DEFAULT_SUBDIRS = ("telemetry", "modules", "windows")
 PREFIXES = {
     "logs": "session_",
     "telemetry": "session_",
@@ -56,7 +64,13 @@ PREFIXES = {
 INDEXED_SUBDIRS = ("logs", "telemetry", "modules")
 
 
-def select_export_files(listing: dict[str, list[str]], min_index: int) -> dict[str, list[str]]:
+def export_subdirs(include_raw: bool) -> tuple[str, ...]:
+    return SUBDIRS if include_raw else DEFAULT_SUBDIRS
+
+
+def select_export_files(
+    listing: dict[str, list[str]], min_index: int, include_raw: bool = False
+) -> dict[str, list[str]]:
     """Pick which files to export for a session.
 
     Windows and raw-frame files use their own index counters, so filtering them
@@ -65,7 +79,7 @@ def select_export_files(listing: dict[str, list[str]], min_index: int) -> dict[s
     tick/session_id.
     """
     selected: dict[str, list[str]] = {}
-    for sub in SUBDIRS:
+    for sub in export_subdirs(include_raw):
         prefix = PREFIXES[sub]
         if sub in INDEXED_SUBDIRS:
             names = [
@@ -90,12 +104,46 @@ def build_parser() -> argparse.ArgumentParser:
         help="Pull only files with an index greater than this value (default: latest session only).",
     )
     p.add_argument(
+        "--session-id",
+        default=None,
+        help="Pull the complete session with this walk_session_id (default: latest module log).",
+    )
+    p.add_argument(
+        "--include-raw",
+        action="store_true",
+        help="Include raw UART logs and PCAP frames (may contain real identifiers).",
+    )
+    p.add_argument(
         "--destination-root",
         default="experiments/walk_survey",
         help="Repo-relative output root.",
     )
     p.add_argument("--no-close-app", action="store_true")
     return p
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def find_session_index(storage, module_names: list[str], session_id: str) -> int | None:
+    """Probe module logs for a walk_session_id and return its file index."""
+    with tempfile.TemporaryDirectory(prefix="fg_walk_probe_") as tmp:
+        probe = Path(tmp)
+        for name in sorted(module_names, key=filename_index, reverse=True):
+            local = probe / name
+            storage.receive_file(f"{APP_DATA_ROOT}/modules/{name}", str(local))
+            try:
+                text = local.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if f'"session_id":"{session_id}"' in text:
+                return filename_index(name)
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         listing = {sub: walk_files(storage, sub) for sub in SUBDIRS}
 
         # Determine the target session index from module logs (the authoritative
-        # walk timeline). Without --since-index take the latest module file.
+        # walk timeline). --session-id probes logs for an exact session match.
         modules = listing["modules"]
         module_candidates = [name for name in modules if name.startswith("module_")]
         if not module_candidates:
@@ -134,22 +182,35 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         latest_module = sorted(module_candidates, key=filename_index)[-1]
         session_idx = filename_index(latest_module)
+        if args.session_id:
+            found = find_session_index(storage, module_candidates, args.session_id)
+            if found is None:
+                print(f"error: session id not found on device: {args.session_id}", file=sys.stderr)
+                return 4
+            session_idx = found
         min_index = args.since_index if args.since_index is not None else session_idx - 1
 
         stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
         bundle_name = f"walk_{stamp}_{args.label}"
         output_dir = (REPO_ROOT / args.destination_root / bundle_name).resolve()
         local_root = output_dir / "flippergotchi"
-        for sub in SUBDIRS:
+        active_subdirs = export_subdirs(args.include_raw)
+        for sub in active_subdirs:
             (local_root / sub).mkdir(parents=True, exist_ok=True)
 
-        pulled = select_export_files(listing, min_index)
-        for sub in SUBDIRS:
+        pulled = select_export_files(listing, min_index, args.include_raw)
+        for sub in active_subdirs:
             for name in pulled[sub]:
                 storage.receive_file(
                     f"{APP_DATA_ROOT}/{sub}/{name}",
                     str(local_root / sub / name),
                 )
+
+        checksums: dict[str, str] = {}
+        for sub in active_subdirs:
+            for name in pulled[sub]:
+                rel = (Path("flippergotchi") / sub / name).as_posix()
+                checksums[rel] = sha256_file(local_root / sub / name)
 
         start_debug = None
         if storage.exist_file(f"{APP_DATA_ROOT}/start_debug.txt"):
@@ -158,29 +219,66 @@ def main(argv: list[str] | None = None) -> int:
                 f"{APP_DATA_ROOT}/start_debug.txt",
                 str(local_root / start_debug),
             )
+            checksums[f"flippergotchi/{start_debug}"] = sha256_file(local_root / start_debug)
+
+        fap_path = REPO_ROOT / "firmware/flipper_app/dist/flippergotchi.fap"
+        fap_sha256 = sha256_file(fap_path) if fap_path.exists() else None
+
+        schema = {}
+        for name in pulled["modules"]:
+            path = local_root / "modules" / name
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if row.get("walk_event") in {"header", "start"} and row.get("schema_version"):
+                    schema = {
+                        "schema_version": row.get("schema_version"),
+                        "walk_session_id": row.get("session_id"),
+                        "boot_id": row.get("boot_id"),
+                        "build_id": row.get("build_id"),
+                        "config_hash": row.get("config_hash"),
+                        "receive_only": row.get("receive_only"),
+                        "privacy_mode": row.get("privacy_mode"),
+                        "utc_valid": row.get("utc_valid"),
+                        "utc_time": row.get("utc_time"),
+                    }
+                    break
+            if schema:
+                break
 
         manifest = {
             "type": "walk_survey_export",
+            "manifest_version": 2,
             "exported_at": datetime.now().astimezone().isoformat(),
             "control_port": control,
             "label": args.label,
+            "session_id_requested": args.session_id,
             "since_index": min_index,
             "session_index": session_idx,
+            "include_raw": bool(args.include_raw),
+            "privacy_mode": "raw-included" if args.include_raw else "pseudonymous-summary",
             "start_debug": start_debug,
             "artifacts": pulled,
+            "artifact_sha256": checksums,
+            "fap_sha256": fap_sha256,
+            "session_header": schema,
             "run_dir_style": "bundle-relative",
             "note": (
-                "Raw captures are git-ignored; analysis/analyze_walk_survey.py "
-                "derives the committed report from these files."
+                "Raw captures are git-ignored and excluded by default; "
+                "analysis/analyze_walk_survey.py derives the committed report."
             ),
         }
         (output_dir / "run_info.json").write_text(
-            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
         )
 
         total = sum(len(names) for names in pulled.values())
         print(f"Exported {total} file(s) to {output_dir.relative_to(REPO_ROOT).as_posix()}")
         print(f"  session index: {session_idx}, since index: {min_index}")
+        print(f"  privacy: {manifest['privacy_mode']}, checksums: {len(checksums)}")
         for sub, names in pulled.items():
             print(f"  {sub}: {len(names)}")
         return 0

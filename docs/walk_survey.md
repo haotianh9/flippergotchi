@@ -1,122 +1,155 @@
 # Walk Survey (Issue #1) — one-start passive field survey
 
-Walk Survey is a **minimal viable implementation** of the one-button, no-laptop field
-survey described in
-[GitHub Issue #1 — One-start Walk Survey & Automated Multi-site A/B](https://github.com/haotianh9/flippergotchi/issues/1).
-It is a distinct on-device mode, **not** a reuse of the ordinary Auto mission.
+Walk Survey is the on-device, one-start collector described in
+[GitHub Issue #1 — One-start walk-along passive multi-site Survey](https://github.com/haotianh9/flippergotchi/issues/1).
+It is a distinct receive-only Survey capture profile, **not** the ordinary Auto mission.
 
-> **Status: MVP implemented and hardware-smoke-tested (2026-11-20, COM5).** Two short runs
-> (40 s and 135 s) confirmed one-start launch, unbounded operation, the passive-only gate under
-> load, reference scans, health records, MARK-free export and offline analysis. The report is
-> [`experiments/walk_survey/walk_smoke_report.md`](../experiments/walk_survey/walk_smoke_report.md).
-> Automatic AB/BA time blocks (issue stage 4), the ≥30-minute field walk (stage 5) and the
-> multi-site formal A/B (stage 6) are **not** done. A Walk Survey is exploratory continuous
-> movement, never a controlled A/B on its own.
+> **Status (2026-11-20): schema v2 implemented and build-verified; hardware smoke of the
+> earlier MVP passed.** The expanded schema, pseudonymous export, AB/BA crossover, safety
+> stops and analysis gates are implemented and test-covered. A new hardware run with the
+> v2 firmware is required before claiming those additions are field-validated. The ≥30-minute
+> walk, synthetic UART stress run and multi-site confirmatory A/B remain **not executed**.
 
 ## Why a separate mode
 
-The ordinary Auto agent has a 10-minute / 60-cycle autonomous stop and may run allowlisted
-active tests (e.g. Active Deauth) when an owned target becomes ready. Neither is acceptable for
-"start once, walk around, come home". Walk Survey therefore:
+The ordinary Auto agent stops at 10 minutes / 60 cycles and may run allowlisted active
+tests. Walk Survey instead:
 
-- sets mission `budget_ms = 0`, `max_cycles = 0`, marginal floor `0` — **operator-stop only**;
-- sets `passive_only` on the policy context, and the policy's readiness gate rejects every
-  non-passive-transport action (router and active families) before any allowlist check,
-  so a session that later sees an owned target **cannot** begin active testing mid-walk;
-- keeps the same belief-driven passive survey core (AP Scan / Beacon / Packet) as Auto.
+- sets mission `budget_ms = 0`, `max_cycles = 0`, marginal-floor stop `0` — no
+  discovery-based early stop;
+- sets `passive_only` on the policy context. The registry-level gate rejects every
+  non-passive-transport action before allowlist checks, so an owned target appearing
+  mid-walk cannot widen permissions;
+- uses explicit battery / SD-space / optional-duration **safety stops**, which are unrelated
+  to the deferred marginal-value rule;
+- writes pseudonymous telemetry by default: BSSIDs become `ap_xxxxxxxx` session hashes,
+  SSIDs and free-text detail/IP fields are blanked.
 
 ## On-device use
 
-1. Power the Flipper, confirm the ESP32 board is connected and the SD card has space.
-2. Open **apps → GPIO → FlipperGotchi → Walk** mode, select **Walk Survey**, press **OK**.
-3. Walk normally. No laptop or phone is needed. The agent continuously records to the SD card.
-4. **Up** (short press) = **MARK** — tags a location/transition moment without stopping capture.
-5. **OK** or **Back** = stop. Data is flushed and logs closed on stop.
+1. Charge the Flipper, check ESP32 connection and SD space.
+2. **apps → GPIO → FlipperGotchi → Walk → Walk Survey → OK**.
+3. Walk normally. No laptop or phone is needed. Data is continuously appended to the SD card.
+4. **Up (short)** = `MARK` — tags a moment without stopping capture.
+5. **OK / Back** = stop. The session footer and final counters are written before close.
 
-## What is recorded
+`Walk → UART Stress Sink` is a diagnostic sink for the synthetic ESP32 link test; it sends
+no radio commands, only holds the Flipper RX path open for a fixed window.
 
-All records go to the existing append-only SD logs under `/ext/apps_data/flippergotchi/`:
+## Schema v2 records
 
 | File | Content |
 | --- | --- |
-| `modules/module_N.jsonl` | `action` cycle metadata, `outcome` records, and `walk` event records |
-| `telemetry/session_N.jsonl` | passive observations (beacon BSSID, channel, RSSI, frame stats) |
-| `windows/windows_N.jsonl` | per-dwell window summaries |
-| `logs/session_N.log` | raw UART stream |
-| `raw_frames/session_N.pcap` | optional 802.11 frames (32 KB cap) |
+| `modules/module_N.jsonl` | `start`/`header` provenance, `cycle` metadata, `outcome`, `walk_window`, `mark`, `reference`, `health`, `arm-start`, `safety-stop`, `stop`, `footer` |
+| `telemetry/session_N.jsonl` | pseudonymous BSSID fingerprints, channel/RSSI, frame summaries |
+| `windows/windows_N.jsonl` | existing scheduler windows |
+| `logs/` (opt-in export) | raw UART stream, may contain real identifiers |
+| `raw_frames/` (opt-in export) | bounded 32 KB 802.11 capture |
 
-`walk` event records carry a `walk_event` tag and a single consistent health/context schema:
+Every walk record carries `schema_version`, monotonic `seq`, `session_id`, `boot_id`,
+`build_id`, `config_hash`, UTC validity/time when available, `receive_only`,
+`privacy_mode`, scan band, segment, arm/pair metadata and cumulative **and delta** link
+counters. `walk_window` adds planned vs actual dwell, target/observed channel, candidate
+count, decision scores, outcome, bounded BSSID sketch, RSSI missingness and frame counts.
 
-- `walk_event`: `start`, `reference`, `health`, `mark`, `stop`
-- `walk_segment`, `walk_marks`, `walk_references`, `elapsed_ms`
-- `battery_pct`, `charging`, `otg_enabled`, `sd_total_bytes`, `sd_free_bytes`
-- `rx_bytes`, `uart_dropped`, `rx_queue_peak`, `parser_errors`
+Session end records include completion reason, last sequence, final health counters,
+per-arm exposure and gaps. Memory is bounded (512-entry session BSSID hash table and
+32-entry per-segment fingerprint sketch); saturation is reported, never silently ignored.
 
-**Reference scans** are injected every
-`FLIPPERGOTCHI_WALK_REFERENCE_INTERVAL_CYCLES` (default 6) survey cycles: a standard passive
-AP Scan on the scheduler channel, tagged `"walk-reference:"` in the policy reason. They are
-deliberately **not** chosen by the belief policy, so RF-context segmentation does not inherit
-the action-selection bias. Device health is appended on the same cadence
-(`FLIPPERGOTCHI_WALK_HEALTH_INTERVAL_CYCLES`, default 6).
+## Reference scans and crossover
+
+Every 6 survey cycles a strategy-independent passive AP Scan is injected and tagged
+`walk-reference:`. It is common to both arms and is deliberately excluded from belief
+updates and policy notes, so one arm's observations cannot leak into the other.
+
+Balanced AB/BA blocks are enabled by default (`FLIPPERGOTCHI_WALK_CROSSOVER_ENABLED`):
+6 cycles per arm, 12 pairs maximum, belief and policy reset at each arm boundary, first
+arm order derived from boot ID and pair index. Warmup windows and reference scans are
+excluded by the analyser and the exclusions are counted. A non-crossover exploratory
+stream is available by compiling with the flag set to `false`.
 
 ## Export and analysis (back at the computer)
 
 ```bash
-# Export the latest walk session from the Flipper (never launches/stops an app)
 python tools/export_walk_survey.py --control-port COM5 --label home-loop
+# or pull a specific session completely:
+python tools/export_walk_survey.py --session-id <session_id> --label site-2
 
-# Derive the discovery curve, RF-context segments, MARK timeline and reliability report
+python tools/verify_walk_manifest.py experiments/walk_survey/walk_<timestamp>_home-loop
+
 python analysis/analyze_walk_survey.py \
   experiments/walk_survey/walk_<timestamp>_home-loop \
   --json-out experiments/walk_survey/walk_report.json \
-  --md-out experiments/walk_survey/walk_report.md
+  --md-out experiments/walk_survey/walk_report.md \
+  --annotations experiments/walk_survey/site_annotations.json   # optional
 ```
 
-The bundle's `run_info.json` records control port, export time, session/since indices and the
-pulled file list. Raw captures are git-ignored (regenerable); the JSON/MD reports are the
-committed evidence. Windows and raw-frame logs use their own file-index counters and are pulled
-in full (the analyser correlates them by tick/session_id); logs, telemetry and modules are
-filtered by the session index.
+The default export is **summary-first**: raw UART logs and PCAP frames are excluded and
+require `--include-raw`. The manifest records SHA-256 for every artifact, FAP SHA-256,
+session header/provenance and the privacy mode; paths are bundle-relative. The verifier
+fails on missing files, checksum mismatch, absolute paths or raw artifacts in a default
+export.
 
-## Interpretation rules (important)
+The analyser emits discovery curves, RF-context segments, MARK timeline, device
+reliability, cluster-bootstrap paired intervals for AB/BA blocks, and an explicit
+stable-site gate. Optional annotations look like:
 
-- The analyser splits RF contexts by **BSSID fingerprint overlap** between consecutive reference
-  scans (Jaccard, threshold `--overlap-threshold`, default 0.5). A changed fingerprint means the
-  *RF environment* changed — channel drift, occlusion and AP load can also cause this. It is
-  **not** proof of a distinct physical location. Confirm sites with MARK or an independent
-  time/location label.
-- **Discovery rate** uses first-observation time of each unique BSSID. Always also report the
-  fixed-budget discovery count so a strategy cannot gain by skipping observation overhead.
-- UART drops / 2048-byte queue saturation confound discovery comparisons for the affected
-  windows. The report flags this; do not treat such windows as policy evidence.
-- A walk is a **single strategy stream over time**. Any apparent baseline/adaptive difference is
-  confounded by time and environment. It is exploratory only and must not be reported as a
-  discovery win.
-- The marginal-value stop rule stays **off** (see the 2026-11-20 calibration).
+```json
+[{"site_id": "home-desk", "stable": true, "pair_ids": ["p01", "p02", "p03", "p04", "p05"]}]
+```
+
+Without such independent labels the confirmatory gate **cannot** pass. RF context change
+is not physical-location proof: channel drift, occlusion and AP load also change fingerprints.
+
+## UART synthetic stress (P0 tooling)
+
+The ESP32 source sketch is `firmware/esp32_firmware/uart_stress/uart_stress.ino`. It emits
+numbered, checksummed ASCII frames at 115200 baud with no RF activity. Configure target
+rate (2/5/8/10 kB/s), payload burst (256/1024/4096) and duration, flash the ESP32, then
+run `Walk → UART Stress Sink` on the Flipper and export with `--include-raw`:
+
+```bash
+python analysis/verify_uart_stress.py <bundle> \
+  --json-out experiments/uart_stress/verify.json \
+  --md-out experiments/uart_stress/verify.md
+```
+
+The verifier reconciles sender start/end counts, sequence gaps, checksum/length errors,
+achieved source rate and Flipper RX drops/queue peak. **No stress run has been performed
+yet**, so the bottleneck hypothesis remains open.
+
+## Stop-rule shadow evaluation (P3)
+
+```bash
+python analysis/shadow_stop_eval.py <bundle> \
+  --json-out experiments/walk_survey/shadow_stop.json \
+  --md-out experiments/walk_survey/shadow_stop.md
+```
+
+It replays candidate floors/streaks over `walk_window` records and applies the
+preregistered ≥90% retention / ≥10% time-saving / no-skipped-environment-change gate.
+Firmware floor stays **off** unless that gate passes.
 
 ## Acceptance order (from Issue #1)
 
 | Stage | Work | Status |
 | --- | --- | --- |
-| 1 | Validate UART diagnostic counters on real firmware | Done — 2026-11-20 Experiment 1 |
-| 2 | Walk Survey passive mode, one-start, continuous SD write | Implemented; hardware smoke passed |
-| 3 | Auto segmentation + optional MARK | Implemented; reference scan fired on hardware, MARK handler not key-tested (no physical button injection) |
-| 4 | Automatic randomised AB/BA time blocks | Not implemented |
-| 5 | ≥30-minute field walk, complete export/explanation | Not run (smoke only: 40 s + 135 s) |
-| 6 | Multi-site formal A/B with statistics + reliability gates | Not run |
+| P0 | UART diagnostic hardware acceptance | Done — 2026-11-20 Experiment 1 |
+| P0 | Synthetic ESP32→Flipper UART stress | Tooling implemented; hardware run pending |
+| P1 | Walk Survey passive profile, one-start, persistent SD | Implemented; MVP smoke passed, v2 run pending |
+| P1 | Portable export + analysis with checksums/fixtures | Implemented; CI tests green |
+| P2 | Automated moving AB/BA crossover | Implemented; hardware validation pending |
+| P2 | Confirmatory sites with ground truth | Analysis gate implemented; field data not collected |
+| P3 | Stop/novelty shadow evaluation | Implemented; floor remains off |
+| P3 | Regression/release, soak, cross-mission | Unit/CI coverage in place; 30-min soak and field logs pending |
 
-### 2026-11-20 hardware smoke (COM5)
+### Earlier hardware smoke (COM5, pre-v2)
 
-- 40 s run: launched via `Auto`/`Walk` autostart, wrote `start` + `stop` walk events, battery 92 %,
-  charging, OTG, SD-free and UART health counters present. No autonomous stop (budget/cycles = 0).
-- 135 s run: 11 passive cycles (AP Scan ×2, Beacon ×6, Passive CSI ×2, Packet ×1), **all**
-  `transport_kind:"passive"` — the `passive_only` gate held under load; a reference scan fired at
-  cycle 6 (`walk_event:"reference"`, segment advanced) and a health record appeared at cycle 6.
-  The Packet Sniffer cycle hit the RX cap again (2,833 bytes dropped, queue peak 2,050), matching
-  Experiment 1 — a reminder that such windows are not policy evidence.
-- Export produced a self-contained bundle; the analyser reported 70 unique BSSIDs, 1 RF-context
-  segment and the reliability flags. No MARK was pressed (key injection is not available over USB
-  CLI), so the MARK handler remains compile-verified only.
+- 40 s and 135 s runs: one-start, operator-stop only, all actions passive, reference scan
+  and health records fired, export→analysis produced 70 BSSIDs.
+- Packet Sniffer hit the 2048-byte RX cap (2,833 dropped), matching Experiment 1.
+- No MARK or AB/BA data: MARK cannot be injected over USB CLI and crossover had not been
+  implemented. These remain unverified on hardware.
 
 ## Related
 

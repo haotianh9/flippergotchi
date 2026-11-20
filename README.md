@@ -110,8 +110,8 @@ Code is separated by **where it runs**:
   - `docs/current_hardware_bandwidth_constraints.md`
   - `docs/next_experiments_2026-11-20.md` — current progress and the Experiment 1–4 validation
     roadmap (Q1/Q2/Q3), with the 2026-11-20 UART diagnostic hardware result
-  - `docs/walk_survey.md` — one-start, strictly passive Walk Survey mode (Issue #1 MVP),
-    its SD data schema, export/analysis tools and interpretation limits
+  - `docs/walk_survey.md` — one-start, strictly passive Walk Survey (Issue #1): schema v2,
+    pseudonymous export, AB/BA crossover, UART stress tooling, analysis gates and limits
   - `pentest/docs/auto_agent_data_summary.md`
   - `AUTONOMOUS_AGENT.md` — frozen scope for the on-device Auto Agent
   - `AUTONOMOUS_AGENT_OPTIMIZATION.md` — objective, time scales, and the improvement plan

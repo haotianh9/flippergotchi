@@ -37,6 +37,8 @@ typedef enum {
     /** Walk Survey: one-start, unbounded, strictly passive long-duration survey.
         This is a launcher like AutoAgent (not itself auto-eligible). */
     FlipperGotchiActionKindWalkSurvey,
+    /** Diagnostic sink for the synthetic ESP32->Flipper UART stress mode. */
+    FlipperGotchiActionKindUartStressSink,
     FlipperGotchiActionKindApScan,
     FlipperGotchiActionKindBeaconSniffer,
     FlipperGotchiActionKindPacketSniffer,

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import statistics
 import sys
 from pathlib import Path
@@ -54,9 +55,10 @@ def load_records(bundle: Path) -> dict[str, list[dict[str, Any]]]:
     root = bundle / "flippergotchi"
     result: dict[str, list[dict[str, Any]]] = {
         "walk": [],
+        "walk_window": [],
+        "window": [],
         "outcome": [],
         "telemetry": [],
-        "window": [],
     }
     for path in sorted((root / "modules").glob("*.jsonl")):
         for row in fgutil.load_jsonl(path, collect_parse_errors=True):
@@ -64,6 +66,8 @@ def load_records(bundle: Path) -> dict[str, list[dict[str, Any]]]:
                 continue
             if row.get("phase") == "walk" and row.get("walk_event"):
                 result["walk"].append(row)
+            elif row.get("type") == "walk_window":
+                result["walk_window"].append(row)
             elif row.get("type") == "outcome":
                 result["outcome"].append(row)
     for path in sorted((root / "telemetry").glob("session_*.jsonl")):
@@ -218,18 +222,217 @@ def marks(walk: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def session_header(walk: list[dict[str, Any]], manifest: dict[str, Any]) -> dict[str, Any]:
+    """Session/header fields from the on-device record plus export provenance."""
+    header: dict[str, Any] = {}
+    for row in walk:
+        if row.get("walk_event") in {"header", "start", "reference", "health", "footer"}:
+            for key in (
+                "schema_version",
+                "boot_id",
+                "build_id",
+                "config_hash",
+                "utc_valid",
+                "utc_time",
+                "receive_only",
+                "privacy_mode",
+                "scan_band",
+                "duration_limit_ms",
+                "completion_reason",
+            ):
+                if key in row and key not in header:
+                    header[key] = row[key]
+    header["walk_session_id"] = manifest.get("session_header", {}).get("walk_session_id")
+    header["fap_sha256"] = manifest.get("fap_sha256")
+    header["export_manifest_version"] = manifest.get("manifest_version")
+    header["export_privacy_mode"] = manifest.get("privacy_mode")
+    return header
+
+
+def bootstrap_ci(values: list[float], seed: int = 20261120) -> list[float]:
+    """Percentile bootstrap CI for a mean; deterministic for reproducible reports."""
+    if not values:
+        return [0.0, 0.0]
+    rng = random.Random(seed)
+    means = []
+    for _ in range(2000):
+        sample = [rng.choice(values) for _ in values]
+        means.append(statistics.fmean(sample))
+    means.sort()
+    lo = means[int(0.025 * (len(means) - 1))]
+    hi = means[int(0.975 * (len(means) - 1))]
+    return [round(lo, 4), round(hi, 4)]
+
+
+def crossover_analysis(walk_windows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Analyse balanced AB/BA blocks without silently excluding bad windows.
+
+    Units are predeclared `pair_id` blocks; warmup and reference windows are
+    excluded by design, and every exclusion is counted. Reliability-gated
+    intervals only use pairs where neither arm lost UART bytes.
+    """
+    pairs: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    exclusions = {"warmup": 0, "reference": 0, "failed_observation": 0, "unknown_arm": 0}
+    usable: dict[str, list[dict[str, Any]]] = {"baseline": [], "adaptive": []}
+    arm_rows: dict[str, list[dict[str, Any]]] = {"baseline": [], "adaptive": []}
+
+    for row in walk_windows:
+        arm = str(row.get("arm") or "")
+        if arm not in usable:
+            exclusions["unknown_arm"] += 1
+            continue
+        arm_rows[arm].append(row)
+        if row.get("warmup") in (True, "true"):
+            exclusions["warmup"] += 1
+            continue
+        if row.get("reference") in (True, "true"):
+            exclusions["reference"] += 1
+            continue
+        if str(row.get("observation") or "") == "failed":
+            exclusions["failed_observation"] += 1
+            continue
+        pair = str(row.get("pair_id") or "n/a")
+        pairs.setdefault(pair, {"baseline": [], "adaptive": []})[arm].append(row)
+        usable[arm].append(row)
+
+    per_arm = {}
+    for arm, rows in usable.items():
+        discoveries = [_as_int(r.get("new_in_session")) for r in rows]
+        per_arm[arm] = {
+            "windows": len(rows),
+            "discoveries_total": sum(discoveries),
+            "discoveries_mean": round(statistics.fmean(discoveries), 4) if discoveries else 0.0,
+            "drop_windows": sum(1 for r in rows if _as_int(r.get("rx_dropped_delta")) > 0),
+            "failure_windows": sum(
+                1
+                for r in arm_rows[arm]
+                if str(r.get("observation") or "") == "failed"
+                or str(r.get("execution") or "") in {"error", "timeout"}
+            ),
+        }
+
+    diffs_all: list[float] = []
+    diffs_clean: list[float] = []
+    pair_rows = []
+    for pair, arms in sorted(pairs.items()):
+        if not arms["baseline"] or not arms["adaptive"]:
+            continue
+        b = statistics.fmean([_as_int(r.get("new_in_session")) for r in arms["baseline"]])
+        a = statistics.fmean([_as_int(r.get("new_in_session")) for r in arms["adaptive"]])
+        diff = round(a - b, 4)
+        diffs_all.append(diff)
+        clean = all(
+            _as_int(r.get("rx_dropped_delta")) == 0
+            and str(r.get("observation") or "") != "failed"
+            for r in arms["baseline"] + arms["adaptive"]
+        )
+        if clean:
+            diffs_clean.append(diff)
+        pair_rows.append(
+            {
+                "pair_id": pair,
+                "baseline_windows": len(arms["baseline"]),
+                "adaptive_windows": len(arms["adaptive"]),
+                "adaptive_minus_baseline": diff,
+                "reliability_clean": clean,
+            }
+        )
+
+    ci_all = bootstrap_ci(diffs_all)
+    ci_clean = bootstrap_ci(diffs_clean)
+    return {
+        "units": "predeclared AB/BA pair blocks (cluster bootstrap)",
+        "per_arm": per_arm,
+        "pairs": pair_rows,
+        "paired_differences": len(diffs_all),
+        "adaptive_minus_baseline_mean": round(statistics.fmean(diffs_all), 4) if diffs_all else None,
+        "ci95_all_pairs": ci_all,
+        "ci95_reliability_clean_pairs": ci_clean,
+        "exclusions": exclusions,
+        "reliability_gate_passed": (
+            len(diffs_clean) >= 5 and ci_clean[0] > 0 and
+            sum(v["drop_windows"] for v in per_arm.values()) == 0
+        ),
+        "classification": (
+            "moving exploratory blocks — not a stationary multi-location result"
+        ),
+        "note": (
+            "A positive paired interval here is still exploratory: time and RF "
+            "environment vary between adjacent blocks. Confirmatory claims need "
+            "stable-site ground truth and the reliability gate."
+        ),
+    }
+
+
+def site_ground_truth(
+    walk: list[dict[str, Any]],
+    annotations: list[dict[str, Any]],
+    crossover: dict[str, Any],
+) -> dict[str, Any]:
+    """Apply optional post-hoc time/MARK annotations; never invent site labels."""
+    mark_rows = [r for r in walk if r.get("walk_event") == "mark"]
+    sites = {
+        str(a.get("site_id"))
+        for a in annotations
+        if a.get("stable") and a.get("site_id")
+    }
+    annotated_pairs: dict[str, set[str]] = {}
+    for ann in annotations:
+        for pair in ann.get("pair_ids", []) or []:
+            annotated_pairs.setdefault(str(pair), set()).add(str(ann.get("site_id")))
+    per_site: dict[str, int] = {}
+    for pair in crossover.get("pairs", []):
+        for site in annotated_pairs.get(str(pair["pair_id"]), set()):
+            per_site[site] = per_site.get(site, 0) + 1
+
+    reasons = []
+    if not sites:
+        reasons.append("no independent stable-site annotations")
+    if len(sites) < 3:
+        reasons.append("fewer than 3 distinct annotated stable sites")
+    if any(count < 5 for count in per_site.values()) or len(per_site) < 3:
+        reasons.append("fewer than 5 balanced pairs at each of 3 sites")
+    if not crossover.get("reliability_gate_passed"):
+        reasons.append("UART reliability gate failed")
+    return {
+        "operator_marks": len(mark_rows),
+        "annotation_count": len(annotations),
+        "distinct_stable_sites": len(sites),
+        "pairs_per_site": per_site,
+        "confirmatory_gate_passed": not reasons,
+        "reasons": reasons,
+        "note": (
+            "RF context segments and MARK presses are candidates, not physical "
+            "site ground truth. Only operator annotations or timestamp-aligned "
+            "external notes can supply that, and they remain optional."
+        ),
+    }
+
+
 def render_md(report: dict[str, Any]) -> str:
     disc = report["discovery"]
     seg = report["rf_context"]
     rel = report["reliability"]
+    hdr = report.get("session", {})
+    cross = report.get("crossover", {})
+    sites = report.get("site_ground_truth", {})
     lines = [
         "# Walk Survey analysis",
         "",
         f"Bundle: `{report['bundle']}` · exported {report['exported_at']} · device {report['control_port']}",
         "",
-        "**Exploratory only.** A Walk Survey is continuous movement with a single strategy "
-        "stream; it is not a controlled A/B. Any baseline/adaptive comparison here is "
-        "confounded by time and environment and must not be reported as a discovery win.",
+        "**Exploratory unless the confirmatory gate explicitly passes.** A Walk Survey is one "
+        "continuous device session; any A/B here uses adjacent time blocks in a varying "
+        "environment and must not be reported as a stationary multi-location discovery win.",
+        "",
+        "## Session and provenance",
+        "",
+        f"- Walk session ID: `{hdr.get('walk_session_id') or 'unknown'}`",
+        f"- Schema: {hdr.get('schema_version', 'legacy')} · build: {hdr.get('build_id', 'unknown')}",
+        f"- Config hash: `{hdr.get('config_hash', 'unknown')}` · FAP SHA-256: `{hdr.get('fap_sha256') or 'unavailable'}`",
+        f"- Receive-only: {hdr.get('receive_only', 'unknown')} · privacy: {hdr.get('privacy_mode', 'unknown')}",
+        f"- UTC valid: {hdr.get('utc_valid', 'unknown')} · time: {hdr.get('utc_time', 'n/a')}",
+        f"- Export privacy: {hdr.get('export_privacy_mode') or 'legacy/unknown'}",
         "",
         "## Discovery",
         "",
@@ -254,6 +457,30 @@ def render_md(report: dict[str, Any]) -> str:
             f"| {s['reference_tick']} | {s['bssid_count']} | "
             f"{'—' if overlap is None else overlap} | {s['rf_context_segment']} |"
         )
+    lines += [
+        "",
+        "## Automated AB/BA crossover (exploratory)",
+        "",
+        f"- Classification: **{cross.get('classification', 'no crossover data')}**",
+        f"- Paired units: {cross.get('paired_differences', 0)} · "
+        f"adaptive − baseline mean: {cross.get('adaptive_minus_baseline_mean')}",
+        f"- 95% CI all pairs: {cross.get('ci95_all_pairs')} · "
+        f"reliability-clean: {cross.get('ci95_reliability_clean_pairs')}",
+        f"- Reliability gate passed: **{cross.get('reliability_gate_passed', False)}**",
+        f"- Exclusions: {cross.get('exclusions', {})}",
+        "",
+        cross.get("note", ""),
+        "",
+        "## Stable-site confirmatory gate",
+        "",
+        f"- Distinct annotated stable sites: {sites.get('distinct_stable_sites', 0)}",
+        f"- Pairs per site: {sites.get('pairs_per_site', {})}",
+        f"- Confirmatory gate passed: **{sites.get('confirmatory_gate_passed', False)}**",
+    ]
+    for reason in sites.get("reasons", []):
+        lines.append(f"  - {reason}")
+    lines.append("")
+    lines.append(sites.get("note", ""))
     lines += [
         "",
         "## MARK events",
@@ -286,16 +513,24 @@ def render_md(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def analyse(bundle: Path, overlap_threshold: float = 0.5) -> dict[str, Any]:
+def analyse(
+    bundle: Path,
+    overlap_threshold: float = 0.5,
+    annotations: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     records = load_records(bundle)
     manifest_path = bundle / "run_info.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    cross = crossover_analysis(records["walk_window"])
     report = {
         "type": "walk_survey_analysis",
         "bundle": repo_display(bundle),
         "exported_at": manifest.get("exported_at"),
         "control_port": manifest.get("control_port"),
         "overlap_threshold": overlap_threshold,
+        "session": session_header(records["walk"], manifest),
+        "crossover": cross,
+        "site_ground_truth": site_ground_truth(records["walk"], annotations or [], cross),
         "discovery": discovery_curve(records["telemetry"]),
         "rf_context": segment_rf_context(records["walk"], records["telemetry"], overlap_threshold),
         "reliability": reliability(records["walk"], records["outcome"]),
@@ -314,6 +549,13 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("bundle", help="Walk Survey bundle directory")
     p.add_argument("--overlap-threshold", type=float, default=0.5)
+    p.add_argument(
+        "--annotations",
+        help=(
+            "Optional JSON list of post-hoc site annotations: "
+            '[{"site_id":"home","stable":true,"pair_ids":["p01"]}]'
+        ),
+    )
     p.add_argument("--json-out", required=True)
     p.add_argument("--md-out", required=True)
     args = p.parse_args(argv)
@@ -322,7 +564,15 @@ def main(argv: list[str] | None = None) -> int:
     if not bundle.is_dir():
         print(f"error: bundle not found: {bundle}", file=sys.stderr)
         return 2
-    report = analyse(bundle, args.overlap_threshold)
+    annotations: list[dict[str, Any]] = []
+    if args.annotations:
+        ann_path = Path(args.annotations)
+        loaded = json.loads(ann_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, list):
+            print("error: annotations must be a JSON list", file=sys.stderr)
+            return 2
+        annotations = [row for row in loaded if isinstance(row, dict)]
+    report = analyse(bundle, args.overlap_threshold, annotations)
 
     json_out = ROOT / args.json_out
     md_out = ROOT / args.md_out
