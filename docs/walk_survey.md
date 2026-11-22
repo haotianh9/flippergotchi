@@ -110,6 +110,21 @@ session header/provenance and the privacy mode; paths are bundle-relative. The v
 fails on missing files, checksum mismatch, absolute paths or raw artifacts in a default
 export.
 
+To move all generated session data off the Flipper instead of leaving it on the SD
+card, use the archive tool. It downloads logs/telemetry/modules/windows/raw frames,
+MD5-verifies each copy against the device, writes `manifest.json`, and only then
+removes the device files when `--apply` is given. Wi-Fi profiles and other config
+files are never touched:
+
+```bash
+python tools/archive_flipper_data.py --port COM5 --label site-1 --apply
+```
+
+Without `--apply` it is a verified dry run. Archives land under
+`experiments/device_archive/archive_<timestamp>_<label>/`. The manifest is written
+after every file, so an interrupted run can be continued with
+`--resume <archive-directory>`.
+
 The analyser emits discovery curves, RF-context segments, MARK timeline, device
 reliability, cluster-bootstrap paired intervals for AB/BA blocks, and an explicit
 stable-site gate. Optional annotations look like:

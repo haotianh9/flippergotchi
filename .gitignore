@@ -92,3 +92,5 @@ out/*.txt
 experiments/live/
 # Hardware crash/truncation probes are regenerable; keep only derived reports
 experiments/crash_probe/
+# Raw device archives are local copies of SD data; keep manifests only if needed
+experiments/device_archive/
