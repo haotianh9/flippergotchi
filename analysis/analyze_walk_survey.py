@@ -187,6 +187,10 @@ def reliability(
     battery = [_as_int(r.get("battery_pct")) for r in health if _as_int(r.get("battery_pct")) > 0]
     sd_free = [_as_int(r.get("sd_free_bytes")) for r in health if _as_int(r.get("sd_free_bytes")) > 0]
     parser = [_as_int(r.get("parser_errors")) for r in health]
+    heap_free = [_as_int(r.get("heap_free_bytes")) for r in health if _as_int(r.get("heap_free_bytes")) > 0]
+    heap_block = [
+        _as_int(r.get("heap_max_block_bytes")) for r in health if _as_int(r.get("heap_max_block_bytes")) > 0
+    ]
 
     final_drop = max(dropped, default=0)
     final_peak = max(peaks, default=0)
@@ -199,6 +203,8 @@ def reliability(
         "battery_pct_min": min(battery) if battery else None,
         "battery_pct_max": max(battery) if battery else None,
         "sd_free_bytes_min": min(sd_free) if sd_free else None,
+        "heap_free_bytes_min": min(heap_free) if heap_free else None,
+        "heap_max_block_bytes_min": min(heap_block) if heap_block else None,
         "queue_cap_bytes": 2048,
         "queue_cap_hit": final_peak >= 2048,
         "note": (
@@ -511,6 +517,8 @@ def render_md(report: dict[str, Any]) -> str:
         f"- Parser errors (max): {rel['parser_errors_max']}",
         f"- Battery: {rel['battery_pct_min']}–{rel['battery_pct_max']} %",
         f"- SD free (min): {rel['sd_free_bytes_min']} bytes",
+        f"- Heap free (min): {rel['heap_free_bytes_min']} bytes",
+        f"- Max heap block (min): {rel['heap_max_block_bytes_min']} bytes",
         "",
         rel["note"],
         "",

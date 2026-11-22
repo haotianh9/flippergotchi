@@ -1,5 +1,7 @@
 #include <furi.h>
 #include <furi_hal.h>
+#include <furi/core/memmgr.h>
+#include <furi/core/memmgr_heap.h>
 
 #include <expansion/expansion.h>
 #include <gui/canvas.h>
@@ -321,7 +323,7 @@ typedef struct {
     char escaped_gateway[32];
     char telemetry_json[1536];
     char window_json[1152];
-    char module_json[3072];
+    char module_json[2048];
     /** Guards the shared JSON scratch buffers while a line is being streamed.
         CDC writes are chunked and can wait for USB TX completion, so callers
         must not overwrite the source buffer mid-send. */
@@ -3187,6 +3189,7 @@ static void flippergotchi_write_walk_event_locked(
         "\"bssid_table_count\":%lu,\"bssid_table_saturated\":%s,"
         "\"battery_pct\":%u,\"battery_min_pct\":%u,\"charging\":%s,\"otg_enabled\":%s,"
         "\"sd_total_bytes\":%llu,\"sd_free_bytes\":%llu,"
+        "\"heap_free_bytes\":%lu,\"heap_max_block_bytes\":%lu,"
         "\"sd_bytes_written\":%llu,\"sd_bytes_delta\":%llu,"
         "\"rx_bytes\":%lu,\"rx_consumed\":%lu,\"rx_callbacks\":%lu,"
         "\"rx_max_chunk\":%lu,\"rx_queue_peak\":%lu,\"parser_errors\":%lu,"
@@ -3226,6 +3229,8 @@ static void flippergotchi_write_walk_event_locked(
         bool_str(furi_hal_power_is_otg_enabled()),
         (unsigned long long)sd_total,
         (unsigned long long)sd_free,
+        (unsigned long)memmgr_get_free_heap(),
+        (unsigned long)memmgr_heap_get_max_free_block(),
         (unsigned long long)sd_written,
         (unsigned long long)(sd_written > app->walk.last_sd_written ?
                                  sd_written - app->walk.last_sd_written :

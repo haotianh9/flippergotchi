@@ -13,8 +13,8 @@
 /* Stay one byte below the 64-byte endpoint packet so a full packet never
    needs a separate zero-length termination packet. */
 #define FLIPPERGOTCHI_HOST_STREAM_CHUNK_SIZE (63U)
-/* Larger than any JSON scratch buffer in the Flipper app (3072 bytes). */
-#define FLIPPERGOTCHI_HOST_STREAM_LINE_MAX (4096U)
+/* Larger than any JSON scratch buffer in the Flipper app (2048 bytes). */
+#define FLIPPERGOTCHI_HOST_STREAM_LINE_MAX (2048U)
 
 struct FlipperGotchiHostStream {
     FuriHalUsbInterface* previous_interface;

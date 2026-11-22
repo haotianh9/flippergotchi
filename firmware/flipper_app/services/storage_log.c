@@ -56,6 +56,55 @@ bool flippergotchi_storage_log_ensure_dirs(FlipperGotchiStorageLog* log) {
            storage_simply_mkdir(log->storage, FLIPPERGOTCHI_RAW_FRAMES_FOLDER);
 }
 
+static bool storage_log_set_path(
+    FlipperGotchiStorageLog* log,
+    const char* folder,
+    const char* prefix,
+    const char* extension,
+    uint32_t index) {
+    int written = snprintf(
+        log->path,
+        sizeof(log->path),
+        "%s/%s_%lu.%s",
+        folder,
+        prefix,
+        (unsigned long)index,
+        extension);
+    return written >= 0 && (size_t)written < sizeof(log->path);
+}
+
+/* The old linear scan issued one storage RPC per existing session. At session
+   ~200 that delayed Walk Survey's first event by ~15 s. Session indices are
+   allocated contiguously, so find the first free slot with a binary search,
+   then walk forward only if the directory has gaps. */
+static uint32_t storage_log_find_free_index(
+    FlipperGotchiStorageLog* log,
+    const char* folder,
+    const char* prefix,
+    const char* extension) {
+    uint32_t low = 0;
+    uint32_t high = FLIPPERGOTCHI_MAX_LOG_INDEX;
+    while(low < high) {
+        uint32_t mid = low + (high - low) / 2;
+        if(!storage_log_set_path(log, folder, prefix, extension, mid)) {
+            return FLIPPERGOTCHI_MAX_LOG_INDEX;
+        }
+        if(storage_file_exists(log->storage, log->path)) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    while(low < FLIPPERGOTCHI_MAX_LOG_INDEX) {
+        if(!storage_log_set_path(log, folder, prefix, extension, low)) {
+            return FLIPPERGOTCHI_MAX_LOG_INDEX;
+        }
+        if(!storage_file_exists(log->storage, log->path)) return low;
+        low++;
+    }
+    return FLIPPERGOTCHI_MAX_LOG_INDEX;
+}
+
 bool flippergotchi_storage_log_open_unique_ext(
     FlipperGotchiStorageLog* log,
     const char* folder,
@@ -65,30 +114,21 @@ bool flippergotchi_storage_log_open_unique_ext(
 
     flippergotchi_storage_log_close(log);
 
-    for(uint32_t i = 0; i < FLIPPERGOTCHI_MAX_LOG_INDEX; i++) {
-        int written = snprintf(
-            log->path,
-            sizeof(log->path),
-            "%s/%s_%lu.%s",
-            folder,
-            prefix,
-            (unsigned long)i,
-            extension);
-        if(written < 0 || (size_t)written >= sizeof(log->path)) return false;
-
-        if(!storage_file_exists(log->storage, log->path)) {
-            bool opened = storage_file_open(log->file, log->path, FSAM_WRITE, FSOM_CREATE_ALWAYS);
-            if(opened) {
-                log->bytes_written = 0;
-            } else {
-                log->path[0] = '\0';
-            }
-            return opened;
-        }
+    uint32_t index =
+        storage_log_find_free_index(log, folder, prefix, extension);
+    if(index >= FLIPPERGOTCHI_MAX_LOG_INDEX ||
+       !storage_log_set_path(log, folder, prefix, extension, index)) {
+        log->path[0] = '\0';
+        return false;
     }
 
-    log->path[0] = '\0';
-    return false;
+    bool opened = storage_file_open(log->file, log->path, FSAM_WRITE, FSOM_CREATE_ALWAYS);
+    if(opened) {
+        log->bytes_written = 0;
+    } else {
+        log->path[0] = '\0';
+    }
+    return opened;
 }
 
 size_t flippergotchi_storage_log_write(

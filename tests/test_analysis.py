@@ -273,7 +273,8 @@ class WalkSurveyAnalysisTest(unittest.TestCase):
             {"walk_event": "start", "uart_dropped": 0, "rx_queue_peak": 100,
              "battery_pct": 90, "sd_free_bytes": 1000, "parser_errors": 0},
             {"walk_event": "health", "uart_dropped": 500, "rx_queue_peak": 2048,
-             "battery_pct": 70, "sd_free_bytes": 800, "parser_errors": 2},
+             "battery_pct": 70, "sd_free_bytes": 800, "parser_errors": 2,
+             "heap_free_bytes": 19000, "heap_max_block_bytes": 17000},
             {"walk_event": "mark", "tick": 50, "elapsed_ms": 50, "walk_segment": 1,
              "detail": "mark #1"},
         ]
@@ -282,6 +283,8 @@ class WalkSurveyAnalysisTest(unittest.TestCase):
         self.assertEqual(rel["uart_dropped_max_cumulative"], 500)
         self.assertEqual(rel["battery_pct_min"], 70)
         self.assertEqual(rel["parser_errors_max"], 2)
+        self.assertEqual(rel["heap_free_bytes_min"], 19000)
+        self.assertEqual(rel["heap_max_block_bytes_min"], 17000)
         self.assertEqual(len(tool.marks(walk)), 1)
 
     def test_session_header_prefers_footer_completion_reason(self) -> None:

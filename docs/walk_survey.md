@@ -5,7 +5,7 @@ Walk Survey is the on-device, one-start collector described in
 It is a distinct receive-only Survey capture profile, **not** the ordinary Auto mission.
 
 > **Status (2026-11-22): schema v2 implemented and hardware-validated, including a
-> 20.5-minute on-device session.** The session exercised pseudonymous telemetry, AB/BA
+> 20.5-minute on-device session and a startup/heap fix.** The session exercised pseudonymous telemetry, AB/BA
 > crossover, reference scans, export/manifest verification and analysis. A later short
 > run validated scripted MARKs and non-zero per-window discovery counters. The ≥30-minute
 > *walking* field walk, manual MARK button press, synthetic UART stress run and
@@ -67,8 +67,10 @@ no radio commands, only holds the Flipper RX path open for a fixed window.
 Every walk record carries `schema_version`, monotonic `seq`, `session_id`, `boot_id`,
 `build_id`, `config_hash`, UTC validity/time when available, `receive_only`,
 `privacy_mode`, scan band, segment, arm/pair metadata and cumulative **and delta** link
-counters. `walk_window` adds planned vs actual dwell, target/observed channel, candidate
-count, decision scores, outcome, bounded BSSID sketch, RSSI missingness and frame counts.
+counters. `health` records also carry `heap_free_bytes` and
+`heap_max_block_bytes`. `walk_window` adds planned vs actual dwell, target/observed
+channel, candidate count, decision scores, outcome, bounded BSSID sketch, RSSI
+missingness and frame counts.
 
 Session end records include completion reason, last sequence, final health counters,
 per-arm exposure and gaps. Memory is bounded (512-entry session BSSID hash table and
@@ -182,6 +184,20 @@ Firmware floor stays **off** unless that gate passes.
 - Revalidated with a 75 s run: `walk_window` rows carry real counters (up to 24
   `aps_seen`, 9 `new_in_session`), the scripted MARK fired at 30.6 s, and the host
   stream had 0 invalid NDJSON lines.
+
+### Startup and heap fix (COM5, 2026-11-22)
+
+- The first Walk event used to appear ~15.4 s after launch because log discovery
+  issued one storage RPC per existing session index (4 logs × ~200 checks). It
+  also left free heap near 18 kB, consistent with the reported out-of-memory
+  restart. `storage_log.c` now finds the first free index by binary search.
+- After the fix, the first Walk event appears at **2.17 s** and heap at session
+  start is **43 kB free / 38 kB max block** (was ~18 kB / ~18 kB). Health records
+  now carry `heap_free_bytes` and `heap_max_block_bytes` so future sessions can
+  confirm there is no memory regression.
+- The FAP's JSON scratch buffers and the host-stream in-flight line were sized to
+  the largest observed NDJSON record (~1.2 kB), and the UART worker stack was
+  trimmed to 5 kB after measuring a <3.8 kB peak.
 
 ### Earlier hardware smoke (COM5, pre-v2)
 

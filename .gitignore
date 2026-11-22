@@ -76,6 +76,11 @@ experiments/walk_survey_realtime/
 experiments/fgcheck/
 # Walk window counter validation devrun is regenerable
 experiments/walk_window_fix/
+# Startup/heap validation devruns are regenerable
+experiments/walk_startup_fix/
+experiments/walk_soak_fix/
+experiments/oom_probe/
+experiments/top_probe/
 
 # Scratch host-run logs. The 13 legacy out/ files were untracked on 2026-11-18
 # (copies remain on disk and in git history); do not re-add them.
