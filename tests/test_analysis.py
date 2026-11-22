@@ -423,6 +423,25 @@ class IssueOneGatesTest(unittest.TestCase):
         self.assertLess(out["retention"], 0.9)
         self.assertFalse(out["gate_passed"])
 
+        # The old zero-counter bug made retention 1.0 automatically. Such a
+        # session must not pass the gate or be used to enable the stop rule.
+        zero = [
+            {
+                "tick": i,
+                "new_in_session": 0,
+                "decision_value_x100": 10,
+                "actual_dwell_ms": 1000,
+            }
+            for i in range(10)
+        ]
+        uninformative = tool.evaluate_session(zero, 60, 2)
+        self.assertTrue(uninformative["stopped"])
+        self.assertFalse(uninformative["informative"])
+        self.assertFalse(uninformative["gate_passed"])
+        self.assertFalse(
+            any(r["gate_passed"] for r in tool.sweep([zero]))
+        )
+
 
 class ABAnalyzerTest(unittest.TestCase):
     def _write_bundle(

@@ -44,6 +44,7 @@ def evaluate_session(
             "stopped": False,
             "full_discoveries": full_discoveries,
             "full_ms": total_ms,
+            "informative": full_discoveries > 0,
         }
     kept = ordered[:stop_index]
     tail = ordered[stop_index:]
@@ -65,7 +66,15 @@ def evaluate_session(
         "retention": round(retention, 4),
         "saved_time_fraction": round(saved, 4),
         "skipped_env_change_windows": skipped_env_change,
-        "gate_passed": retention >= 0.90 and saved >= 0.10 and skipped_env_change == 0,
+        # An all-zero session makes retention 1.0 by definition. That is the
+        # old zero-counter bug, not evidence that an early stop is safe.
+        "informative": full_discoveries > 0,
+        "gate_passed": (
+            full_discoveries > 0
+            and retention >= 0.90
+            and saved >= 0.10
+            and skipped_env_change == 0
+        ),
     }
 
 
@@ -85,7 +94,11 @@ def sweep(sessions: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
                     "median_time_saved": sorted(
                         (o["saved_time_fraction"] for o in stopped)
                     )[len(stopped) // 2] if stopped else 0.0,
-                    "gate_passed": passed and bool(stopped),
+                    "gate_passed": (
+                        passed
+                        and bool(stopped)
+                        and all(o.get("informative", False) for o in stopped)
+                    ),
                 }
             )
     return rows
@@ -122,6 +135,10 @@ def main(argv: list[str] | None = None) -> int:
             if not any(r["gate_passed"] for r in rows)
             else "candidate passed shadow gate; still requires independent confirmation"
         ),
+        "evidence_note": (
+            "Sessions with zero recorded discoveries cannot pass: retention would "
+            "be 1.0 by definition. Re-run after the per-window counter fix."
+        ),
     }
     json_out = ROOT / args.json_out
     md_out = ROOT / args.md_out
@@ -143,7 +160,13 @@ def main(argv: list[str] | None = None) -> int:
             f"| {r['floor_x100']} | {r['streak']} | {r['stopped_sessions']} | "
             f"{r['min_retention']} | {r['median_time_saved']} | {r['gate_passed']} |"
         )
-    lines += ["", f"Recommendation: **{report['recommendation']}**", ""]
+    lines += [
+        "",
+        report["evidence_note"],
+        "",
+        f"Recommendation: **{report['recommendation']}**",
+        "",
+    ]
     md_out.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {json_out} and {md_out}: {report['recommendation']}")
     return 0

@@ -214,6 +214,29 @@ Firmware floor stays **off** unless that gate passes.
   the largest observed NDJSON record (~1.2 kB), and the UART worker stack was
   trimmed to 5 kB after measuring a <3.8 kB peak.
 
+### What the current data says about the auto pipeline
+
+- Beacon Sniffer remains the discovery workhorse: in the 240 s soak its 11 windows
+  saw 136 APs and 21 new-in-session discoveries, while Packet Sniffer, CSI and
+  AP Scan produced no new BSSID discoveries. Keep belief-driven beacon dwell as
+  the default discovery instrument; there is no evidence for changing action
+  eligibility or intervals from this data.
+- RX saturation is bursty and environment-dependent, not tied to one action: the
+  20-minute session recorded 17,261 dropped bytes in three Beacon windows and
+  4,053 in one Packet window; the soak recorded 797 in one Packet window. The
+  existing outcome fault classification and fault backoff caught those windows,
+  so the action intervals stay unchanged. The reliability gate stays
+  per-window/pair rather than poisoning all arms of a session.
+- The 6-cycle reference cadence produced 18 fingerprints and four RF segments in
+  the long session; keep it.
+- Shadow-stop candidates that previously "passed" did so only because the old
+  zero per-window counters made retention 1.0 by definition. The evaluator now
+  rejects zero-discovery sessions; the firmware marginal floor stays **OFF**
+  until at least three fresh sessions with valid counters pass the gate.
+- AB/BA blocks remain exploratory: the old session's per-arm discovery counts
+  were zero from the counter bug, and the post-fix soak has too few pairs. No
+  adaptive-vs-baseline claim or policy promotion is justified yet.
+
 ### Earlier hardware smoke (COM5, pre-v2)
 
 - 40 s and 135 s runs: one-start, operator-stop only, all actions passive, reference scan
