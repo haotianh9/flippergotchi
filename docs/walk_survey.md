@@ -214,6 +214,22 @@ Firmware floor stays **off** unless that gate passes.
   the largest observed NDJSON record (~1.2 kB), and the UART worker stack was
   trimmed to 5 kB after measuring a <3.8 kB peak.
 
+### Session-index cache (COM5, 2026-11-22 late)
+
+- Binary search removed the 15 s startup, but each action still paid ~32 storage
+  RPCs to probe four log folders. A tiny persisted counter at
+  `/ext/apps_data/flippergotchi/session_index.txt` now supplies the next index;
+  the firmware checks all five artifact paths for collisions, opens every log at
+  one shared index, then advances the counter. The counter is configuration, not
+  session data, so the archive/prune tool deliberately leaves it on the Flipper.
+- On-device validation after pushing this build: first Walk header at **874 ms**
+  (then **446 ms** on the immediately following run), versus 2.38 s with binary
+  search alone and 15.4 s originally. Heap at header was 43,016 bytes free /
+  40,584-byte max block; at arm start 34,504 / 32,384; at the 60 s footer 37,016 /
+  26,944. Both runs had complete operator-stop footers and no restart.
+- If the counter is absent or corrupt, the firmware falls back to the previous
+  per-folder scan once, so a pruned or restored SD card is still safe.
+
 ### What the current data says about the auto pipeline
 
 - Beacon Sniffer remains the discovery workhorse: in the 240 s soak its 11 windows

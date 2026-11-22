@@ -10,6 +10,8 @@
 #define FLIPPERGOTCHI_ACTIVE_TRIALS_FOLDER FLIPPERGOTCHI_APP_FOLDER "/active_trials"
 #define FLIPPERGOTCHI_MODULES_FOLDER FLIPPERGOTCHI_APP_FOLDER "/modules"
 #define FLIPPERGOTCHI_RAW_FRAMES_FOLDER FLIPPERGOTCHI_APP_FOLDER "/raw_frames"
+#define FLIPPERGOTCHI_SESSION_INDEX_FILE FLIPPERGOTCHI_APP_FOLDER "/session_index.txt"
+#define FLIPPERGOTCHI_MAX_LOG_INDEX (10000)
 
 typedef struct FlipperGotchiStorageLog FlipperGotchiStorageLog;
 
@@ -24,6 +26,26 @@ bool flippergotchi_storage_log_open_unique_ext(
     const char* folder,
     const char* prefix,
     const char* extension);
+
+/** Session-index hint helpers. A tiny persisted counter removes the per-folder
+    existence-scan from every action start; the caller still checks the hint
+    against all session artifacts before overwriting anything. */
+uint32_t flippergotchi_storage_log_next_session_index(FlipperGotchiStorageLog* log);
+bool flippergotchi_storage_log_set_next_session_index(
+    FlipperGotchiStorageLog* log,
+    uint32_t index);
+bool flippergotchi_storage_log_exists_at(
+    const FlipperGotchiStorageLog* log,
+    const char* folder,
+    const char* prefix,
+    const char* extension,
+    uint32_t index);
+bool flippergotchi_storage_log_open_at(
+    FlipperGotchiStorageLog* log,
+    const char* folder,
+    const char* prefix,
+    const char* extension,
+    uint32_t index);
 
 size_t flippergotchi_storage_log_write(
     FlipperGotchiStorageLog* log,

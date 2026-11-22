@@ -263,6 +263,8 @@ typedef struct {
     volatile bool stop_requested;
     bool running;
     uint32_t run_start_tick;
+    /** Shared index for every artifact of the current run. */
+    uint32_t log_session_index;
     bool outer_menu_visible;
     bool params_visible;
     FlipperGotchiOuterMode selected_outer_mode;
@@ -2311,16 +2313,69 @@ static void flippergotchi_raw_frame_state_reset_locked(FlipperGotchiApp* app) {
     app->raw_frame_truncated = false;
 }
 
+static bool flippergotchi_open_session_logs_locked(FlipperGotchiApp* app) {
+    static const char* const folders[] = {
+        FLIPPERGOTCHI_LOG_FOLDER,
+        FLIPPERGOTCHI_TELEMETRY_FOLDER,
+        FLIPPERGOTCHI_MODULES_FOLDER,
+        FLIPPERGOTCHI_WINDOWS_FOLDER,
+        FLIPPERGOTCHI_RAW_FRAMES_FOLDER,
+    };
+    static const char* const prefixes[] = {
+        FLIPPERGOTCHI_RAW_PREFIX,
+        FLIPPERGOTCHI_TELEMETRY_PREFIX,
+        FLIPPERGOTCHI_MODULE_PREFIX,
+        FLIPPERGOTCHI_WINDOWS_PREFIX,
+        FLIPPERGOTCHI_RAW_FRAME_PREFIX,
+    };
+    static const char* const extensions[] = {"log", "jsonl", "jsonl", "jsonl", "pcap"};
+
+    uint32_t index = flippergotchi_storage_log_next_session_index(app->raw_log);
+    while(index < FLIPPERGOTCHI_MAX_LOG_INDEX) {
+        bool collision = false;
+        for(size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
+            if(flippergotchi_storage_log_exists_at(
+                   app->raw_log, folders[i], prefixes[i], extensions[i], index)) {
+                collision = true;
+                break;
+            }
+        }
+        if(!collision) break;
+        index++;
+    }
+    if(index >= FLIPPERGOTCHI_MAX_LOG_INDEX) return false;
+
+    bool opened =
+        flippergotchi_storage_log_open_at(
+            app->raw_log, folders[0], prefixes[0], extensions[0], index) &&
+        flippergotchi_storage_log_open_at(
+            app->telemetry_log, folders[1], prefixes[1], extensions[1], index) &&
+        flippergotchi_storage_log_open_at(
+            app->action_log, folders[2], prefixes[2], extensions[2], index);
+    if(opened && flippergotchi_action_writes_windows(app->running_action)) {
+        opened =
+            flippergotchi_storage_log_open_at(
+                app->windows_log, folders[3], prefixes[3], extensions[3], index);
+    }
+    if(!opened) return false;
+
+    app->log_session_index = index;
+    /* Best effort: if this write fails the next run simply rescans once. */
+    flippergotchi_storage_log_set_next_session_index(app->raw_log, index + 1);
+    return true;
+}
+
 static bool flippergotchi_raw_frame_log_open_locked(FlipperGotchiApp* app) {
     if(flippergotchi_storage_log_is_open(app->raw_frame_log)) {
         return true;
     }
 
-    bool opened = flippergotchi_storage_log_open_unique_ext(
+    bool opened = flippergotchi_storage_log_open_at(
         app->raw_frame_log,
         FLIPPERGOTCHI_RAW_FRAMES_FOLDER,
         FLIPPERGOTCHI_RAW_FRAME_PREFIX,
-        "pcap");
+        "pcap",
+        app->log_session_index);
     if(opened) {
         flippergotchi_write_start_debug(
             app,
@@ -5326,21 +5381,7 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     flippergotchi_session_id_new(app);
 
     bool ready = flippergotchi_storage_log_ensure_dirs(app->raw_log) &&
-                 flippergotchi_storage_log_open_unique_ext(
-                     app->raw_log, FLIPPERGOTCHI_LOG_FOLDER, FLIPPERGOTCHI_RAW_PREFIX, "log") &&
-                 flippergotchi_storage_log_open_unique_ext(
-                     app->telemetry_log,
-                     FLIPPERGOTCHI_TELEMETRY_FOLDER,
-                     FLIPPERGOTCHI_TELEMETRY_PREFIX,
-                     "jsonl");
-    if(ready) {
-        ready = flippergotchi_storage_log_open_unique_ext(
-            app->action_log, FLIPPERGOTCHI_MODULES_FOLDER, FLIPPERGOTCHI_MODULE_PREFIX, "jsonl");
-    }
-    if(ready && flippergotchi_action_writes_windows(action)) {
-        ready = flippergotchi_storage_log_open_unique_ext(
-            app->windows_log, FLIPPERGOTCHI_WINDOWS_FOLDER, FLIPPERGOTCHI_WINDOWS_PREFIX, "jsonl");
-    }
+                 flippergotchi_open_session_logs_locked(app);
 
     if(ready) {
         flippergotchi_write_module_metadata_locked(app, "start");

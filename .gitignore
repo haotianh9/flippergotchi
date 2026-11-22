@@ -71,6 +71,7 @@ experiments/ab_multilocation/ab_*/devrun_*/
 # Walk Survey exports are regenerable from the Flipper; keep only derived reports
 experiments/walk_survey/walk_*/
 # Unattended Walk Survey devruns are regenerable; keep derived reports instead
+experiments/walk_survey/devrun_*/
 experiments/walk_survey_realtime/
 # Short hardware probe runs are regenerable
 experiments/fgcheck/
