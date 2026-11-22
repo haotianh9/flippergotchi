@@ -1,5 +1,6 @@
 #include "walk_session.h"
 
+#include <furi_hal_random.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +16,7 @@ void flippergotchi_walk_session_reset(
     session->active = true;
     session->receive_only = true;
     session->privacy_pseudonymous = true;
+    session->pseudonym_salt = furi_hal_random_get();
     session->crossover = crossover;
     session->duration_limit_ms = duration_limit_ms;
     session->boot_id = boot_id;

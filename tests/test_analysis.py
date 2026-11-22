@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -232,9 +233,14 @@ class UartDiagnosticsMatrixTest(unittest.TestCase):
 
 
 class WalkSurveyAnalysisTest(unittest.TestCase):
-    def _telemetry(self, tick_bssids):
+    def _telemetry(self, tick_bssids, reference=False):
         return [
-            {"type": "event", "tick": tick, "bssid": bssid}
+            {
+                "type": "event",
+                "tick": tick,
+                "bssid": bssid,
+                "walk_reference": "true" if reference else "false",
+            }
             for tick, bssid in tick_bssids
         ]
 
@@ -260,12 +266,35 @@ class WalkSurveyAnalysisTest(unittest.TestCase):
             (100, "aa"), (100, "bb"),
             (200, "aa"), (200, "bb"), (200, "cc"),
             (300, "xx"), (300, "yy"),
-        ])
+        ], reference=True)
         result = tool.segment_rf_context(walk, telemetry, 0.5)
         self.assertEqual(result["segment_count"], 2)
         self.assertEqual(result["segments"][0]["rf_context_segment"], 0)
         self.assertEqual(result["segments"][2]["rf_context_segment"], 1)
+        self.assertEqual(result["fingerprint_source"], "reference-scan telemetry only")
         self.assertIn("not proof", result["note"])
+
+    def test_rf_segmentation_ignores_non_reference_action_telemetry(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        walk = [
+            {"walk_event": "reference", "tick": 100, "walk_segment": 0},
+            {"walk_event": "reference", "tick": 200, "walk_segment": 0},
+        ]
+        # Only reference rows define fingerprints. The dense action telemetry
+        # between them shares no BSSIDs with either reference, so counting it
+        # would create a false environment switch.
+        telemetry = self._telemetry([
+            (100, "aa"), (100, "bb"),
+            (150, "qq"), (160, "rr"), (170, "ss"),
+            (200, "aa"), (200, "bb"),
+        ])
+        telemetry[-2]["walk_reference"] = "true"
+        telemetry[-1]["walk_reference"] = "true"
+        telemetry[0]["walk_reference"] = "true"
+        telemetry[1]["walk_reference"] = "true"
+        result = tool.segment_rf_context(walk, telemetry, 0.5)
+        self.assertEqual(result["segment_count"], 1)
+        self.assertEqual(result["segments"][1]["overlap_with_previous"], 1.0)
 
     def test_reliability_and_marks(self) -> None:
         tool = load_tool("analyze_walk_survey")
@@ -328,28 +357,92 @@ class IssueOneGatesTest(unittest.TestCase):
     def test_crossover_pairs_and_reliability_gate(self) -> None:
         tool = load_tool("analyze_walk_survey")
         windows = []
+        telemetry = []
         for i in range(1, 6):
             for arm, value in (("baseline", 1), ("adaptive", 3)):
+                tick = i * 100 + (-10 if arm == "baseline" else 10)
                 windows.append(
                     {
-                        "tick": i * 100,
+                        "tick": tick,
                         "arm": arm,
                         "pair_id": f"p{i:02d}",
                         "warmup": False,
                         "reference": False,
                         "observation": "valid",
                         "new_in_session": value,
+                        "actual_dwell_ms": 10000,
                         "rx_dropped_delta": 0,
                     }
                 )
-        result = tool.crossover_analysis(windows)
+                telemetry.extend(
+                    {"tick": tick, "bssid": f"{arm}_{i:02d}_{n}"} for n in range(value)
+                )
+        result = tool.crossover_analysis(windows, telemetry)
         self.assertEqual(result["paired_differences"], 5)
         self.assertGreater(result["adaptive_minus_baseline_mean"], 0)
+        self.assertEqual(result["per_arm"]["adaptive"]["arm_new_total"], 15)
+        self.assertEqual(result["per_arm"]["baseline"]["arm_new_total"], 5)
         self.assertTrue(result["reliability_gate_passed"])
 
         windows[0]["rx_dropped_delta"] = 99
-        dirty = tool.crossover_analysis(windows)
+        dirty = tool.crossover_analysis(windows, telemetry)
         self.assertFalse(dirty["reliability_gate_passed"])
+
+    def test_crossover_time_normalizes_unequal_dwell(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        windows = []
+        telemetry = []
+        for i in range(1, 6):
+            for arm, dwell, value in (("baseline", 40000, 20), ("adaptive", 20000, 20)):
+                tick = i * 1000 + (0 if arm == "baseline" else 500)
+                windows.append(
+                    {
+                        "tick": tick,
+                        "arm": arm,
+                        "pair_id": f"p{i:02d}",
+                        "warmup": False,
+                        "reference": False,
+                        "observation": "valid",
+                        "new_in_session": value,
+                        "actual_dwell_ms": dwell,
+                        "rx_dropped_delta": 0,
+                    }
+                )
+                telemetry.extend(
+                    {"tick": tick, "bssid": f"{arm}_{i:02d}_{n}"} for n in range(value)
+                )
+        result = tool.crossover_analysis(windows, telemetry)
+        # Raw discoveries are equal, but adaptive used half the observation time.
+        self.assertAlmostEqual(result["adaptive_minus_baseline_mean"], 0.5, places=3)
+        self.assertFalse(result["reliability_gate_passed"])  # time ratio 2.0 > 1.5
+
+    def test_crossover_reports_insufficient_data_explicitly(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        windows = [
+            {
+                "tick": 100,
+                "arm": "baseline",
+                "pair_id": "p01",
+                "warmup": False,
+                "reference": False,
+                "observation": "valid",
+                "new_in_session": 1,
+                "actual_dwell_ms": 1000,
+                "rx_dropped_delta": 0,
+            }
+        ]
+        result = tool.crossover_analysis(windows, [{"tick": 100, "bssid": "aa"}])
+        self.assertEqual(result["decision"], "insufficient-data")
+        self.assertIn("cannot judge", result["classification"])
+        self.assertFalse(result["reliability_gate_passed"])
+
+    def test_walk_pair_budget_supports_confirmatory_floor(self) -> None:
+        header = (ROOT / "firmware/flipper_app/services/walk_session.h").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(r"WALK_PAIR_LIMIT\s*\((\d+)\)", header)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(int(match.group(1)), 15)
 
     def test_stable_site_requires_ground_truth(self) -> None:
         tool = load_tool("analyze_walk_survey")
@@ -597,6 +690,36 @@ class MarginalFloorCalibrationTest(unittest.TestCase):
         rows = {r["floor_x100"]: r for r in cal.evaluate_rules([curve], (0, 50), (2,))}
         self.assertFalse(rows[0]["passes_conservative_gate"])
         self.assertTrue(rows[50]["passes_conservative_gate"])
+
+
+class ArchiveSafetyTest(unittest.TestCase):
+    def test_verify_local_copy_detects_size_and_checksum_mismatch(self) -> None:
+        tool = load_tool("archive_safety")
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.jsonl"
+            good.write_text('{"ok":true}\n', encoding="utf-8")
+            ok, reason = tool.verify_local_copy(good, good.stat().st_size, tool.md5_file(good))
+            self.assertTrue(ok, reason)
+
+            bad = tool.verify_local_copy(good, good.stat().st_size + 1, tool.md5_file(good))
+            self.assertFalse(bad[0])
+            self.assertIn("size", bad[1])
+
+            bad_md5 = tool.verify_local_copy(good, good.stat().st_size, "0" * 32)
+            self.assertFalse(bad_md5[0])
+            self.assertIn("md5", bad_md5[1])
+
+            missing = tool.verify_local_copy(Path(tmp) / "missing", 1, "0" * 32)
+            self.assertFalse(missing[0])
+
+    def test_deletion_blocked_by_any_verification_failure(self) -> None:
+        tool = load_tool("archive_safety")
+        verified = ["/ext/apps_data/flippergotchi/logs/session_1.log"]
+        self.assertEqual(tool.deletion_candidates(verified, [], True), verified)
+        self.assertEqual(tool.deletion_candidates(verified, [], False), [])
+        self.assertEqual(
+            tool.deletion_candidates(verified, ["checksum mismatch"], True), []
+        )
 
 
 if __name__ == "__main__":

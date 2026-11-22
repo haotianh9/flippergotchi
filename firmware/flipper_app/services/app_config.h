@@ -237,7 +237,7 @@
 
 /** Hash of the Walk-relevant config knobs. Update when changing any of them. */
 #ifndef FLIPPERGOTCHI_WALK_CONFIG_HASH
-#define FLIPPERGOTCHI_WALK_CONFIG_HASH ("walk-v2-passive-crossover")
+#define FLIPPERGOTCHI_WALK_CONFIG_HASH ("walk-v2.1-ref")
 #endif
 
 /** Optional operator duration budget in ms. 0 = operator stop only. */

@@ -28,6 +28,7 @@ import json
 import random
 import statistics
 import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,13 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(union) if union else 1.0
 
 
+def _is_reference_telemetry(row: dict[str, Any]) -> bool:
+    """True for telemetry produced by a strategy-independent reference scan."""
+    if row.get("walk_reference") in (True, "true", 1):
+        return True
+    return str(row.get("policy_reason", "")).startswith("walk-reference:")
+
+
 def segment_rf_context(
     walk: list[dict[str, Any]],
     telemetry: list[dict[str, Any]],
@@ -125,16 +133,20 @@ def segment_rf_context(
 ) -> dict[str, Any]:
     """Segment RF contexts using reference-scan BSSID fingerprints.
 
-    Each reference scan's fingerprint is the set of BSSIDs observed between it
-    and the previous reference scan. Consecutive fingerprints with Jaccard
-    overlap below `overlap_threshold` start a new segment. This detects *RF
-    environment change*, which is not the same as proving a physical move.
+    Each reference scan's fingerprint is the set of BSSIDs produced by that
+    standard passive scan (explicit `walk_reference` telemetry, falling back to
+    the `walk-reference:` policy reason for older logs). Non-reference action
+    telemetry is excluded so an adaptive/baseline dwell cannot masquerade as an
+    environment change. Consecutive fingerprints with Jaccard overlap below
+    `overlap_threshold` start a new segment. This detects *RF environment
+    change*, which is not the same as proving a physical move.
     """
     refs = [r for r in walk if r.get("walk_event") == "reference"]
     if not refs:
         return {
             "segments": [],
-            "method": "reference-scan BSSID fingerprint Jaccard overlap",
+            "method": "reference-scan telemetry BSSID fingerprint Jaccard overlap",
+            "fingerprint_source": "reference-scan telemetry only",
             "note": "no reference scans found; run with the Walk Survey firmware",
         }
 
@@ -148,7 +160,9 @@ def segment_rf_context(
         fp = {
             str(row.get("bssid"))
             for row in telemetry
-            if lo < _as_int(row.get("tick")) <= hi and row.get("bssid")
+            if lo < _as_int(row.get("tick")) <= hi
+            and row.get("bssid")
+            and _is_reference_telemetry(row)
         }
         overlap = None if prev_fp is None else round(_jaccard(prev_fp, fp), 4)
         if prev_fp is not None and overlap is not None and overlap < overlap_threshold:
@@ -169,7 +183,8 @@ def segment_rf_context(
         "segments": segments,
         "segment_count": segment_index + 1,
         "on_device_segment_tags": boundaries,
-        "method": "reference-scan BSSID fingerprint Jaccard overlap",
+        "method": "reference-scan telemetry BSSID fingerprint Jaccard overlap",
+        "fingerprint_source": "reference-scan telemetry only",
         "note": (
             "RF context change is not proof of a distinct physical location. "
             "Channel changes, occlusion and AP load can also alter fingerprints; "
@@ -275,19 +290,84 @@ def bootstrap_ci(values: list[float], seed: int = 20261120) -> list[float]:
     return [round(lo, 4), round(hi, 4)]
 
 
-def crossover_analysis(walk_windows: list[dict[str, Any]]) -> dict[str, Any]:
+def _window_observation_ms(row: dict[str, Any]) -> int | None:
+    """Actual observation time, including in-window start/stop overhead."""
+    ms = _as_int(row.get("actual_dwell_ms"))
+    if ms <= 0:
+        ms = _as_int(row.get("requested_dwell_ms"))
+    return ms if ms > 0 else None
+
+
+def _annotate_arm_discoveries(
+    walk_windows: list[dict[str, Any]],
+    telemetry: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Add per-arm discovery counts derived from telemetry, not global order.
+
+    `new_in_session` is cumulative for the whole walk, so the first arm is
+    structurally favoured. For each predeclared (pair, arm) block we walk its
+    windows in tick order and count BSSIDs first seen inside that arm. The
+    global counters remain available as legacy context.
+    """
+    annotated = [dict(row) for row in walk_windows]
+    tel = sorted(
+        (_as_int(row.get("tick")), str(row.get("bssid")))
+        for row in telemetry
+        if row.get("bssid")
+    )
+    groups: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+    for idx, row in enumerate(annotated):
+        arm = str(row.get("arm") or "")
+        if arm not in {"baseline", "adaptive"}:
+            continue
+        if row.get("warmup") in (True, "true") or row.get("reference") in (True, "true"):
+            continue
+        if str(row.get("observation") or "") == "failed":
+            continue
+        pair = str(row.get("pair_id") or "n/a")
+        groups[pair].append((_as_int(row.get("tick")), idx, arm))
+
+    for items in groups.values():
+        seen_by_arm: dict[str, set[str]] = {"baseline": set(), "adaptive": set()}
+        last_tick = min(tick for tick, _, _ in items) - 1
+        for tick, idx, arm in sorted(items):
+            interval = [bssid for t, bssid in tel if last_tick < t <= tick]
+            seen = seen_by_arm[arm]
+            fresh = [bssid for bssid in interval if bssid not in seen]
+            annotated[idx]["_new_in_arm"] = len(fresh)
+            seen.update(interval)
+            last_tick = max(last_tick, tick)
+
+    for row in annotated:
+        row["_observation_ms"] = _window_observation_ms(row)
+    return annotated
+
+
+def crossover_analysis(
+    walk_windows: list[dict[str, Any]],
+    telemetry: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Analyse balanced AB/BA blocks without silently excluding bad windows.
 
     Units are predeclared `pair_id` blocks; warmup and reference windows are
-    excluded by design, and every exclusion is counted. Reliability-gated
-    intervals only use pairs where neither arm lost UART bytes.
+    excluded by design, and every exclusion is counted. Pair comparisons use
+    per-arm discoveries divided by actual observation time, so unequal dwell
+    lengths cannot masquerade as a policy effect. Reliability-gated intervals
+    only use pairs where neither arm lost UART bytes.
     """
+    annotated = _annotate_arm_discoveries(walk_windows, telemetry or [])
     pairs: dict[str, dict[str, list[dict[str, Any]]]] = {}
-    exclusions = {"warmup": 0, "reference": 0, "failed_observation": 0, "unknown_arm": 0}
+    exclusions = {
+        "warmup": 0,
+        "reference": 0,
+        "failed_observation": 0,
+        "unknown_arm": 0,
+        "missing_time": 0,
+    }
     usable: dict[str, list[dict[str, Any]]] = {"baseline": [], "adaptive": []}
     arm_rows: dict[str, list[dict[str, Any]]] = {"baseline": [], "adaptive": []}
 
-    for row in walk_windows:
+    for row in annotated:
         arm = str(row.get("arm") or "")
         if arm not in usable:
             exclusions["unknown_arm"] += 1
@@ -302,17 +382,28 @@ def crossover_analysis(walk_windows: list[dict[str, Any]]) -> dict[str, Any]:
         if str(row.get("observation") or "") == "failed":
             exclusions["failed_observation"] += 1
             continue
+        if row.get("_observation_ms") is None:
+            exclusions["missing_time"] += 1
+            continue
         pair = str(row.get("pair_id") or "n/a")
         pairs.setdefault(pair, {"baseline": [], "adaptive": []})[arm].append(row)
         usable[arm].append(row)
 
     per_arm = {}
     for arm, rows in usable.items():
-        discoveries = [_as_int(r.get("new_in_session")) for r in rows]
+        global_discoveries = [_as_int(r.get("new_in_session")) for r in rows]
+        arm_discoveries = [_as_int(r.get("_new_in_arm")) for r in rows]
+        observed_ms = [_as_int(r.get("_observation_ms")) for r in rows]
+        total_discoveries = sum(arm_discoveries)
+        total_ms = sum(observed_ms)
         per_arm[arm] = {
             "windows": len(rows),
-            "discoveries_total": sum(discoveries),
-            "discoveries_mean": round(statistics.fmean(discoveries), 4) if discoveries else 0.0,
+            "global_new_in_session_total": sum(global_discoveries),
+            "arm_new_total": total_discoveries,
+            "observed_ms_total": total_ms,
+            "arm_discoveries_per_s": round(total_discoveries * 1000.0 / total_ms, 6)
+            if total_ms > 0
+            else None,
             "drop_windows": sum(1 for r in rows if _as_int(r.get("rx_dropped_delta")) > 0),
             "failure_windows": sum(
                 1
@@ -328,9 +419,15 @@ def crossover_analysis(walk_windows: list[dict[str, Any]]) -> dict[str, Any]:
     for pair, arms in sorted(pairs.items()):
         if not arms["baseline"] or not arms["adaptive"]:
             continue
-        b = statistics.fmean([_as_int(r.get("new_in_session")) for r in arms["baseline"]])
-        a = statistics.fmean([_as_int(r.get("new_in_session")) for r in arms["adaptive"]])
-        diff = round(a - b, 4)
+        b_new = sum(_as_int(r.get("_new_in_arm")) for r in arms["baseline"])
+        a_new = sum(_as_int(r.get("_new_in_arm")) for r in arms["adaptive"])
+        b_ms = sum(_as_int(r.get("_observation_ms")) for r in arms["baseline"])
+        a_ms = sum(_as_int(r.get("_observation_ms")) for r in arms["adaptive"])
+        if b_ms <= 0 or a_ms <= 0:
+            continue
+        b_rate = b_new * 1000.0 / b_ms
+        a_rate = a_new * 1000.0 / a_ms
+        diff = round(a_rate - b_rate, 6)
         diffs_all.append(diff)
         clean = all(
             _as_int(r.get("rx_dropped_delta")) == 0
@@ -339,38 +436,71 @@ def crossover_analysis(walk_windows: list[dict[str, Any]]) -> dict[str, Any]:
         )
         if clean:
             diffs_clean.append(diff)
+        time_ratio = round(max(a_ms, b_ms) / float(min(a_ms, b_ms)), 4)
         pair_rows.append(
             {
                 "pair_id": pair,
                 "baseline_windows": len(arms["baseline"]),
                 "adaptive_windows": len(arms["adaptive"]),
-                "adaptive_minus_baseline": diff,
+                "baseline_observed_ms": b_ms,
+                "adaptive_observed_ms": a_ms,
+                "baseline_arm_new": b_new,
+                "adaptive_arm_new": a_new,
+                "baseline_rate_per_s": round(b_rate, 6),
+                "adaptive_rate_per_s": round(a_rate, 6),
+                "adaptive_minus_baseline_rate_per_s": diff,
+                "observation_time_ratio": time_ratio,
+                "time_balanced": time_ratio <= 1.5,
                 "reliability_clean": clean,
             }
         )
 
     ci_all = bootstrap_ci(diffs_all)
     ci_clean = bootstrap_ci(diffs_clean)
+    sufficient = bool(telemetry) and len(diffs_all) >= 5 and len(diffs_clean) >= 5
+    clean_pairs = [p for p in pair_rows if p["reliability_clean"]]
+    reliability_ok = (
+        sufficient
+        and ci_clean[0] > 0
+        and sum(v["drop_windows"] for v in per_arm.values()) == 0
+        and all(p["time_balanced"] for p in clean_pairs)
+    )
+    decision = "insufficient-data" if not sufficient else "exploratory"
     return {
-        "units": "predeclared AB/BA pair blocks (cluster bootstrap)",
+        "units": "predeclared AB/BA pair blocks, per-arm discoveries per observed second",
+        "comparison_metric": "arm_new_total / observed_ms_total * 1000",
+        "observed_time_definition": (
+            "actual_dwell_ms for each window: real observation including "
+            "start/stop overhead inside that cycle; inter-cycle waits excluded"
+        ),
+        "discovery_definition": (
+            "per-arm first sightings derived from telemetry within each "
+            "predeclared (pair, arm) block; global new_in_session retained "
+            "separately for legacy context"
+        ),
+        "telemetry_available": bool(telemetry),
         "per_arm": per_arm,
         "pairs": pair_rows,
         "paired_differences": len(diffs_all),
-        "adaptive_minus_baseline_mean": round(statistics.fmean(diffs_all), 4) if diffs_all else None,
+        "adaptive_minus_baseline_mean": round(statistics.fmean(diffs_all), 6)
+        if diffs_all
+        else None,
         "ci95_all_pairs": ci_all,
         "ci95_reliability_clean_pairs": ci_clean,
         "exclusions": exclusions,
-        "reliability_gate_passed": (
-            len(diffs_clean) >= 5 and ci_clean[0] > 0 and
-            sum(v["drop_windows"] for v in per_arm.values()) == 0
-        ),
+        "reliability_gate_passed": reliability_ok,
+        "decision": decision,
         "classification": (
-            "moving exploratory blocks — not a stationary multi-location result"
+            "insufficient paired data — cannot judge A/B effect"
+            if decision == "insufficient-data"
+            else "moving exploratory blocks — not a stationary multi-location result"
         ),
         "note": (
-            "A positive paired interval here is still exploratory: time and RF "
-            "environment vary between adjacent blocks. Confirmatory claims need "
-            "stable-site ground truth and the reliability gate."
+            "Rates remove unequal dwell length as a confound, and per-arm first "
+            "sightings remove the global discovery-order advantage. A positive "
+            "paired interval is still exploratory: action mix and RF environment "
+            "vary between adjacent blocks. Confirmatory claims need stable-site "
+            "ground truth, time-balanced pairs and the reliability gate."
         ),
     }
 
@@ -473,10 +603,15 @@ def render_md(report: dict[str, Any]) -> str:
         "## Automated AB/BA crossover (exploratory)",
         "",
         f"- Classification: **{cross.get('classification', 'no crossover data')}**",
-        f"- Paired units: {cross.get('paired_differences', 0)} · "
-        f"adaptive − baseline mean: {cross.get('adaptive_minus_baseline_mean')}",
+        f"- Decision: **{cross.get('decision', 'insufficient-data')}** · "
+        f"paired units: {cross.get('paired_differences', 0)}",
+        f"adaptive − baseline rate: {cross.get('adaptive_minus_baseline_mean')} "
+        f"discoveries/s ({cross.get('comparison_metric', 'n/a')})",
         f"- 95% CI all pairs: {cross.get('ci95_all_pairs')} · "
         f"reliability-clean: {cross.get('ci95_reliability_clean_pairs')}",
+        f"- Time basis: {cross.get('observed_time_definition', 'n/a')}",
+        f"- Discovery basis: {cross.get('discovery_definition', 'n/a')}",
+
         f"- Reliability gate passed: **{cross.get('reliability_gate_passed', False)}**",
         f"- Exclusions: {cross.get('exclusions', {})}",
         "",
@@ -534,7 +669,7 @@ def analyse(
     records = load_records(bundle)
     manifest_path = bundle / "run_info.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
-    cross = crossover_analysis(records["walk_window"])
+    cross = crossover_analysis(records["walk_window"], records["telemetry"])
     report = {
         "type": "walk_survey_analysis",
         "bundle": repo_display(bundle),

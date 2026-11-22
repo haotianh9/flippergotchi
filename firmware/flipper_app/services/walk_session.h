@@ -13,7 +13,9 @@
 
 /** Automated crossover: fixed-length alternating AB/BA blocks. */
 #define FLIPPERGOTCHI_WALK_ARM_CYCLES (6)
-#define FLIPPERGOTCHI_WALK_PAIR_LIMIT (12)
+/* Default budget is above the 3 sites × 5 balanced pairs confirmatory floor;
+   site annotations are still required, so a long session alone is not proof. */
+#define FLIPPERGOTCHI_WALK_PAIR_LIMIT (30)
 
 /** Explicit safety stops (not the deferred marginal-value stop rule). */
 #define FLIPPERGOTCHI_WALK_BATTERY_STOP_PCT (10)
@@ -36,6 +38,8 @@ typedef struct {
     bool crossover;
     bool receive_only;
     bool privacy_pseudonymous;
+    /** Random per-session salt for exported `ap_xxxxxxxx` pseudonyms. */
+    uint32_t pseudonym_salt;
     uint32_t start_tick_ms;
     uint32_t duration_limit_ms;
 

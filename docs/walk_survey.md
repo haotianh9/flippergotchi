@@ -123,7 +123,9 @@ python tools/archive_flipper_data.py --port COM5 --label site-1 --apply
 Without `--apply` it is a verified dry run. Archives land under
 `experiments/device_archive/archive_<timestamp>_<label>/`. The manifest is written
 after every file, so an interrupted run can be continued with
-`--resume <archive-directory>`.
+`--resume <archive-directory>`. A checksum/size mismatch blocks every deletion
+in that run; resumed copies are re-verified rather than trusted from the
+manifest.
 
 The analyser emits discovery curves, RF-context segments, MARK timeline, device
 reliability, cluster-bootstrap paired intervals for AB/BA blocks, and an explicit
@@ -229,6 +231,37 @@ Firmware floor stays **off** unless that gate passes.
   26,944. Both runs had complete operator-stop footers and no restart.
 - If the counter is absent or corrupt, the firmware falls back to the previous
   per-folder scan once, so a pruned or restored SD card is still safe.
+
+### Data-correctness pass (Issue #1 PR 1–3, 2026-11-22)
+
+- Device-side RF fingerprints now come from the `completed_window` snapshot and
+  only from strategy-independent reference scans. Telemetry rows carry
+  `walk_reference`, and the analyser uses those rows (or the older
+  `walk-reference:` reason) for reference fingerprints; action telemetry is no
+  longer mistaken for an environment change. `config_hash` is now
+  `walk-v2.1-ref` to distinguish this definition from earlier logs.
+- A/B pairs are compared as **per-arm first sightings per observed second**,
+  where observed time is `actual_dwell_ms` (real dwell including start/stop
+  overhead, excluding inter-cycle waits). Per-arm first sightings are derived
+  from telemetry inside each predeclared pair/arm block; cumulative
+  `new_in_session` remains separate legacy context. Unequal arm time is
+  reported and a time ratio above 1.5 fails the clean gate. Fewer than five
+  usable pairs, no telemetry, or fewer than five clean pairs now produce an
+  explicit `insufficient-data` decision instead of a misleading exploratory
+  interval. The default pair budget is 30, above the 3-site × 5-pair
+  confirmatory floor, though site annotations are still mandatory.
+- Export pseudonyms use a random per-session FNV-1a salt and the walk header
+  records `pseudonym_scheme` (`session-fnv1a-salt-v1`); the salt itself is not
+  written out. The short hash is still not a cryptographic anonymity guarantee.
+- Archive verification moved to `tools/archive_safety.py`. Any checksum/size
+  mismatch now becomes a hard failure and blocks **all** deletion; `--resume`
+  re-verifies local copies against the device, and `--apply` only removes files
+  verified during the current run. A removed device file is skipped without
+  treating it as a fresh failure.
+- Re-running the old `persistent-check` bundle with these rules gives 2 RF
+  segments and an explicit `insufficient-data` A/B decision, so historic logs
+  cannot be promoted to confirmatory evidence. 31 regression tests, repository
+  checks and the Target 7 / API 87.1 FAP build pass.
 
 ### What the current data says about the auto pipeline
 

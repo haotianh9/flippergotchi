@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -20,6 +19,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, r"C:/Users/<user>/.ufbt/current/scripts")
 
 from flipper.storage import FlipperStorage  # noqa: E402
+from archive_safety import deletion_candidates, md5_file, verify_local_copy  # noqa: E402
 from run_flippergotchi_action import open_storage_with_retry  # noqa: E402
 
 APP_DATA = "/ext/apps_data/flippergotchi"
@@ -93,30 +93,53 @@ def main() -> int:
         "apply": bool(args.apply),
         "files": prior_files,
     }
-    verified: list[str] = list(already_verified)
-    failures: list[str] = []
+    current_verified: list[str] = []
+    current_failures: list[str] = []
 
     def write_manifest() -> None:
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
+    def prior_record(remote: str) -> dict[str, object] | None:
+        for item in manifest.get("files", []):  # type: ignore[union-attr]
+            if item.get("device_path") == remote:
+                return item
+        return None
+
     for subdir, remote in sorted(files, key=lambda item: item[1]):
-        if remote in already_verified and (destination / subdir / Path(remote).name).exists():
-            continue
         local = destination / subdir / Path(remote).name
         local.parent.mkdir(parents=True, exist_ok=True)
+        prior = prior_record(remote)
+
+        # Resume never trusts the manifest alone: re-check the existing local
+        # copy against the device's current size and checksum.
+        if prior and prior.get("verified") and local.is_file():
+            try:
+                remote_size = storage.size(remote)
+                remote_md5 = storage.hash_flipper(remote).strip().lower()
+                ok, reason = verify_local_copy(local, remote_size, remote_md5)
+            except Exception as exc:
+                ok, reason = False, repr(exc)
+            if ok:
+                prior["reverified_at"] = dt.datetime.now().astimezone().isoformat()
+                current_verified.append(remote)
+                write_manifest()
+                continue
+            current_failures.append(f"resume recheck {remote}: {reason}")
+
         remote_size = 0
+        remote_md5 = ""
+        local_md5 = ""
         try:
             remote_size = storage.size(remote)
             storage.receive_file(remote, str(local))
-            local_size = local.stat().st_size
             remote_md5 = storage.hash_flipper(remote).strip().lower()
-            local_md5 = hashlib.md5(local.read_bytes()).hexdigest()
-            ok = local_size == remote_size and local_md5 == remote_md5
+            local_md5 = md5_file(local)
+            ok, reason = verify_local_copy(local, remote_size, remote_md5)
         except Exception as exc:
-            ok = False
-            remote_md5 = local_md5 = ""
-            failures.append(f"{remote}: {exc}")
+            ok, reason = False, repr(exc)
 
+        if not ok:
+            current_failures.append(f"{remote}: {reason}")
         record = {
             "device_path": remote,
             "local_path": str(local).replace("\\", "/"),
@@ -124,36 +147,41 @@ def main() -> int:
             "md5": local_md5,
             "device_md5": remote_md5,
             "verified": ok,
+            "verification_reason": reason,
         }
+        if prior:
+            manifest["files"].remove(prior)  # type: ignore[union-attr]
         manifest["files"].append(record)  # type: ignore[union-attr]
         if ok:
-            verified.append(remote)
+            current_verified.append(remote)
         else:
-            print(f"VERIFY FAILED: {remote}")
+            print(f"VERIFY FAILED: {remote}: {reason}")
         write_manifest()
 
+    candidates = deletion_candidates(current_verified, current_failures, args.apply)
     removed: list[str] = []
-    if args.apply and not failures:
-        for remote in verified:
-            try:
-                storage.remove(remote)
-                removed.append(remote)
-            except Exception as exc:
-                failures.append(f"remove {remote}: {exc}")
+    for remote in candidates:
+        try:
+            if not storage.exist_file(remote):
+                continue
+            storage.remove(remote)
+            removed.append(remote)
+        except Exception as exc:
+            current_failures.append(f"remove {remote}: {exc}")
     manifest["removed_from_device"] = removed  # type: ignore[assignment]
-    manifest["failures"] = failures  # type: ignore[assignment]
+    manifest["failures"] = current_failures  # type: ignore[assignment]
 
     write_manifest()
     storage.stop()
 
     print(
-        f"Archived {len(verified)}/{len(files)} file(s) to {destination}; "
+        f"Verified {len(current_verified)}/{len(files)} file(s) this run to {destination}; "
         f"removed {len(removed)} from device."
     )
     print(f"Manifest: {manifest_path}")
-    if failures:
-        print("Failures:")
-        for item in failures:
+    if current_failures:
+        print("Failures (deletion was blocked):")
+        for item in current_failures:
             print(f"  {item}")
         return 1
     if not args.apply:

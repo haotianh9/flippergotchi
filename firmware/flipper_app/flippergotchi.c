@@ -265,6 +265,8 @@ typedef struct {
     uint32_t run_start_tick;
     /** Shared index for every artifact of the current run. */
     uint32_t log_session_index;
+    /** True only while a strategy-independent reference scan is running. */
+    bool walk_reference_active;
     bool outer_menu_visible;
     bool params_visible;
     FlipperGotchiOuterMode selected_outer_mode;
@@ -2095,15 +2097,22 @@ static void flippergotchi_log_router_link_snapshot(
         detail[0] != '\0' ? detail : "-");
 }
 
-static uint32_t flippergotchi_hash_bssid(const char* bssid) {
-    uint32_t hash = 2166136261UL;
+static uint32_t flippergotchi_hash_bssid_salted(const char* bssid, uint32_t salt) {
+    /* Internal dedup uses salt=0. Export pseudonyms use a per-session salt so
+       the same MAC cannot be linked across sessions by its `ap_xxxxxxxx` tag. */
+    uint32_t hash = 2166136261UL ^ salt;
     for(size_t i = 0; bssid && bssid[i] != '\0'; i++) {
         char c = flippergotchi_ascii_lower(bssid[i]);
         if(c == ':') continue;
         hash ^= (uint8_t)c;
         hash *= 16777619UL;
     }
+    hash ^= salt;
     return hash ? hash : 1UL;
+}
+
+static uint32_t flippergotchi_hash_bssid(const char* bssid) {
+    return flippergotchi_hash_bssid_salted(bssid, 0U);
 }
 
 static bool flippergotchi_hash_set_contains(
@@ -2543,7 +2552,8 @@ static void flippergotchi_write_telemetry_locked(
             app->escaped_bssid,
             sizeof(app->escaped_bssid),
             "ap_%08x",
-            (unsigned)flippergotchi_hash_bssid(telemetry->bssid));
+            (unsigned)flippergotchi_hash_bssid_salted(
+                telemetry->bssid, app->walk.pseudonym_salt));
         app->escaped_ssid[0] = '\0';
     } else {
         flippergotchi_json_escape(app->escaped_bssid, sizeof(app->escaped_bssid), telemetry->bssid);
@@ -2571,7 +2581,7 @@ static void flippergotchi_write_telemetry_locked(
         "{\"type\":\"event\",\"record_type\":\"%s\",\"kind\":\"%s\",\"outer_mode\":\"%s\","
         "\"transport_kind\":\"%s\",\"output_kind\":\"%s\",\"risk_level\":\"%s\","
         "\"api_version\":%u,\"session_id\":\"%s\",\"privacy_mode\":\"%s\","
-        "\"tick\":%lu,\"cycle\":%lu,"
+        "\"walk_reference\":%s,\"tick\":%lu,\"cycle\":%lu,"
         "\"action\":\"%s\",\"strategy\":\"%s\",\"stage\":\"%s\",\"policy_reason\":\"%s\","
         "\"active_channel\":%u,"
         "\"reported_channel\":%d,\"channel\":%d,\"channel_mismatch\":%s,"
@@ -2599,6 +2609,7 @@ static void flippergotchi_write_telemetry_locked(
         app->capabilities.api_version,
         app->session_id,
         pseudo ? "pseudonymous" : "raw",
+        bool_str(app->walk.active && app->walk_reference_active),
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
         flippergotchi_running_name(app),
@@ -3236,7 +3247,7 @@ static void flippergotchi_write_walk_event_locked(
         "\"schema_version\":%u,\"seq\":%lu,\"session_id\":\"%s\","
         "\"boot_id\":%u,\"build_id\":\"%s\",\"config_hash\":\"%s\","
         "\"utc_valid\":%s,\"utc_time\":\"%s\",\"receive_only\":%s,"
-        "\"privacy_mode\":\"%s\",\"scan_band\":\"2.4GHz\","
+        "\"privacy_mode\":\"%s\",\"pseudonym_scheme\":\"%s\",\"scan_band\":\"2.4GHz\","
         "\"duration_limit_ms\":%lu,\"tick\":%lu,\"cycle\":%lu,"
         "\"elapsed_ms\":%lu,\"walk_segment\":%u,\"segment_overlap_x100\":%lu,"
         "\"segment_evidence\":%s,\"walk_marks\":%lu,\"walk_references\":%lu,"
@@ -3263,6 +3274,7 @@ static void flippergotchi_write_walk_event_locked(
         app->walk.utc_valid ? utc : "",
         bool_str(app->walk.receive_only),
         app->walk.privacy_pseudonymous ? "pseudonymous" : "raw",
+        app->walk.privacy_pseudonymous ? "session-fnv1a-salt-v1" : "none",
         (unsigned long)app->walk.duration_limit_ms,
         (unsigned long)furi_get_tick(),
         (unsigned long)app->cycle_count,
@@ -5060,6 +5072,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
         app->running_action = decision.action;
+        app->walk_reference_active = walk_mode && is_reference;
         app->action_config.allowlist_ok =
             !flippergotchi_action_requires_allowlist(decision.action) ||
             policy_context.active_deauth_ready;
@@ -5198,15 +5211,22 @@ static int32_t flippergotchi_automation_worker(void* context) {
                 (uint32_t)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick()) -
                     cycle_start_ms);
 
+            /* Fingerprints must describe the completed observation window, not
+               the reset `app->window`. Only reference scans contribute: the
+               offline analyser uses the same strategy-independent rows, so an
+               action's dwell cannot masquerade as an environment change. */
+            const FlipperGotchiWindowStats* fp_window =
+                app->has_completed_window ? &app->completed_window : NULL;
             if(is_reference) {
+                if(fp_window) {
+                    for(size_t i = 0; i < fp_window->bssid_hash_count; i++) {
+                        flippergotchi_walk_fp_add(&app->walk, fp_window->bssid_hashes[i]);
+                    }
+                }
                 app->walk.references++;
                 flippergotchi_walk_fp_rotate(&app->walk);
                 if(app->walk.segment_evidence) {
                     app->walk.segments++;
-                }
-            } else {
-                for(size_t i = 0; i < app->window.bssid_hash_count; i++) {
-                    flippergotchi_walk_fp_add(&app->walk, app->window.bssid_hashes[i]);
                 }
             }
             if(is_reference ||
@@ -5221,6 +5241,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
         furi_mutex_acquire(app->io_mutex, FuriWaitForever);
         app->running_action = selected_action;
+        app->walk_reference_active = false;
         furi_mutex_release(app->io_mutex);
     }
 
