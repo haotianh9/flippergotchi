@@ -253,6 +253,11 @@ typedef struct {
     FlipperGotchiMissionState mission;
     FlipperGotchiCapabilityState capabilities;
     FlipperGotchiWindowStats window;
+    /** Completed window retained until the Walk Survey trace row is written.
+        The standard window writer resets `window`, so reading it after the
+        action returns would report zero APs for every walk cycle. */
+    FlipperGotchiWindowStats completed_window;
+    bool has_completed_window;
     volatile bool stop_requested;
     bool running;
     uint32_t run_start_tick;
@@ -2179,6 +2184,7 @@ static void flippergotchi_window_start_locked(
     uint32_t dwell_ms,
     uint32_t cycle_count) {
     flippergotchi_window_reset_locked(app);
+    app->has_completed_window = false;
     app->window.active = true;
     app->window.start_tick = furi_get_tick();
     app->window.cycle_count = cycle_count;
@@ -2588,6 +2594,11 @@ static void flippergotchi_write_telemetry_locked(
 
 static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char* reason) {
     if(!app->window.active) return;
+
+    /* Snapshot before the standard window writer zeroes `app->window`; the
+       Walk Survey trace row is written later in the cycle. */
+    app->completed_window = app->window;
+    app->has_completed_window = true;
 
     FlipperGotchiDwellWindow window = {
         .channel = app->window.channel,
@@ -3291,13 +3302,17 @@ static void flippergotchi_write_walk_window_locked(
     flippergotchi_uart_link_get_stats(app->uart, &uart_stats);
     uint64_t sd_written = flippergotchi_walk_sd_bytes_locked(app);
     uint32_t seq = flippergotchi_walk_next_seq(&app->walk);
-    int32_t rssi_mean = app->window.rssi_count > 0 ?
-                            (int32_t)(app->window.rssi_sum / (int32_t)app->window.rssi_count) :
+    /* The standard window writer resets `app->window` before we get here, so
+       use the snapshot taken when that window was finished. */
+    const FlipperGotchiWindowStats* stats =
+        app->has_completed_window ? &app->completed_window : &app->window;
+    int32_t rssi_mean = stats->rssi_count > 0 ?
+                            (int32_t)(stats->rssi_sum / (int32_t)stats->rssi_count) :
                             0;
     uint32_t rssi_missing =
-        app->window.rssi_count > 0 ?
-            (uint32_t)MAX(0, (int32_t)app->window.aps_seen - (int32_t)app->window.rssi_count) :
-            (uint32_t)app->window.aps_seen;
+        stats->rssi_count > 0 ?
+            (uint32_t)MAX(0, (int32_t)stats->aps_seen - (int32_t)stats->rssi_count) :
+            (uint32_t)stats->aps_seen;
 
     flippergotchi_write_json_and_stream(
         app,
@@ -3343,23 +3358,23 @@ static void flippergotchi_write_walk_window_locked(
         reason ? reason : "",
         flippergotchi_execution_outcome_name(outcome->execution),
         flippergotchi_observation_outcome_name(outcome->observation),
-        (unsigned int)app->window.aps_seen,
-        (unsigned int)app->window.new_in_window,
-        (unsigned int)app->window.new_in_session,
-        (unsigned int)app->window.known_repeat,
-        (unsigned int)app->window.mgmt_frames,
-        (unsigned int)app->window.ctrl_frames,
-        (unsigned int)app->window.data_frames,
-        (unsigned int)app->window.eapol,
-        (unsigned int)app->window.unique_transmitter_count,
-        (unsigned int)app->window.unique_receiver_count,
+        (unsigned int)stats->aps_seen,
+        (unsigned int)stats->new_in_window,
+        (unsigned int)stats->new_in_session,
+        (unsigned int)stats->known_repeat,
+        (unsigned int)stats->mgmt_frames,
+        (unsigned int)stats->ctrl_frames,
+        (unsigned int)stats->data_frames,
+        (unsigned int)stats->eapol,
+        (unsigned int)stats->unique_transmitter_count,
+        (unsigned int)stats->unique_receiver_count,
         (long)rssi_mean,
-        (int)app->window.rssi_min,
-        (int)app->window.rssi_max,
-        (unsigned int)app->window.rssi_count,
+        (int)stats->rssi_min,
+        (int)stats->rssi_max,
+        (unsigned int)stats->rssi_count,
         (unsigned long)rssi_missing,
-        (unsigned long)app->window.bssid_hash_count,
-        bool_str(app->window.bssid_hash_count >= COUNT_OF(app->window.bssid_hashes)),
+        (unsigned long)stats->bssid_hash_count,
+        bool_str(stats->bssid_hash_count >= COUNT_OF(stats->bssid_hashes)),
         (unsigned long)(uart_stats.rx_bytes > app->rx_snapshot ?
                             uart_stats.rx_bytes - app->rx_snapshot :
                             0),
@@ -5021,6 +5036,11 @@ static int32_t flippergotchi_automation_worker(void* context) {
            rotates channels, so attributing the observation to "whatever is active
            now" would file the evidence under the wrong belief cell. */
         app->survey_channel_used = policy_context.survey_channel;
+        /* Actions without a standard dwell window must not inherit a previous
+           cycle's completed-window snapshot. */
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        app->has_completed_window = false;
+        furi_mutex_release(app->io_mutex);
 
         if(decision.action == FlipperGotchiActionKindActiveDeauthTrial) {
             flippergotchi_active_trial_worker(app);

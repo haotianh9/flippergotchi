@@ -240,7 +240,12 @@ def session_header(walk: list[dict[str, Any]], manifest: dict[str, Any]) -> dict
                 "duration_limit_ms",
                 "completion_reason",
             ):
-                if key in row and key not in header:
+                # The header carries the initial "running" value; the footer is
+                # the authoritative final completion reason.
+                if key in row and (
+                    key not in header
+                    or (key == "completion_reason" and row.get("walk_event") == "footer")
+                ):
                     header[key] = row[key]
     header["walk_session_id"] = manifest.get("session_header", {}).get("walk_session_id")
     header["fap_sha256"] = manifest.get("fap_sha256")

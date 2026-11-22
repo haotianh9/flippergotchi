@@ -284,6 +284,18 @@ class WalkSurveyAnalysisTest(unittest.TestCase):
         self.assertEqual(rel["parser_errors_max"], 2)
         self.assertEqual(len(tool.marks(walk)), 1)
 
+    def test_session_header_prefers_footer_completion_reason(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        walk = [
+            {"walk_event": "header", "schema_version": 2,
+             "completion_reason": "running", "build_id": "test-build"},
+            {"walk_event": "footer", "completion_reason": "operator-stop"},
+        ]
+        header = tool.session_header(walk, {})
+        self.assertEqual(header["completion_reason"], "operator-stop")
+        self.assertEqual(header["schema_version"], 2)
+        self.assertEqual(header["build_id"], "test-build")
+
     def test_export_selection_keeps_windows_across_index_spaces(self) -> None:
         exporter = load_tool("export_walk_survey")
         listing = {

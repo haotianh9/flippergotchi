@@ -4,9 +4,10 @@ Walk Survey is the on-device, one-start collector described in
 [GitHub Issue #1 — One-start walk-along passive multi-site Survey](https://github.com/haotianh9/flippergotchi/issues/1).
 It is a distinct receive-only Survey capture profile, **not** the ordinary Auto mission.
 
-> **Status (2026-11-20): schema v2 implemented and hardware-validated in a 220 s
-> unattended run.** The run exercised pseudonymous telemetry, scripted MARKs, AB/BA
-> crossover, reference scans, export/manifest verification and analysis. The ≥30-minute
+> **Status (2026-11-22): schema v2 implemented and hardware-validated, including a
+> 20.5-minute on-device session.** The session exercised pseudonymous telemetry, AB/BA
+> crossover, reference scans, export/manifest verification and analysis. A later short
+> run validated scripted MARKs and non-zero per-window discovery counters. The ≥30-minute
 > *walking* field walk, manual MARK button press, synthetic UART stress run and
 > multi-site confirmatory A/B remain **not executed**.
 
@@ -167,6 +168,20 @@ Firmware floor stays **off** unless that gate passes.
 - Export verified 144 checksums; analyser found 67 pseudonymous BSSIDs, 1 RF segment and
   3 MARKs. AB/BA remains explicitly exploratory (reliability gate false, no ground truth).
 - Host stream captured 1,729/1,729 valid NDJSON lines after the 63-byte CDC chunk fix.
+
+### On-device session and window-counter fix (COM5, 2026-11-22)
+
+- A 20.5-minute operator-stopped session ran 112 cycles / 18 AB/BA arm starts with
+  18 reference scans and a complete footer. Export verified 155 checksums; analysis
+  found 240 pseudonymous BSSIDs and 4 RF-context segments. No MARK was pressed and the
+  reliability gate failed (RX queue saturation), so the A/B result stays exploratory.
+- That session exposed a data bug: `walk_window` rows reported zero `aps_seen` /
+  `new_in_session` because the standard window writer resets `app->window` before the
+  walk trace row is written. The firmware now snapshots the completed window and the
+  analyser reports the footer's final `completion_reason`.
+- Revalidated with a 75 s run: `walk_window` rows carry real counters (up to 24
+  `aps_seen`, 9 `new_in_session`), the scripted MARK fired at 30.6 s, and the host
+  stream had 0 invalid NDJSON lines.
 
 ### Earlier hardware smoke (COM5, pre-v2)
 
