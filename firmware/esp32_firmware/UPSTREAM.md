@@ -24,8 +24,9 @@ and `tools/init_esp32_firmware.ps1`.
 `master` tracks `origin/master`. The previously deployed customization branch is
 `flippergotchi-csi`. The current integration branch is
 `flippergotchi-v121-features`, based on the preserved
-`backup/flippergotchi-csi-20261123` snapshot; upstream features are ported into
-it one at a time. `vendor/ESP32Marauder` is never edited: its pointer is updated
+`backup/flippergotchi-csi-20261123` snapshot; both branches are pushed to the
+`haotianh9/ESP32Marauder` fork. Upstream features are ported into the integration
+branch one at a time. `vendor/ESP32Marauder` is never edited: its pointer is updated
 only from upstream, and it remains the clean comparison tree.
 
 A direct three-way rebase of all local CSI changes onto v1.21.0 produced 27
