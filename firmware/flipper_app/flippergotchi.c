@@ -31,6 +31,7 @@
 #include "services/text_util.h"
 #include "services/capability_state.h"
 #include "services/channel_scheduler.h"
+#include "services/file_stream.h"
 #include "services/host_stream.h"
 #include "services/router_speed_test_config.h"
 #include "services/router_session.h"
@@ -143,6 +144,8 @@ typedef struct {
     uint8_t channel;
     uint32_t scripted_marks_ms[FLIPPERGOTCHI_WALK_MAX_SCRIPTED_MARKS];
     uint8_t scripted_mark_count;
+    bool has_stream;
+    char stream_path[160];
 } FlipperGotchiLaunchConfig;
 
 typedef struct {
@@ -782,6 +785,7 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
         .startup_delay_ms = 2000,
         .has_channel = false,
         .channel = 0,
+        .has_stream = false,
     };
 
     if(!args || args[0] == '\0') {
@@ -836,6 +840,13 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
                 flippergotchi_equals_case_insensitive(key, "run") ||
                 flippergotchi_equals_case_insensitive(key, "autostart")) {
                 config.autostart = flippergotchi_parse_bool_token(value);
+            } else if(
+                flippergotchi_equals_case_insensitive(key, "stream") ||
+                flippergotchi_equals_case_insensitive(key, "stream_file")) {
+                if(value && value[0] != '\0') {
+                    snprintf(config.stream_path, sizeof(config.stream_path), "%s", value);
+                    config.has_stream = true;
+                }
             } else if(
                 flippergotchi_equals_case_insensitive(key, "mark") ||
                 flippergotchi_equals_case_insensitive(key, "mark_ms")) {
@@ -6511,31 +6522,36 @@ int32_t flippergotchi_app(void* p) {
 
     FlipperGotchiApp* app = flippergotchi_app_alloc();
     if(app) {
-        app->scripted_mark_count = launch_config.scripted_mark_count;
-        memcpy(
-            app->scripted_marks_ms,
-            launch_config.scripted_marks_ms,
-            sizeof(app->scripted_marks_ms));
+        if(launch_config.has_stream) {
+            flippergotchi_file_stream_send(
+                app->storage, app->host_stream, launch_config.stream_path);
+        } else {
+            app->scripted_mark_count = launch_config.scripted_mark_count;
+            memcpy(
+                app->scripted_marks_ms,
+                launch_config.scripted_marks_ms,
+                sizeof(app->scripted_marks_ms));
 
-        if(launch_config.has_action) {
-            flippergotchi_select_action(app, launch_config.action);
-            app->outer_menu_visible = false;
-            flippergotchi_refresh_selection_model(app, FlipperGotchiRunStateIdle, NULL);
+            if(launch_config.has_action) {
+                flippergotchi_select_action(app, launch_config.action);
+                app->outer_menu_visible = false;
+                flippergotchi_refresh_selection_model(app, FlipperGotchiRunStateIdle, NULL);
+            }
+
+            if(launch_config.has_channel) {
+                app->passive_csi_channel = launch_config.channel;
+                app->active_channel = launch_config.channel;
+                flippergotchi_channel_scheduler_init(&app->scheduler);
+                flippergotchi_channel_scheduler_add_candidate(&app->scheduler, launch_config.channel);
+            }
+
+            if(launch_config.autostart) {
+                furi_delay_ms(launch_config.startup_delay_ms);
+                flippergotchi_start_selected_action(app);
+            }
+
+            view_dispatcher_run(app->view_dispatcher);
         }
-
-        if(launch_config.has_channel) {
-            app->passive_csi_channel = launch_config.channel;
-            app->active_channel = launch_config.channel;
-            flippergotchi_channel_scheduler_init(&app->scheduler);
-            flippergotchi_channel_scheduler_add_candidate(&app->scheduler, launch_config.channel);
-        }
-
-        if(launch_config.autostart) {
-            furi_delay_ms(launch_config.startup_delay_ms);
-            flippergotchi_start_selected_action(app);
-        }
-
-        view_dispatcher_run(app->view_dispatcher);
         flippergotchi_app_free(app);
     } else {
         FURI_LOG_E(TAG, "Failed to allocate app");

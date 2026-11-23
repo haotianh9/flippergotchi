@@ -120,6 +120,16 @@ files are never touched:
 python tools/archive_flipper_data.py --port COM5 --label site-1 --apply
 ```
 
+If the Flipper CLI bulk-read path stalls on a large archive, use the framed
+host-stream transport instead. The FAP launches with `stream=<device-path>`,
+emits base64 records with size and CRC32 over COM6, and exits. The host verifies
+size, CRC32 and MD5 before any deletion:
+
+```bash
+python tools/archive_flipper_data.py --port COM5 --stream --stream-port COM6 \
+  --label site-1 --apply
+```
+
 Without `--apply` it is a verified dry run. Archives land under
 `experiments/device_archive/archive_<timestamp>_<label>/`. The manifest is written
 after every file, so an interrupted run can be continued with

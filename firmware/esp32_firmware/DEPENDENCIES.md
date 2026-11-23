@@ -15,7 +15,9 @@ gitignored. This file records the exact dependency so a release is reproducible.
 | Flipper-UART build flags | `CDCOnBoot=default`, `UploadMode=cdc`, `-DMARAUDER_FLIPPER -DMARAUDER_DEBUG_USB_BOOT` |
 
 `vendor/ESP32Marauder` remains the clean pinned *upstream reference* submodule
-(`e9fc000cb4029ea6b8a94c1447824c5bb6359a7f`). It is not the code we flash.
+(`d9197cf063cede379104ca8673c2d952d66575a3`, v1.21.0). It is not the code we
+flash, and it is never edited directly. Upstream features are ported into the
+owned `flippergotchi-v121-features` branch one at a time.
 
 ## Fresh-clone setup
 

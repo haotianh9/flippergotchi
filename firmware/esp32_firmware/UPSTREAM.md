@@ -14,18 +14,28 @@ and `tools/init_esp32_firmware.ps1`.
 
 - Upstream repo: `https://github.com/justcallmekoko/ESP32Marauder`
 - Fork repo: `https://github.com/haotianh9/ESP32Marauder`
-- Pinned reference commit: `e9fc000cb4029ea6b8a94c1447824c5bb6359a7f`
+- Pinned reference commit: `d9197cf063cede379104ca8673c2d952d66575a3` (v1.21.0)
 
 ## Current Remotes
 
 - `origin`: `https://github.com/haotianh9/ESP32Marauder.git`
 - `upstream`: `https://github.com/justcallmekoko/ESP32Marauder.git`
 
-`master` tracks `origin/master`. The working customization branch is `flippergotchi-csi`.
+`master` tracks `origin/master`. The previously deployed customization branch is
+`flippergotchi-csi`. The current integration branch is
+`flippergotchi-v121-features`, based on the preserved
+`backup/flippergotchi-csi-20261123` snapshot; upstream features are ported into
+it one at a time. `vendor/ESP32Marauder` is never edited: its pointer is updated
+only from upstream, and it remains the clean comparison tree.
+
+A direct three-way rebase of all local CSI changes onto v1.21.0 produced 27
+conflicts in `WiFiScan.cpp`, `CommandLine.cpp`, `settings.cpp`, and the boot
+wiring. That full rebase is intentionally deferred; do not recreate it by
+overwriting the owned tree from the submodule.
 
 ## Day-To-Day Workflow
 
-1. Work inside `esp32_firmware/ESP32Marauder` on branch `flippergotchi-csi`.
+1. Work inside `esp32_firmware/ESP32Marauder` on branch `flippergotchi-v121-features`.
 2. Build and flash from `esp32_firmware/ESP32Marauder/esp32_marauder`.
    - For Flipper runtime, use `CDCOnBoot=default,UploadMode=cdc` so Marauder stays on the
      GPIO UART pins but still flashes over native USB.

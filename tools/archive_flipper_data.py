@@ -20,7 +20,8 @@ sys.path.insert(0, r"C:/Users/<user>/.ufbt/current/scripts")
 
 from flipper.storage import FlipperStorage  # noqa: E402
 from archive_safety import deletion_candidates, md5_file, verify_local_copy  # noqa: E402
-from run_flippergotchi_action import open_storage_with_retry  # noqa: E402
+from fg_file_stream import stream_file  # noqa: E402
+from run_flippergotchi_action import detect_flipper_ports, open_storage_with_retry  # noqa: E402
 
 APP_DATA = "/ext/apps_data/flippergotchi"
 DATA_DIRS = ("logs", "telemetry", "modules", "windows", "raw_frames", "active_trials")
@@ -48,6 +49,16 @@ def main() -> int:
         help="Local root for the archive directory",
     )
     parser.add_argument("--label", default="", help="Optional archive label")
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="Export through FlipperGotchi's framed host stream instead of CLI bulk reads",
+    )
+    parser.add_argument(
+        "--stream-port",
+        default="auto",
+        help="Host-stream serial port for --stream (default: auto-detect)",
+    )
     parser.add_argument(
         "--apply",
         action="store_true",
@@ -83,6 +94,13 @@ def main() -> int:
         already_verified = set()
 
     storage = open_storage_with_retry(args.port, retries=15, delay_s=0.5)
+    stream_port = ""
+    if args.stream:
+        _control, detected_stream = detect_flipper_ports()
+        stream_port = detected_stream if args.stream_port == "auto" else args.stream_port
+        if not stream_port:
+            storage.stop()
+            raise SystemExit("--stream requires a host-stream port (use --stream-port)")
     files = collect_device_files(storage)
     manifest: dict[str, object] = {
         "type": "flippergotchi_device_archive",
@@ -91,6 +109,8 @@ def main() -> int:
         "device_root": APP_DATA,
         "destination": str(destination).replace("\\", "/"),
         "apply": bool(args.apply),
+        "transport": "host-stream" if args.stream else "cli-receive",
+        "stream_port": stream_port if args.stream else None,
         "files": prior_files,
     }
     current_verified: list[str] = []
@@ -129,9 +149,14 @@ def main() -> int:
         remote_size = 0
         remote_md5 = ""
         local_md5 = ""
+        stream_crc = ""
         try:
             remote_size = storage.size(remote)
-            storage.receive_file(remote, str(local))
+            if args.stream:
+                stream_result = stream_file(storage, stream_port, remote, local)
+                stream_crc = str(stream_result.get("crc32", ""))
+            else:
+                storage.receive_file(remote, str(local))
             remote_md5 = storage.hash_flipper(remote).strip().lower()
             local_md5 = md5_file(local)
             ok, reason = verify_local_copy(local, remote_size, remote_md5)
@@ -146,6 +171,7 @@ def main() -> int:
             "size": remote_size,
             "md5": local_md5,
             "device_md5": remote_md5,
+            "stream_crc32": stream_crc or None,
             "verified": ok,
             "verification_reason": reason,
         }

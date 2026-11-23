@@ -722,5 +722,36 @@ class ArchiveSafetyTest(unittest.TestCase):
         )
 
 
+class FileStreamProtocolTest(unittest.TestCase):
+    def test_framed_records_parse(self) -> None:
+        tool = load_tool("fgc_protocol")
+        begin = tool.BEGIN_RE.match(
+            "@FGC:FILE BEGIN path=/ext/apps_data/flippergotchi/logs/session_1.log "
+            "bytes=3 crc32=ieee"
+        )
+        self.assertIsNotNone(begin)
+        self.assertEqual(begin.group(2), "3")
+
+        data = tool.DATA_RE.match("@FGC:FILE DATA 0 YWJj")
+        self.assertIsNotNone(data)
+        self.assertEqual(data.group(2), "YWJj")
+
+        end = tool.END_RE.match(
+            "@FGC:FILE END path=/ext/apps_data/flippergotchi/logs/session_1.log "
+            "bytes=3 crc32=352441c2 status=ok"
+        )
+        self.assertIsNotNone(end)
+        self.assertEqual(end.group(4), "ok")
+
+        error = tool.ERROR_RE.match("@FGC:FILE ERROR path=/ext/x code=READ_FAILED")
+        self.assertIsNotNone(error)
+        self.assertEqual(error.group(2), "READ_FAILED")
+
+    def test_crc_matches_firmware_definition(self) -> None:
+        tool = load_tool("fgc_protocol")
+        self.assertEqual(tool.crc32(b"abc"), 0x352441C2)
+        self.assertEqual(tool.crc32(b"c", tool.crc32(b"ab")), 0x352441C2)
+
+
 if __name__ == "__main__":
     unittest.main()

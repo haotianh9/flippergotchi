@@ -160,3 +160,16 @@ bool flippergotchi_host_stream_send_line(FlipperGotchiHostStream* stream, const 
     flippergotchi_host_stream_send_next_chunk(stream);
     return true;
 }
+
+bool flippergotchi_host_stream_send_line_wait(
+    FlipperGotchiHostStream* stream,
+    const char* line,
+    uint32_t timeout_ms) {
+    uint32_t started = furi_get_tick();
+    while(!flippergotchi_host_stream_send_line(stream, line)) {
+        if(!flippergotchi_host_stream_ready(stream)) return false;
+        if((uint32_t)(furi_get_tick() - started) >= timeout_ms) return false;
+        furi_delay_ms(2);
+    }
+    return true;
+}
