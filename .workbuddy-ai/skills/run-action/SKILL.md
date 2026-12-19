@@ -44,6 +44,9 @@ reported as `stream_error`; an empty capture still is.
 | `Bench` | Scheduler Benchmark | Auto |
 | `Walk` | Walk Survey | Auto, Walk |
 | `StressSink` | UART Stress Sink | Walk |
+| `SDRSpec` | SDR Spectrum | SDR |
+| `SDRPwr` | SDR Power | SDR |
+| `SDRIQ` | SDR IQ Snapshot | SDR |
 | `APScan` | AP Scan | Discovery |
 | `Beacon` | Beacon Sniffer | Discovery |
 | `Packet` | Packet Sniffer | Discovery |
@@ -65,6 +68,12 @@ reported as `stream_error`; an empty capture still is.
 | `Profiles` | WiFi Profiles | Utility |
 | `Logs` | Logs/Session | Utility |
 | `Help` | Help | Utility |
+
+The `SDR*` tokens are receive-only Phase 2 actions. They require the ESP-SDR
+bridge on the Flipper UART (`FGCAP ... SDR:1`); all DSP stays on the ESP32.
+Use them for the on-device 115200-baud acceptance run, since the PC-side
+`tools/flipper_sdr_uart_soak.py` writes `fg*` directly to a serial port and
+cannot drive the Flipper UART path by itself.
 
 ## Examples
 
