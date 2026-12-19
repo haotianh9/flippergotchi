@@ -151,9 +151,16 @@ def analyse(target: Path) -> dict[str, Any]:
         "error_samples": parsed["errors"][:10],
         "flipper_health": health,
         "verdict": (
-            "complete"
-            if sent and parsed["frames_parsed"] == sent and not parsed["missing_frames"] and not parsed["errors"]
-            else "loss_or_corruption_detected"
+            "no_source_frames"
+            if not parsed["start"] and not parsed["end"] and not parsed["frames_parsed"]
+            else (
+                "complete"
+                if sent
+                and parsed["frames_parsed"] == sent
+                and not parsed["missing_frames"]
+                and not parsed["errors"]
+                else "loss_or_corruption_detected"
+            )
         ),
         "note": (
             "Sequence gaps localise loss; checksum/length errors localise corruption. "

@@ -382,10 +382,16 @@ def is_scheduler_driven(row: dict[str, Any]) -> bool:
     """True for the strategies that drive channel choice through the scheduler.
 
     `channels_scheduler_next()` is only reached when `use_scheduler_channel` is
-    set, which corresponds to the `activity-counters` (Packet Sniffer) and
-    `auto-policy` (Auto Agent) strategies in the retained data.
+    set, which corresponds to the `activity-counters` (Packet Sniffer),
+    `auto-policy` (Auto Agent) and `walk-survey-passive` (Walk Survey)
+    strategies in the retained data. Walk Survey uses the same channel
+    scheduler under a passive-only mission gate.
     """
-    return row.get("strategy") in ("activity-counters", "auto-policy")
+    return row.get("strategy") in (
+        "activity-counters",
+        "auto-policy",
+        "walk-survey-passive",
+    )
 
 
 def replay(rows: list[dict[str, Any]], policy: str, reward: str = "v2") -> dict[str, Any]:
@@ -538,14 +544,17 @@ def main() -> int:
     print(f"  -> windows that reached the score branch: {score_branches}/{len(rows)}")
 
     if args.json_out:
-        data = json.loads(args.json_out.read_text(encoding="utf-8"))
-        data["on_device_branch_usage"] = od
-        args.json_out.write_text(json.dumps(data, indent=2), encoding="utf-8")
-
-    if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(
-            json.dumps({"old": old, "new": new, "divergent_decisions": div}, indent=2),
+            json.dumps(
+                {
+                    "old": old,
+                    "new": new,
+                    "divergent_decisions": div,
+                    "on_device_branch_usage": od,
+                },
+                indent=2,
+            ),
             encoding="utf-8",
         )
         print(f"\nwrote {args.json_out}")

@@ -19,11 +19,15 @@ triggers:
 - Flipper Zero connected via USB to the computer
 - ESP32-S2 board connected to Flipper via GPIO UART (TX=13, RX=14)
 - ufbt installed (`pip install ufbt` or downloaded from Flipper releases)
-- Python `pyserial` installed for direct ESP32 serial
+- Python `pyserial` installed for direct ESP32 serial and host-stream capture. If the default
+  Python lacks it, use the ufbt-bundled Python at
+  `~/.ufbt/toolchain/x86_64-windows/python/python.exe`.
 
 ## Detecting the Flipper
 
-The Flipper appears as a USB CDC device. On Windows it's typically `COM5`, on Linux `/dev/ttyACM0`.
+The Flipper appears as two USB CDC interfaces while the app runs. On Windows, `COM5` is typically
+the control/RPC port and `COM6` is the host-stream port; on Linux the analogous paths are two
+`/dev/ttyACM*` devices. The host-stream CDC may appear or re-enumerate only after app launch.
 
 ### Verify Flipper is connected
 
@@ -64,19 +68,29 @@ Computer ──USB──> Flipper Zero
 
 Once both devices are connected and the FlipperGotchi app is running:
 
-1. The Flipper app will send `fgcap` on startup to probe ESP32 capabilities
-2. Check for `FGCAP API:2 FLAGS:...` in the raw log
+1. The Flipper app sends one `stopscan` on startup to clear an orphaned radio, then `fgcap` to
+   probe ESP32 capabilities. The next module log records `radio_state` `event=startup-recovery`.
+2. Check for `FGCAP API:2 FLAGS:...` in the raw log. After an unclean shutdown, API v1 can appear
+   until that recovery `stopscan` has run.
 3. If no response, check:
    - OTG power is enabled (Flipper app does this automatically)
    - UART pins are correctly wired (TX↔RX crossover)
    - ESP32 firmware was flashed with `-DMARAUDER_FLIPPER` flag
    - `CDCOnBoot=default` in the build config (not `cdc`)
+   - `start_debug.txt` contains `startup: radio recovery stopscan`
 
 ## Start USB CDC Live Stream
 
+Use the host-stream CDC (`COM6` in the usual Windows layout), not the control CDC (`COM5`):
+
 ```bash
-python tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/flipper_stream.ndjson --tee
+python tools/listen_flippergotchi_stream.py --port COM6 --out experiments/live/flipper_stream.ndjson --tee
 ```
+
+`COM6` may be absent until the app is launched and may re-enumerate when the app exits. For
+unattended runs, prefer `run_flippergotchi_action.py --capture-stream`, which starts capture after
+launch, retries the serial open, and keeps the capture through teardown and `loader close`. The
+firmware writes NDJSON in 63-byte chunks and applies a bounded 30 ms mirror wait per line.
 
 ## Provision WiFi on ESP32 (direct USB mode)
 
@@ -121,3 +135,5 @@ Notes:
 | Flipper app crashes on UART acquire | Expansion port not disabled | App should handle this; check `uart_link.c` |
 | ESP32 not in flash mode | IO0/EN not accessible | Currently requires manual button press; see README "Unattended Flashing Boundary" |
 | COM port not found | Driver issue | Install Flipper CDC drivers, check Device Manager |
+| No `COM6` after launch | Host CDC re-enumeration or app not in stream mode | Re-check after launch; if still absent, reconnect USB or reboot Flipper |
+| `FGCAP API:1` after a crash | Orphaned radio from unclean shutdown | Confirm next launch sent startup recovery `stopscan`; see `docs/radio_state_restore_acceptance.md` |

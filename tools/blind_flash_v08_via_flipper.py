@@ -39,7 +39,13 @@ from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
 APP_PATH = "/ext/apps/GPIO/esp_flasher.fap"
 
 def send_cli(storage: FlipperStorage, command: str, pause_s: float = 0.3) -> str:
-    result = storage.send_and_wait_prompt(command + "\r")
+    # The GUI can re-enumerate or briefly stop answering while a scene changes.
+    # Missing a prompt echo must not abort a whole flash sequence; the following
+    # command re-sends on the same handle after the same pause.
+    try:
+        result = storage.send_and_wait_prompt(command + "\r")
+    except Exception:
+        result = ""
     time.sleep(pause_s)
     if isinstance(result, (bytes, bytearray)):
         return result.decode("utf-8", errors="ignore")
@@ -91,7 +97,15 @@ def main() -> int:
         send_cli(storage, f'loader open "{APP_PATH}"', args.open_wait)
         print(send_cli(storage, "loader info", 0.3).strip())
 
-        # Start scene: first reset the attached ESP board, then put it into bootloader mode.
+        # Start scene order in the upstream ESP Flasher app:
+        # 0 Flash ESP, 1 Switch A, 2 Switch B, 3 Reset Board,
+        # 4 Enter Bootloader, 5 About.
+        def menu_top() -> None:
+            for _ in range(8):
+                send_key(storage, "up", "short", 0.12)
+
+        # Reset first, then put the attached ESP board into bootloader mode.
+        menu_top()
         send_down(storage, 3)
         send_key(storage, "ok", "short", args.scene_wait)
         time.sleep(1.5)
@@ -99,6 +113,7 @@ def main() -> int:
         send_cli(storage, "loader close", 0.5)
         send_cli(storage, f'loader open "{APP_PATH}"', args.open_wait)
 
+        menu_top()
         send_down(storage, 4)
         send_key(storage, "ok", "short", args.scene_wait)
         time.sleep(args.bootloader_wait)
@@ -107,28 +122,39 @@ def main() -> int:
         send_cli(storage, "loader close", 0.5)
         send_cli(storage, f'loader open "{APP_PATH}"', args.open_wait)
 
-        # Start scene: default item is now "Flash ESP"
+        menu_top()
         send_key(storage, "ok", "short", args.scene_wait)
 
-        # Browse scene default order:
-        # 0 Adv, 1 S3, 2 C5, 3 Boot, 4 Part, 5 NVS, 6 boot_app0, 7 AppA, 8 AppB, 9 fast, 10 slow
-        send_down(storage, 3)
-        send_key(storage, "ok", "short", args.scene_wait)
-        # File browser default first item: 00_flippergotchi_boot.bin
-        send_key(storage, "ok", "short", args.scene_wait)
+        # Browse scene order:
+        # 0 Bootloader, 1 Part Table, 2 NVS, 3 boot_app0, 4 FirmwareA,
+        # 5 FirmwareB, 6 FLASH-fast, 7 FLASH-slow.
+        # The file browser starts on the staged 00/01/02 files; force its top
+        # item before each selection so a previous choice cannot shift indices.
+        menu_top()
+        send_key(storage, "ok", "short", args.scene_wait)  # Bootloader
+        menu_top()
+        send_key(storage, "ok", "short", args.scene_wait)  # 00 bootloader
 
+        menu_top()
         send_down(storage, 1)
-        send_key(storage, "ok", "short", args.scene_wait)
+        send_key(storage, "ok", "short", args.scene_wait)  # Part Table
+        menu_top()
         send_down(storage, 1)
-        send_key(storage, "ok", "short", args.scene_wait)
+        send_key(storage, "ok", "short", args.scene_wait)  # 01 partitions
+        # Selecting a partition table opens a "No / Yes" address confirmation.
+        send_key(storage, "right", "short", args.scene_wait)  # focus Yes
+        send_key(storage, "ok", "short", args.scene_wait)  # activate Yes
 
-        send_down(storage, 3)
-        send_key(storage, "ok", "short", args.scene_wait)
+        menu_top()
+        send_down(storage, 4)
+        send_key(storage, "ok", "short", args.scene_wait)  # FirmwareA
+        menu_top()
         send_down(storage, 2)
-        send_key(storage, "ok", "short", args.scene_wait)
+        send_key(storage, "ok", "short", args.scene_wait)  # 02 firmware
 
-        send_down(storage, 3)
-        send_key(storage, "ok", "short", 0.5)
+        menu_top()
+        send_down(storage, 7)
+        send_key(storage, "ok", "short", 0.5)  # FLASH - slow
 
         print(f"Flash started; waiting {args.flash_wait:.0f}s for ESP Flasher to finish...")
         time.sleep(args.flash_wait)

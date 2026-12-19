@@ -8,11 +8,19 @@ This is expected; it is not a broken commit.
 
 ## Layer 1 — canonical raw experiments
 
-- Location: `experiments/`, one unique `devrun_*` / `ab_*` run ID per capture.
+- Location: `experiments/`, one unique `devrun_*` / `ab_*` run ID per capture,
+  including nested validation bundles such as
+  `experiments/walk_survey/live_validation_YYYY-MM-DD/devrun_*`.
 - The run's `run_info.json` is the manifest: artifact names, port, timing, and
   (where present) SHA-256 checksums.
-- Keep exactly one copy per run ID. Lesson material should reference the run ID,
-  not copy whole telemetry logs.
+- Raw `.log`, `.ndjson`, `.jsonl`, `.pcap`, `.pcapng`, `.csv` and partial-transfer
+  `.part` files are ignored at **any** depth under `experiments/`. The broader
+  `experiments/**/*.log` and `experiments/**/*.ndjson` rules exist specifically so
+  nested hardware-validation bundles cannot be staged by accident.
+- Keep `run_info.json`, sanitized `reports/*.json` and `reports/*.md`, and the
+  validation summary in Git. Lesson material should reference the run ID, not
+  copy whole telemetry logs. Synthetic fixtures under `tests/fixtures/` remain
+  explicitly unignored.
 - Sensitive captures (real SSIDs, client MACs, EAPOL, Wi-Fi profiles) stay in a
   controlled store outside the repo. `experiments/**/flippergotchi/wifi_profiles*.txt`
   is always ignored.

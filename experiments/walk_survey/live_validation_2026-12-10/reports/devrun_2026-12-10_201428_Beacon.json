@@ -1,0 +1,406 @@
+{
+  "type": "walk_survey_analysis",
+  "bundle": "experiments/walk_survey/live_validation_2026-12-10/devrun_2026-12-10_201428_Beacon",
+  "exported_at": null,
+  "control_port": "COM5",
+  "overlap_threshold": 0.5,
+  "session": {
+    "walk_session_id": null,
+    "fap_sha256": null,
+    "export_manifest_version": null,
+    "export_privacy_mode": null
+  },
+  "capture_material": {
+    "type": "capture_material_classification",
+    "classifier": "airgorah-style-bitmask-v1",
+    "crackable_rule": "handshake: M2 plus M1 or M3 for the same (bssid, station); pmkid: nonzero PMKID KDE with EAPOL-Key descriptor version 1..3",
+    "offline_only": true,
+    "no_password_recovery": true,
+    "available": false,
+    "aligned_to_walk_ticks": false,
+    "alignment": "no session UTC/tick anchor; timeline is pcap-relative only",
+    "source_files": [],
+    "bssids": [],
+    "material_timeline": [],
+    "message_timeline": [],
+    "summary": {
+      "bssids_total": 0,
+      "handshake_bssids": 0,
+      "pmkid_bssids": 0,
+      "crackable_bssids": 0,
+      "eapol_key_frames": 0,
+      "non_eapol_frames_skipped": 0
+    }
+  },
+  "tool_dependencies": {
+    "type": "analysis_dependency_policy",
+    "fail_closed": false,
+    "raw_pcap_available": false,
+    "tools": [
+      {
+        "name": "hashcat",
+        "available": null,
+        "path": null,
+        "status": "not-required",
+        "detail": "no offline password recovery requested"
+      },
+      {
+        "name": "aircrack-ng",
+        "available": null,
+        "path": null,
+        "status": "not-required",
+        "detail": "no offline password recovery requested"
+      },
+      {
+        "name": "hcxpcapngtool",
+        "available": null,
+        "path": null,
+        "status": "not-required",
+        "detail": "no offline password recovery requested"
+      },
+      {
+        "name": "tshark",
+        "available": null,
+        "path": null,
+        "status": "not-required",
+        "detail": "no Wireshark inspection requested"
+      }
+    ],
+    "degradation": [],
+    "note": "Optional tools are checked at the point of use. Missing tools are recorded here instead of aborting capture classification."
+  },
+  "crossover": {
+    "units": "predeclared AB/BA pair blocks, per-arm discoveries per observed second",
+    "comparison_metric": "arm_new_total / observed_ms_total * 1000",
+    "co_primary_metric": "arm_capture_material_total / observed_ms_total * 1000",
+    "primary_metrics": [
+      {
+        "name": "bssid_discovery_rate_per_s",
+        "available": true,
+        "definition": "arm_new_total / observed_ms_total * 1000"
+      },
+      {
+        "name": "crackable_material_rate_per_s",
+        "available": false,
+        "definition": "arm_capture_material_total / observed_ms_total * 1000; first crackable BSSID per arm from tick-aligned raw PCAP"
+      }
+    ],
+    "observed_time_definition": "actual_dwell_ms for each window: real observation including start/stop overhead inside that cycle; inter-cycle waits excluded",
+    "discovery_definition": "per-arm first sightings derived from telemetry within each predeclared (pair, arm) block; global new_in_session retained separately for legacy context",
+    "telemetry_available": true,
+    "per_arm": {
+      "baseline": {
+        "windows": 0,
+        "global_new_in_session_total": 0,
+        "arm_new_total": 0,
+        "arm_capture_material_total": 0,
+        "observed_ms_total": 0,
+        "arm_discoveries_per_s": null,
+        "arm_capture_material_per_s": null,
+        "drop_windows": 0,
+        "failure_windows": 0
+      },
+      "adaptive": {
+        "windows": 0,
+        "global_new_in_session_total": 0,
+        "arm_new_total": 0,
+        "arm_capture_material_total": 0,
+        "observed_ms_total": 0,
+        "arm_discoveries_per_s": null,
+        "arm_capture_material_per_s": null,
+        "drop_windows": 0,
+        "failure_windows": 0
+      }
+    },
+    "pairs": [],
+    "paired_differences": 0,
+    "adaptive_minus_baseline_mean": null,
+    "ci95_all_pairs": [
+      0.0,
+      0.0
+    ],
+    "ci95_reliability_clean_pairs": [
+      0.0,
+      0.0
+    ],
+    "capture_material_available": false,
+    "capture_material_sufficient": false,
+    "adaptive_minus_baseline_capture_mean": null,
+    "ci95_capture_all_pairs": [
+      0.0,
+      0.0
+    ],
+    "ci95_capture_clean_pairs": [
+      0.0,
+      0.0
+    ],
+    "co_primary_gate_passed": null,
+    "exclusions": {
+      "warmup": 0,
+      "reference": 0,
+      "failed_observation": 0,
+      "unknown_arm": 0,
+      "missing_time": 0
+    },
+    "reliability_gate_passed": false,
+    "decision": "insufficient-data",
+    "classification": "insufficient paired data — cannot judge A/B effect",
+    "note": "Rates remove unequal dwell length as a confound, and per-arm first sightings remove the global discovery-order advantage. A positive paired interval is still exploratory: action mix and RF environment vary between adjacent blocks. Confirmatory claims need stable-site ground truth, time-balanced pairs and the reliability gate."
+  },
+  "site_ground_truth": {
+    "operator_marks": 0,
+    "annotation_count": 0,
+    "distinct_stable_sites": 0,
+    "pairs_per_site": {},
+    "co_primary_status": "unavailable",
+    "confirmatory_gate_passed": false,
+    "reasons": [
+      "no independent stable-site annotations",
+      "fewer than 3 distinct annotated stable sites",
+      "fewer than 5 balanced pairs at each of 3 sites",
+      "UART reliability gate failed"
+    ],
+    "note": "RF context segments and MARK presses are candidates, not physical site ground truth. Only operator annotations or timestamp-aligned external notes can supply that, and they remain optional."
+  },
+  "discovery": {
+    "unique_bssids_total": 39,
+    "points": [
+      {
+        "tick": 33039,
+        "elapsed_ms": 0,
+        "unique_bssids": 1
+      },
+      {
+        "tick": 33180,
+        "elapsed_ms": 141,
+        "unique_bssids": 2
+      },
+      {
+        "tick": 34171,
+        "elapsed_ms": 1132,
+        "unique_bssids": 3
+      },
+      {
+        "tick": 34935,
+        "elapsed_ms": 1896,
+        "unique_bssids": 4
+      },
+      {
+        "tick": 35432,
+        "elapsed_ms": 2393,
+        "unique_bssids": 5
+      },
+      {
+        "tick": 35823,
+        "elapsed_ms": 2784,
+        "unique_bssids": 6
+      },
+      {
+        "tick": 36122,
+        "elapsed_ms": 3083,
+        "unique_bssids": 7
+      },
+      {
+        "tick": 36231,
+        "elapsed_ms": 3192,
+        "unique_bssids": 8
+      },
+      {
+        "tick": 36331,
+        "elapsed_ms": 3292,
+        "unique_bssids": 9
+      },
+      {
+        "tick": 36728,
+        "elapsed_ms": 3689,
+        "unique_bssids": 10
+      },
+      {
+        "tick": 36821,
+        "elapsed_ms": 3782,
+        "unique_bssids": 11
+      },
+      {
+        "tick": 41074,
+        "elapsed_ms": 8035,
+        "unique_bssids": 12
+      },
+      {
+        "tick": 41093,
+        "elapsed_ms": 8054,
+        "unique_bssids": 13
+      },
+      {
+        "tick": 41111,
+        "elapsed_ms": 8072,
+        "unique_bssids": 14
+      },
+      {
+        "tick": 41132,
+        "elapsed_ms": 8093,
+        "unique_bssids": 15
+      },
+      {
+        "tick": 41143,
+        "elapsed_ms": 8104,
+        "unique_bssids": 16
+      },
+      {
+        "tick": 41157,
+        "elapsed_ms": 8118,
+        "unique_bssids": 17
+      },
+      {
+        "tick": 41165,
+        "elapsed_ms": 8126,
+        "unique_bssids": 18
+      },
+      {
+        "tick": 41180,
+        "elapsed_ms": 8141,
+        "unique_bssids": 19
+      },
+      {
+        "tick": 41188,
+        "elapsed_ms": 8149,
+        "unique_bssids": 20
+      },
+      {
+        "tick": 41213,
+        "elapsed_ms": 8174,
+        "unique_bssids": 21
+      },
+      {
+        "tick": 41267,
+        "elapsed_ms": 8228,
+        "unique_bssids": 22
+      },
+      {
+        "tick": 41317,
+        "elapsed_ms": 8278,
+        "unique_bssids": 23
+      },
+      {
+        "tick": 41408,
+        "elapsed_ms": 8369,
+        "unique_bssids": 24
+      },
+      {
+        "tick": 41663,
+        "elapsed_ms": 8624,
+        "unique_bssids": 25
+      },
+      {
+        "tick": 43235,
+        "elapsed_ms": 10196,
+        "unique_bssids": 26
+      },
+      {
+        "tick": 45182,
+        "elapsed_ms": 12143,
+        "unique_bssids": 27
+      },
+      {
+        "tick": 45248,
+        "elapsed_ms": 12209,
+        "unique_bssids": 28
+      },
+      {
+        "tick": 45280,
+        "elapsed_ms": 12241,
+        "unique_bssids": 29
+      },
+      {
+        "tick": 45343,
+        "elapsed_ms": 12304,
+        "unique_bssids": 30
+      },
+      {
+        "tick": 45351,
+        "elapsed_ms": 12312,
+        "unique_bssids": 31
+      },
+      {
+        "tick": 45364,
+        "elapsed_ms": 12325,
+        "unique_bssids": 32
+      },
+      {
+        "tick": 45395,
+        "elapsed_ms": 12356,
+        "unique_bssids": 33
+      },
+      {
+        "tick": 45504,
+        "elapsed_ms": 12465,
+        "unique_bssids": 34
+      },
+      {
+        "tick": 45512,
+        "elapsed_ms": 12473,
+        "unique_bssids": 35
+      },
+      {
+        "tick": 45634,
+        "elapsed_ms": 12595,
+        "unique_bssids": 36
+      },
+      {
+        "tick": 45642,
+        "elapsed_ms": 12603,
+        "unique_bssids": 37
+      },
+      {
+        "tick": 45772,
+        "elapsed_ms": 12733,
+        "unique_bssids": 38
+      },
+      {
+        "tick": 45914,
+        "elapsed_ms": 12875,
+        "unique_bssids": 39
+      }
+    ],
+    "rationale": "Cumulative unique BSSIDs by first observation. Elapsed time uses device ticks; this is a discovery curve, not a policy comparison."
+  },
+  "rf_context": {
+    "segments": [],
+    "method": "reference-scan telemetry BSSID fingerprint Jaccard overlap",
+    "fingerprint_source": "reference-scan telemetry only",
+    "note": "no reference scans found; run with the Walk Survey firmware"
+  },
+  "reliability": {
+    "health_records": 0,
+    "outcome_records": 1,
+    "radio_state_records": 3,
+    "radio_startup_recovery_events": 1,
+    "radio_stop_command_events": 1,
+    "radio_worker_idle_events": 1,
+    "radio_router_teardown_events": 0,
+    "radio_disconnect_commands": [
+      "stopscan"
+    ],
+    "radio_cleanup_logged": true,
+    "uart_dropped_max_cumulative": 0,
+    "rx_queue_peak_max": 0,
+    "parser_errors_max": 0,
+    "battery_pct_min": null,
+    "battery_pct_max": null,
+    "sd_free_bytes_min": null,
+    "heap_free_bytes_min": null,
+    "heap_max_block_bytes_min": null,
+    "queue_cap_bytes": 2048,
+    "queue_cap_hit": false,
+    "note": "Counters are cumulative per record. A rising uart_dropped and a 2048-byte queue peak indicate RX saturation, which confounds any discovery-rate comparison for the affected windows."
+  },
+  "marks": [],
+  "record_counts": {
+    "walk": 0,
+    "walk_window": 0,
+    "window": 0,
+    "outcome": 1,
+    "radio_state": 3,
+    "telemetry": 39
+  },
+  "ab_note": "No controlled A/B conclusion is drawn. Multi-site stationary A/B (Issue #1 stage 6) requires separate randomised AB/BA blocks with confirmed stable sites; continuous walk data is exploratory only."
+}

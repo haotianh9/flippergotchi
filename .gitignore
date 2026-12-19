@@ -47,6 +47,12 @@ experiments/logs/
 *.csv
 *.jsonl
 
+# Raw captures from any experiment bundle, including nested validation run folders.
+# Manifests (*.json), derived reports (*.md) and explicit lesson links stay tracked.
+experiments/**/*.log
+experiments/**/*.ndjson
+experiments/**/*.part
+
 # Minimal synthetic fixtures are deliberately tracked so fresh clones can test.
 !tests/fixtures/**/*.jsonl
 !tests/fixtures/**/*.pcap
@@ -75,6 +81,11 @@ experiments/walk_survey/devrun_*/
 experiments/walk_survey_realtime/
 # Short hardware probe runs are regenerable
 experiments/fgcheck/
+# Synthetic UART stress devruns are regenerable; keep only derived reports
+experiments/uart_stress/devrun_*/
+# ESP-SDR probe devruns (raw IQ / spectrum frames) are regenerable; keep reports
+experiments/sdr_integration/devrun_*/
+experiments/**/*.iq
 # Walk window counter validation devrun is regenerable
 experiments/walk_window_fix/
 # Startup/heap validation devruns are regenerable

@@ -153,8 +153,10 @@ behaviour.
 - 22.4 s bounded run: `AP Scan -> Beacon Sniffer -> Beacon Sniffer`
 - ESP32 API v2, all four capabilities present (`CSI`, `WIFI_SESSION`, `LINK_RSSI`, `RAW_CSI`)
 - the module-metadata JSON no longer carries an `auto_allowed` key — that always-true field and the
-  compile-time gating flags were removed, so auto-eligibility is decided by runtime readiness only
-  (`requires_profile`, `requires_router_session`, `requires_allowlist`, `runnable`)
+  old compile-time gating flags were removed. Current eligibility is the registry's per-action
+  `auto_eligible` flag plus runtime gates (`runnable`, `requires_profile`,
+  `requires_router_session`, `requires_allowlist`, capabilities and mission state); it is not true
+  that every catalog action is auto-eligible
 - apart from that one dropped key, the emitted schema is unchanged from `auto_primary`
 
 This is the useful kind of negative result: a refactor that was supposed to be behaviour-neutral

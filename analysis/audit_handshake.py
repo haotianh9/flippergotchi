@@ -308,22 +308,28 @@ def audit(args) -> int:
 
     engine = "builtin"
     hashcat_recovered: dict[str, str] = {}
+    dependency_fallbacks: list[str] = []
     if args.use_hashcat:
         hashcat = find_hashcat(args.hashcat_bin)
         if not hashcat:
-            die("--use-hashcat requested but hashcat was not found "
-                "(install it or pass --hashcat-bin <path>).")
-        engine = "hashcat"
-        with tempfile.TemporaryDirectory(prefix="fg_audit_") as tmp:
-            hashcat_recovered = run_hashcat(
-                hashcat, allowed, wordlist, args.hashcat_rules,
-                args.hashcat_args, Path(tmp))
+            dependency_fallbacks.append(
+                "hashcat was not found; using the bounded built-in dictionary "
+                "instead of aborting the audit"
+            )
+            print("[dependency] hashcat missing; degraded to built-in dictionary")
+        else:
+            engine = "hashcat"
+            with tempfile.TemporaryDirectory(prefix="fg_audit_") as tmp:
+                hashcat_recovered = run_hashcat(
+                    hashcat, allowed, wordlist, args.hashcat_rules,
+                    args.hashcat_args, Path(tmp))
 
     report = {
         "tool": "audit_handshake",
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "capture": str(capture),
         "engine": engine,
+        "dependency_fallbacks": dependency_fallbacks,
         "owned_bssids": sorted({h.ap_mac.hex() for h in allowed}),
         "wordlist_size": len(wordlist),
         "records": [],

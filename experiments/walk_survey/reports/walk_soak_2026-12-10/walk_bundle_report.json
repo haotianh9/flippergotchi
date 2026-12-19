@@ -1,0 +1,1594 @@
+{
+  "type": "walk_bundle_report",
+  "report_version": "walk-bundle-report-v1",
+  "inputs": [
+    "experiments/walk_survey/devrun_2026-12-10_223806_Walk"
+  ],
+  "bundles": [
+    {
+      "bundle": "experiments/walk_survey/devrun_2026-12-10_223806_Walk",
+      "manifest": {
+        "status": "unavailable",
+        "errors": [
+          "manifest has no artifact_sha256 entries"
+        ],
+        "note": "run_info.json predates portable checksums; raw artifacts are covered by evidence-policy ignore rules, not verified here"
+      },
+      "review": {
+        "start_tick": 8649564,
+        "end_tick": 10449162,
+        "duration_ms": 1799598,
+        "unique_bssids": 153,
+        "discoveries_per_minute": 5.101,
+        "channel_coverage": {
+          "walk_windows": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "scheduler_windows": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "telemetry": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "union": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            10,
+            11,
+            12,
+            13,
+            14
+          ]
+        },
+        "uart_dropped_max_cumulative": 135889,
+        "rx_queue_peak_max": 2051,
+        "parser_errors_max": 0,
+        "incomplete_records": {
+          "json_parse_errors": 0,
+          "window_records_missing_choice_reason": 0,
+          "walk_windows_missing_time": 0,
+          "telemetry_rows_missing_bssid": 0
+        },
+        "incomplete_records_total": 0,
+        "cleanup_observed": true,
+        "radio_startup_recovery_events": 1,
+        "radio_disconnect_commands": [
+          "stopscan"
+        ]
+      },
+      "scheduler": {
+        "status": "available",
+        "reason": null,
+        "window_records": 107,
+        "scheduler_driven_windows": 107,
+        "on_device_status": "available",
+        "on_device_branch_usage": {
+          "no-candidates": 1,
+          "unvisited-observed": 11,
+          "score-coverage": 95
+        },
+        "on_device_score_branch_windows": 95,
+        "replay_status": "available",
+        "replay_policy": "new",
+        "replay_branch_usage": {
+          "score-coverage": 106
+        },
+        "replay_score_branch_windows": 106,
+        "replay_comparable_decisions": 106,
+        "replay_agreement_pct": 4.7,
+        "note": "Device counts come from retained choice_reason values; replay counts come from the Python port. No policy tuning is performed by this report."
+      },
+      "analysis": {
+        "type": "walk_survey_analysis",
+        "bundle": "experiments/walk_survey/devrun_2026-12-10_223806_Walk",
+        "exported_at": null,
+        "control_port": "COM5",
+        "overlap_threshold": 0.5,
+        "session": {
+          "walk_start_tick": 8649564,
+          "schema_version": 2,
+          "boot_id": 63865,
+          "build_id": "Nov 29 2026 12:21:35",
+          "config_hash": "walk-v2.1-ref",
+          "utc_valid": false,
+          "utc_time": "",
+          "receive_only": true,
+          "privacy_mode": "pseudonymous",
+          "scan_band": "2.4GHz",
+          "duration_limit_ms": 0,
+          "completion_reason": "operator-stop",
+          "walk_session_id": null,
+          "fap_sha256": null,
+          "export_manifest_version": null,
+          "export_privacy_mode": null
+        },
+        "capture_material": {
+          "type": "capture_material_classification",
+          "classifier": "airgorah-style-bitmask-v1",
+          "crackable_rule": "handshake: M2 plus M1 or M3 for the same (bssid, station); pmkid: nonzero PMKID KDE with EAPOL-Key descriptor version 1..3",
+          "offline_only": true,
+          "no_password_recovery": true,
+          "available": true,
+          "aligned_to_walk_ticks": false,
+          "alignment": "no session UTC/tick anchor; timeline is pcap-relative only",
+          "source_files": [
+            {
+              "path": "session_242.pcap",
+              "status": "classified",
+              "linktype": 105,
+              "records": 124,
+              "eapol_key_frames": 0
+            }
+          ],
+          "bssids": [],
+          "material_timeline": [],
+          "message_timeline": [],
+          "summary": {
+            "bssids_total": 0,
+            "handshake_bssids": 0,
+            "pmkid_bssids": 0,
+            "crackable_bssids": 0,
+            "eapol_key_frames": 0,
+            "non_eapol_frames_skipped": 124
+          }
+        },
+        "tool_dependencies": {
+          "type": "analysis_dependency_policy",
+          "fail_closed": false,
+          "raw_pcap_available": true,
+          "tools": [
+            {
+              "name": "hashcat",
+              "available": null,
+              "path": null,
+              "status": "not-required",
+              "detail": "no offline password recovery requested (raw PCAP was classified without recovery)"
+            },
+            {
+              "name": "aircrack-ng",
+              "available": null,
+              "path": null,
+              "status": "not-required",
+              "detail": "no offline password recovery requested (raw PCAP was classified without recovery)"
+            },
+            {
+              "name": "hcxpcapngtool",
+              "available": null,
+              "path": null,
+              "status": "not-required",
+              "detail": "no offline password recovery requested (raw PCAP was classified without recovery)"
+            },
+            {
+              "name": "tshark",
+              "available": null,
+              "path": null,
+              "status": "not-required",
+              "detail": "no Wireshark inspection requested"
+            }
+          ],
+          "degradation": [],
+          "note": "Optional tools are checked at the point of use. Missing tools are recorded here instead of aborting capture classification."
+        },
+        "crossover": {
+          "units": "predeclared AB/BA pair blocks, per-arm discoveries per observed second",
+          "comparison_metric": "arm_new_total / observed_ms_total * 1000",
+          "co_primary_metric": "arm_capture_material_total / observed_ms_total * 1000",
+          "primary_metrics": [
+            {
+              "name": "bssid_discovery_rate_per_s",
+              "available": true,
+              "definition": "arm_new_total / observed_ms_total * 1000"
+            },
+            {
+              "name": "crackable_material_rate_per_s",
+              "available": false,
+              "definition": "arm_capture_material_total / observed_ms_total * 1000; first crackable BSSID per arm from tick-aligned raw PCAP"
+            }
+          ],
+          "observed_time_definition": "actual_dwell_ms for each window: real observation including start/stop overhead inside that cycle; inter-cycle waits excluded",
+          "discovery_definition": "per-arm first sightings derived from telemetry within each predeclared (pair, arm) block; global new_in_session retained separately for legacy context",
+          "telemetry_available": true,
+          "per_arm": {
+            "baseline": {
+              "windows": 57,
+              "global_new_in_session_total": 7,
+              "arm_new_total": 8081,
+              "arm_capture_material_total": 0,
+              "observed_ms_total": 641054,
+              "arm_discoveries_per_s": 12.605802,
+              "arm_capture_material_per_s": 0.0,
+              "drop_windows": 0,
+              "failure_windows": 12
+            },
+            "adaptive": {
+              "windows": 55,
+              "global_new_in_session_total": 19,
+              "arm_new_total": 6118,
+              "arm_capture_material_total": 0,
+              "observed_ms_total": 533958,
+              "arm_discoveries_per_s": 11.45783,
+              "arm_capture_material_per_s": 0.0,
+              "drop_windows": 0,
+              "failure_windows": 10
+            }
+          },
+          "pairs": [
+            {
+              "pair_id": "p01",
+              "baseline_windows": 5,
+              "adaptive_windows": 4,
+              "baseline_observed_ms": 37357,
+              "adaptive_observed_ms": 42396,
+              "baseline_arm_new": 86,
+              "adaptive_arm_new": 124,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 2.302112,
+              "adaptive_rate_per_s": 2.924804,
+              "adaptive_minus_baseline_rate_per_s": 0.622692,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.1349,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p02",
+              "baseline_windows": 5,
+              "adaptive_windows": 4,
+              "baseline_observed_ms": 47544,
+              "adaptive_observed_ms": 40243,
+              "baseline_arm_new": 190,
+              "adaptive_arm_new": 288,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 3.996298,
+              "adaptive_rate_per_s": 7.156524,
+              "adaptive_minus_baseline_rate_per_s": 3.160226,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.1814,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p03",
+              "baseline_windows": 2,
+              "adaptive_windows": 3,
+              "baseline_observed_ms": 26301,
+              "adaptive_observed_ms": 30440,
+              "baseline_arm_new": 1164,
+              "adaptive_arm_new": 234,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 44.256872,
+              "adaptive_rate_per_s": 7.687254,
+              "adaptive_minus_baseline_rate_per_s": -36.569619,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.1574,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p04",
+              "baseline_windows": 2,
+              "adaptive_windows": 3,
+              "baseline_observed_ms": 26602,
+              "adaptive_observed_ms": 29686,
+              "baseline_arm_new": 0,
+              "adaptive_arm_new": 1437,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 0.0,
+              "adaptive_rate_per_s": 48.406656,
+              "adaptive_minus_baseline_rate_per_s": 48.406656,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.1159,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p05",
+              "baseline_windows": 4,
+              "adaptive_windows": 3,
+              "baseline_observed_ms": 48377,
+              "adaptive_observed_ms": 30281,
+              "baseline_arm_new": 725,
+              "adaptive_arm_new": 138,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 14.986461,
+              "adaptive_rate_per_s": 4.557313,
+              "adaptive_minus_baseline_rate_per_s": -10.429147,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.5976,
+              "time_balanced": false,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p06",
+              "baseline_windows": 4,
+              "adaptive_windows": 3,
+              "baseline_observed_ms": 48335,
+              "adaptive_observed_ms": 30805,
+              "baseline_arm_new": 453,
+              "adaptive_arm_new": 800,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 9.372091,
+              "adaptive_rate_per_s": 25.96981,
+              "adaptive_minus_baseline_rate_per_s": 16.597719,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.5691,
+              "time_balanced": false,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p07",
+              "baseline_windows": 4,
+              "adaptive_windows": 5,
+              "baseline_observed_ms": 48328,
+              "adaptive_observed_ms": 50640,
+              "baseline_arm_new": 715,
+              "adaptive_arm_new": 256,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 14.794736,
+              "adaptive_rate_per_s": 5.055292,
+              "adaptive_minus_baseline_rate_per_s": -9.739444,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.0478,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p08",
+              "baseline_windows": 4,
+              "adaptive_windows": 5,
+              "baseline_observed_ms": 48144,
+              "adaptive_observed_ms": 45550,
+              "baseline_arm_new": 588,
+              "adaptive_arm_new": 794,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 12.21336,
+              "adaptive_rate_per_s": 17.431394,
+              "adaptive_minus_baseline_rate_per_s": 5.218034,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.0569,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p09",
+              "baseline_windows": 4,
+              "adaptive_windows": 5,
+              "baseline_observed_ms": 48139,
+              "adaptive_observed_ms": 43613,
+              "baseline_arm_new": 787,
+              "adaptive_arm_new": 229,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 16.348491,
+              "adaptive_rate_per_s": 5.250728,
+              "adaptive_minus_baseline_rate_per_s": -11.097763,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.1038,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p10",
+              "baseline_windows": 5,
+              "adaptive_windows": 5,
+              "baseline_observed_ms": 57776,
+              "adaptive_observed_ms": 50641,
+              "baseline_arm_new": 771,
+              "adaptive_arm_new": 829,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 13.344641,
+              "adaptive_rate_per_s": 16.370135,
+              "adaptive_minus_baseline_rate_per_s": 3.025493,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.1409,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p11",
+              "baseline_windows": 5,
+              "adaptive_windows": 5,
+              "baseline_observed_ms": 57827,
+              "adaptive_observed_ms": 45602,
+              "baseline_arm_new": 1036,
+              "adaptive_arm_new": 308,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 17.915507,
+              "adaptive_rate_per_s": 6.75409,
+              "adaptive_minus_baseline_rate_per_s": -11.161417,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.2681,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p12",
+              "baseline_windows": 4,
+              "adaptive_windows": 5,
+              "baseline_observed_ms": 48285,
+              "adaptive_observed_ms": 43480,
+              "baseline_arm_new": 612,
+              "adaptive_arm_new": 244,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 12.674744,
+              "adaptive_rate_per_s": 5.611776,
+              "adaptive_minus_baseline_rate_per_s": -7.062968,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.1105,
+              "time_balanced": true,
+              "reliability_clean": true
+            },
+            {
+              "pair_id": "p13",
+              "baseline_windows": 5,
+              "adaptive_windows": 5,
+              "baseline_observed_ms": 57720,
+              "adaptive_observed_ms": 50581,
+              "baseline_arm_new": 304,
+              "adaptive_arm_new": 437,
+              "baseline_capture_material_new": 0,
+              "adaptive_capture_material_new": 0,
+              "baseline_rate_per_s": 5.266805,
+              "adaptive_rate_per_s": 8.639608,
+              "adaptive_minus_baseline_rate_per_s": 3.372802,
+              "baseline_capture_material_rate_per_s": 0.0,
+              "adaptive_capture_material_rate_per_s": 0.0,
+              "adaptive_minus_baseline_capture_rate_per_s": 0.0,
+              "observation_time_ratio": 1.1411,
+              "time_balanced": true,
+              "reliability_clean": true
+            }
+          ],
+          "paired_differences": 13,
+          "adaptive_minus_baseline_mean": -0.435134,
+          "ci95_all_pairs": [
+            -9.8925,
+            9.7224
+          ],
+          "ci95_reliability_clean_pairs": [
+            -9.8925,
+            9.7224
+          ],
+          "capture_material_available": false,
+          "capture_material_sufficient": false,
+          "adaptive_minus_baseline_capture_mean": null,
+          "ci95_capture_all_pairs": [
+            0.0,
+            0.0
+          ],
+          "ci95_capture_clean_pairs": [
+            0.0,
+            0.0
+          ],
+          "co_primary_gate_passed": null,
+          "exclusions": {
+            "warmup": 27,
+            "reference": 0,
+            "failed_observation": 22,
+            "unknown_arm": 0,
+            "missing_time": 0
+          },
+          "reliability_gate_passed": false,
+          "decision": "exploratory",
+          "classification": "moving exploratory blocks — not a stationary multi-location result",
+          "note": "Rates remove unequal dwell length as a confound, and per-arm first sightings remove the global discovery-order advantage. A positive paired interval is still exploratory: action mix and RF environment vary between adjacent blocks. Confirmatory claims need stable-site ground truth, time-balanced pairs and the reliability gate."
+        },
+        "site_ground_truth": {
+          "operator_marks": 5,
+          "annotation_count": 0,
+          "distinct_stable_sites": 0,
+          "pairs_per_site": {},
+          "co_primary_status": "unavailable",
+          "confirmatory_gate_passed": false,
+          "reasons": [
+            "no independent stable-site annotations",
+            "fewer than 3 distinct annotated stable sites",
+            "fewer than 5 balanced pairs at each of 3 sites",
+            "UART reliability gate failed"
+          ],
+          "note": "RF context segments and MARK presses are candidates, not physical site ground truth. Only operator annotations or timestamp-aligned external notes can supply that, and they remain optional."
+        },
+        "discovery": {
+          "unique_bssids_total": 153,
+          "points": [
+            {
+              "tick": 8649840,
+              "elapsed_ms": 162,
+              "unique_bssids": 1
+            },
+            {
+              "tick": 8649849,
+              "elapsed_ms": 171,
+              "unique_bssids": 2
+            },
+            {
+              "tick": 8649863,
+              "elapsed_ms": 185,
+              "unique_bssids": 3
+            },
+            {
+              "tick": 8649871,
+              "elapsed_ms": 193,
+              "unique_bssids": 4
+            },
+            {
+              "tick": 8649908,
+              "elapsed_ms": 230,
+              "unique_bssids": 5
+            },
+            {
+              "tick": 8649962,
+              "elapsed_ms": 284,
+              "unique_bssids": 6
+            },
+            {
+              "tick": 8650018,
+              "elapsed_ms": 340,
+              "unique_bssids": 7
+            },
+            {
+              "tick": 8650035,
+              "elapsed_ms": 357,
+              "unique_bssids": 8
+            },
+            {
+              "tick": 8650136,
+              "elapsed_ms": 458,
+              "unique_bssids": 9
+            },
+            {
+              "tick": 8650240,
+              "elapsed_ms": 562,
+              "unique_bssids": 10
+            },
+            {
+              "tick": 8650356,
+              "elapsed_ms": 678,
+              "unique_bssids": 11
+            },
+            {
+              "tick": 8650510,
+              "elapsed_ms": 832,
+              "unique_bssids": 12
+            },
+            {
+              "tick": 8651185,
+              "elapsed_ms": 1507,
+              "unique_bssids": 13
+            },
+            {
+              "tick": 8652120,
+              "elapsed_ms": 2442,
+              "unique_bssids": 14
+            },
+            {
+              "tick": 8653864,
+              "elapsed_ms": 4186,
+              "unique_bssids": 15
+            },
+            {
+              "tick": 8653894,
+              "elapsed_ms": 4216,
+              "unique_bssids": 16
+            },
+            {
+              "tick": 8653909,
+              "elapsed_ms": 4231,
+              "unique_bssids": 17
+            },
+            {
+              "tick": 8653987,
+              "elapsed_ms": 4309,
+              "unique_bssids": 18
+            },
+            {
+              "tick": 8654423,
+              "elapsed_ms": 4745,
+              "unique_bssids": 19
+            },
+            {
+              "tick": 8654438,
+              "elapsed_ms": 4760,
+              "unique_bssids": 20
+            },
+            {
+              "tick": 8654492,
+              "elapsed_ms": 4814,
+              "unique_bssids": 21
+            },
+            {
+              "tick": 8654507,
+              "elapsed_ms": 4829,
+              "unique_bssids": 22
+            },
+            {
+              "tick": 8654688,
+              "elapsed_ms": 5010,
+              "unique_bssids": 23
+            },
+            {
+              "tick": 8654744,
+              "elapsed_ms": 5066,
+              "unique_bssids": 24
+            },
+            {
+              "tick": 8655875,
+              "elapsed_ms": 6197,
+              "unique_bssids": 25
+            },
+            {
+              "tick": 8656466,
+              "elapsed_ms": 6788,
+              "unique_bssids": 26
+            },
+            {
+              "tick": 8656839,
+              "elapsed_ms": 7161,
+              "unique_bssids": 27
+            },
+            {
+              "tick": 8658828,
+              "elapsed_ms": 9150,
+              "unique_bssids": 28
+            },
+            {
+              "tick": 8658836,
+              "elapsed_ms": 9158,
+              "unique_bssids": 29
+            },
+            {
+              "tick": 8658876,
+              "elapsed_ms": 9198,
+              "unique_bssids": 30
+            },
+            {
+              "tick": 8658893,
+              "elapsed_ms": 9215,
+              "unique_bssids": 31
+            },
+            {
+              "tick": 8658910,
+              "elapsed_ms": 9232,
+              "unique_bssids": 32
+            },
+            {
+              "tick": 8658938,
+              "elapsed_ms": 9260,
+              "unique_bssids": 33
+            },
+            {
+              "tick": 8658954,
+              "elapsed_ms": 9276,
+              "unique_bssids": 34
+            },
+            {
+              "tick": 8659263,
+              "elapsed_ms": 9585,
+              "unique_bssids": 35
+            },
+            {
+              "tick": 8659570,
+              "elapsed_ms": 9892,
+              "unique_bssids": 36
+            },
+            {
+              "tick": 8663907,
+              "elapsed_ms": 14229,
+              "unique_bssids": 37
+            },
+            {
+              "tick": 8667399,
+              "elapsed_ms": 17721,
+              "unique_bssids": 38
+            },
+            {
+              "tick": 8670459,
+              "elapsed_ms": 20781,
+              "unique_bssids": 39
+            },
+            {
+              "tick": 8670798,
+              "elapsed_ms": 21120,
+              "unique_bssids": 40
+            },
+            {
+              "tick": 8676596,
+              "elapsed_ms": 26918,
+              "unique_bssids": 41
+            },
+            {
+              "tick": 8676698,
+              "elapsed_ms": 27020,
+              "unique_bssids": 42
+            },
+            {
+              "tick": 8676742,
+              "elapsed_ms": 27064,
+              "unique_bssids": 43
+            },
+            {
+              "tick": 8676746,
+              "elapsed_ms": 27068,
+              "unique_bssids": 44
+            },
+            {
+              "tick": 8676767,
+              "elapsed_ms": 27089,
+              "unique_bssids": 45
+            },
+            {
+              "tick": 8677197,
+              "elapsed_ms": 27519,
+              "unique_bssids": 46
+            },
+            {
+              "tick": 8677513,
+              "elapsed_ms": 27835,
+              "unique_bssids": 47
+            },
+            {
+              "tick": 8677664,
+              "elapsed_ms": 27986,
+              "unique_bssids": 48
+            },
+            {
+              "tick": 8677751,
+              "elapsed_ms": 28073,
+              "unique_bssids": 49
+            },
+            {
+              "tick": 8677859,
+              "elapsed_ms": 28181,
+              "unique_bssids": 50
+            },
+            {
+              "tick": 8678476,
+              "elapsed_ms": 28798,
+              "unique_bssids": 51
+            },
+            {
+              "tick": 8679545,
+              "elapsed_ms": 29867,
+              "unique_bssids": 52
+            },
+            {
+              "tick": 8679761,
+              "elapsed_ms": 30083,
+              "unique_bssids": 53
+            },
+            {
+              "tick": 8684127,
+              "elapsed_ms": 34449,
+              "unique_bssids": 54
+            },
+            {
+              "tick": 8686097,
+              "elapsed_ms": 36419,
+              "unique_bssids": 55
+            },
+            {
+              "tick": 8687104,
+              "elapsed_ms": 37426,
+              "unique_bssids": 56
+            },
+            {
+              "tick": 8689248,
+              "elapsed_ms": 39570,
+              "unique_bssids": 57
+            },
+            {
+              "tick": 8692203,
+              "elapsed_ms": 42525,
+              "unique_bssids": 58
+            },
+            {
+              "tick": 8693308,
+              "elapsed_ms": 43630,
+              "unique_bssids": 59
+            },
+            {
+              "tick": 8694056,
+              "elapsed_ms": 44378,
+              "unique_bssids": 60
+            },
+            {
+              "tick": 8697669,
+              "elapsed_ms": 47991,
+              "unique_bssids": 61
+            },
+            {
+              "tick": 8720394,
+              "elapsed_ms": 70716,
+              "unique_bssids": 62
+            },
+            {
+              "tick": 8720447,
+              "elapsed_ms": 70769,
+              "unique_bssids": 63
+            },
+            {
+              "tick": 8720568,
+              "elapsed_ms": 70890,
+              "unique_bssids": 64
+            },
+            {
+              "tick": 8733336,
+              "elapsed_ms": 83658,
+              "unique_bssids": 65
+            },
+            {
+              "tick": 8739209,
+              "elapsed_ms": 89531,
+              "unique_bssids": 66
+            },
+            {
+              "tick": 8741326,
+              "elapsed_ms": 91648,
+              "unique_bssids": 67
+            },
+            {
+              "tick": 8744999,
+              "elapsed_ms": 95321,
+              "unique_bssids": 68
+            },
+            {
+              "tick": 8751014,
+              "elapsed_ms": 101336,
+              "unique_bssids": 69
+            },
+            {
+              "tick": 8776196,
+              "elapsed_ms": 126518,
+              "unique_bssids": 70
+            },
+            {
+              "tick": 8785579,
+              "elapsed_ms": 135901,
+              "unique_bssids": 71
+            },
+            {
+              "tick": 8809598,
+              "elapsed_ms": 159920,
+              "unique_bssids": 72
+            },
+            {
+              "tick": 8828590,
+              "elapsed_ms": 178912,
+              "unique_bssids": 73
+            },
+            {
+              "tick": 8831937,
+              "elapsed_ms": 182259,
+              "unique_bssids": 74
+            },
+            {
+              "tick": 8838794,
+              "elapsed_ms": 189116,
+              "unique_bssids": 75
+            },
+            {
+              "tick": 8849915,
+              "elapsed_ms": 200237,
+              "unique_bssids": 76
+            },
+            {
+              "tick": 8852887,
+              "elapsed_ms": 203209,
+              "unique_bssids": 77
+            },
+            {
+              "tick": 8890500,
+              "elapsed_ms": 240822,
+              "unique_bssids": 78
+            },
+            {
+              "tick": 8890861,
+              "elapsed_ms": 241183,
+              "unique_bssids": 79
+            },
+            {
+              "tick": 8894275,
+              "elapsed_ms": 244597,
+              "unique_bssids": 80
+            },
+            {
+              "tick": 8896157,
+              "elapsed_ms": 246479,
+              "unique_bssids": 81
+            },
+            {
+              "tick": 8899706,
+              "elapsed_ms": 250028,
+              "unique_bssids": 82
+            },
+            {
+              "tick": 8908736,
+              "elapsed_ms": 259058,
+              "unique_bssids": 83
+            },
+            {
+              "tick": 8922331,
+              "elapsed_ms": 272653,
+              "unique_bssids": 84
+            },
+            {
+              "tick": 8922967,
+              "elapsed_ms": 273289,
+              "unique_bssids": 85
+            },
+            {
+              "tick": 8923712,
+              "elapsed_ms": 274034,
+              "unique_bssids": 86
+            },
+            {
+              "tick": 8925003,
+              "elapsed_ms": 275325,
+              "unique_bssids": 87
+            },
+            {
+              "tick": 8927020,
+              "elapsed_ms": 277342,
+              "unique_bssids": 88
+            },
+            {
+              "tick": 8931155,
+              "elapsed_ms": 281477,
+              "unique_bssids": 89
+            },
+            {
+              "tick": 8936452,
+              "elapsed_ms": 286774,
+              "unique_bssids": 90
+            },
+            {
+              "tick": 8969127,
+              "elapsed_ms": 319449,
+              "unique_bssids": 91
+            },
+            {
+              "tick": 8969750,
+              "elapsed_ms": 320072,
+              "unique_bssids": 92
+            },
+            {
+              "tick": 8969997,
+              "elapsed_ms": 320319,
+              "unique_bssids": 93
+            },
+            {
+              "tick": 8983328,
+              "elapsed_ms": 333650,
+              "unique_bssids": 94
+            },
+            {
+              "tick": 8983789,
+              "elapsed_ms": 334111,
+              "unique_bssids": 95
+            },
+            {
+              "tick": 8986753,
+              "elapsed_ms": 337075,
+              "unique_bssids": 96
+            },
+            {
+              "tick": 8987286,
+              "elapsed_ms": 337608,
+              "unique_bssids": 97
+            },
+            {
+              "tick": 8990355,
+              "elapsed_ms": 340677,
+              "unique_bssids": 98
+            },
+            {
+              "tick": 8990980,
+              "elapsed_ms": 341302,
+              "unique_bssids": 99
+            },
+            {
+              "tick": 8991046,
+              "elapsed_ms": 341368,
+              "unique_bssids": 100
+            },
+            {
+              "tick": 8994655,
+              "elapsed_ms": 344977,
+              "unique_bssids": 101
+            },
+            {
+              "tick": 9032274,
+              "elapsed_ms": 382596,
+              "unique_bssids": 102
+            },
+            {
+              "tick": 9032591,
+              "elapsed_ms": 382913,
+              "unique_bssids": 103
+            },
+            {
+              "tick": 9034336,
+              "elapsed_ms": 384658,
+              "unique_bssids": 104
+            },
+            {
+              "tick": 9035247,
+              "elapsed_ms": 385569,
+              "unique_bssids": 105
+            },
+            {
+              "tick": 9038178,
+              "elapsed_ms": 388500,
+              "unique_bssids": 106
+            },
+            {
+              "tick": 9043267,
+              "elapsed_ms": 393589,
+              "unique_bssids": 107
+            },
+            {
+              "tick": 9058015,
+              "elapsed_ms": 408337,
+              "unique_bssids": 108
+            },
+            {
+              "tick": 9060834,
+              "elapsed_ms": 411156,
+              "unique_bssids": 109
+            },
+            {
+              "tick": 9061006,
+              "elapsed_ms": 411328,
+              "unique_bssids": 110
+            },
+            {
+              "tick": 9062844,
+              "elapsed_ms": 413166,
+              "unique_bssids": 111
+            },
+            {
+              "tick": 9062979,
+              "elapsed_ms": 413301,
+              "unique_bssids": 112
+            },
+            {
+              "tick": 9067293,
+              "elapsed_ms": 417615,
+              "unique_bssids": 113
+            },
+            {
+              "tick": 9118024,
+              "elapsed_ms": 468346,
+              "unique_bssids": 114
+            },
+            {
+              "tick": 9135486,
+              "elapsed_ms": 485808,
+              "unique_bssids": 115
+            },
+            {
+              "tick": 9138711,
+              "elapsed_ms": 489033,
+              "unique_bssids": 116
+            },
+            {
+              "tick": 9153557,
+              "elapsed_ms": 503879,
+              "unique_bssids": 117
+            },
+            {
+              "tick": 9177673,
+              "elapsed_ms": 527995,
+              "unique_bssids": 118
+            },
+            {
+              "tick": 9195120,
+              "elapsed_ms": 545442,
+              "unique_bssids": 119
+            },
+            {
+              "tick": 9196627,
+              "elapsed_ms": 546949,
+              "unique_bssids": 120
+            },
+            {
+              "tick": 9339597,
+              "elapsed_ms": 689919,
+              "unique_bssids": 121
+            },
+            {
+              "tick": 9351464,
+              "elapsed_ms": 701786,
+              "unique_bssids": 122
+            },
+            {
+              "tick": 9401421,
+              "elapsed_ms": 751743,
+              "unique_bssids": 123
+            },
+            {
+              "tick": 9402033,
+              "elapsed_ms": 752355,
+              "unique_bssids": 124
+            },
+            {
+              "tick": 9402317,
+              "elapsed_ms": 752639,
+              "unique_bssids": 125
+            },
+            {
+              "tick": 9405025,
+              "elapsed_ms": 755347,
+              "unique_bssids": 126
+            },
+            {
+              "tick": 9405198,
+              "elapsed_ms": 755520,
+              "unique_bssids": 127
+            },
+            {
+              "tick": 9405371,
+              "elapsed_ms": 755693,
+              "unique_bssids": 128
+            },
+            {
+              "tick": 9407000,
+              "elapsed_ms": 757322,
+              "unique_bssids": 129
+            },
+            {
+              "tick": 9407490,
+              "elapsed_ms": 757812,
+              "unique_bssids": 130
+            },
+            {
+              "tick": 9447410,
+              "elapsed_ms": 797732,
+              "unique_bssids": 131
+            },
+            {
+              "tick": 9513534,
+              "elapsed_ms": 863856,
+              "unique_bssids": 132
+            },
+            {
+              "tick": 9513548,
+              "elapsed_ms": 863870,
+              "unique_bssids": 133
+            },
+            {
+              "tick": 9518462,
+              "elapsed_ms": 868784,
+              "unique_bssids": 134
+            },
+            {
+              "tick": 9524513,
+              "elapsed_ms": 874835,
+              "unique_bssids": 135
+            },
+            {
+              "tick": 9539981,
+              "elapsed_ms": 890303,
+              "unique_bssids": 136
+            },
+            {
+              "tick": 9542456,
+              "elapsed_ms": 892778,
+              "unique_bssids": 137
+            },
+            {
+              "tick": 9613627,
+              "elapsed_ms": 963949,
+              "unique_bssids": 138
+            },
+            {
+              "tick": 9614693,
+              "elapsed_ms": 965015,
+              "unique_bssids": 139
+            },
+            {
+              "tick": 9615300,
+              "elapsed_ms": 965622,
+              "unique_bssids": 140
+            },
+            {
+              "tick": 9616205,
+              "elapsed_ms": 966527,
+              "unique_bssids": 141
+            },
+            {
+              "tick": 9616521,
+              "elapsed_ms": 966843,
+              "unique_bssids": 142
+            },
+            {
+              "tick": 9626328,
+              "elapsed_ms": 976650,
+              "unique_bssids": 143
+            },
+            {
+              "tick": 9628343,
+              "elapsed_ms": 978665,
+              "unique_bssids": 144
+            },
+            {
+              "tick": 9697418,
+              "elapsed_ms": 1047740,
+              "unique_bssids": 145
+            },
+            {
+              "tick": 9899507,
+              "elapsed_ms": 1249829,
+              "unique_bssids": 146
+            },
+            {
+              "tick": 10155827,
+              "elapsed_ms": 1506149,
+              "unique_bssids": 147
+            },
+            {
+              "tick": 10282983,
+              "elapsed_ms": 1633305,
+              "unique_bssids": 148
+            },
+            {
+              "tick": 10288608,
+              "elapsed_ms": 1638930,
+              "unique_bssids": 149
+            },
+            {
+              "tick": 10324098,
+              "elapsed_ms": 1674420,
+              "unique_bssids": 150
+            },
+            {
+              "tick": 10352068,
+              "elapsed_ms": 1702390,
+              "unique_bssids": 151
+            },
+            {
+              "tick": 10352838,
+              "elapsed_ms": 1703160,
+              "unique_bssids": 152
+            },
+            {
+              "tick": 10397990,
+              "elapsed_ms": 1748312,
+              "unique_bssids": 153
+            }
+          ],
+          "rationale": "Cumulative unique BSSIDs by first observation. Elapsed time uses device ticks; this is a discovery curve, not a policy comparison."
+        },
+        "rf_context": {
+          "segments": [
+            {
+              "reference_tick": 8733401,
+              "bssid_count": 35,
+              "overlap_with_previous": null,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 8786039,
+              "bssid_count": 42,
+              "overlap_with_previous": 0.6383,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 8848877,
+              "bssid_count": 36,
+              "overlap_with_previous": 0.6957,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 8915643,
+              "bssid_count": 36,
+              "overlap_with_previous": 0.6,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 8976180,
+              "bssid_count": 48,
+              "overlap_with_previous": 0.6154,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9050030,
+              "bssid_count": 56,
+              "overlap_with_previous": 0.6774,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9124634,
+              "bssid_count": 53,
+              "overlap_with_previous": 0.7031,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9184140,
+              "bssid_count": 44,
+              "overlap_with_previous": 0.6167,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9244435,
+              "bssid_count": 48,
+              "overlap_with_previous": 0.614,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9318988,
+              "bssid_count": 43,
+              "overlap_with_previous": 0.6852,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9393422,
+              "bssid_count": 39,
+              "overlap_with_previous": 0.64,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9454241,
+              "bssid_count": 60,
+              "overlap_with_previous": 0.5968,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9520211,
+              "bssid_count": 48,
+              "overlap_with_previous": 0.6364,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9594561,
+              "bssid_count": 42,
+              "overlap_with_previous": 0.6364,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9668970,
+              "bssid_count": 54,
+              "overlap_with_previous": 0.6271,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9729868,
+              "bssid_count": 53,
+              "overlap_with_previous": 0.7258,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9788835,
+              "bssid_count": 47,
+              "overlap_with_previous": 0.6949,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9863333,
+              "bssid_count": 52,
+              "overlap_with_previous": 0.8,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 9936428,
+              "bssid_count": 49,
+              "overlap_with_previous": 0.7119,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 10002390,
+              "bssid_count": 50,
+              "overlap_with_previous": 0.7069,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 10063307,
+              "bssid_count": 51,
+              "overlap_with_previous": 0.6833,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 10136490,
+              "bssid_count": 55,
+              "overlap_with_previous": 0.6308,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 10210917,
+              "bssid_count": 37,
+              "overlap_with_previous": 0.5862,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 10269729,
+              "bssid_count": 27,
+              "overlap_with_previous": 0.561,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 10335621,
+              "bssid_count": 45,
+              "overlap_with_previous": 0.5,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            },
+            {
+              "reference_tick": 10408734,
+              "bssid_count": 39,
+              "overlap_with_previous": 0.7143,
+              "rf_context_segment": 0,
+              "walk_segment_tag": 0
+            }
+          ],
+          "segment_count": 1,
+          "on_device_segment_tags": 0,
+          "method": "reference-scan telemetry BSSID fingerprint Jaccard overlap",
+          "fingerprint_source": "reference-scan telemetry only",
+          "note": "RF context change is not proof of a distinct physical location. Channel changes, occlusion and AP load can also alter fingerprints; confirm sites with MARK or an independent time/location label."
+        },
+        "reliability": {
+          "health_records": 54,
+          "outcome_records": 161,
+          "radio_state_records": 3,
+          "radio_startup_recovery_events": 1,
+          "radio_stop_command_events": 1,
+          "radio_worker_idle_events": 1,
+          "radio_router_teardown_events": 0,
+          "radio_disconnect_commands": [
+            "stopscan"
+          ],
+          "radio_cleanup_logged": true,
+          "uart_dropped_max_cumulative": 135889,
+          "rx_queue_peak_max": 2051,
+          "parser_errors_max": 0,
+          "battery_pct_min": 100,
+          "battery_pct_max": 100,
+          "sd_free_bytes_min": 62732107776,
+          "heap_free_bytes_min": 25536,
+          "heap_max_block_bytes_min": 12792,
+          "queue_cap_bytes": 2048,
+          "queue_cap_hit": true,
+          "note": "Counters are cumulative per record. A rising uart_dropped and a 2048-byte queue peak indicate RX saturation, which confounds any discovery-rate comparison for the affected windows."
+        },
+        "marks": [
+          {
+            "tick": 8957527,
+            "elapsed_ms": 308445,
+            "segment": 0,
+            "detail": "mark #1 segment 0 arm adaptive source=scripted"
+          },
+          {
+            "tick": 9254907,
+            "elapsed_ms": 605825,
+            "segment": 0,
+            "detail": "mark #2 segment 0 arm baseline source=scripted"
+          },
+          {
+            "tick": 9558373,
+            "elapsed_ms": 909290,
+            "segment": 0,
+            "detail": "mark #3 segment 0 arm baseline source=scripted"
+          },
+          {
+            "tick": 9863346,
+            "elapsed_ms": 1214264,
+            "segment": 0,
+            "detail": "mark #4 segment 0 arm baseline source=scripted"
+          },
+          {
+            "tick": 10157784,
+            "elapsed_ms": 1508701,
+            "segment": 0,
+            "detail": "mark #5 segment 0 arm baseline source=scripted"
+          }
+        ],
+        "record_counts": {
+          "walk": 88,
+          "walk_window": 161,
+          "window": 107,
+          "outcome": 161,
+          "radio_state": 3,
+          "telemetry": 36810
+        },
+        "ab_note": "No controlled A/B conclusion is drawn. Multi-site stationary A/B (Issue #1 stage 6) requires separate randomised AB/BA blocks with confirmed stable sites; continuous walk data is exploratory only."
+      }
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "action": "Beacon",
+  "control_port": "COM5",
+  "stream_port": "COM6",
+  "wait_seconds": 15.0,
+  "delay_ms": 300,
+  "channel": null,
+  "mark_ms": [],
+  "capture_stream": true,
+  "artifacts": {
+    "session_log": "session_237.log",
+    "session_jsonl": "session_237.jsonl",
+    "module_jsonl": "module_237.jsonl",
+    "window_jsonl": "windows_237.jsonl",
+    "raw_frame_pcap": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "236",
+    "before_telemetry": "236",
+    "before_modules": "236",
+    "before_windows": "228",
+    "before_raw_frames": "69"
+  }
+}

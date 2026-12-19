@@ -4,11 +4,12 @@ Walk Survey is the on-device, one-start collector described in
 [GitHub Issue #1 — One-start walk-along passive multi-site Survey](https://github.com/haotianh9/flippergotchi/issues/1).
 It is a distinct receive-only Survey capture profile, **not** the ordinary Auto mission.
 
-> **Status (2026-11-22): schema v2 implemented and hardware-validated, including a
+> **Status (2026-11-29): schema v2/v2.1 implemented and hardware-validated, including a
 > 20.5-minute on-device session and a startup/heap fix.** The session exercised pseudonymous telemetry, AB/BA
-> crossover, reference scans, export/manifest verification and analysis. A later short
-> run validated scripted MARKs and non-zero per-window discovery counters. The ≥30-minute
-> *walking* field walk, manual MARK button press, synthetic UART stress run and
+> crossover, reference scans, export/manifest verification and analysis. Later short runs
+> validated scripted MARKs, non-zero per-window discovery counters, startup radio recovery,
+> framed v2 export/resume, router fallback teardown and complete host-stream capture. The
+> ≥30-minute *walking* field walk, manual MARK button press, synthetic UART stress run and
 > multi-site confirmatory A/B remain **not executed**.
 
 ## Why a separate mode
@@ -110,6 +111,25 @@ session header/provenance and the privacy mode; paths are bundle-relative. The v
 fails on missing files, checksum mismatch, absolute paths or raw artifacts in a default
 export.
 
+### One-command offline review
+
+For an operator-selected bundle (or a parent folder containing retained `devrun_*`
+bundles), use the combined report instead of running the three tools by hand:
+
+```bash
+python tools/report_walk_bundle.py \
+  experiments/walk_survey/live_validation_2026-12-10 \
+  --out-dir experiments/walk_survey/live_validation_2026-12-10/reports
+```
+
+It reuses the manifest verifier, the Walk analyzer and scheduler replay, then writes
+`walk_bundle_report.json` and `walk_bundle_report.md`. The report covers discoveries
+per minute, channel coverage, UART drops, incomplete records, cleanup evidence, RF
+segments, MARK events, capture-material availability and A/B status. A legacy manifest
+without `artifact_sha256` is reported as `unavailable`, not as corruption. If the
+scheduler-window file is empty, scheduler branch usage is `unavailable` — the report
+does not infer branches from `walk_window` records and does not tune policy.
+
 To move all generated session data off the Flipper instead of leaving it on the SD
 card, use the archive tool. It downloads logs/telemetry/modules/windows/raw frames,
 MD5-verifies each copy against the device, writes `manifest.json`, and only then
@@ -137,9 +157,27 @@ after every file, so an interrupted run can be continued with
 in that run; resumed copies are re-verified rather than trusted from the
 manifest.
 
+The framed export now uses the v2 contract: the FAP first emits
+`@FGC:FILE HELLO version=fgc-file-v2`, `BEGIN` carries `offset` and a
+`prefix_crc32` for the skipped bytes, and each `DATA` frame is labelled with its
+absolute byte offset. The archive tool resumes an interrupted `.part` file only
+after that prefix CRC matches the device; CRC32/MD5 and the pre-deletion safety
+gate are unchanged. The COM6 host-stream CDC can appear or re-enumerate only after the app
+launches, so the archive tool rediscovers it and retries the control port after the framed
+stream exits. It also refreshes the control CDC handle, waits for the COM6 reader to release, and
+retries a transient stream launch with a fresh handle. If a CDC window is lost mid-transfer, the
+contiguous `.part` prefix is preserved and retried with `stream_offset` and prefix-CRC verification
+before MD5. This keeps sequential `--stream` exports and `--resume` reliable on Windows.
+
+For `run_flippergotchi_action.py --capture-stream`, capture also starts only after launch,
+verifies the stream port, retries serial open, and stays open through worker teardown and
+`loader close`. A late read error after lines have been captured is not reported as a
+`stream_error`; an empty capture still is.
+
 The analyser emits discovery curves, RF-context segments, MARK timeline, device
 reliability, cluster-bootstrap paired intervals for AB/BA blocks, and an explicit
-stable-site gate. Optional annotations look like:
+stable-site gate. It also classifies raw PCAP evidence with an Airgorah-style
+bitmask (see below). Optional annotations look like:
 
 ```json
 [{"site_id": "home-desk", "stable": true, "pair_ids": ["p01", "p02", "p03", "p04", "p05"]}]
@@ -147,6 +185,60 @@ stable-site gate. Optional annotations look like:
 
 Without such independent labels the confirmatory gate **cannot** pass. RF context change
 is not physical-location proof: channel drift, occlusion and AP load also change fingerprints.
+
+## Crackable-material classifier (co-primary A/B metric)
+
+`analysis/capture_classifier.py` classifies raw 802.11 PCAPs with the same core
+state rules as Airgorah's `handshake.rs`: per `(bssid, station)` M1–M4 bitmasks,
+a handshake is crackable when `M2 && (M1 || M3)`, and PMKID is tracked separately
+with EAPOL-Key descriptor version `1..=3`. It emits `handshake`, `pmkid` and
+first-seen timestamps, but performs **no password recovery** and writes no
+hashcat lines. Flipper never runs this stage.
+
+```bash
+python analysis/capture_classifier.py experiments/walk_survey/walk_<timestamp>_<label> \
+  --json-out experiments/walk_survey/capture_material.json
+```
+
+The Walk Survey analyser runs this automatically. When `utc_time` is valid in
+the session header, pcap epoch timestamps are converted to device ticks using
+header `utc_time - tick`, so “first crackable material per BSSID” becomes a
+**co-primary** AB/BA metric alongside first BSSID discovery. It uses the same
+pairs, per-arm first-sighting rule, actual observation time and reliability gate.
+If raw PCAP was not exported (`--include-raw`) or UTC was invalid, the metric is
+reported as unavailable; it is never silently treated as zero. When the metric
+is available and fails its paired gate, the stable-site confirmatory gate also
+fails (`co-primary crackable-material gate failed`).
+
+```bash
+python analysis/analyze_walk_survey.py <bundle> \
+  --json-out ... --md-out ... \
+  [--check-recovery-tools] [--check-tshark]
+```
+
+Optional recovery tools are checked only when explicitly requested, and missing
+tools degrade the report instead of aborting analysis. The existing
+`analysis/audit_handshake.py --use-hashcat` path also falls back to its bounded
+built-in dictionary with a `dependency_fallbacks` report entry when hashcat is
+absent.
+
+## Radio state restore checklist
+
+Normal stops write `radio_state` module records (`stop-command`, `worker-idle`);
+the analyser reports `radio_cleanup_logged` and counts
+`radio_startup_recovery_events`, `radio_router_teardown_events` and
+`radio_disconnect_commands`. Each record carries `disconnect_command`, naming the
+command actually used.
+
+Router-transport actions always keep teardown in the worker so `stopscan` cannot race it.
+API v2 uses worker-owned `wifi -disconnect`; if `wifi -connect` reports `CONNECT_FAILED`
+twice, the worker tries one legacy `join` fallback and the recorded command becomes
+worker-owned `stopscan` even when that fallback fails. Crash and power-cycle recovery
+are verified by the next boot, not by the crashed process: the next launch sends one
+`stopscan` and records `event=startup-recovery` before new telemetry is written.
+
+The authoritative hardware checklist and 2026-11-29 evidence are in
+[`radio_state_restore_acceptance.md`](radio_state_restore_acceptance.md).
 
 ## UART synthetic stress (P0 tooling)
 
@@ -162,8 +254,13 @@ python analysis/verify_uart_stress.py <bundle> \
 ```
 
 The verifier reconciles sender start/end counts, sequence gaps, checksum/length errors,
-achieved source rate and Flipper RX drops/queue peak. **No stress run has been performed
-yet**, so the bottleneck hypothesis remains open.
+achieved source rate and Flipper RX drops/queue peak. A 2026-12-10 attempt compiled and staged
+the source but could not put the ESP32 into bootloader mode through the TX/RX-only Flipper
+wiring; no `FGSTRESS` frames were captured, and the verifier correctly reports
+`no_source_frames`. A 12 s diagnostic on 2026-12-11 still showed 443 boot records, zero `FGSTRESS`
+frames and zero `FGCAP` responses; see `experiments/uart_stress/attempt_2026-12-10.md` for the
+manual `BOOT`/`RESET` recovery required before repeating the run. The bottleneck hypothesis remains
+open.
 
 ## Stop-rule shadow evaluation (P3)
 
@@ -182,13 +279,14 @@ Firmware floor stays **off** unless that gate passes.
 | Stage | Work | Status |
 | --- | --- | --- |
 | P0 | UART diagnostic hardware acceptance | Done — 2026-11-20 Experiment 1 |
-| P0 | Synthetic ESP32→Flipper UART stress | Tooling implemented; hardware run pending |
+| P0 | Synthetic ESP32→Flipper UART stress | Attempted 2026-12-10; blocked on manual BOOT/RESET, no valid frames |
 | P1 | Walk Survey passive profile, one-start, persistent SD | Implemented; v2 run validated on hardware |
 | P1 | Portable export + analysis with checksums/fixtures | Implemented; CI tests green |
+| P1 | One offline review command for an operator-selected bundle | Implemented — `tools/report_walk_bundle.py` |
 | P2 | Automated moving AB/BA crossover | Implemented; 4 arm starts seen in v2 hardware run |
 | P2 | Confirmatory sites with ground truth | Analysis gate implemented; field data not collected |
 | P3 | Stop/novelty shadow evaluation | Implemented; floor remains off |
-| P3 | Regression/release, soak, cross-mission | Unit/CI coverage in place; 30-min walk and field logs pending |
+| P3 | Regression/release, soak, cross-mission | 30-min Walk completed 2026-12-10; field logs still limited to one site |
 
 ### v2 hardware validation (COM5, 2026-11-20)
 
@@ -272,6 +370,45 @@ Firmware floor stays **off** unless that gate passes.
   segments and an explicit `insufficient-data` A/B decision, so historic logs
   cannot be promoted to confirmatory evidence. 31 regression tests, repository
   checks and the Target 7 / API 87.1 FAP build pass.
+
+### Radio, framed export and host-stream follow-up (COM5/COM6, 2026-11-29)
+
+- Startup recovery was verified after a forced reboot: sessions 224/225 were empty with an
+  orphaned radio, while session 226 logged `event=startup-recovery` and produced 47 beacon
+  telemetry records. After that fix, `FGCAP API:2 FLAGS:CSI,WIFI_SESSION,LINK_RSSI,RAW_CSI`
+  parsed reliably.
+- Framed v2 export of `module_222.jsonl` matched CRC32 `f1470dbf`; a 640-byte resume completed
+  with device/local MD5 `018c255a3f61c7ce744dd2092c462aa5`.
+- Router teardown was verified on both paths. Session 222 used the legacy v1 path and recorded
+  `disconnect_command=stopscan` with one worker-owned `TX stopscan`. Session 236 selected API v2;
+  the owned AP rejected both `wifi -connect` attempts and the legacy fallback, and the record
+  still followed the actual teardown with `disconnect_command=stopscan`.
+- Host-stream capture now continues through teardown and `loader close`; session 228 mirrored
+  all 6/6 module records, removing the earlier partial-mirror evidence gap.
+
+These observations are summarised in
+[`radio_state_restore_acceptance.md`](radio_state_restore_acceptance.md); they do not change the
+open confirmatory A/B or walking-field-status.
+
+### 30-minute passive Walk (COM5/COM6, 2026-12-10)
+
+A 1,800 s Walk completed with five scripted MARKs at 5/10/15/20/25 minutes and a live COM6
+capture. Raw files stayed in the ignored `devrun_2026-12-10_223806_Walk` bundle; the sanitized
+report is `experiments/walk_survey/reports/walk_soak_2026-12-10/walk_bundle_report.{json,md}`.
+
+- 153 unique BSSIDs over 1,799.6 s (5.101/min) across 12 channels; 5 MARK events and 1 advisory
+  RF-context segment.
+- Radio cleanup was observed (`stop-command` + `worker-idle`); one startup-recovery record and
+  `stopscan` were present. Zero JSON parse errors and zero incomplete walk windows.
+- UART dropped bytes reached 135,889 and RX queue peak 2051, above the 2048-byte cap. The
+  reliability gate therefore fails, as it should; discovery comparisons from this run are not
+  confirmatory.
+- Fresh `choice_reason` evidence differs sharply from the old six-window sample: on device,
+  `score-coverage` was taken in 95/107 windows, `unvisited-observed` in 11 and `no-candidates`
+  in 1. Replay took `score-coverage` in 106/106 decisions and agreed with the device on only
+  4.7%. This is a reachability and parity result, **not** permission to tune the policy.
+- Capture material was classified offline and tick alignment was unavailable; the A/B result
+  stays exploratory and the co-primary gate stays unavailable.
 
 ### What the current data says about the auto pipeline
 

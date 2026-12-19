@@ -11,7 +11,10 @@
 | How to build/flash ESP32 firmware | [ESP32 Firmware](#esp32-firmware-build) |
 | How to connect hardware | [Hardware Connection](#hardware-connection) |
 | How to run an action | [Run Actions](#run-actions) |
+| Walk Survey / framed archive | [walk_survey.md](docs/walk_survey.md) |
+| Host stream / framed export | [USB CDC Stream](#usb-cdc-stream) |
 | How to pull and analyze logs | [Pull & Analyze](#pull--analyze-logs) |
+| Radio cleanup acceptance | [radio_state_restore_acceptance.md](docs/radio_state_restore_acceptance.md) |
 | What actions exist | [Action Catalog](#action-catalog) |
 | Autonomous agent scope | [AUTONOMOUS_AGENT.md](AUTONOMOUS_AGENT.md) |
 | Project structure | [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) |
@@ -31,10 +34,11 @@
 ## Project State: v1.0
 
 The app uses a unified action catalog with a two-level menu (outer mode → inner action). Every action
-goes through the same action browser, logging path, and parameter pane. The eight outer modes resolve
+goes through the same action browser, logging path, and parameter pane. The nine outer modes resolve
 to **three missions** — Survey (default), Owned Link (router-transport only), and Protocol Lab
-(passive-only, authorization-gated). The mission kind follows the selected mode and is never inferred
-from observations.
+(passive-only, authorization-gated). The `Walk` mode adds the one-start passive Walk Survey and its
+UART stress sink while remaining a Survey mission. The mission kind follows the selected mode and is
+never inferred from observations.
 
 ```
 Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + window JSONL
@@ -42,9 +46,11 @@ Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + 
 
 ### Architecture Split
 
-- **Flipper side**: action catalog, Wi-Fi profiles, logging, telemetry, host USB export
+- **Flipper side**: action catalog, Wi-Fi profiles, logging, telemetry, bounded host NDJSON mirror,
+  framed v2 file export, and explicit radio state restore
 - **ESP32 side**: Marauder-compatible command receiver and radio worker
-- **Host side**: Python tools for pull, analyze, report, Wireshark export
+- **Host side**: Python tools for action runs, stream capture, framed archive resume, pull,
+  analyze, report, Wireshark export and offline capture classification
 
 ### Source Files
 
@@ -146,13 +152,25 @@ This stages:
 
 ### USB CDC Stream (host-side live monitoring)
 
+While the app runs, the Flipper exposes two CDC interfaces. `COM5` is the control/RPC port used for
+CLI keys and artifact pulls; `COM6` is the host-stream port carrying NDJSON and framed file export.
+Port numbers are examples and the host-stream CDC may re-enumerate after launch. Use `COM6` for live
+NDJSON, not `COM5`:
+
 ```bash
-python tools/listen_flippergotchi_stream.py --port COM5 --out experiments/live/flipper_stream.ndjson --tee
+python tools/listen_flippergotchi_stream.py --port COM6 --out experiments/live/flipper_stream.ndjson --tee
 ```
+
+For unattended runs, `run_flippergotchi_action.py --capture-stream` launches the app first, verifies
+the stream port, retries serial open, and keeps capture through teardown and `loader close`. Framed
+archives use the `fgc-file-v2` contract with offset resume and CRC32/MD5 verification. If default
+Python lacks `pyserial`, use the ufbt-bundled Python at
+`~/.ufbt/toolchain/x86_64-windows/python/python.exe`.
 
 ### Serial Port Discovery
 
-- Flipper typically appears as `COM5` (Windows) or `/dev/ttyACM0` (Linux)
+- Flipper control/RPC typically appears as `COM5` (Windows) or `/dev/ttyACM0` (Linux)
+- Flipper host stream typically appears as `COM6` (Windows) or a second `/dev/ttyACM*` (Linux)
 - ESP32 direct USB appears as `COM7` (Windows) or `/dev/ttyUSB0` (Linux)
 - Use `provision_marauder_wifi.py --port COM7` for direct ESP32 serial interaction
 
@@ -264,9 +282,10 @@ python analysis/write_flippergotchi_latex_report.py experiments/flipper_sd/<pull
 
 ## Auto-Agent Configuration
 
-The auto-policy engine in `auto_policy.c` selects actions from runtime readiness (profile, router
-session, allowlist, capabilities, scheduling intervals) — no compile-time gating flags remain. Mission
-safety is separate from the policy: **Protocol Lab** is gated by `protocol_lab_authorized`, **Owned
+The auto-policy engine in `auto_policy.c` selects only descriptors marked `auto_eligible` in
+`action_registry.c`, then applies runtime readiness (profile, router session, allowlist,
+capabilities, scheduling intervals, fault backoff) — no separate compile-time enable flags remain.
+Mission safety is separate from the policy: **Protocol Lab** is gated by `protocol_lab_authorized`, **Owned
 Link** is router-transport-only. Deauth is not in the ladder for either mission loop, but in the
 Survey/Auto ladder it is auto-eligible once a validated owned-target trial plan is ready
 (`active_deauth_ready`); see `README.md` §*Authorization & Mission Safety*. Phase-1 fault backoff stretches a
@@ -282,6 +301,9 @@ Owned-target defaults for active trials are in `app_config.h`:
   `python tools/check_reward_parity.py`, and `python tools/check_no_secrets.py`. All run in root
   `.github/workflows/build.yml` on every push/PR.
   The credential scan is a hygiene net; treat any real passphrase ever committed as exposed.
+- Radio cleanup is hardware-accepted through `docs/radio_state_restore_acceptance.md`: normal stops
+  log `stop-command` / `worker-idle` plus `disconnect_command`; unclean exits are cleared by the
+  next boot's `startup-recovery` `stopscan`; router fallback teardown stays worker-owned.
 - Outcome records (`modules/module_N.jsonl`, `"type":"outcome"`) carry `execution`
   (`completed/stopped/timeout/error`), `observation` (`valid/empty/unknown/failed`), and a per-run
   `health{rx_bytes,uart_dropped,rx_consumed,rx_callbacks,rx_queue_peak,rx_max_chunk,parser_errors}` object.
