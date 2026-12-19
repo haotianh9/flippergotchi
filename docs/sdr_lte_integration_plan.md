@@ -394,18 +394,20 @@ Done offline:
   `C:/fg/esp-idf-espsdr` was created at that pin with the required submodules and
   the `esp32s2` toolchain installed. Reproducible build via
   `tools/build_espsdr_s2.ps1`; details in `experiments/sdr_integration/build_notes.md`.
-- **ESP-SDR `esp32s2` firmware built successfully offline** (2026-12-19):
-  `C:/fg/esp-sdr/build-s2/esp_sdr.bin` (644,416 B) + bootloader + partition
-  table, checksummed in `experiments/sdr_integration/build_notes.md`. Required
+- **ESP-SDR `esp32s2` firmware built successfully offline** (2026-12-19), and
+  **rebuilt from `vendor/esp-sdr`** after the submodule migration (same source
+  `3ab3b65`, app 644,416 B; hash differs only by embedded build timestamp).
+  Artifacts + checksums in `experiments/sdr_integration/build_notes.md`. Required
   `--no-configdep` to dodge a Windows `esp-idf-configdep` permission race under
-  parallel ninja. Phase 1 offline build gate met; on-device validation still
-  needs the board connected, recovered, and flashing approval.
+  parallel ninja. Flash bundle staged via `tools/package_espsdr_flash_bundle.py`.
+  Phase 1 offline build gate met; on-device validation still needs the board
+  recovered and flashing approval.
 - Feature branch `feature/sdr-lte-integration` created.
 
 Blocked / pending:
 
-- **Hardware not connected.** No flashing or on-device validation until the
-  board is attached; the ESP32 also still needs the manual `BOOT`/`RESET`
-  recovery documented in `experiments/uart_stress/attempt_2026-12-10.md`.
+- **Flipper connected on `COM5`; ESP32 not on direct USB.** Phase 1 bring-up needs
+  the ESP32-S2 **native USB** attached to the PC and the ESP32 manually recovered
+  from its boot loop (`BOOT`/`RESET`, see `experiments/uart_stress/attempt_2026-12-10.md`).
 - Flashing any experimental image requires explicit user approval (AGENTS.md).
 - Phase 2 baud-bridge decision awaits Phase 1 measurements.

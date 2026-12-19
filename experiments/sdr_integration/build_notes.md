@@ -100,3 +100,23 @@ Phase 1 offline build gate: **met**. Remaining Phase 1 work is on-device
 (IQ capture, known-channel spectrum, frequency sweep, repeated-capture
 stability, gain sweep) and needs the board connected + recovered + flashing
 approval. The Marauder restore path in `baseline.md` is the rollback.
+
+## Vendor submodule migration (2026-12-19)
+
+Upstreams moved to read-only pinned submodules: `vendor/esp-sdr` (`3ab3b65`,
++ `esp-dsp` `a53a075`) and `vendor/NoModem` (`c47d28d`). `tools/build_espsdr_s2.ps1`
+now defaults to `vendor/esp-sdr`; the IDF worktree/toolchain stay in `C:/fg`.
+
+**Rebuilt from `vendor/esp-sdr` — SUCCEEDED** (full clean build, 1006 targets,
+exit 0, log `C:/fg/espsdr_s2_build_vendor.log`). Artifacts in
+`vendor/esp-sdr/build-s2/`, same sizes as above (app 644,416 B). App SHA-256
+`d402bb745df377da24d7db7eba0989857977693e1f1cdc6027a3e5f84fde1565` differs from the
+`C:/fg` build **only because ESP-IDF embeds the build timestamp** in the app
+descriptor. Verified via `esp_app_desc_t`: both show project `esp_sdr`, version
+`3ab3b65`, IDF `25fe69f946`; only `time` differs (09:05:59 vs 02:02:50). Same
+source/config → functionally identical firmware.
+
+Flash bundle staging: `tools/package_espsdr_flash_bundle.py` (staging only, never
+flashes) reads `flash_args` offsets and writes the esptool command + SHA-256 +
+rollback pointer to ignored `tmp/esp_flasher/espsdr_s2/`. Verified against both
+build paths.
