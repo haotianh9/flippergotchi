@@ -1,7 +1,8 @@
 # SDR / LTE integration plan — receive-only sensing, then authorized transmit
 
-Status: **Phase 1 PASSED on hardware; Phase 2 bridge surface PASSED on hardware**
-(started 2026-12-19). Phase 2 Flipper UI/action integration is still pending.
+Status: **Phase 1 PASSED on hardware; Phase 2 bridge surface PASSED on hardware;
+Phase 2 Flipper UI/action integration implemented and FAP-built, not yet hardware-soaked**
+(started 2026-12-19).
 Development branch: `feature/sdr-lte-integration`.
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
@@ -261,16 +262,52 @@ Autonomy: Phase 6. Cellular TX: gated lab track §5.1 only.**
   normal load**, cancellable tasks, no sustained heap leak, SD artifacts
   reproducible offline in Python.
 
-**Status (2026-12-19): bridge surface validated, UI gate not yet met.** The ESP32-S2
-overlay (`fgsdr config/spectrum/power/snapshot`, `fgradio status/reset`, `fgcap`) and
-the Flipper-side `sdr_session` service exist; the host client
+**Status (2026-12-19): bridge surface and Flipper SDR menu wiring implemented;
+hardware UI soak gate not yet met.** The ESP32-S2 overlay
+(`fgsdr config/spectrum/power/snapshot`, `fgradio status/reset`, `fgcap`) and the
+Flipper-side `sdr_session` service exist; the host client
 `tools/flipper_sdr_bridge.py` passed all seven commands over native USB CDC, including
 a CRC-clean 2048-sample snapshot. Snapshot uses the upstream IQ8 binary DATA path
 because a hand-rolled hex path was not byte-exact on the S2 ROM CDC console. Boot-log
 noise and a stray `OK` from gain application were fixed and covered by offline tests.
 Full report: `experiments/sdr_integration/phase2_validation_2026-12-19_141506/report.md`.
-Still pending: Flipper menu/action wiring, the 115200-baud UART soak, and the 30-minute
-acceptance gate above.
+
+A new receive-only **SDR** outer mode now exposes `Spectrum`, `Power`, and `IQ Snapshot`
+actions. The SDR worker probes `FGCAP ... SDR:1`, applies a 2437 MHz / 16 MS/s /
+256-bin / avg 4 / auto-gain configuration through `sdr_session`, maps the existing
+channel parameter to 2.4 GHz channels 1–14, and sends the selected command through
+the 115200-baud Flipper ↔ ESP32 UART link. The Flipper FAP builds cleanly
+(Target 7, API 87.1). Still pending: on-device Flipper UI validation, the 115200-baud
+UART soak, and the 30-minute acceptance gate above.
+
+A 3-cycle tool-mechanics dry run of `tools/flipper_sdr_uart_soak.py` passed over
+ESP32-S2 **native USB CDC** (COM11, 115200 baud): 3/3 cycles, 3/3 snapshot CRCs,
+0 errors. This is explicitly **not** the Flipper UART acceptance gate; the note
+in `experiments/sdr_integration/phase2_soak_dryrun_2026-12-19_153347/soak.json`
+records that distinction.
+
+**Hardware acceptance checklist (run when the Flipper is connected):**
+
+1. Confirm ports. Both the Flipper control/host CDC pair and ESP32-S2 native USB
+   CDC should be visible; the dry run only had COM11 (ESP32-S2).
+2. Install the newly built FAP on the Flipper with `ufbt launch` from
+   `firmware/flipper_app`, or build explicitly with
+   `ufbt build APPID=flippergotchi UFBT_APP_DIR=<repo>/firmware/flipper_app`.
+3. Launch FlipperGotchi and open the new **SDR** outer mode. Frame synthetic
+   presses as `press` → `short` → `release`; a bare `short` is discarded by the
+   GUI. The app should log `FGCAP ... SDR:1` from the startup probe.
+4. Run **SDR Spectrum**, **SDR Power**, and **SDR IQ Snapshot** once each. The
+   status line must not show `SDR bridge unavailable`; the start-debug log must
+   contain `rx: FGSDR ...` replies and `FGRADIO DONE STATUS:OK`.
+5. For the true 115200-baud Flipper ↔ ESP32 soak, repeat the SDR actions for
+   30 minutes (or at least 10 cycles per action) while capturing the live stream
+   and device health. The PC-side `flipper_sdr_uart_soak.py` writes `fg*` directly
+   to a serial port, so it cannot drive the Flipper UART path by itself unless a
+   host-command passthrough is added later; use the on-device actions as the real
+   gate, and keep the USB CDC soak as tool validation only.
+6. Gate: no crash, no sustained heap growth, no UART overflow, snapshot CRCs OK,
+   and SD artifacts that replay offline. Write a sanitized report under
+   `experiments/sdr_integration/` and link it from this section.
 
 ### Phase 3 — Passive LTE broadcast detection on S2 (feasibility first)
 
@@ -427,7 +464,7 @@ Pending:
 
 - Phase 1 remainder: known-emitter spectrum peak check and RF lock-range sweep with
   a controlled signal source (ambient only so far).
-- Phase 2 bridge commands are validated over USB CDC; the 115200-baud Flipper UART
-  path and the Flipper menu/action wiring still need validation. All DSP stays on
-  the ESP32.
+- Phase 2 bridge commands are validated over USB CDC and Flipper SDR menu/action
+  wiring is implemented/FAP-built; the 115200-baud Flipper UART path and an
+  on-device UI soak still need validation. All DSP stays on the ESP32.
 - Rollback to Marauder remains `tmp/esp_flasher/marauder_restore_stage/`.

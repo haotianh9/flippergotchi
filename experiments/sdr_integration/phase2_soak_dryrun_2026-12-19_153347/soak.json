@@ -1,0 +1,106 @@
+{
+  "port": "COM11",
+  "baud": 115200,
+  "note": "ESP32-S2 native USB CDC tool-mechanics dry run; NOT Flipper UART",
+  "rows": [
+    {
+      "cycle": 1,
+      "ok": true,
+      "errors": [],
+      "sdr": true,
+      "status": "FGRADIO MODE:SDR STATE:READY",
+      "config": {
+        "freq_mhz": 2437,
+        "rate_msps": 16,
+        "fft_bins": 256,
+        "avg": 4
+      },
+      "spectrum_frames": 1,
+      "spectrum_bins": 256,
+      "spectrum_done": "FGRADIO DONE STATUS:OK",
+      "power": {
+        "mean": 87,
+        "peak": 137,
+        "unit": "CODE"
+      },
+      "power_done": "FGRADIO DONE STATUS:OK",
+      "snapshot": {
+        "samples": 2048,
+        "crc_ok": true,
+        "capture_us": 139
+      },
+      "stop": "FGRADIO DONE STATUS:OK",
+      "elapsed_s": 14.078
+    },
+    {
+      "cycle": 2,
+      "ok": true,
+      "errors": [],
+      "sdr": true,
+      "status": "FGRADIO MODE:SDR STATE:READY",
+      "config": {
+        "freq_mhz": 2437,
+        "rate_msps": 16,
+        "fft_bins": 256,
+        "avg": 4
+      },
+      "spectrum_frames": 1,
+      "spectrum_bins": 256,
+      "spectrum_done": "FGRADIO DONE STATUS:OK",
+      "power": {
+        "mean": 70,
+        "peak": 125,
+        "unit": "CODE"
+      },
+      "power_done": "FGRADIO DONE STATUS:OK",
+      "snapshot": {
+        "samples": 2048,
+        "crc_ok": true,
+        "capture_us": 139
+      },
+      "stop": "FGRADIO DONE STATUS:OK",
+      "elapsed_s": 14.109
+    },
+    {
+      "cycle": 3,
+      "ok": true,
+      "errors": [],
+      "sdr": true,
+      "status": "FGRADIO MODE:SDR STATE:READY",
+      "config": {
+        "freq_mhz": 2437,
+        "rate_msps": 16,
+        "fft_bins": 256,
+        "avg": 4
+      },
+      "spectrum_frames": 1,
+      "spectrum_bins": 256,
+      "spectrum_done": "FGRADIO DONE STATUS:OK",
+      "power": {
+        "mean": 74,
+        "peak": 123,
+        "unit": "CODE"
+      },
+      "power_done": "FGRADIO DONE STATUS:OK",
+      "snapshot": {
+        "samples": 2048,
+        "crc_ok": true,
+        "capture_us": 139
+      },
+      "stop": "FGRADIO DONE STATUS:OK",
+      "elapsed_s": 14.125
+    }
+  ],
+  "summary": {
+    "cycles": 3,
+    "passed": 3,
+    "failed": 0,
+    "spectrum_frames": 3,
+    "snapshot_crc_ok": 3,
+    "snapshot_count": 3,
+    "error_count": 0,
+    "errors": [],
+    "elapsed_s_total": 42.312,
+    "elapsed_s_mean": 14.104
+  }
+}

@@ -60,7 +60,7 @@ frames, so none of them carries an allowlist gate. The deauth trial is the only 
 in the auto loop, and the allowlist is what makes it auto-eligible — it is not an extra opt-in.
 
 ### Included subsystems
-- unified action catalog (`action_registry.c`) — 25 actions with transport/risk/prereq/`auto_eligible` metadata
+- unified action catalog (`action_registry.c`) — 28 actions with transport/risk/prereq/`auto_eligible` metadata
 - channel scheduler (`channel_scheduler.c`) — candidate scoring and next-window selection
 - telemetry parser (`telemetry_parser.c`) — UART → structured events
 - router session (`router_session.c`) — staged Wi-Fi profile command builder

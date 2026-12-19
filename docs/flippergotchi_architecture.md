@@ -149,7 +149,7 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
 (main lifecycle, UI, worker dispatch, JSONL writers); everything else is one service file:
 
 - `services/action_registry.c/.h`
-  - unified action catalog: 25 actions with transport/output kind, risk level, and prerequisite
+  - unified action catalog: 28 actions with transport/output kind, risk level, and prerequisite
     metadata (including `auto_eligible`); runtime labels
 - `services/action_outcome_derive.c/.h`
   - pure outcome classification, extracted from the app shell so it can be tested without hardware
@@ -169,8 +169,8 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
   - normalization of UART lines into structured telemetry
 - `services/sdr_session.c/.h`
   - Phase 2 SDR command formatting and response parsing (`fgsdr config/spectrum/power/snapshot`,
-    `FGRADIO` completion, `FGCAP` capability fields); protocol service only — not yet wired
-    into the action registry or menus
+    `FGRADIO` completion, `FGCAP` capability fields); used by the SDR outer-mode worker in
+    `flippergotchi.c`, with manual-only actions registered in `action_registry.c`
 - `services/capability_state.c/.h`
   - `fgcap` feature tracking
 - `services/router_session.c/.h`

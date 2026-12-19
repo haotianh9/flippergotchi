@@ -61,9 +61,11 @@ the Owned-Link or Protocol-Lab mission loops. Benchmark mode skips it.
 
 All other descriptors have `auto_eligible = false`: mission launchers
 (`OwnedLinkAgent`, `ProtocolLabAgent`), utility rows (`Profiles`, `Logs`,
-`Help`), raw-CSI / external-receiver actions, and `EAPOL Capture Deauth Lab`
+`Help`), raw-CSI / external-receiver actions, the Phase 2 manual SDR actions
+(`SDR Spectrum`, `SDR Power`, `SDR IQ Snapshot`), and `EAPOL Capture Deauth Lab`
 (an evidence workflow that must be started deliberately). They remain manually
-available where `manual_allowed` is true.
+available where `manual_allowed` is true. SDR actions additionally require the
+`FGCAP ... SDR:1` bridge probe before their worker sends `fgsdr` commands.
 
 ## Runtime feedback contract
 

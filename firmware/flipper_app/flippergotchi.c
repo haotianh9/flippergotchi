@@ -35,6 +35,7 @@
 #include "services/host_stream.h"
 #include "services/router_speed_test_config.h"
 #include "services/router_session.h"
+#include "services/sdr_session.h"
 #include "services/storage_log.h"
 #include "services/telemetry_parser.h"
 #include "services/uart_link.h"
@@ -85,6 +86,8 @@ typedef enum {
     FlipperGotchiOuterModeAuto,
     /** One-start, unbounded, strictly passive long survey (Issue #1 MVP). */
     FlipperGotchiOuterModeWalk,
+    /** Phase 2 manual ESP-SDR actions (receive-only). */
+    FlipperGotchiOuterModeSdr,
     FlipperGotchiOuterModeDiscovery,
     FlipperGotchiOuterModeCsi,
     FlipperGotchiOuterModeConnect,
@@ -258,6 +261,8 @@ typedef struct {
     /** Mission budget and autonomous stop. */
     FlipperGotchiMissionState mission;
     FlipperGotchiCapabilityState capabilities;
+    /** Phase 2 SDR bridge state, populated from FGCAP/FGSDR CONFIG lines. */
+    SdrSessionCapability sdr_capabilities;
     FlipperGotchiWindowStats window;
     /** Completed window retained until the Walk Survey trace row is written.
         The standard window writer resets `window`, so reading it after the
@@ -430,6 +435,11 @@ static const char* flippergotchi_help_text =
     "- OK: stop\n"
     "- Back: stop\n"
     "\n"
+    "SDR (receive-only)\n"
+    "- Spectrum/Power: FFT on ESP32\n"
+    "- IQ Snapshot: 2048 samples, CRC-checked\n"
+    "- Channel param maps to 2.4 GHz freq\n"
+    "\n"
     "Utility\n"
     "- WiFi Profiles: saved SSIDs\n"
     "- Logs/Session: log path hint\n";
@@ -462,6 +472,12 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_auto_actions[] = {
 static const FlipperGotchiActionKind flippergotchi_outer_mode_walk_actions[] = {
     FlipperGotchiActionKindWalkSurvey,
     FlipperGotchiActionKindUartStressSink,
+};
+
+static const FlipperGotchiActionKind flippergotchi_outer_mode_sdr_actions[] = {
+    FlipperGotchiActionKindSdrSpectrum,
+    FlipperGotchiActionKindSdrPower,
+    FlipperGotchiActionKindSdrSnapshot,
 };
 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_discovery_actions[] = {
@@ -532,6 +548,11 @@ static const FlipperGotchiOuterModeDef flippergotchi_outer_modes[] = {
          .tag = "walk",
          .actions = flippergotchi_outer_mode_walk_actions,
          .action_count = COUNT_OF(flippergotchi_outer_mode_walk_actions)},
+    [FlipperGotchiOuterModeSdr] =
+        {.name = "SDR",
+         .tag = "sdr",
+         .actions = flippergotchi_outer_mode_sdr_actions,
+         .action_count = COUNT_OF(flippergotchi_outer_mode_sdr_actions)},
     [FlipperGotchiOuterModeDiscovery] =
         {.name = "Discovery",
          .tag = "disc",
@@ -924,6 +945,9 @@ static bool flippergotchi_action_supports_channel_param(FlipperGotchiActionKind 
     case FlipperGotchiActionKindEapolCaptureManual:
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
     case FlipperGotchiActionKindActiveDeauthTrial:
+    case FlipperGotchiActionKindSdrSpectrum:
+    case FlipperGotchiActionKindSdrPower:
+    case FlipperGotchiActionKindSdrSnapshot:
         return true;
     default:
         return false;
@@ -997,6 +1021,10 @@ static const char* flippergotchi_action_channel_base_label(FlipperGotchiActionKi
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
     case FlipperGotchiActionKindActiveDeauthTrial:
         return "lab";
+    case FlipperGotchiActionKindSdrSpectrum:
+    case FlipperGotchiActionKindSdrPower:
+    case FlipperGotchiActionKindSdrSnapshot:
+        return "ch";
     default:
         return "def";
     }
@@ -2847,6 +2875,26 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
     if(telemetry.kind == FlipperGotchiTelemetryKindCapabilities) {
         flippergotchi_capability_state_update_from_telemetry(&app->capabilities, &telemetry);
     }
+
+    /* Phase 2 bridge replies are not Marauder telemetry. Keep their values in
+       a focused SDR capability record so the SDR worker can gate on SDR:1. */
+    SdrSessionCapability sdr_cap;
+    if(sdr_session_parse_fgcap(line, &sdr_cap)) {
+        sdr_cap.freq_mhz = app->sdr_capabilities.freq_mhz;
+        sdr_cap.rate_msps = app->sdr_capabilities.rate_msps;
+        sdr_cap.fft_bins = app->sdr_capabilities.fft_bins;
+        sdr_cap.avg = app->sdr_capabilities.avg;
+        app->sdr_capabilities = sdr_cap;
+        flippergotchi_capability_state_update_sdr(&app->capabilities, sdr_cap.sdr);
+    } else if(sdr_session_parse_config(line, &sdr_cap)) {
+        SdrSessionCapability merged = app->sdr_capabilities;
+        merged.freq_mhz = sdr_cap.freq_mhz;
+        merged.rate_msps = sdr_cap.rate_msps;
+        merged.fft_bins = sdr_cap.fft_bins;
+        merged.avg = sdr_cap.avg;
+        app->sdr_capabilities = merged;
+    }
+
     if(telemetry.kind == FlipperGotchiTelemetryKindPacketSummary) {
         flippergotchi_window_observe_packet_summary_locked(app, &telemetry);
     }
@@ -5002,6 +5050,76 @@ static int32_t flippergotchi_uart_stress_sink_worker(void* context) {
     return 0;
 }
 
+static bool flippergotchi_action_is_sdr(FlipperGotchiActionKind action) {
+    return action == FlipperGotchiActionKindSdrSpectrum ||
+           action == FlipperGotchiActionKindSdrPower ||
+           action == FlipperGotchiActionKindSdrSnapshot;
+}
+
+static int32_t flippergotchi_sdr_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    FlipperGotchiActionKind action = app->running_action;
+    char command[FLIPPERGOTCHI_WIFI_COMMAND_SIZE];
+    uint32_t cycle_count = 0;
+    uint32_t dwell_ms = flippergotchi_action_effective_duration_ms(app, action);
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    app->cycle_count++;
+    cycle_count = app->cycle_count;
+    furi_mutex_release(app->io_mutex);
+
+    flippergotchi_write_start_debug(app, "worker: sdr action=%s enter\n",
+                                    flippergotchi_action_short_name(action));
+    flippergotchi_set_stage(app, "sdr-fgcap", 0, dwell_ms, cycle_count, "SDR capability probe");
+    flippergotchi_tx_line(app, "fgcap");
+    if(flippergotchi_wait_or_stop(app, 400)) return 0;
+    if(!app->sdr_capabilities.sdr) {
+        flippergotchi_model_set_status(
+            app, FlipperGotchiRunStateError, "SDR bridge unavailable");
+        return 0;
+    }
+
+    uint8_t channel = app->channel_override_by_action[action];
+    int freq_mhz = 2437;
+    if(channel >= 1 && channel <= 14) freq_mhz = 2412 + 5 * ((int)channel - 1);
+
+    if(sdr_session_cmd_config(
+           command, sizeof(command), freq_mhz, 16, 256, 4, "auto") == 0) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "SDR config too long");
+        return 0;
+    }
+    flippergotchi_set_stage(app, "sdr-config", channel, dwell_ms, cycle_count, command);
+    flippergotchi_tx_line(app, command);
+    if(flippergotchi_wait_or_stop(app, 250)) return 0;
+
+    bool ok = false;
+    const char* stage = "sdr";
+    if(action == FlipperGotchiActionKindSdrSpectrum) {
+        ok = sdr_session_cmd_spectrum(command, sizeof(command), dwell_ms) != 0;
+        stage = "sdr-spectrum";
+    } else if(action == FlipperGotchiActionKindSdrPower) {
+        ok = sdr_session_cmd_power(command, sizeof(command), dwell_ms) != 0;
+        stage = "sdr-power";
+    } else {
+        ok = sdr_session_cmd_snapshot(command, sizeof(command), 2048) != 0;
+        stage = "sdr-snapshot";
+    }
+    if(!ok) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "SDR command too long");
+        return 0;
+    }
+
+    flippergotchi_set_stage(app, stage, channel, dwell_ms, cycle_count, command);
+    flippergotchi_tx_line(app, command);
+    bool stop_waiting = flippergotchi_wait_or_stop(app, dwell_ms);
+    flippergotchi_tx_line(app, "fgradio stop");
+    flippergotchi_model_set_status(
+        app,
+        FlipperGotchiRunStateRunning,
+        stop_waiting ? "SDR stopped" : "SDR done, OK close");
+    return 0;
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
@@ -5044,6 +5162,10 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
     if(selected_action == FlipperGotchiActionKindUartStressSink) {
         return flippergotchi_uart_stress_sink_worker(context);
+    }
+
+    if(flippergotchi_action_is_sdr(selected_action)) {
+        return flippergotchi_sdr_worker(context);
     }
 
     if(selected_action != FlipperGotchiActionKindAutoAgent &&
@@ -5512,6 +5634,7 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
         app->mission.low_value_streak_limit = 0;
     }
     flippergotchi_capability_state_reset(&app->capabilities);
+    memset(&app->sdr_capabilities, 0, sizeof(app->sdr_capabilities));
     flippergotchi_router_link_state_reset_locked(app);
     app->router_legacy_fallback_active = false;
     flippergotchi_raw_frame_state_reset_locked(app);

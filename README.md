@@ -133,7 +133,7 @@ Code is separated by **where it runs**:
 The v1.0 app is organized around explicit subsystems — the canonical per-file inventory with roles
 lives in [`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md). Highlights:
 
-- `action_registry.c/.h`: unified action catalog — 25 actions with category, transport/output kind,
+- `action_registry.c/.h`: unified action catalog — 28 actions with category, transport/output kind,
   risk, manual eligibility, profile/allowlist requirements
 - `auto_policy.c/.h`: integrated auto-agent selection policy (readiness ladder + belief survey)
 - `agent_belief.c/.h`: per (instrument, channel) belief state and value-per-second scoring
