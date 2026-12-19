@@ -57,8 +57,8 @@ Firmware.bin SHA-256 (matches bundle README):
 | --- | --- | --- |
 | arduino-cli | 1.5.0-rc.1 (c429714f3) | `C:/fg/arduino-cli.exe` |
 | ESP-IDF | v6.1.1 (`051e4c4e`), tools installed for **esp32s3 only** | `C:/fg/esp-idf`, tools `C:/fg/espressif` (python_env `idf6.1_py3.13_env`) |
-| ESP-SDR reference | `3ab3b65` (2026-11-14) + esp-dsp submodule `a53a075` | `C:/fg/esp-sdr` (cloned 2026-12-19, read-only reference) |
-| NoModem reference | `c47d28d` (2026-12-17) | `C:/fg/NoModem` (read-only reference; S3-only, AGPL-3.0) |
+| ESP-SDR reference | `3ab3b65` (2026-11-14) + esp-dsp submodule `a53a075` | `vendor/esp-sdr` (read-only pinned submodule; was `C:/fg/esp-sdr`) |
+| NoModem reference | `c47d28d` (2026-12-17) | `vendor/NoModem` (read-only pinned submodule; S3-only, AGPL-3.0) |
 | ufbt Python | bundled, has pyserial | `~/.ufbt/toolchain/x86_64-windows/python/python.exe` |
 
 ESP-SDR pins ESP-IDF master commit `25fe69f946311abdaf9ad56591f25fedbc20ac98`

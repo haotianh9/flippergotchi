@@ -1,4 +1,4 @@
-# SDR / LTE-RX integration plan — next hardware milestone
+# SDR / LTE integration plan — receive-only sensing, then authorized transmit
 
 Status: **planning + Phase 0/1 offline preparation** (started 2026-12-19).
 Nothing in this plan is hardware-verified yet. Development branch:
@@ -10,6 +10,13 @@ Wi-Fi board. It follows the same evidence discipline as the Walk Survey mileston
 every phase has an acceptance gate, raw captures stay under ignored paths, and no
 claim is made before a retained run proves it.
 
+**Progression: receive-only first, then authorized transmission.** Phases 0–4
+build a passive sensing foundation (SDR spectrum + LTE broadcast). Transmission is
+added only afterwards (Phase 5) and only where it is legal and authorized — the
+existing **Wi-Fi/Marauder** transmit path on owned networks. Cellular transmit is
+**not** a portable-device capability; it is a separate, gated shielded-lab research
+track (§5.1). See §1 for the boundary.
+
 Canonical companions:
 
 - [`current_hardware_bandwidth_constraints.md`](current_hardware_bandwidth_constraints.md) — UART/SD retention limits this plan must respect
@@ -17,22 +24,38 @@ Canonical companions:
 - [`walk_survey.md`](walk_survey.md) — the current autonomous-agent milestone, which stays untouched until SDR manual modes are stable
 - [`radio_state_restore_acceptance.md`](radio_state_restore_acceptance.md) — the stop/disconnect/crash recovery contract that mode switching must extend
 
-## 1. Safety and licensing boundary
+## 1. Safety and licensing boundary (receive-first, then authorized transmit)
 
-- **Receive-only.** SDR spectrum/power/IQ-snapshot modes and all LTE features are
-  passive. No transmit code, no SIM, no network registration, no user-content
-  interception. LTE work is limited to broadcast signals (PSS/SSS/MIB/SIB1) that
-  every phone reads before attaching; check local rules before field scans.
-- **NoModem's transmit path is out of scope.** Upstream explicitly gates its
-  SoftSIM/modem features behind a shielded, authorized lab. We do not build,
-  flash, or port any transmitting variant.
+The platform is built **receive-only first**; transmit is added later and only
+where it is legal and authorized. Three distinct transmit realities:
+
+- **SDR sensing is passive — ESP-SDR has no transmit path.** ESP-SDR taps the
+  ESP32 Wi-Fi RX path; it cannot emit arbitrary waveforms. Spectrum, waterfall,
+  power and IQ-snapshot modes never transmit. There is no "SDR TX" to enable.
+- **Wi-Fi transmit is the legitimate transmit path (Phase 5).** The existing
+  Marauder Wi-Fi actions (deauth / beacon / probe, etc.) already transmit and stay
+  available under the owned-network / authorization gates. Phase 5 coordinates
+  SDR sensing with these authorized Wi-Fi actions. It does **not** add arbitrary
+  RF replay, jamming, or any transmit outside the authorized mission scope.
+- **Cellular on the portable FIELD device stays receive-only.** In the field, LTE
+  work is limited to broadcast signals (PSS/SSS/MIB/SIB1) that every phone reads
+  before attaching. No SIM, no network registration, no user-content interception,
+  and no cellular transmit in the field. Check local rules before field scans.
+- **Cellular transmit = authorized shielded-LAB research track (§5.1).** In a
+  contained, authorized lab, full transmit research is in scope (Wi-Fi and cellular
+  testbed). The containment — shielded enclosure, test SIMs / your own test UEs, no
+  live-network bridge, no targeting of real subscribers — is what makes it legal
+  and harmless, not a limitation on the research. It is a bench setup, never the
+  portable field configuration. We do not build a field IMSI catcher, jammer, or
+  third-party content interceptor.
 - **Licenses.** ESP-SDR is `GPL-3.0-or-later`; NoModem is `AGPL-3.0`. Upstream
-  sources stay in separate reference checkouts (`C:/fg/esp-sdr`, `C:/fg/NoModem`),
-  never edited in place, mirroring the `vendor/` submodule policy. Any code we
-  derive from them must carry the compatible license and be disclosed before
-  release; our Flipper-side bridge/services are written independently against the
-  documented wire protocol where possible. The capture *mechanism* itself is not
-  copyrighted (only ESP-SDR's code is), per upstream's license note.
+  sources are **read-only git submodules** (`vendor/esp-sdr`, `vendor/NoModem`),
+  pinned and never edited in place; update by fetching upstream and moving the pin
+  (§2.1). Any code we derive from them must carry the compatible license and be
+  disclosed before release; our Flipper-side bridge/services are written
+  independently against the documented wire protocol where possible. The capture
+  *mechanism* itself is not copyrighted (only ESP-SDR's code is), per upstream's
+  license note.
 - **No automatic flashing.** Per `AGENTS.md`, flashing ESP-SDR or any new ESP32
   image happens only on explicit user request, and only after the known-good
   Marauder restore path is confirmed (Phase 0).
@@ -40,8 +63,8 @@ Canonical companions:
 ## 2. Verified upstream facts (checked 2026-12-19)
 
 Sources: <https://espargos.net/espsdr/>, <https://github.com/ESPARGOS/esp-sdr>
-(cloned to `C:/fg/esp-sdr`), <https://github.com/jonathanmuller/NoModem>
-(existing checkout `C:/fg/NoModem`).
+(read-only submodule `vendor/esp-sdr`), <https://github.com/jonathanmuller/NoModem>
+(read-only submodule `vendor/NoModem`).
 
 | Fact | Value | Source |
 | --- | --- | --- |
@@ -69,6 +92,32 @@ LTE band reachability on our S2 board (downlink, from the measured range above):
 | B1 | 2110–2170 MHz | yes |
 | B7 | 2620–2690 MHz | partial: ~2620–2650 MHz |
 | B20/B28 (800/700 MHz) | — | **no** — below PLL range |
+
+### 2.1 Upstream submodules — read-only, kept current
+
+Both upstreams are pinned git submodules under `vendor/` (same convention as the
+other six). They are **read-only**: never edit a file in place. To take an upstream
+update, fetch it and move the pin, then commit the new pin in this repo:
+
+```bash
+# one-time after clone
+git submodule update --init --recursive vendor/esp-sdr vendor/NoModem
+
+# pull the latest upstream tip into the working tree (does not commit yet)
+git submodule update --remote --merge vendor/esp-sdr vendor/NoModem
+
+# review what changed, then record the new pins
+git -C vendor/esp-sdr log -1 --oneline
+git -C vendor/NoModem log -1 --oneline
+git add vendor/esp-sdr vendor/NoModem
+git commit -m "chore(vendor): bump esp-sdr / NoModem upstream pins"
+```
+
+To pin a specific reviewed commit instead of the tip:
+`git -C vendor/esp-sdr checkout <sha>` then `git add vendor/esp-sdr`.
+Current pins: `esp-sdr` `3ab3b65` (+ `esp-dsp` `a53a075`), `NoModem` `c47d28d`.
+`vendor/esp-sdr` is configured `ignore = untracked` so build output inside it does
+not show as parent-repo noise, while any in-place edit to a tracked file still does.
 
 ## 3. Hardware baseline and constraints
 
@@ -161,6 +210,9 @@ save-to-SD on/off.
 
 ## 5. Phases and acceptance gates
 
+**Receive-only foundation: Phases 0–4. Authorized transmission: Phase 5.
+Autonomy: Phase 6. Cellular TX: gated lab track §5.1 only.**
+
 ### Phase 0 — Baseline and restore path (offline; in progress)
 
 - Record chip/flash/PSRAM, IDF/Arduino versions, UART config, current firmware
@@ -236,17 +288,75 @@ validated Marauder path is Arduino-based while ESP-SDR is ESP-IDF-based.
   (Survey/Walk/Owned Link smoke) after each return to Wi-Fi, and a logged
   `radio_state` restore event per switch.
 
-### Phase 5 — Autonomous radio survey (last)
+### Phase 5 — Authorized Wi-Fi transmit integration (the transmission milestone)
 
-Only after manual SDR modes are stable: extend the agent action space to
-`a = (mode, center_freq, dwell)` with observations
+Transmission enters the portable platform here, **after** the receive-only
+foundation (Phases 0–4) is stable. The transmit path is the existing Marauder
+Wi-Fi driver — not ESP-SDR (which cannot transmit) and not cellular.
+
+- **Sense-then-act, within authorization.** Combine SDR spectrum/occupancy sensing
+  with the existing authorized Wi-Fi actions (e.g. observe channel energy, then
+  run an owned-network audit action). Every transmit action stays behind the
+  existing mission/authorization gates (`Owned Link`, authorization-gated
+  Protocol Lab); no transmit is auto-eligible without its own readiness evidence.
+- **Reuse, don't reinvent.** Transmit uses the existing `action_registry` /
+  `auto_policy` / `radio_state` restore contract. A mode switch to Wi-Fi TX must
+  stop the SDR task, release the RF lease and restore state exactly like Phase 4.
+- **Hard limits.** No arbitrary-waveform replay, no jamming, no deauth outside the
+  owned/authorized network, no cellular transmit. TX is bounded, cancellable
+  (cancel-ack), logged, and rate-limited so the 2048-byte RX queue never saturates.
+- Gate: a retained sense→act run on an **owned** network with authorization
+  recorded, zero UART overflow, clean cancel/stop, and full Wi-Fi + SDR regression
+  after returning to receive-only. TX actions gain `auto_eligible` only after
+  their own reliability evidence (same discipline as Walk Survey).
+
+### Phase 6 — Autonomous radio survey (last)
+
+Only after manual SDR modes **and** the authorized transmit path are stable:
+extend the agent action space to `a = (mode, center_freq, dwell)` with observations
 `{P(f), SNR, occupancy, signal type, uncertainty}`, maximizing expected
 information gain per unit time **including switch cost**:
 `a* = argmax E[ΔI(a)] / (T(a) + T_switch(a))`.
 This connects to `agent_belief.c`, `channel_scheduler.c`, `auto_policy.c`.
 The validated Wi-Fi Auto Agent and Walk Survey policy stay frozen until then;
 SDR actions enter the registry as new `auto_eligible` candidates only after
-their own reliability evidence exists.
+their own reliability evidence exists. Any autonomous transmit stays within the
+Phase 5 authorization gates — the default autonomous survey is receive-only.
+
+### 5.1 Lab transmission research track (authorized, shielded — full TX)
+
+A **bench research track**, separate from the portable field device. In an
+authorized, shielded lab, full transmit research is in scope — this is standard RF
+testbed work (the same context NoModem upstream targets). The containment below is
+what makes it legal and harmless; it is a prerequisite, not a cap on the research:
+
+- **Shielded enclosure / RF box** — nothing radiates into real spectrum.
+- **Test SIMs and your own test UEs** — a closed test network, no real subscribers.
+- **No bridge to live networks** and no targeting of third-party devices/users.
+- **Explicit authorization** for the bands and experiments run in that lab.
+
+Inside that contained lab, transmit research is full-scope: Wi-Fi TX (deauth /
+beacon / probe / custom frames) and cellular TX (an LTE eNB/UE testbed via NoModem),
+because it affects only your own shielded test network. Running your **own test
+eNB** against your **own test UEs** is legitimate testbed research — it is not
+impersonating a real operator's base station to deceive real subscribers.
+
+**Hardware capability — honest map of "all available capability":**
+
+| Capability | ESP32-S2 (current board) | ESP32-S3 (lab board) |
+| --- | --- | --- |
+| ESP-SDR raw IQ / spectrum | **RX only** — no TX path exists | RX only (same mechanism) |
+| Wi-Fi TX (Marauder) | **yes** — the real TX capability | yes |
+| Cellular TX (NoModem modem/eNB) | **no** — NoModem is S3-only | **yes**, in the shielded lab |
+| Passive LTE broadcast RX | yes (Phase 3) | yes |
+
+So: **ESP-SDR cannot be made to transmit on any chip** (it is a receiver); the
+portable S2 board's full TX capability is Wi-Fi. Cellular TX research uses an **S3
+board in the shielded enclosure** — it is not a port to the portable S2 field device.
+
+The portable field device stays: Wi-Fi TX under owned-network authorization,
+cellular receive-only. The lab track is a separate bench setup, never the Flipper
+field configuration.
 
 ## 6. Overall acceptance metrics (targets, not results)
 
@@ -257,12 +367,22 @@ their own reliability evidence exists.
 - SD artifacts reproducible offline (Python).
 - Wi-Fi regression passes after any mode switch.
 
+Transmit-phase (Phase 5) gates, in addition:
+
+- Transmit only within the recorded owned-network / authorization scope; no TX
+  outside it, no cellular TX, no arbitrary replay/jamming.
+- Sense→act run retained with authorization logged; clean stop/cancel restores
+  receive-only state; Wi-Fi **and** SDR regression pass afterwards.
+- TX actions are not `auto_eligible` until their own reliability evidence exists.
+
 ## 7. Current status (2026-12-19)
 
 Done offline:
 
-- Upstream facts verified and recorded (§2); `esp-sdr` cloned to `C:/fg/esp-sdr`
-  with `esp-dsp` submodule; NoModem checkout present at `C:/fg/NoModem`.
+- Upstream facts verified and recorded (§2). Both upstreams migrated to **read-only
+  pinned submodules**: `vendor/esp-sdr` (`3ab3b65`, + `esp-dsp` `a53a075`) and
+  `vendor/NoModem` (`c47d28d`); update procedure in §2.1. `tools/build_espsdr_s2.ps1`
+  now builds from `vendor/esp-sdr`.
 - Phase 0 baseline recorded: `experiments/sdr_integration/baseline.md`
   (restore-image checksums verified against the bundle README).
 - `tools/espsdr_probe.py` implemented: PC-direct probe client for the upstream
