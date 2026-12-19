@@ -85,6 +85,7 @@ experiments/fgcheck/
 experiments/uart_stress/devrun_*/
 # ESP-SDR probe devruns (raw IQ / spectrum frames) are regenerable; keep reports
 experiments/sdr_integration/devrun_*/
+experiments/**/devrun_*/
 experiments/**/*.iq
 # Walk window counter validation devrun is regenerable
 experiments/walk_window_fix/

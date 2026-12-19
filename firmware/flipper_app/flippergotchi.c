@@ -2862,22 +2862,9 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
         flippergotchi_write_start_debug(app, "rx: %s\n", line);
     }
 
-    FlipperGotchiTelemetry telemetry;
-    if(!flippergotchi_telemetry_parse_line(line, &telemetry)) {
-        /* A line carrying a structured marker that failed to parse is a real
-           parser error, not ordinary console chatter. */
-        if(flippergotchi_telemetry_line_is_candidate(line)) {
-            app->parser_errors++;
-        }
-        return;
-    }
-
-    if(telemetry.kind == FlipperGotchiTelemetryKindCapabilities) {
-        flippergotchi_capability_state_update_from_telemetry(&app->capabilities, &telemetry);
-    }
-
-    /* Phase 2 bridge replies are not Marauder telemetry. Keep their values in
-       a focused SDR capability record so the SDR worker can gate on SDR:1. */
+    /* Phase 2 bridge replies are not Marauder telemetry. Parse them before the
+       telemetry gate: FGCAP/FGSDR lines are deliberately not telemetry frames,
+       so an early return there would drop the SDR capability entirely. */
     SdrSessionCapability sdr_cap;
     if(sdr_session_parse_fgcap(line, &sdr_cap)) {
         sdr_cap.freq_mhz = app->sdr_capabilities.freq_mhz;
@@ -2893,6 +2880,20 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
         merged.fft_bins = sdr_cap.fft_bins;
         merged.avg = sdr_cap.avg;
         app->sdr_capabilities = merged;
+    }
+
+    FlipperGotchiTelemetry telemetry;
+    if(!flippergotchi_telemetry_parse_line(line, &telemetry)) {
+        /* A line carrying a structured marker that failed to parse is a real
+           parser error, not ordinary console chatter. */
+        if(flippergotchi_telemetry_line_is_candidate(line)) {
+            app->parser_errors++;
+        }
+        return;
+    }
+
+    if(telemetry.kind == FlipperGotchiTelemetryKindCapabilities) {
+        flippergotchi_capability_state_update_from_telemetry(&app->capabilities, &telemetry);
     }
 
     if(telemetry.kind == FlipperGotchiTelemetryKindPacketSummary) {
@@ -5056,6 +5057,39 @@ static bool flippergotchi_action_is_sdr(FlipperGotchiActionKind action) {
            action == FlipperGotchiActionKindSdrSnapshot;
 }
 
+/* sdr_session_cmd_* produce LF-terminated lines, but uart_link_tx_line() adds
+   the LF itself. Strip it so logs/UI status do not contain embedded newlines. */
+static void flippergotchi_trim_line_ending(char* line) {
+    if(!line) return;
+    size_t len = strlen(line);
+    while(len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+        line[--len] = '\0';
+    }
+}
+
+/* The ESP32 bridge answers fgcap asynchronously over the 115200-baud UART.
+   A fixed 400 ms wait is too short for the first reply after app startup; wait
+   for the parsed capability instead, with a bounded timeout. */
+static bool flippergotchi_wait_for_sdr_capability(FlipperGotchiApp* app, uint32_t timeout_ms) {
+    uint32_t waited = 0;
+
+    while(waited < timeout_ms) {
+        if(app->stop_requested) return false;
+
+        bool ready = false;
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        ready = app->sdr_capabilities.sdr;
+        furi_mutex_release(app->io_mutex);
+        if(ready) return true;
+
+        uint32_t step = MIN(50UL, timeout_ms - waited);
+        furi_delay_ms(step);
+        waited += step;
+    }
+
+    return false;
+}
+
 static int32_t flippergotchi_sdr_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind action = app->running_action;
@@ -5072,8 +5106,8 @@ static int32_t flippergotchi_sdr_worker(void* context) {
                                     flippergotchi_action_short_name(action));
     flippergotchi_set_stage(app, "sdr-fgcap", 0, dwell_ms, cycle_count, "SDR capability probe");
     flippergotchi_tx_line(app, "fgcap");
-    if(flippergotchi_wait_or_stop(app, 400)) return 0;
-    if(!app->sdr_capabilities.sdr) {
+    if(!flippergotchi_wait_for_sdr_capability(app, 3000)) {
+        if(app->stop_requested) return 0;
         flippergotchi_model_set_status(
             app, FlipperGotchiRunStateError, "SDR bridge unavailable");
         return 0;
@@ -5082,12 +5116,16 @@ static int32_t flippergotchi_sdr_worker(void* context) {
     uint8_t channel = app->channel_override_by_action[action];
     int freq_mhz = 2437;
     if(channel >= 1 && channel <= 14) freq_mhz = 2412 + 5 * ((int)channel - 1);
+    flippergotchi_write_start_debug(app, "sdr: capability ok channel=%u freq=%d\n",
+                                    channel, freq_mhz);
 
     if(sdr_session_cmd_config(
            command, sizeof(command), freq_mhz, 16, 256, 4, "auto") == 0) {
         flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "SDR config too long");
         return 0;
     }
+    flippergotchi_trim_line_ending(command);
+    flippergotchi_write_start_debug(app, "sdr: config cmd=%s\n", command);
     flippergotchi_set_stage(app, "sdr-config", channel, dwell_ms, cycle_count, command);
     flippergotchi_tx_line(app, command);
     if(flippergotchi_wait_or_stop(app, 250)) return 0;
@@ -5108,6 +5146,7 @@ static int32_t flippergotchi_sdr_worker(void* context) {
         flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "SDR command too long");
         return 0;
     }
+    flippergotchi_trim_line_ending(command);
 
     flippergotchi_set_stage(app, stage, channel, dwell_ms, cycle_count, command);
     flippergotchi_tx_line(app, command);
@@ -6838,6 +6877,10 @@ int32_t flippergotchi_app(void* p) {
             if(launch_config.has_channel) {
                 app->passive_csi_channel = launch_config.channel;
                 app->active_channel = launch_config.channel;
+                if(launch_config.has_action &&
+                   flippergotchi_action_supports_channel_param(launch_config.action)) {
+                    app->channel_override_by_action[launch_config.action] = launch_config.channel;
+                }
                 flippergotchi_channel_scheduler_init(&app->scheduler);
                 flippergotchi_channel_scheduler_add_candidate(&app->scheduler, launch_config.channel);
             }

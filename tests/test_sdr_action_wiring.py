@@ -64,6 +64,30 @@ class SdrActionWiringTest(unittest.TestCase):
         self.assertIn("fgradio stop", app)
         self.assertIn("return flippergotchi_sdr_worker(context);", app)
 
+    def test_sdr_waits_for_capability_instead_of_fixed_short_delay(self) -> None:
+        app = _read("flippergotchi.c")
+        self.assertIn("static bool flippergotchi_wait_for_sdr_capability", app)
+        self.assertIn("flippergotchi_wait_for_sdr_capability(app, 3000)", app)
+        self.assertNotIn("if(flippergotchi_wait_or_stop(app, 400)) return 0;", app)
+
+    def test_sdr_lines_are_parsed_before_telemetry_early_return(self) -> None:
+        app = _read("flippergotchi.c")
+        sdr_parse = app.index("sdr_session_parse_fgcap(line, &sdr_cap)")
+        telemetry_parse = app.index("flippergotchi_telemetry_parse_line(line, &telemetry)")
+        self.assertLess(sdr_parse, telemetry_parse)
+
+    def test_sdr_commands_are_trimmed_before_tx_and_status(self) -> None:
+        app = _read("flippergotchi.c")
+        self.assertIn("static void flippergotchi_trim_line_ending(char* line)", app)
+        self.assertEqual(app.count("flippergotchi_trim_line_ending(command);"), 2)
+
+    def test_launch_channel_override_applies_to_sdr_actions(self) -> None:
+        app = _read("flippergotchi.c")
+        self.assertIn(
+            "app->channel_override_by_action[launch_config.action] = launch_config.channel;",
+            app,
+        )
+
     def test_host_shell_help_documents_sdr_mode(self) -> None:
         app = _read("flippergotchi.c")
         self.assertIn("SDR (receive-only)", app)
