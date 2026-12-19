@@ -151,11 +151,12 @@ IQ snapshots are allowed but must use a chunked, CRC-verified transfer in the
 spirit of the existing `FGC:FILE` v2 contract, and must be rate-limited so the
 2048-byte RX queue never saturates.
 
-Protocol mismatch to solve in Phase 2: ESP-SDR's native UART runs at **2 Mbaud**,
-our Flipper link at 115200. Options: (a) bridge firmware re-times ESP-SDR output
-to 115200 with bounded framing; (b) make the SDR UART baud configurable and
-negotiate it via `fgcap`; (c) keep 2 Mbaud only for PC-direct development.
-Decision is deferred to Phase 2 measurements — do not assume (a) is free.
+Protocol mismatch (resolved in Phase 2): ESP-SDR's native UART defaults to **2 Mbaud**,
+our Flipper link is 115200. The Flipper bridge firmware (Phase 2) sets
+`CONFIG_ESP_SDR_UART_BAUD=115200` via `sdkconfig.defaults.flipper` and serves the
+`fgcap`/`fgradio`/`fgsdr` surface over both UART0 and the native USB CDC. The
+`fgsdr` layer keeps frames small (≤512 bins, ~5 FPS cap, hex payload) so the
+115200 link is never saturated; all DSP stays on the ESP32.
 
 ## 4. Target architecture
 

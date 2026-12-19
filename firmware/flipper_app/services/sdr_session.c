@@ -1,0 +1,137 @@
+#include "sdr_session.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char* find_value(const char* line, const char* key) {
+    /* key is "KEY:"; returns pointer just past the colon, or NULL. */
+    const char* p = strstr(line, key);
+    return p ? p + strlen(key) : NULL;
+}
+
+static bool read_u32(const char* line, const char* key, uint32_t* out) {
+    const char* v = find_value(line, key);
+    if(!v) return false;
+    char* end = NULL;
+    unsigned long n = strtoul(v, &end, 10);
+    if(end == v) return false;
+    *out = (uint32_t)n;
+    return true;
+}
+
+static int hex_nibble(char c) {
+    if(c >= '0' && c <= '9') return c - '0';
+    if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+size_t sdr_session_cmd_cap(char* out, size_t cap) {
+    int n = snprintf(out, cap, "fgcap\n");
+    return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+}
+
+size_t sdr_session_cmd_status(char* out, size_t cap) {
+    int n = snprintf(out, cap, "fgradio status\n");
+    return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+}
+
+size_t sdr_session_cmd_config(
+    char* out,
+    size_t cap,
+    int freq_mhz,
+    int rate_msps,
+    int fft_bins,
+    int avg,
+    const char* gain) {
+    int n = snprintf(
+        out,
+        cap,
+        "fgsdr config -freq %d -rate %d -fft %d -avg %d%s%s\n",
+        freq_mhz,
+        rate_msps,
+        fft_bins,
+        avg,
+        gain ? " -gain " : "",
+        gain ? gain : "");
+    return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+}
+
+size_t sdr_session_cmd_spectrum(char* out, size_t cap, uint32_t ms) {
+    int n = snprintf(out, cap, "fgsdr spectrum %lu\n", (unsigned long)ms);
+    return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+}
+
+size_t sdr_session_cmd_power(char* out, size_t cap, uint32_t ms) {
+    int n = snprintf(out, cap, "fgsdr power %lu\n", (unsigned long)ms);
+    return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+}
+
+size_t sdr_session_cmd_snapshot(char* out, size_t cap, uint32_t samples) {
+    int n = snprintf(out, cap, "fgsdr snapshot %lu\n", (unsigned long)samples);
+    return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+}
+
+bool sdr_session_parse_fgcap(const char* line, SdrSessionCapability* out) {
+    if(!line || !out || strncmp(line, "FGCAP", 5) != 0) return false;
+    uint32_t sdr = 0, lte = 0;
+    bool ok = read_u32(line, "SDR:", &sdr);
+    (void)read_u32(line, "LTE_RX:", &lte);
+    out->sdr = sdr != 0;
+    out->lte_rx = lte != 0;
+    return ok;
+}
+
+bool sdr_session_parse_config(const char* line, SdrSessionCapability* out) {
+    if(!line || !out || strncmp(line, "FGSDR CONFIG", 12) != 0) return false;
+    uint32_t freq = 0, rate = 0, fft = 0, avg = 0;
+    if(!read_u32(line, "FREQ:", &freq) || !read_u32(line, "RATE:", &rate) ||
+       !read_u32(line, "FFT:", &fft) || !read_u32(line, "AVG:", &avg))
+        return false;
+    out->freq_mhz = freq;
+    out->rate_msps = rate;
+    out->fft_bins = fft;
+    out->avg = avg;
+    return true;
+}
+
+bool sdr_session_parse_spectrum(const char* line, SdrSpectrumFrame* out) {
+    if(!line || !out || strncmp(line, "FGSDR SPECTRUM", 14) != 0) return false;
+    uint32_t seq = 0, bins = 0, rate = 0, freq = 0;
+    if(!read_u32(line, "SEQ:", &seq) || !read_u32(line, "BINS:", &bins) ||
+       !read_u32(line, "RATE:", &rate) || !read_u32(line, "FREQ:", &freq))
+        return false;
+    if(bins == 0 || bins > SDR_SESSION_MAX_BINS) return false;
+    const char* data = find_value(line, "DATA:");
+    if(!data) return false;
+    for(uint32_t j = 0; j < bins; j++) {
+        int hi = hex_nibble(data[2 * j]);
+        int lo = hex_nibble(data[2 * j + 1]);
+        if(hi < 0 || lo < 0) return false;
+        out->codes[j] = (uint8_t)((hi << 4) | lo);
+    }
+    out->seq = seq;
+    out->bins = (uint16_t)bins;
+    out->rate_msps = rate;
+    out->freq_mhz = freq;
+    return true;
+}
+
+bool sdr_session_parse_power(const char* line, SdrPowerReading* out) {
+    if(!line || !out || strncmp(line, "FGSDR POWER", 11) != 0) return false;
+    return read_u32(line, "MEAN:", &out->mean) && read_u32(line, "PEAK:", &out->peak);
+}
+
+bool sdr_session_is_done(const char* line, bool* ok) {
+    if(!line) return false;
+    if(strncmp(line, "FGRADIO DONE", 12) == 0) {
+        if(ok) *ok = true;
+        return true;
+    }
+    if(strncmp(line, "FGRADIO ERR", 11) == 0 || strncmp(line, "FGSDR ERR", 9) == 0) {
+        if(ok) *ok = false;
+        return true;
+    }
+    return false;
+}

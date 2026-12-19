@@ -32,6 +32,10 @@ drive actions, but they do not analyse data.
 - `espsdr_probe.py` — PC-direct ESP-SDR probe client (Phase 1 of
   `docs/sdr_lte_integration_plan.md`): SYNC/INFO/CAPS/FREQ/CAP16/CAP20/SPEC with CRC32 checks
 - `build_espsdr_s2.ps1` — build ESP-SDR for ESP32-S2 from the read-only `vendor/esp-sdr` submodule
+- `build_espsdr_flipper.ps1` — build the Phase 2 Flipper bridge firmware: copies `vendor/esp-sdr`
+  to a throwaway work dir, applies `firmware/esp32_firmware/sdr_bridge/` (fgcap/fgradio/fgsdr
+  bridge, UART0 115200), builds `build-flipper` without touching the submodule
+- `flipper_sdr_bridge.py` — host client for the bridge protocol (cap/config/spectrum/power/snapshot)
 - `package_espsdr_flash_bundle.py` — stage the ESP-SDR ESP-IDF flash bundle + esptool command
   (staging only; flashing needs explicit approval and manual BOOT/RESET recovery)
 - `write_router_speed_test_config.py`, `router_speed_test_receiver.py` — router speed-test rig

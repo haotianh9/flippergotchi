@@ -52,9 +52,36 @@ the **next device write** (verified: a following `INFO` flushes the payload, the
 - `devrun_2026-12-19_093951_spectrum` — 2 s / 256-bin spectrum, 935 frames
 - `devrun_2026-12-19_094535_capture` — 1024-sample CAP16 via flush fallback (CRC `58fb4d1d`)
 
+## How to prepare a known spectrum (easiest first)
+
+You do not need lab equipment to sanity-check the peak position. Pick whichever is
+handiest:
+
+1. **Phone hotspot or Wi-Fi router on a fixed 2.4 GHz channel (easiest).**
+   - Set the AP to **channel 6 = 2437 MHz** (or channel 1 = 2412 MHz). On Android
+     hotspot pick 2.4 GHz + channel 6; most routers let you pin the channel.
+   - Put the board ~1 m away and keep traffic flowing (ping/stream) so the channel
+     is busy.
+   - Run `freq 2437` then a spectrum; expect elevated power codes near the center
+     bins. Switch the AP to channel 1 and confirm the energy moves/drops when you
+     retune to 2437 — that proves the peak tracks frequency.
+   - Caveat: a Wi-Fi channel is ~20 MHz wide, wider than the 16 MS/s (16 MHz)
+     capture span, so it fills the span rather than a single sharp bin.
+2. **A second ESP32 / USB Wi-Fi adapter in AP mode** — same idea, more controllable
+   than a phone (fixed channel, known SSID, can beacon-flood).
+3. **Signal generator / CW source (sharpest test).** Set a continuous carrier at
+   2437 MHz (e.g. -30 dBm) and expect a single narrow peak at the center bin.
+   This is the cleanest way to verify the FFT bin mapping and to measure the RF
+   lock range by sweeping the generator while holding `freq` fixed.
+
+For any of these, the current ESP32 cannot be the emitter while it is running
+ESP-SDR — use a separate device (phone/router/dongle/another board).
+
 ## Next (Phase 1 remainder / Phase 2)
 
-- Known-emitter peak check (drive a Wi-Fi AP or a signal generator at a fixed channel).
-- Measure RF lock range with a known source (upstream says ~1850–2650 MHz).
-- Then Phase 2: Flipper-controlled SDR — UART bridge + Flipper services, respecting
-  the 115200-baud link budget (all DSP stays on the ESP32).
+- Known-emitter peak check using one of the setups above; then RF lock-range sweep
+  with a controlled source (upstream says ~1850–2650 MHz).
+- Phase 2: Flipper-controlled SDR — UART bridge + Flipper services, respecting the
+  115200-baud link budget (all DSP stays on the ESP32). See
+  `firmware/esp32_firmware/sdr_bridge/flipper_bridge.h` and
+  `tools/flipper_sdr_bridge.py`.
