@@ -31,6 +31,9 @@ drive actions, but they do not analyse data.
 - `provision_marauder_wifi.py` — provision Wi-Fi on the ESP32 over serial
 - `espsdr_probe.py` — PC-direct ESP-SDR probe client (Phase 1 of
   `docs/sdr_lte_integration_plan.md`): SYNC/INFO/CAPS/FREQ/CAP16/CAP20/SPEC with CRC32 checks
+- `build_espsdr_s2.ps1` — build ESP-SDR for ESP32-S2 from the read-only `vendor/esp-sdr` submodule
+- `package_espsdr_flash_bundle.py` — stage the ESP-SDR ESP-IDF flash bundle + esptool command
+  (staging only; flashing needs explicit approval and manual BOOT/RESET recovery)
 - `write_router_speed_test_config.py`, `router_speed_test_receiver.py` — router speed-test rig
 
 **`fgflipper.py`** is the shared helper for this folder. `detect_flipper_control_port()` and
