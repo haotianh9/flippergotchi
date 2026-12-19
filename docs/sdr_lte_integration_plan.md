@@ -2,6 +2,9 @@
 
 Status: **Phase 1 PASSED on hardware; Phase 2 PASSED on hardware**
 (bridge surface + Flipper UI/actions + 115200-baud UART soak; started 2026-12-19).
+Next milestone: **Unified Radio OS feasibility** — ESP32-S3 bring-up, common SDK,
+static memory layout, and raw-ADC/Wi-Fi coexistence; see §8. None of these next
+experiments has been run yet.
 Development branch: `feature/sdr-lte-integration`.
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
@@ -163,6 +166,10 @@ our Flipper link is 115200. The Flipper bridge firmware (Phase 2) sets
 Flipper = decision, display, logging. ESP32 = capture and DSP. The three radio
 modules **share the RF hardware and are mutually exclusive** — never concurrent:
 
+> Scope note: the mode-based description below is the delivered **Phase 2**
+> control surface. The long-term target is the task-based **Radio OS** in §8;
+> user-visible mode switching is not the final architecture.
+
 ```
 outer modes (existing)          proposed additions
   Survey / Walk / Auto ...        SDR      → Spectrum, Waterfall, Power, IQ Snapshot
@@ -311,6 +318,11 @@ S2 capture/compute is proven insufficient — not before.
 
 ### Phase 4 — Unified firmware / mode switching
 
+> **Superseded as a final UX by §8.** Cold reboot and dual-partition switching
+> remain useful *measurement baselines* for RF restore and binary-size questions,
+> but the delivered architecture must not require the user to switch modes or
+> reboot. See §8.3 for the decision.
+
 Start with **separate firmwares** (Marauder vs SDR) — switching means reflashing.
 Then evaluate, in order: dual-app partitions (4 MB flash is tight) → single
 unified firmware (best UX, highest RF/memory/driver conflict risk). Research
@@ -452,3 +464,205 @@ Pending:
   explicit 30-minute continuous waterfall and a direct heap trend sample.
   All DSP stays on the ESP32.
 - Rollback to Marauder remains `tmp/esp_flasher/marauder_restore_stage/`.
+- **Next milestone (not started): §8 Unified Radio OS feasibility.** The first
+  experiments are S3 bring-up, common-SDK compatibility, static memory layout,
+  and raw-ADC/Wi-Fi coexistence measurement. No results are claimed yet.
+
+## 8. Unified Radio OS direction (2026-12-20 decision)
+
+This section records the revised long-term architecture. It supersedes the idea
+that the user should select a Wi-Fi / SDR / LTE *mode*. The target is one unified
+software system where Wi-Fi, SDR, and LTE are **services** submitting tasks to a
+shared radio resource kernel.
+
+**Positioning: FlipperGotchi Radio OS, not multi-mode radio firmware.**
+
+- No reflashing to change function.
+- No user-visible radio-mode switch.
+- No reboot as the intended final switching mechanism.
+- One Flipper App, one control protocol, one task model, one data model.
+- Software tasks may be concurrent; physical RF reception at different
+  frequencies is still constrained by one shared radio path.
+
+### 8.1 Why the hard part is radio ownership, not compilation
+
+Marauder and ESP-SDR/NoModem reach the same physical hardware through different
+paths: Marauder through the public ESP Wi-Fi API and a partially closed
+Wi-Fi/PHY driver; ESP-SDR through undocumented PHY/debug interfaces that hand
+the ADC receive path to the CPU. Restoring a frequency after an SDR burst is not
+enough — PLL, mixer, AGC, ADC routing, SRAM, clocks, and interrupts may all have
+changed. A Wi-Fi driver that believes it is still on channel 6 (2437 MHz) while
+the SDR has tuned to 2140 MHz cannot be assumed to recover correctly from
+`esp_wifi_stop()` → SDR → `esp_wifi_start()`.
+
+The same radio is also time-shared between Wi-Fi and Bluetooth on ESP32-S3;
+there is no guarantee of continuous simultaneous reception at 2437 MHz and
+2140 MHz on one radio. Software concurrency is the target; physical
+simultaneity is not.
+
+### 8.2 Memory and SDK constraints
+
+- ESP-SDR on S2 requires a fixed **48 KiB** internal SRAM capture region. This
+  is a hardware-engineer constraint, not a `malloc()` choice; PSRAM cannot
+  replace it. The region must be planned at link time to avoid overwriting
+  Wi-Fi buffers or FreeRTOS task stacks.
+- NoModem's `radio_guard.ld` reserves roughly **192 KiB** across fixed RX/TX
+  regions on S3. Static `.bss`, `.data`, IRAM, and task stacks must be budgeted
+  with linker maps, `idf.py size`, and runtime heap statistics.
+- Arduino ESP32 Core 4.0.0 maps to ESP-IDF 5.5; NoModem currently pins
+  ESP-IDF 6.1.1. This combination is **not yet confirmed compatible**. ESP-IDF
+  is the preferred final framework; Arduino is kept as a component only if a
+  compatible SDK version is proven. Otherwise, migrate Marauder's high-level
+  functions onto public ESP-IDF APIs incrementally.
+
+### 8.3 Implementation options and decision
+
+| Option | Description | Status in this plan |
+|---|---|---|
+| A — single firmware, hot task switching | One image; Radio Resource Kernel arbitrates tasks without reboot | **Final target** |
+| B — single firmware, reboot to switch radio stack | Save target mode, reboot, initialize only that backend | Measurement baseline only; not final UX |
+| C — dual app partitions selected by Flipper | Marauder and SDR/LTE images coexist; bootloader selects next image | Measurement baseline only; 4 MB flash may be tight |
+
+Reboot/dual-partition experiments are still useful to isolate RF restore,
+binary-size, and reserved-SRAM questions. They are **not** the delivered
+architecture and must not become a user-facing mode switch.
+
+### 8.4 Radio OS architecture
+
+| Layer | Responsibility |
+|---|---|
+| Application layer | Wi-Fi, SDR, LTE feature services |
+| Radio Resource Kernel | Task scheduling, RF arbitration, memory management, timing, event bus, shared DSP, lab RF safety |
+| Radio HAL | Chip-specific RF and fixed-memory control; one HAL, no duplicate driver interfaces |
+| Control plane | Flipper UART, task parameters, session lifecycle, telemetry, diagnostics, recovery |
+
+Kernel modules:
+
+| Module | Role |
+|---|---|
+| Task Scheduler | Queue and prioritize radio tasks |
+| RF Arbiter | Decide which service owns the RF path and for how long |
+| Memory Manager | Fixed sample regions, shared buffers, heap/IRAM budget |
+| Timing Manager | Protocol timing and real-time deadlines |
+| Event Bus | Share observations across services |
+| Signal Processing | Shared FFT, filters, power, spectrum, IQ analysis |
+| Lab RF Safety | Transmit permission, band/power limits, fault stop, disconnect handling |
+
+Shared observation model: center frequency, sample rate, timestamp, gain, signal
+quality, protocol type, measurement uncertainty, and capture coverage. Spectrum
+analysis and LTE broadcast detection should reuse one valid IQ capture where
+possible. Wi-Fi hardware-decoded packets may enter the same model, but must
+**not** be assumed synchronous with raw IQ until explicitly validated.
+
+### 8.5 Functional scope
+
+Wi-Fi/Bluetooth: preserve the existing Marauder/FlipperGotchi observation, CSI,
+RSSI, link, and owned-network experiment APIs. Keep UART compatibility so prior
+experiments and offline analysis remain valid.
+
+SDR:
+
+| Function | RX | TX |
+|---|---|---|
+| Raw IQ snapshot / spectrum / waterfall / power / sweep / signal analysis | yes | — |
+| CW, dual-tone, AM/FM, BPSK/QPSK, OFDM, predefined IQ replay, loopback | planned | planned, lab-gated |
+
+TX items are *planned experiments*, not NoModem-verified capabilities. Each must
+be validated with a reference instrument in a shielded or cabled setup.
+
+LTE priorities: P0 cell scanner, PSS/SSS, MIB/SIB, signal quality; P1 SoftSIM,
+authorized attach, authentication/security, IP/DNS/UDP/TCP, connection quality;
+P2 long connection, 20 MHz; P3 more bands. Reuse NoModem's 10 MHz lab link before
+extending it.
+
+### 8.6 Flipper control plane
+
+Flipper moves from *mode selection* to *task submission*. UI states: running,
+waiting for resource, paused, completed, failed. Show RF utilization and capture
+coverage, not just task status; "running" means the software task exists, not
+that it owns the RF path at that instant.
+
+| Control category | Purpose |
+|---|---|
+| Capability | Chip, firmware version, available services |
+| Configuration | Task parameters and limits |
+| Session | Create, start, end with unique session ID |
+| Status | Progress, errors, current state |
+| Data | Spectrum, IQ summary, protocol results |
+| Diagnostics | Memory, CPU, UART, reset reason |
+| Recovery | Stop task, release resource, return to safe idle |
+
+Every command needs an explicit accept/reject response. Keep 115200 baud as the
+first-version control transport; send processed data over UART and keep bulk IQ
+export on ESP32 USB for laboratory work.
+
+### 8.7 Radio OS roadmap (R0–R8)
+
+| Stage | Goal | Gate |
+|---|---|---|
+| R0 | Common firmware foundation: ESP-IDF version, dependencies, build system, memory layout | Reproducible S2/S3 baseline builds |
+| R1 | ESP32-S3 bring-up with Flipper UART, power, reset, capability query | Flipper controls S3 stably |
+| R2 | Unified Radio HAL | One RF ownership interface; no duplicate driver paths |
+| R3 | Radio Resource Kernel | Task queue, RF arbitration, timing, fault recovery |
+| R4 | Shared DSP pipeline | Shared IQ buffer, FFT, filter, power, spectrum |
+| R5 | Wi-Fi/SDR coexistence | No-restart coexistence and same-frequency compatibility measured |
+| R6 | LTE service integration | NoModem RX + authorized lab TX under Flipper control |
+| R7 | Single-image task switching | 100 switches without reboot or reflash; results match cold start |
+| R8 | Autonomous Radio Agent / multi-radio option | Scheduler optimizes tasks under RF/memory/CPU/timing constraints; add independent RF paths only if single radio is insufficient |
+
+R0–R3 are the feasibility gates. If a common SDK or fixed memory layout cannot
+be made to work, later feature work should pause rather than accumulate code
+that cannot be integrated.
+
+### 8.8 Validation matrix
+
+| Experiment | Gate |
+|---|---|
+| Firmware build | S2/S3 target configurations reproducible |
+| Memory integrity | Fixed sample regions do not overlap; no memory corruption |
+| Task switching | 100 cycles, no crash, results match cold start |
+| Wi-Fi regression | Existing observation/link tests pass after coexistence |
+| SDR RX | Known signal frequency and power trend correct |
+| SDR TX | Instrument-verified frequency, power, modulation quality |
+| LTE attach | Repeated registration on authorized test base station |
+| LTE data | DNS, UDP, TCP verified |
+| UART stress | No overflow at normal telemetry load |
+| Endurance | 60 minutes continuous, no abnormal restart |
+| RF shutdown | Stop, timeout, and UART disconnect all disable TX |
+| Recovery | Induced fault returns to controllable safe state |
+
+Record firmware commit, SDK version, chip, reset reason, minimum heap, largest
+contiguous block, RF mode, and UART error counters for every run.
+
+### 8.9 Core research questions
+
+1. **Radio virtualization** — how multiple services share one physical RF path
+   without hidden driver state conflicts.
+2. **Cross-protocol signal processing** — how spectrum, detection, and protocol
+   decode reuse one observation instead of recapturing.
+3. **Real-time resource scheduling** — how to decide which tasks can coexist
+   under CPU, memory, sampling, and timing constraints.
+
+The autonomous scheduler becomes a constrained optimization problem:
+
+```text
+maximize  E[ Σ_j w_j · U_j ]
+subject to RF ownership, memory, CPU, and timing feasibility
+```
+
+Strict-timing tasks must pass a feasibility check before any reward-based
+decision; they are not merely high-weight candidates.
+
+### 8.10 Immediate experiments — not started
+
+1. S3 board bring-up: UART, power budget, reset, capability query.
+2. Common SDK feasibility: minimal Arduino component inside ESP-IDF 6.1.1, or a
+   documented decision to migrate Marauder functions to public ESP-IDF APIs.
+3. Static memory layout: linker map and `idf.py size` with NoModem/ESP-SDR guard
+   regions reserved; verify no overlap with Wi-Fi buffers and task stacks.
+4. Raw ADC/Wi-Fi coexistence: measure how long Wi-Fi remains functional after
+   the SDR debug interface takes and releases the receive path.
+5. Binary-size baseline: measure whether two app partitions fit, purely as a
+   fallback measurement, not as the intended final architecture.
+
+These are the first tasks of the Radio OS milestone. No results are claimed here.

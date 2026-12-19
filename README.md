@@ -118,9 +118,9 @@ Code is separated by **where it runs**:
   - `docs/walk_survey.md` — one-start, strictly passive Walk Survey (Issue #1): schema v2/v2.1,
     pseudonymous export, AB/BA crossover, framed v2 archive, offline capture classification,
     co-primary metric, UART stress tooling, one-command offline bundle review, analysis gates and limits
-  - `docs/sdr_lte_integration_plan.md` — next hardware milestone: receive-only ESP-SDR spectrum
-    sensing and passive LTE broadcast detection on the official ESP32-S2 board, then authorized
-    Wi-Fi transmit integration (Phases 0–6; cellular TX is a gated lab track only)
+  - `docs/sdr_lte_integration_plan.md` — ESP-SDR Phase 1/2 completed on ESP32-S2; next milestone
+    is the §8 Unified Radio OS feasibility work (S3 bring-up, common SDK, static memory layout,
+    raw-ADC/Wi-Fi coexistence). Authorized TX remains lab-gated.
   - `docs/radio_state_restore_acceptance.md` — hardware evidence for stop / disconnect / router
     fallback / crash recovery, including startup `stopscan` and `radio_state` events
   - `pentest/docs/auto_agent_data_summary.md`

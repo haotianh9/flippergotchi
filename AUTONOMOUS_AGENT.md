@@ -109,11 +109,12 @@ get an honest review:
 
 Runbook and acceptance criteria: [`docs/walk_survey.md`](docs/walk_survey.md).
 
-The follow-on hardware milestone — receive-only ESP-SDR spectrum sensing and passive LTE
-broadcast detection on the same ESP32-S2 board — is planned in
-[`docs/sdr_lte_integration_plan.md`](docs/sdr_lte_integration_plan.md). It does not change the
-current auto policy: SDR actions may enter the registry only after manual modes pass their own
-reliability gates (Phase 5 of that plan).
+ESP-SDR Phase 1 and Phase 2 passed on hardware (see
+[`docs/sdr_lte_integration_plan.md`](docs/sdr_lte_integration_plan.md)). The next milestone is
+the §8 **Unified Radio OS** feasibility work: ESP32-S3 bring-up, common SDK, static memory
+layout, and raw-ADC/Wi-Fi coexistence. This does not change the current auto policy: SDR actions
+remain manual-only until their own reliability evidence exists, and the autonomous scheduler is
+frozen until the Radio Resource Kernel can enforce RF, memory, CPU, and timing constraints.
 
 ---
 
