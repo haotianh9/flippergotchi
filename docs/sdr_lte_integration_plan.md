@@ -205,7 +205,8 @@ entries from advertised capabilities, never from assumptions. Parameters
 
 Initial SDR parameter defaults (proposed, subject to Phase 1 measurement):
 center 2437 MHz, rate 16 MS/s, FFT 256 (128/512 options), averaging 1/4/8/16,
-gain auto/manual, display 2–5 FPS, snapshot 1024 complex samples to start,
+gain auto/manual, display 2–5 FPS, snapshot **≥2048 complex samples** (Phase 1
+found the S2 USB-console holds payloads under 2048 samples until the next write),
 save-to-SD on/off.
 
 ## 5. Phases and acceptance gates
@@ -400,14 +401,20 @@ Done offline:
   Artifacts + checksums in `experiments/sdr_integration/build_notes.md`. Required
   `--no-configdep` to dodge a Windows `esp-idf-configdep` permission race under
   parallel ninja. Flash bundle staged via `tools/package_espsdr_flash_bundle.py`.
-  Phase 1 offline build gate met; on-device validation still needs the board
-  recovered and flashing approval.
+  Phase 1 offline build gate met.
+- **Phase 1 on-device validation PASSED (2026-12-19).** Flashed ESP-SDR over the
+  ESP32-S2 native USB (esptool v5.7.0, hash verified); app enumerates as USB CDC
+  and reports `S2SDR 6 burst 12284`. IQ capture (≥2048 samples, CRC verified),
+  spectrum (935 frames/2 s, 0 drops), gain (HARDWARE/MANUAL) and repeated capture
+  all pass. Found an S2 USB-console quirk: captures under 2048 samples stall in
+  the TX buffer until the next write (probe nudges with `INFO`; regression test
+  added). Full report: `experiments/sdr_integration/phase1_validation_2026-12-19.md`.
 - Feature branch `feature/sdr-lte-integration` created.
 
-Blocked / pending:
+Pending:
 
-- **Flipper connected on `COM5`; ESP32 not on direct USB.** Phase 1 bring-up needs
-  the ESP32-S2 **native USB** attached to the PC and the ESP32 manually recovered
-  from its boot loop (`BOOT`/`RESET`, see `experiments/uart_stress/attempt_2026-12-10.md`).
-- Flashing any experimental image requires explicit user approval (AGENTS.md).
-- Phase 2 baud-bridge decision awaits Phase 1 measurements.
+- Phase 1 remainder: known-emitter spectrum peak check and RF lock-range sweep with
+  a controlled signal source (ambient only so far).
+- Phase 2 (Flipper-controlled SDR) baud-bridge decision awaits Phase 1 RF
+  measurements; all DSP stays on the ESP32.
+- Rollback to Marauder remains `tmp/esp_flasher/marauder_restore_stage/`.

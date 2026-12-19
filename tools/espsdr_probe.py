@@ -33,6 +33,9 @@ RATE_CODES_MS = {
 SPEC_MAGIC = b"SPC1"
 STATS_MAGIC = b"SPS1"
 SPEC_HEADER_LEN = 28
+# Payloads smaller than this can stall in the S2 USB-console TX buffer until the
+# next device write (verified 2026-12-19: <2048-sample captures, both CAP16/CAP20).
+SMALL_CAPTURE_FLUSH_THRESHOLD = 4096
 
 
 def crc32_hex(data: bytes) -> str:
@@ -175,12 +178,16 @@ def build_spec_frame(seq: int, bins: list[int], first_sample: int = 0,
 class EspSdrClient:
     """Line protocol client; pyserial is imported lazily."""
 
-    def __init__(self, port: str, baud: int = 2000000, timeout: float = 2.0):
-        import serial  # noqa: PLC0415 - hardware-only dependency
-
-        self.ser = serial.Serial(port, baud, timeout=timeout)
+    def __init__(self, port: str, baud: int = 2000000, timeout: float = 2.0,
+                 ser=None, sync: bool = True):
+        if ser is None:
+            import serial  # noqa: PLC0415 - hardware-only dependency
+            self.ser = serial.Serial(port, baud, timeout=timeout)
+        else:
+            self.ser = ser
         self.buf = b""
-        self.sync()
+        if sync:
+            self.sync()
 
     def close(self) -> None:
         try:
@@ -239,7 +246,19 @@ class EspSdrClient:
         if reply.startswith("ERR"):
             raise RuntimeError(f"capture error: {reply}")
         got, crc, us = parse_data_line(reply)
-        payload = self.read_exact(payload_bytes(got, fmt))
+        need = payload_bytes(got, fmt)
+        if need < SMALL_CAPTURE_FLUSH_THRESHOLD:
+            # S2 USB-console quirk: payloads smaller than ~4096 B (captures under
+            # 2048 samples) can sit in the console TX buffer until the next device
+            # write. Nudge with INFO, read the payload, then drain the INFO reply.
+            try:
+                payload = self.read_exact(need, deadline_s=1.0)
+            except TimeoutError:
+                self.ser.write(b"INFO\n")
+                payload = self.read_exact(need, deadline_s=5.0)
+                self.read_line(deadline_s=2.0)  # drain the INFO reply line
+        else:
+            payload = self.read_exact(need)
         if crc32_hex(payload) != crc:
             raise ValueError("capture CRC32 mismatch")
         return {

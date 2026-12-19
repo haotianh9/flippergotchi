@@ -94,5 +94,49 @@ class RateCodeTest(unittest.TestCase):
         )
 
 
+class _FakeS2Serial:
+    """Simulates the S2 USB-console small-payload buffering quirk."""
+
+    def __init__(self) -> None:
+        self.out = b""
+        self.pending = b""
+
+    def write(self, data: bytes) -> int:
+        line = data.decode().strip()
+        if line.startswith("CAP16 "):
+            _, n, _rate = line.split()
+            n = int(n)
+            payload = bytes((i * 7) & 0xFF for i in range(n * 2))
+            crc = format(zlib.crc32(payload) & 0xFFFFFFFF, "08x")
+            self.out += f"DATA {n} {crc} 100\n".encode()
+            if len(payload) >= probe.SMALL_CAPTURE_FLUSH_THRESHOLD:
+                self.out += payload
+            else:
+                self.pending = payload  # held until the next device write
+        elif line == "INFO":
+            if self.pending:
+                self.out += self.pending
+                self.pending = b""
+            self.out += b"S2SDR 6 burst 12284\n"
+        return len(data)
+
+    def read(self, n: int) -> bytes:
+        chunk, self.out = self.out[:n], self.out[n:]
+        return chunk
+
+
+class CaptureFlushTest(unittest.TestCase):
+    def test_small_capture_flushes_on_nudge(self) -> None:
+        client = probe.EspSdrClient("mock", ser=_FakeS2Serial(), sync=False)
+        result = client.capture(1024, 6, "cap16")
+        self.assertEqual(result["samples"], 1024)
+        self.assertEqual(len(result["payload"]), 2048)
+
+    def test_large_capture_needs_no_nudge(self) -> None:
+        client = probe.EspSdrClient("mock", ser=_FakeS2Serial(), sync=False)
+        result = client.capture(2048, 6, "cap16")
+        self.assertEqual(len(result["payload"]), 4096)
+
+
 if __name__ == "__main__":
     unittest.main()
