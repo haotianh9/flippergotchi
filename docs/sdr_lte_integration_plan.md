@@ -464,9 +464,10 @@ Pending:
   explicit 30-minute continuous waterfall and a direct heap trend sample.
   All DSP stays on the ESP32.
 - Rollback to Marauder remains `tmp/esp_flasher/marauder_restore_stage/`.
-- **Next milestone (not started): §8 Unified Radio OS feasibility.** The first
-  experiments are S3 bring-up, common-SDK compatibility, static memory layout,
-  and raw-ADC/Wi-Fi coexistence measurement. No results are claimed yet.
+- **Next milestone: §8 Unified Radio OS feasibility.** S3 bring-up, common-SDK
+  compatibility, static memory layout, and raw-ADC/Wi-Fi coexistence remain
+  unrun. The offline R0 baseline (SDK versions, guard regions, binary sizes) is
+  recorded in §8.11; no hardware coexistence result is claimed.
 
 ## 8. Unified Radio OS direction (2026-12-20 decision)
 
@@ -666,3 +667,60 @@ decision; they are not merely high-weight candidates.
    fallback measurement, not as the intended final architecture.
 
 These are the first tasks of the Radio OS milestone. No results are claimed here.
+
+### 8.11 R0 offline baseline (collected 2026-12-20)
+
+This is evidence collection only; no S3 hardware, coexistence test, or unified
+build has been run. Measurements came from the current checkout and local
+toolchains.
+
+**Toolchain / SDK versions**
+
+| Item | Measured value | Source |
+|---|---|---|
+| Arduino ESP32 core installed | `2.0.11` (CLI reports latest `3.3.9`) | `arduino-cli core list --config-file C:/fg/arduino-cli-local.yaml` |
+| Arduino core 2.0.11 embedded ESP-IDF | `v4.4.5` | `C:/fg/arduino-data/packages/esp32/hardware/esp32/2.0.11/platform.txt`, `DIDF_VER` flag |
+| NoModem ESP-IDF | `v6.1.1` | `C:/fg/esp-idf`, `idf.py --version` |
+| ESP-SDR pinned ESP-IDF | `v6.2.0` at commit `25fe69f946` | `C:/fg/esp-idf-espsdr`, `idf.py --version` |
+| `vendor/NoModem` pin | `c47d28d62d4e1b0a96826e987c8fd857d81acecb` | `git submodule status` |
+| `vendor/esp-sdr` pin | `3ab3b65bb62f2d9427ee33c2c3b627427e729294` | `git submodule status` |
+
+This is already three distinct IDF generations (4.4.5 / 6.1.1 / 6.2.0).
+The long-term plan's Arduino Core 4.0.0 ↔ IDF 5.5 example does **not** describe
+this machine. R2 must choose one base SDK before any merged build is attempted.
+
+**Fixed RF memory regions**
+
+| Target | Reserved region | Size | Link assertions |
+|---|---|---:|---|
+| ESP32-S2 ESP-SDR | `0x3fff0000..0x3fffc000` | 48 KiB | `_data_end/_bss_end <= 0x3fff0000`, `_iram_end <= 0x40060000` |
+| ESP32-S3 ESP-SDR | `0x3fcb0000..0x3fce0000` | 192 KiB | `_data_end/_bss_end <= 0x3fcb0000`, `_iram_end <= 0x403a0000` |
+| NoModem S3 | `0x3fcb0000..0x3fce0000` | 192 KiB | same three assertions |
+
+The S2 figure is upper SRAM; the S3 figure is the three dump banks. Both are
+reserved with `SOC_RESERVE_MEMORY_REGION` and enforced by linker assertions, so
+they must be handled at link time, not by heap allocation.
+
+**Binary-size baseline**
+
+| Image | Size | Note |
+|---|---:|---|
+| Marauder Arduino app (`C:/fg/b_flipper_uart_dbg/esp32_marauder.ino.bin`) | 1,001,408 B | current Flipper-path build |
+| ESP-SDR S2 standalone (`vendor/esp-sdr/build-s2/esp_sdr.bin`) | 644,416 B | Phase 1 image |
+| ESP-SDR Flipper bridge (`tmp/espsdr_flipper_build/build-flipper/esp_sdr.bin`) | 649,312 B | Phase 2 image |
+| NoModem app | not measured | no built application image present in `C:/fg/NoModem` |
+
+The existing Marauder 4 MB partition table already provides `app0` and `app1`
+at 1,920 KiB each. Marauder + bridge totals 1,650,720 B, so a dual-partition
+baseline for those two images looks feasible on flash size. This says nothing
+about a NoModem image; that measurement remains open.
+
+**Still unknown**
+
+- Whether IDF 6.1.1 can host the Arduino Core as a component, or whether
+  Marauder features must be migrated onto public IDF APIs.
+- Whether the fixed S3 RF region can coexist with Wi-Fi buffers and FreeRTOS
+  stacks in one merged image.
+- Whether raw ADC capture and the native Wi-Fi driver can coexist without
+  reboot on real hardware.
+- Whether an S3 board is available; no S3 USB device is currently connected.
