@@ -22,7 +22,8 @@
  *                                 ... then FGRADIO DONE STATUS:OK
  *   fgsdr power [ms]           -> FGSDR POWER MEAN:c PEAK:c UNIT:CODE
  *                                 then FGRADIO DONE STATUS:OK
- *   fgsdr snapshot [samples]   -> FGSDR SNAPSHOT SAMPLES:n RATE:R FREQ:M CRC:<hex> DATA:<hex>
+ *   fgsdr snapshot [samples]   -> FGSDR SNAPSHOT SAMPLES:n RATE:R FREQ:M
+ *                                 DATA n <crc32> <us>\n<binary IQ8 payload>
  *                                 then FGRADIO DONE STATUS:OK
  */
 
@@ -178,34 +179,16 @@ static void fb_snapshot(unsigned samples) {
         reply("FGSDR ERR capture\n");
         return;
     }
-    uint32_t crc = 0;
-    uint8_t pair[2];
-    for (unsigned j = 0; j < samples; j++) {
-        pair[0] = (uint8_t)((words[j] >> 2) & 255);
-        pair[1] = (uint8_t)((words[j] >> 12) & 255);
-        crc = esp_rom_crc32_le(crc, pair, 2);
-    }
-    snprintf(fb_line, sizeof(fb_line), "FGSDR SNAPSHOT SAMPLES:%u RATE:%u FREQ:%u CRC:%08" PRIx32 " DATA:",
-             samples, fb_msps_from_code(fb_rate_code), frequency_mhz, crc);
+    /* Use the upstream IQ8 sender verbatim. A hand-rolled ASCII hex path was
+     * not byte-exact on the S2 ROM CDC console; the proven binary path is. */
+    snprintf(fb_line, sizeof(fb_line), "FGSDR SNAPSHOT SAMPLES:%u RATE:%u FREQ:%u\n", samples,
+             fb_msps_from_code(fb_rate_code), frequency_mhz);
     reply(fb_line);
-    char chunk[1025];
-    for (unsigned i = 0; i < samples; i += 256) {
-        unsigned n = samples - i < 256 ? samples - i : 256;
-        for (unsigned k = 0; k < n; k++) {
-            uint32_t w = words[i + k];
-            uint8_t b0 = (uint8_t)((w >> 2) & 255), b1 = (uint8_t)((w >> 12) & 255);
-            chunk[2 * k] = fb_hexd[b0 >> 4];
-            chunk[2 * k + 1] = fb_hexd[b0 & 15];
-            chunk[2 * k + 2] = fb_hexd[b1 >> 4];
-            chunk[2 * k + 3] = fb_hexd[b1 & 15];
-        }
-        chunk[4 * n] = '\0';
-        if (!burst_serial_send(chunk, 4 * n)) {
-            reply("\nFGSDR ERR tx\n");
-            return;
-        }
+    if (!burst_send_capture(samples, 16, elapsed)) {
+        reply("FGSDR ERR tx\n");
+        return;
     }
-    reply("\nFGRADIO DONE STATUS:OK\n");
+    reply("FGRADIO DONE STATUS:OK\n");
 }
 
 static void fb_config(char* args) {
@@ -259,17 +242,17 @@ static void fb_config(char* args) {
     }
     if (gain[0]) {
         if (!strcmp(gain, "auto")) {
-            if (!gain_command("GAIN HARDWARE")) {
+            gain_mode = GAIN_HARDWARE;
+            gain_apply();
+        } else if (!strncmp(gain, "manual", 6)) {
+            unsigned code = (unsigned)strtoul(gain + 6, NULL, 10);
+            if (code > gain_max()) {
                 reply("FGSDR ERR gain\n");
                 return;
             }
-        } else if (!strncmp(gain, "manual:", 7) || !strncmp(gain, "manual", 6)) {
-            char gline[48];
-            snprintf(gline, sizeof(gline), "GAIN MANUAL %u", (unsigned)strtoul(gain + 6, NULL, 10));
-            if (!gain_command(gline)) {
-                reply("FGSDR ERR gain\n");
-                return;
-            }
+            gain_mode = GAIN_MANUAL;
+            gain_code = code;
+            gain_apply();
         } else {
             reply("FGSDR ERR gain\n");
             return;
@@ -304,7 +287,8 @@ static bool flipper_bridge_command(char* line) {
             fb_seq = 0;
             frequency_mhz = 2412;
             rx_ready = false;
-            gain_command("GAIN HARDWARE");
+            gain_mode = GAIN_HARDWARE;
+            gain_apply();
             prepare_rx();
         }
         reply("FGRADIO DONE STATUS:OK\n");

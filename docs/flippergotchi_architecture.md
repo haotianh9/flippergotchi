@@ -167,6 +167,10 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
   - channel candidate scoring and next-window selection
 - `services/telemetry_parser.c/.h`
   - normalization of UART lines into structured telemetry
+- `services/sdr_session.c/.h`
+  - Phase 2 SDR command formatting and response parsing (`fgsdr config/spectrum/power/snapshot`,
+    `FGRADIO` completion, `FGCAP` capability fields); protocol service only — not yet wired
+    into the action registry or menus
 - `services/capability_state.c/.h`
   - `fgcap` feature tracking
 - `services/router_session.c/.h`

@@ -1,0 +1,6 @@
+{
+  "freq_mhz": 2437,
+  "rate_msps": 16,
+  "fft_bins": 256,
+  "avg": 4
+}

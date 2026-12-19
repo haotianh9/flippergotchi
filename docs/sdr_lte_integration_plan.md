@@ -1,8 +1,8 @@
 # SDR / LTE integration plan — receive-only sensing, then authorized transmit
 
-Status: **planning + Phase 0/1 offline preparation** (started 2026-12-19).
-Nothing in this plan is hardware-verified yet. Development branch:
-`feature/sdr-lte-integration`.
+Status: **Phase 1 PASSED on hardware; Phase 2 bridge surface PASSED on hardware**
+(started 2026-12-19). Phase 2 Flipper UI/action integration is still pending.
+Development branch: `feature/sdr-lte-integration`.
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
 **physical-layer radio sensing platform**, using the existing official ESP32-S2
@@ -261,6 +261,17 @@ Autonomy: Phase 6. Cellular TX: gated lab track §5.1 only.**
   normal load**, cancellable tasks, no sustained heap leak, SD artifacts
   reproducible offline in Python.
 
+**Status (2026-12-19): bridge surface validated, UI gate not yet met.** The ESP32-S2
+overlay (`fgsdr config/spectrum/power/snapshot`, `fgradio status/reset`, `fgcap`) and
+the Flipper-side `sdr_session` service exist; the host client
+`tools/flipper_sdr_bridge.py` passed all seven commands over native USB CDC, including
+a CRC-clean 2048-sample snapshot. Snapshot uses the upstream IQ8 binary DATA path
+because a hand-rolled hex path was not byte-exact on the S2 ROM CDC console. Boot-log
+noise and a stray `OK` from gain application were fixed and covered by offline tests.
+Full report: `experiments/sdr_integration/phase2_validation_2026-12-19_141506/report.md`.
+Still pending: Flipper menu/action wiring, the 115200-baud UART soak, and the 30-minute
+acceptance gate above.
+
 ### Phase 3 — Passive LTE broadcast detection on S2 (feasibility first)
 
 Port incrementally from NoModem's `cell_scan` as *reference*, not copy-paste:
@@ -416,6 +427,7 @@ Pending:
 
 - Phase 1 remainder: known-emitter spectrum peak check and RF lock-range sweep with
   a controlled signal source (ambient only so far).
-- Phase 2 (Flipper-controlled SDR) baud-bridge decision awaits Phase 1 RF
-  measurements; all DSP stays on the ESP32.
+- Phase 2 bridge commands are validated over USB CDC; the 115200-baud Flipper UART
+  path and the Flipper menu/action wiring still need validation. All DSP stays on
+  the ESP32.
 - Rollback to Marauder remains `tmp/esp_flasher/marauder_restore_stage/`.

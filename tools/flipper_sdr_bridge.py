@@ -17,6 +17,26 @@ import time
 import zlib
 from pathlib import Path
 
+# ESP-IDF boot logs share the console with FG* replies.  On native USB CDC a
+# log line can be concatenated directly with a reply (e.g. "Calling aFGCAP ..."),
+# so the bridge client must recover the reply token instead of rejecting the
+# whole line.
+_REPLY_MARKERS = ("FGCAP", "FGRADIO", "FGSDR")
+_LOG_PREFIX_MARKERS = ("I (", "E (", "W (", "D (", "V (")
+
+
+def strip_reply_noise(line: str) -> str | None:
+    """Return the FG* reply embedded in a noisy console line, if present."""
+    candidates = [line.find(marker) for marker in _REPLY_MARKERS]
+    idx = min((i for i in candidates if i >= 0), default=-1)
+    if idx < 0:
+        return None
+    return line[idx:].rstrip()
+
+
+def _is_log_line(line: str) -> bool:
+    return line.startswith(_LOG_PREFIX_MARKERS)
+
 
 def parse_kv(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
@@ -90,6 +110,30 @@ def parse_snapshot(line: str) -> dict:
     }
 
 
+def parse_snapshot_binary(meta_line: str, data_line: str, payload: bytes, done: str) -> dict:
+    """Parse the proven upstream DATA/IQ8 snapshot response."""
+    if not meta_line.startswith("FGSDR SNAPSHOT"):
+        raise ValueError(f"not an FGSDR SNAPSHOT line: {meta_line!r}")
+    kv = parse_kv(meta_line)
+    parts = data_line.split()
+    if len(parts) != 4 or parts[0] != "DATA":
+        raise ValueError(f"not a DATA header: {data_line!r}")
+    samples = int(parts[1])
+    crc = parts[2].lower()
+    if len(payload) != 2 * samples:
+        raise ValueError(f"snapshot payload length {len(payload)} != {2 * samples}")
+    return {
+        "samples": samples,
+        "rate_msps": int(kv["RATE"]),
+        "freq_mhz": int(kv["FREQ"]),
+        "crc": crc,
+        "data": payload.hex(),
+        "crc_ok": format(zlib.crc32(payload) & 0xFFFFFFFF, "08x") == crc,
+        "capture_us": int(parts[3]),
+        "done": done,
+    }
+
+
 class BridgeClient:
     """Line-based serial client for the fg* bridge. pyserial is imported lazily."""
 
@@ -111,19 +155,78 @@ class BridgeClient:
             self.buf += data
 
     def read_line(self, deadline_s: float = 5.0) -> str:
+        """Read one CR-, LF-, or CRLF-terminated console line."""
         end = time.monotonic() + deadline_s
         while time.monotonic() < end:
-            idx = self.buf.find(b"\n")
-            if idx >= 0:
+            lf = self.buf.find(b"\n")
+            cr = self.buf.find(b"\r")
+            candidates = [i for i in (lf, cr) if i >= 0]
+            if candidates:
+                idx = min(candidates)
                 line = self.buf[:idx].decode("ascii", errors="replace").strip()
-                self.buf = self.buf[idx + 1 :]
+                consumed = idx + 1
+                if self.buf[idx : idx + 2] == b"\r\n":
+                    consumed += 1
+                self.buf = self.buf[consumed:]
                 return line
             self._fill()
         raise TimeoutError("no reply line from the SDR bridge")
 
+    def read_reply(self, deadline_s: float = 5.0) -> str:
+        """Read the next FG* reply, ignoring interleaved ESP-IDF log lines."""
+        end = time.monotonic() + deadline_s
+        while time.monotonic() < end:
+            line = self.read_line(max(0.5, end - time.monotonic()))
+            if not line:
+                continue
+            reply = strip_reply_noise(line)
+            if reply is None:
+                if not _is_log_line(line):
+                    raise ValueError(f"unexpected SDR bridge line: {line!r}")
+                continue
+            return reply
+        raise TimeoutError("no FG* reply from the SDR bridge")
+
+    def read_exact(self, size: int, deadline_s: float = 30.0) -> bytes:
+        """Read exactly size bytes, including any already-buffered console data."""
+        end = time.monotonic() + deadline_s
+        while len(self.buf) < size:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"snapshot payload truncated: {len(self.buf)}/{size}")
+            data = self.ser.read(4096)
+            if data:
+                self.buf += data
+        payload = self.buf[:size]
+        self.buf = self.buf[size:]
+        return payload
+
+    def read_data_header(self, deadline_s: float = 5.0) -> str:
+        end = time.monotonic() + deadline_s
+        while time.monotonic() < end:
+            line = self.read_line(max(0.5, end - time.monotonic()))
+            if line.startswith("DATA "):
+                return line
+            if not _is_log_line(line):
+                raise ValueError(f"unexpected SDR bridge data header: {line!r}")
+        raise TimeoutError("no DATA header from the SDR bridge")
+
     def command_once(self, line: str, deadline_s: float = 5.0) -> str:
         self.ser.write((line + "\n").encode())
-        return self.read_line(deadline_s)
+        return self.read_reply(deadline_s)
+
+    def command_snapshot(self, samples: int, deadline_s: float = 60.0) -> dict:
+        """Run fgsdr snapshot and parse the upstream binary DATA/IQ8 response."""
+        self.ser.write(f"fgsdr snapshot {samples}\n".encode())
+        meta = self.read_reply(deadline_s)
+        data_line = self.read_data_header(deadline_s)
+        count = int(data_line.split()[1])
+        payload = self.read_exact(2 * count, deadline_s)
+        done = self.read_reply(deadline_s)
+        return {
+            "snapshot": parse_snapshot_binary(meta, data_line, payload, done),
+            "done": done,
+        }
 
     def command_until_done(self, line: str, deadline_s: float = 30.0) -> list[str]:
         """Send a streaming command; collect lines until FGRADIO DONE/ERR."""
@@ -131,7 +234,7 @@ class BridgeClient:
         lines: list[str] = []
         end = time.monotonic() + deadline_s
         while time.monotonic() < end:
-            reply = self.read_line(max(0.5, end - time.monotonic()))
+            reply = self.read_reply(max(0.5, end - time.monotonic()))
             if reply.startswith("FGRADIO DONE") or " ERR " in reply or reply.startswith("ERR"):
                 lines.append(reply)
                 return lines
@@ -197,9 +300,7 @@ def main(argv: list[str] | None = None) -> int:
             pwr = [parse_power(x) for x in lines if x.startswith("FGSDR POWER")]
             result = {"power": pwr[0] if pwr else None, "done": lines[-1] if lines else None}
         else:  # snapshot
-            lines = client.command_until_done(f"fgsdr snapshot {args.samples}", deadline_s=60.0)
-            snaps = [parse_snapshot(x) for x in lines if x.startswith("FGSDR SNAPSHOT")]
-            result = {"snapshot": snaps[0] if snaps else None, "done": lines[-1] if lines else None}
+            result = client.command_snapshot(args.samples, deadline_s=60.0)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

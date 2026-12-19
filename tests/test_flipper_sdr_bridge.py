@@ -20,6 +20,58 @@ class ParseKvTest(unittest.TestCase):
         self.assertEqual(kv["LTE_RX"], "0")
 
 
+class _FakeSerial:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.chunks = list(chunks)
+        self.written: list[bytes] = []
+
+    def read(self, _size: int) -> bytes:
+        return self.chunks.pop(0) if self.chunks else b""
+
+    def write(self, data: bytes) -> int:
+        self.written.append(data)
+        return len(data)
+
+    def close(self) -> None:
+        pass
+
+
+class NoisyReplyTest(unittest.TestCase):
+    def test_strip_reply_noise_recovers_fgcap(self) -> None:
+        noisy = "I (196) main_task: Calling aFGCAP CHIP:ESP32S2 SDR:1 LTE_RX:0"
+        reply = bridge.strip_reply_noise(noisy)
+        self.assertEqual(reply, "FGCAP CHIP:ESP32S2 SDR:1 LTE_RX:0")
+        self.assertEqual(bridge.parse_fgcap(reply), {
+            "chip": "ESP32S2", "sdr": True, "lte_rx": False,
+        })
+
+    def test_command_once_ignores_boot_logs(self) -> None:
+        client = object.__new__(bridge.BridgeClient)
+        client.ser = _FakeSerial([
+            b"I (196) main_task: Started on CPU0\r",
+            b"I (196) main_task: Calling aFGCAP CHIP:ESP32S2 SDR:1 LTE_RX:0\n",
+        ])
+        client.buf = b""
+        out = client.command_once("fgcap")
+        self.assertEqual(out, "FGCAP CHIP:ESP32S2 SDR:1 LTE_RX:0")
+        self.assertEqual(client.ser.written, [b"fgcap\n"])
+
+    def test_command_until_done_ignores_log_lines(self) -> None:
+        client = object.__new__(bridge.BridgeClient)
+        client.ser = _FakeSerial([
+            b"I (220) sdr_task: warmup\r\n",
+            b"FGSDR POWER MEAN:42 PEAK:97 UNIT:CODE\r\n",
+            b"I (221) sdr_task: done\r\n",
+            b"FGRADIO DONE STATUS:OK\n",
+        ])
+        client.buf = b""
+        lines = client.command_until_done("fgsdr power 100")
+        self.assertEqual(lines, [
+            "FGSDR POWER MEAN:42 PEAK:97 UNIT:CODE",
+            "FGRADIO DONE STATUS:OK",
+        ])
+
+
 class CapAndConfigTest(unittest.TestCase):
     def test_parse_fgcap(self) -> None:
         out = bridge.parse_fgcap("FGCAP CHIP:ESP32S2 SDR:1 LTE_RX:0")
@@ -70,6 +122,40 @@ class SnapshotTest(unittest.TestCase):
             "FGSDR SNAPSHOT SAMPLES:2 RATE:16 FREQ:2437 CRC:00000000 DATA:1234abcd"
         )
         self.assertFalse(out["crc_ok"])
+
+
+class SnapshotBinaryTest(unittest.TestCase):
+    def test_parse_snapshot_binary(self) -> None:
+        payload = bytes([0x12, 0x34, 0xAB, 0xCD])
+        crc = format(zlib.crc32(payload) & 0xFFFFFFFF, "08x")
+        out = bridge.parse_snapshot_binary(
+            "FGSDR SNAPSHOT SAMPLES:2 RATE:16 FREQ:2437",
+            f"DATA 2 {crc} 267",
+            payload,
+            "FGRADIO DONE STATUS:OK",
+        )
+        self.assertEqual(out["samples"], 2)
+        self.assertEqual(out["rate_msps"], 16)
+        self.assertEqual(out["freq_mhz"], 2437)
+        self.assertEqual(out["data"], payload.hex())
+        self.assertTrue(out["crc_ok"])
+        self.assertEqual(out["capture_us"], 267)
+
+    def test_command_snapshot_with_binary_payload(self) -> None:
+        payload = bytes([0x12, 0x34, 0xAB, 0xCD])
+        crc = format(zlib.crc32(payload) & 0xFFFFFFFF, "08x")
+        client = object.__new__(bridge.BridgeClient)
+        client.ser = _FakeSerial([
+            b"FGSDR SNAPSHOT SAMPLES:2 RATE:16 FREQ:2437\n",
+            f"DATA 2 {crc} 267\n".encode(),
+            payload + b"FGRADIO DONE STATUS:OK\n",
+        ])
+        client.buf = b""
+        out = client.command_snapshot(2)
+        self.assertTrue(out["snapshot"]["crc_ok"])
+        self.assertEqual(out["snapshot"]["data"], payload.hex())
+        self.assertEqual(out["done"], "FGRADIO DONE STATUS:OK")
+        self.assertEqual(client.ser.written, [b"fgsdr snapshot 2\n"])
 
 
 if __name__ == "__main__":
