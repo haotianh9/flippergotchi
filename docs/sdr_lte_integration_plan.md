@@ -1,11 +1,11 @@
 # SDR / LTE integration plan — receive-only sensing, then authorized transmit
 
 Status: **Phase 1 PASSED on hardware; Phase 2 PASSED on hardware**
-(bridge surface + Flipper UI/actions + 115200-baud UART soak; started 2026-12-19).
-Next milestone: **Unified Radio OS feasibility** — ESP32-S3 bring-up, common SDK,
-static memory layout, and raw-ADC/Wi-Fi coexistence; see §8. None of these next
-experiments has been run yet.
-Development branch: `feature/sdr-lte-integration`.
+(bridge surface + Flipper UI/actions + 30-run 115200-baud UART acceptance; started 2026-12-19).
+This was repeated start/stop acceptance, not a continuous 30-minute soak.
+Next milestone: **Unified Radio OS feasibility** — R0 offline baseline collected; common SDK,
+S3 bring-up, combined memory layout and coexistence validation remain open (see §8).
+Development branch: `master` (feature history merged in `41b7ec0`).
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
 **physical-layer radio sensing platform**, using the existing official ESP32-S2
@@ -57,8 +57,9 @@ where it is legal and authorized. Three distinct transmit realities:
   (§2.1). Any code we derive from them must carry the compatible license and be
   disclosed before release; our Flipper-side bridge/services are written
   independently against the documented wire protocol where possible. The capture
-  *mechanism* itself is not copyrighted (only ESP-SDR's code is), per upstream's
-  license note.
+  mechanism is discussed by upstream; this does not establish a license exemption for a
+  combined work. The root `MITNC-1.0` license was added on master. Do not assume compatibility
+  with GPL/AGPL or that submodules settle distribution obligations; review before release.
 - **No automatic flashing.** Per `AGENTS.md`, flashing ESP-SDR or any new ESP32
   image happens only on explicit user request, and only after the known-good
   Marauder restore path is confirmed (Phase 0).
@@ -599,17 +600,17 @@ export on ESP32 USB for laboratory work.
 
 ### 8.7 Radio OS roadmap (R0–R8)
 
-| Stage | Goal | Gate |
-|---|---|---|
-| R0 | Common firmware foundation: ESP-IDF version, dependencies, build system, memory layout | Reproducible S2/S3 baseline builds |
-| R1 | ESP32-S3 bring-up with Flipper UART, power, reset, capability query | Flipper controls S3 stably |
-| R2 | Unified Radio HAL | One RF ownership interface; no duplicate driver paths |
-| R3 | Radio Resource Kernel | Task queue, RF arbitration, timing, fault recovery |
-| R4 | Shared DSP pipeline | Shared IQ buffer, FFT, filter, power, spectrum |
-| R5 | Wi-Fi/SDR coexistence | No-restart coexistence and same-frequency compatibility measured |
-| R6 | LTE service integration | NoModem RX + authorized lab TX under Flipper control |
-| R7 | Single-image task switching | 100 switches without reboot or reflash; results match cold start |
-| R8 | Autonomous Radio Agent / multi-radio option | Scheduler optimizes tasks under RF/memory/CPU/timing constraints; add independent RF paths only if single radio is insufficient |
+| Stage | Goal | Gate | Current status (2026-12-20) |
+|---|---|---|---|
+| R0 | Common firmware foundation: ESP-IDF version, dependencies, build system, memory layout | Reproducible S2/S3 baseline builds | Partial — offline baseline, no common SDK or S3 build |
+| R1 | ESP32-S3 bring-up with Flipper UART, power, reset, capability query | Flipper controls S3 stably | Not accepted; future work |
+| R2 | Unified Radio HAL | One RF ownership interface; no duplicate driver paths | Not accepted; future work |
+| R3 | Radio Resource Kernel | Task queue, RF arbitration, timing, fault recovery | Not accepted; future work |
+| R4 | Shared DSP pipeline | Shared IQ buffer, FFT, filter, power, spectrum | Not accepted; future work |
+| R5 | Wi-Fi/SDR coexistence | No-restart coexistence and same-frequency compatibility measured | Not accepted; future work |
+| R6 | LTE service integration | NoModem RX + authorized lab TX under Flipper control | Not accepted; future work |
+| R7 | Single-image task switching | 100 switches without reboot or reflash; results match cold start | Not accepted; future work |
+| R8 | Autonomous Radio Agent / multi-radio option | Scheduler optimizes tasks under RF/memory/CPU/timing constraints; add independent RF paths only if single radio is insufficient | Not accepted; future work |
 
 R0–R3 are the feasibility gates. If a common SDK or fixed memory layout cannot
 be made to work, later feature work should pause rather than accumulate code
@@ -624,7 +625,7 @@ that cannot be integrated.
 | Task switching | 100 cycles, no crash, results match cold start |
 | Wi-Fi regression | Existing observation/link tests pass after coexistence |
 | SDR RX | Known signal frequency and power trend correct |
-| SDR TX | Instrument-verified frequency, power, modulation quality |
+| SDR TX | Not applicable to receive-only ESP-SDR; separate authorized lab hardware requires independent review and acceptance |
 | LTE attach | Repeated registration on authorized test base station |
 | LTE data | DNS, UDP, TCP verified |
 | UART stress | No overflow at normal telemetry load |
@@ -654,7 +655,7 @@ subject to RF ownership, memory, CPU, and timing feasibility
 Strict-timing tasks must pass a feasibility check before any reward-based
 decision; they are not merely high-weight candidates.
 
-### 8.10 Immediate experiments — not started
+### 8.10 Immediate experiments — R0 baseline partially collected
 
 1. S3 board bring-up: UART, power budget, reset, capability query.
 2. Common SDK feasibility: minimal Arduino component inside ESP-IDF 6.1.1, or a
@@ -666,7 +667,8 @@ decision; they are not merely high-weight candidates.
 5. Binary-size baseline: measure whether two app partitions fit, purely as a
    fallback measurement, not as the intended final architecture.
 
-These are the first tasks of the Radio OS milestone. No results are claimed here.
+The offline SDK, reserved-region and binary-size inventory is recorded in §8.11. Common SDK,
+combined build, S3 bring-up and coexistence experiments remain open.
 
 ### 8.11 R0 offline baseline (collected 2026-12-20)
 
@@ -687,7 +689,7 @@ toolchains.
 
 This is already three distinct IDF generations (4.4.5 / 6.1.1 / 6.2.0).
 The long-term plan's Arduino Core 4.0.0 ↔ IDF 5.5 example does **not** describe
-this machine. R2 must choose one base SDK before any merged build is attempted.
+this machine. R0 must choose one base SDK before a merged build; R2 is the Radio HAL stage.
 
 **Fixed RF memory regions**
 

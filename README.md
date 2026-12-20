@@ -1,12 +1,28 @@
 # FlipperGotchi
 
-FlipperGotchi is a Flipper Zero external app that orchestrates UART workflows for an ESP32 Marauder
-board. The Flipper side owns the action catalog, Wi-Fi profiles, logging, structured telemetry, and
-host USB export. The ESP32 side remains a Marauder-compatible command receiver and sensor.
+FlipperGotchi is a Flipper Zero application for Wi-Fi observation, owned-link measurements and
+receive-only physical-layer sensing. The Flipper owns the action catalog, operator controls,
+logging and USB export. The current ESP32-S2 backends are separate firmware images: the owned
+Marauder-compatible image and an independently built ESP-SDR UART bridge. A unified radio
+firmware is a future research goal.
 
 > **Document scope.** This README is the onboarding entry point. Service ownership lives in
 > [`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md); current autonomous
 > behavior and the next milestone live in [`AUTONOMOUS_AGENT.md`](AUTONOMOUS_AGENT.md).
+
+## Current status (2026-12-20)
+
+| Track | Status |
+| --- | --- |
+| Marauder v1.0 | Main Wi-Fi functions hardware-validated |
+| Walk Survey | Implemented; long-run reliability and confirmatory A/B open |
+| ESP-SDR Phase 1 | S2 direct USB receive-only hardware pass |
+| ESP-SDR Phase 2 | 30 repeated Flipper UART actions passed |
+| Unified Radio OS R0 | Offline SDK, memory and image-size baseline collected; common SDK open |
+| R1–R8 / integrated LTE | Not yet accepted; no unified image |
+
+FAP version remains 1.0; development is on `master`. The [validation matrix](docs/flippergotchi_validation_matrix.md)
+owns acceptance status, and the [Radio OS roadmap](docs/sdr_lte_integration_plan.md) owns future gates.
 
 ## Dual-Track Structure
 
@@ -37,6 +53,7 @@ UI is a two-level menu: outer modes for navigation, then inner action selection 
 
 - `Auto`: Auto Agent, Scheduler Benchmark, Walk Survey — *Survey mission*
 - `Walk`: Walk Survey, UART Stress Sink — *Survey mission, one-start passive capture / diagnostic sink*
+- `SDR`: SDR Spectrum, SDR Power, SDR IQ Snapshot — *manual receive-only, Survey context; ESP-SDR bridge required*
 - `Discovery`: AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Targeted Beacon Sniffer, EAPOL Capture Manual — *Survey*
 - `CSI`: Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw — *Survey*
 - `Connect`: Router Link Check, Router Speed Test — *Survey*
@@ -45,10 +62,10 @@ UI is a two-level menu: outer modes for navigation, then inner action selection 
 - `Owned Link`: Owned Link Agent (autonomous), Router Link Check, Router Speed Test, Router CSI Summary — *Owned Link mission, router-transport only*
 - `Protocol Lab`: Protocol Lab Agent (autonomous, authorization-gated, passive-only), EAPOL Capture Manual — *Protocol Lab mission*
 
-**Missions.** The nine outer modes share one agent core but resolve to three missions, selected by
+**Missions.** The ten outer modes resolve to three missions; manual actions do not thereby become autonomous. The mission is selected by
 the operator — never inferred from what an action observed:
 
-- **Survey** (default for `Auto`/`Discovery`/`CSI`/`Connect`/`Active`/`Utility`): environment
+- **Survey** (default for `Auto`/`Walk`/`SDR`/`Discovery`/`CSI`/`Connect`/`Active`/`Utility`): environment
   observation with no password and no operator-supplied mission target. Survey Auto may additionally
   select a ready router-link action or an authorization-gated `Active Deauth Trial`; see the contract
   below.
@@ -93,6 +110,7 @@ Code is separated by **where it runs**:
   - `firmware/flipper_app`: Flipper Zero app source and services
   - `firmware/esp32_firmware/ESP32Marauder`: local Marauder clone based on your fork, with the
     additive CSI and Wi-Fi session API changes
+  - `firmware/esp32_firmware/sdr_bridge`: owned build-time overlay for the pinned ESP-SDR upstream
   - `firmware/usb_cdc_probe`, `firmware/usb_csi_probe`: ESP32 bring-up probe sketches
 - `tools/` — host ↔ hardware: build, flash, push, pull, run actions, live stream, provisioning
 - `analysis/` — on-computer analysis: log analyzer, Wireshark export/inspect, raw 802.11 handshake
@@ -103,7 +121,7 @@ Code is separated by **where it runs**:
   `experiments/scheduler_optimization/` (the auto-agent improvement record)
 - `vendor/` — upstream reference trees kept read-only: `ESP32Marauder`, `FZEasyMarauderFlash`,
   `blackmagic-esp32-s2`, `flipperzero-firmware`, `flipperzero-wifi-marauder`,
-  `unleashed-firmware`
+  `unleashed-firmware`, `esp-sdr`, `NoModem`
 - `docs`: shared cross-cutting docs (architecture, validation matrix, hardware guide), the main
   LaTeX report template, and generated report fragments under `docs/generated`
 - current source-of-truth entry points:
@@ -143,6 +161,8 @@ lives in [`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.
 - `channel_scheduler.c/.h`: information-gain channel scoring, next-channel selection, dwell choice
 - `telemetry_parser.c/.h`: AP/beacon/CSI/router capability and status parsing
 - `capability_state.c/.h`: `fgcap` feature tracking
+- `sdr_session.c/.h`: manual SDR session formatting and response parsing
+- `walk_session.c/.h`: passive long-duration survey state
 
 ## ESP32 API
 
@@ -222,7 +242,7 @@ cd firmware/flipper_app
 ufbt
 ```
 
-Or build the intended v1.0 release artifacts in one pass (the helper script keeps its historical
+Or build the Marauder v1.0 release artifacts in one pass (the helper script keeps its historical
 `v08` name):
 
 ```powershell
@@ -238,9 +258,13 @@ Flipper-path image built with `-DMARAUDER_DEBUG_USB_BOOT` is the validated end-t
 image; the flagless experimental build still hits `BROWN_OUT_RST` loops during Flipper-path smoke
 tests, so it is not the default deployment profile.
 
+The separate SDR build targets are documented in the [hardware guide](docs/current_hardware_development_guide.md)
+and [firmware dependencies](firmware/esp32_firmware/DEPENDENCIES.md). The Marauder release bundle
+is not an SDR or unified firmware image.
+
 ## Default Update Path
 
-The default v1.0 field update path is now:
+The validated **Marauder** field update path is:
 
 - `computer USB -> Flipper`
 - `Flipper UART/GPIO -> ESP32`
@@ -263,8 +287,8 @@ inside is the current v1.0 build):
 - `/ext/apps_data/esp_flasher/flippergotchi_v0_8/Firmware.bin`
 - `/ext/apps_data/esp_flasher/flippergotchi_v0_8/README.txt`
 
-Direct `computer USB -> ESP32` flashing remains a development fallback only; the exact steps are
-in the development guide.
+Direct USB is a Marauder development fallback and was also used for ESP-SDR bring-up. Each
+backend has distinct build and recovery procedures; see the hardware guide.
 
 ## Host USB Stream
 
@@ -429,41 +453,20 @@ policy ladder it is nevertheless auto-eligible once the owned-target plan is rea
 
 ## Current Hardware Priorities
 
-**v1.0 milestone (delivered, hardware-validated):** the unified agent core, belief state,
-belief-driven passive selection, joint dwell selection, mission budget + autonomous stop, the
-three-mission outer-mode menu, the **Owned-Link** mission (Phase 4), the **Protocol-Lab** mission
-(Phase 5, authorization-gated and passive-only), and the **unified v1.0 clean-state / resource-safety**
-guarantees (Phase 6) are all in the tree and were smoke-tested and re-validated on COM5. The §9.3
-dwell over-spend is fixed. Phase 1 outcome / health monitoring is now **implemented** (execution
-`completed/stopped/timeout/error` + observation `valid/empty/failed`,
-`health{rx_bytes,uart_dropped,rx_consumed,rx_callbacks,rx_queue_peak,rx_max_chunk,parser_errors}` per outcome, fault backoff + session exclusion); its
-normal paths are hardware-verified; the `error`/RX-overflow branch was hardware-observed on
-2026-11-08 (3 outcome records with `uart_dropped` 1374–2182), while the `timeout` branch remains
-verified-by-construction. A **first single-location A/B pilot ran on 2026-11-08**
-(`experiments/ab_multilocation/ab_2026-11-08_174420_home-desk`, 3 trials/arm, 60 s):
-+9.00 BSSID/min, 95% CI [+5.33, +13.00], reported as **pilot signal only — not a discovery win**
-+because the protocol requires ≥3 locations **and** because all three baseline trials dropped UART
-+bytes (5,573 total) while the adaptive trials dropped none. That reliability imbalance confounds the
-+rate difference; it is not yet a clean measure of policy benefit (harness: `tools/run_ab_trials.py`
-++ `analysis/analyze_ab_trials.py`, runbook in `experiments/ab_multilocation/README.md`).
+The next system milestone is single-image Radio OS feasibility, not another user-facing firmware
+switching workflow. Preserve the existing validated Wi-Fi and manual SDR baselines. R0 must
+resolve common SDK and static-memory feasibility; R1 hardware bring-up remains open.
 
-The current roadmap also stays inside the same hardware boundary:
+The separate Wi-Fi scientific workstream still requires reliable Walk Survey data, replay parity
+and confirmatory multi-site comparisons before policy conclusions. The outstanding Wi-Fi
+curriculum tasks remain open, but are not the Radio OS roadmap.
 
-- `P0`: stabilize session and log alignment
-- `P0.5`: unify `RSSI`, `beacon yield`, `packet counters`, and `CSI summary` in one shared
-  `action / window / module` logging model before optimization work
-- `P1`: make `Packet Sniffer` counters such as `probes / data_frames / eapol` influence reward
-- `P1.5`: finish live validation and retained-data capture for `Active Scan / Directed Active Scan`
-- `P2`: run dedicated `Passive CSI / Router CSI` stability work
-- `P2.5`: stabilize and extend repeated retained-data capture for `Router Speed Test`
-- `P3`: compare scheduler strategies through `Scheduler Benchmark`
-- `P4`: use `Targeted Beacon Sniffer` as passive-map ground truth
-- `P5`: keep `Controlled Deauth Lab` manual, bounded, owned-network only, and separately logged
+See the [Radio OS roadmap](docs/sdr_lte_integration_plan.md), [hardware guide](docs/current_hardware_development_guide.md),
+[validation matrix](docs/flippergotchi_validation_matrix.md), and
+[agent specification](AUTONOMOUS_AGENT_OPTIMIZATION.md).
 
-The longer explanation for those priorities lives in:
-
-- `docs/current_hardware_development_guide.md`
-- `docs/current_hardware_bandwidth_constraints.md`
+Licensing: the root [LICENSE](LICENSE) is MITNC-1.0; upstreams retain their own licenses.
+A combined distribution requires separate compatibility review before release.
 
 ## Unattended Flashing Boundary
 

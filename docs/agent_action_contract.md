@@ -21,7 +21,7 @@ require one. The old phrase "all Active actions require allowlist" was wrong.
 | Mission | Autonomous scope | Default stop |
 |---|---|---|
 | **Survey** | Operator picks no mission target or password. Survey Auto may select any of the eight `auto_eligible` actions below, including `RLink`/`CSIRSum` when a router session already exists and `Deauth` only when a validated owned-target trial plan is ready. | 600 s budget or 60 cycles. The marginal-value floor is **off by default** (`MARGINAL_FLOOR_X100 = 0`); it only applies when explicitly configured above zero. |
-| **Walk Survey** | Next autonomous-agent milestone. Outer mode sets `passive_only = true`; the policy rejects every non-passive transport before registry/profile/session/allowlist checks. Router actions and `Deauth` cannot be selected even if their descriptors are otherwise ready. | Operator-controlled walk duration with MARK events; see [`walk_survey.md`](walk_survey.md). |
+| **Walk Survey** | Implemented; long-run reliability and confirmatory A/B remain open. Outer mode sets `passive_only = true`; the policy rejects every non-passive transport before registry/profile/session/allowlist checks. Router actions and `Deauth` cannot be selected even if their descriptors are otherwise ready. | Operator-controlled walk duration with MARK events; see [`walk_survey.md`](walk_survey.md). |
 | **Owned Link** | Router-transport-only loop launched by `OwnedLinkAgent`; it connects to the owner's selected profile AP and never injects toward third parties. `Deauth` is not auto-eligible here. | Shared budget/cycle limits plus owned-link completion rules. |
 | **Protocol Lab** | Passive-only, authorization-gated loop launched by `ProtocolLabAgent`. No transmission, no deauth, and no auto-escalation. | Shared budget/cycle limits plus the specified passive evidence check. |
 
@@ -66,6 +66,10 @@ All other descriptors have `auto_eligible = false`: mission launchers
 (an evidence workflow that must be started deliberately). They remain manually
 available where `manual_allowed` is true. SDR actions additionally require the
 `FGCAP ... SDR:1` bridge probe before their worker sends `fgsdr` commands.
+
+The SDR outer mode maps to Survey context but is manual-only; it does not add policy-eligible
+actions or introduce a fourth mission. For implementation versus acceptance status see the
+[validation matrix](flippergotchi_validation_matrix.md).
 
 ## Runtime feedback contract
 

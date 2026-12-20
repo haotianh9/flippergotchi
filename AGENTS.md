@@ -34,21 +34,27 @@
 ## Project State: v1.0
 
 The app uses a unified action catalog with a two-level menu (outer mode → inner action). Every action
-goes through the same action browser, logging path, and parameter pane. The nine outer modes resolve
+goes through the same action browser, logging path, and parameter pane. The ten outer modes resolve
 to **three missions** — Survey (default), Owned Link (router-transport only), and Protocol Lab
 (passive-only, authorization-gated). The `Walk` mode adds the one-start passive Walk Survey and its
-UART stress sink while remaining a Survey mission. The mission kind follows the selected mode and is
+UART stress sink while remaining a Survey mission. The manual receive-only SDR mode requires
+the ESP-SDR bridge and is not an autonomous policy instrument. The mission kind follows the selected mode and is
 never inferred from observations.
 
 ```
-Flipper UI → UART commands → ESP32 Marauder → raw log + telemetry JSONL + window JSONL
+Flipper UI → UART → one installed ESP32 backend (Marauder OR ESP-SDR bridge) → evidence
 ```
+
+Development is on `master`. Follow the [validation matrix](docs/flippergotchi_validation_matrix.md)
+for current evidence and the [Radio OS roadmap](docs/sdr_lte_integration_plan.md) for integration work.
+R0 has an offline baseline only. Preserve historical evidence and distinguish CI, hardware and
+scientific acceptance. Do not infer a scheduler improvement from unreliable or unmatched data.
 
 ### Architecture Split
 
 - **Flipper side**: action catalog, Wi-Fi profiles, logging, telemetry, bounded host NDJSON mirror,
   framed v2 file export, and explicit radio state restore
-- **ESP32 side**: Marauder-compatible command receiver and radio worker
+- **ESP32 side**: separate Marauder-compatible Wi-Fi and ESP-SDR receive-only firmware images
 - **Host side**: Python tools for action runs, stream capture, framed archive resume, pull,
   analyze, report, Wireshark export and offline capture classification
 
@@ -80,7 +86,7 @@ cd firmware/flipper_app
 ufbt
 ```
 
-### Build v1.0 release artifacts (Flipper app + ESP32 firmware + flasher bundle; script keeps its historical `v08` name)
+### Build Marauder v1.0 release artifacts (Flipper app + ESP32 firmware + flasher bundle; script keeps its historical `v08` name)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/build_v08_release.ps1
@@ -115,6 +121,12 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
 The USB-debug profile (console on USB CDC, Flipper-path radio blind) and the full field update
 procedure are in
 [`docs/current_hardware_development_guide.md`](docs/current_hardware_development_guide.md).
+
+### Separate SDR backend builds
+
+See [firmware dependencies](firmware/esp32_firmware/DEPENDENCIES.md) and
+[SDR build notes](experiments/sdr_integration/build_notes.md). The profiles are distinct;
+no combined image exists, and a build-only task does not authorize flashing.
 
 ## Hardware Connection
 

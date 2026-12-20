@@ -13,6 +13,27 @@ Use it together with:
 
 - `docs/current_hardware_development_guide.md`
 
+## Current evidence update (2026-12-20)
+
+The historical Wi-Fi matrix below remains valid for its measured configurations.
+Subsequent evidence separates the two firmware backends:
+
+- November UART diagnostics and the December 30-minute Walk demonstrate real RX queue saturation.
+  The long Walk lost 135,889 bytes; zero parser errors and incomplete walk records do not imply
+  byte-level completeness.
+- Synthetic UART stress was attempted but produced no valid source frames. Controlled
+  throughput/burst acceptance remains unresolved.
+- December framed archive validation demonstrated recovery and verified resume on a representative
+  82-file sweep, not an exhaustive archive pass.
+- ESP-SDR Phase 2 completed 30 repeated manual actions on the 115200-baud Flipper UART path
+  with zero reported drops/parser errors and 10/10 snapshot CRCs. It was not a continuous
+  30-minute stream; raw-IQ throughput and heap endurance are not thereby validated.
+
+See the [validation matrix](flippergotchi_validation_matrix.md),
+[Walk Survey report](../experiments/walk_survey/reports/walk_soak_2026-12-10/walk_bundle_report.md),
+and [SDR acceptance](../experiments/sdr_integration/phase2_uart_acceptance_final_20261219_234724/report.md).
+The UART limit is shared; measured loads and failures are backend-specific.
+
 ## Why This Matters
 
 The current project now supports:
@@ -293,7 +314,7 @@ Current accepted product-path settings:
   - acceptable for bounded diagnostics
   - do not treat it as an unlimited raw recorder
 
-## Remaining Minor Edge Case
+## Historical Host-Side Edge Case
 
 A small but repeatable host-side artifact remains:
 
@@ -303,6 +324,10 @@ A small but repeatable host-side artifact remains:
 
 So this is still worth cleaning up later, but it is no longer the same class of failure as the
 earlier Flipper runtime collapse.
+
+December archive testing subsequently found and addressed additional serial handle lifecycle
+failures; see the [representative verification](../experiments/walk_survey/live_validation_2026-12-10/validation_summary.md).
+This is not a guarantee of loss-free transfer for every future session.
 
 ## What The Current Product Path Should Be Used For
 

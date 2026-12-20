@@ -12,6 +12,11 @@ Current boundary:
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
 
+The established lesson sequence above is Wi-Fi/Marauder-specific. The broader project already has
+hardware-validated manual receive-only ESP-SDR actions on ESP32-S2. That does not yet establish a
+curated SDR curriculum or a unified radio image. S3 and integrated LTE are still research work;
+see [the integration roadmap](../../docs/sdr_lte_integration_plan.md).
+
 Future extensions only:
 
 - `GPS`

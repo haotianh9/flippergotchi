@@ -441,6 +441,14 @@ report is `experiments/walk_survey/reports/walk_soak_2026-12-10/walk_bundle_repo
 - No MARK or AB/BA data: MARK cannot be injected over USB CLI and crossover had not been
   implemented. These remain unverified on hardware.
 
+### Current status pointer — 2026-12-20
+
+The existing functional Walk milestone is independent of Radio OS feasibility. The December
+30-minute run used scripted MARKs, failed the UART reliability gate and was exploratory;
+no multi-site policy conclusion or clean field acceptance follows. The synthetic stress attempt
+also remains unaccepted. Use the [validation matrix](flippergotchi_validation_matrix.md) for
+current cross-backend status. The SDR actions remain separate, manual-only functions.
+
 ## Related
 
 - [2026-11-20 experiment roadmap](next_experiments_2026-11-20.md)

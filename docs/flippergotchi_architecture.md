@@ -1,6 +1,6 @@
 # FlipperGotchi Architecture
 
-This note describes the current `v1.0` architecture of the FlipperGotchi stack. The nine outer modes
+This note describes the current `v1.0` architecture of the FlipperGotchi stack. The ten outer modes
 resolve to three missions — Survey (default), Owned Link (router-transport only), and Protocol Lab
 (passive-only, authorization-gated).
 
@@ -19,12 +19,29 @@ The current product boundary is:
 
 - `Flipper Zero`
 - `current ESP32 Wi-Fi board`
-- `current owned Marauder-compatible firmware`
+- two separate ESP32-S2 firmware backends: owned Marauder Wi-Fi and ESP-SDR UART bridge
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
 
 The Flipper app owns orchestration, logging, structured telemetry, retained lesson artifacts, and
 operator-facing action flow. The ESP32 side remains the radio worker and command receiver.
+
+## Implemented architecture versus target
+
+```text
+Flipper app (one action catalog; one UI)
+          |
+          | GPIO UART, backend capability probe
+          |
+   ESP32-S2 (one installed firmware image)
+          |
+   Marauder Wi-Fi OR ESP-SDR receive-only bridge
+```
+
+The Flipper app is unified; the ESP32 images are not. The SDR bridge is a build-time overlay in
+`firmware/esp32_firmware/sdr_bridge/`, not a second concurrent radio. The shared Radio HAL,
+resource kernel, LTE integration and no-reboot task transitions are future work in
+[the integration roadmap](sdr_lte_integration_plan.md).
 
 ## System Layers
 
@@ -44,7 +61,7 @@ The Flipper side is responsible for:
 
 ### ESP32 Firmware
 
-The owned Marauder-compatible firmware is responsible for:
+The Marauder-compatible Wi-Fi backend is responsible for:
 
 - AP scan execution
 - passive sniffing and packet summaries
@@ -52,6 +69,10 @@ The owned Marauder-compatible firmware is responsible for:
 - router-session join/status/disconnect operations
 - link ping and throughput actions
 - bounded raw-ish packet buffering and serial export
+
+The separate ESP-SDR backend performs spectrum, relative power and bounded IQ snapshot sensing.
+DSP remains on the ESP32. The SDR session requires its capability probe; none of its actions
+is eligible for the autonomous Wi-Fi policy.
 
 ### Host Tools
 
@@ -74,7 +95,7 @@ The current app uses a two-level menu:
 - inner action selection inside that mode
 - a parameter pane inside the inner action view for per-action tuning
 
-Current outer modes (nine, resolving to the three missions):
+Current outer modes (ten, resolving to the three missions):
 
 - `Auto` — *Survey mission*
   - `Auto Agent`
@@ -83,6 +104,10 @@ Current outer modes (nine, resolving to the three missions):
 - `Walk` — *Survey mission, one-start passive capture / diagnostic sink*
   - `Walk Survey`
   - `UART Stress Sink`
+- `SDR` — *Survey context; manual receive-only; ESP-SDR bridge required*
+  - `SDR Spectrum`
+  - `SDR Power`
+  - `SDR IQ Snapshot`
 - `Discovery` — *Survey mission*
   - `AP Scan`
   - `Beacon Sniffer`
@@ -191,6 +216,9 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
     prefix CRC32 over the same host CDC
 - `services/uart_link.c/.h`
   - Flipper ↔ ESP32 UART transport, RX worker and health stats
+- `services/walk_session.c/.h`
+  - passive long-duration survey session bookkeeping
+
 - `services/storage_log.c/.h`
   - unique-per-run log file allocation and writing
 - `services/text_util.c/.h`
@@ -255,7 +283,9 @@ offset is idempotent when the bytes match, which makes `--resume` safe after CDC
 A stop is only clean when the radio path returns to a known idle/disconnected state and that
 transition is visible in the evidence:
 
-- passive/active stops send `stopscan` and log `stop-command` then `worker-idle`;
+- Marauder passive/active stops send `stopscan` and log `stop-command` then `worker-idle`;
+- the SDR worker requests `fgradio stop`; normal SDR stop/cleanup was validated in Phase 2.
+  Backend-specific fault and restart recovery remains a separate future integration gate;
 - router stops keep teardown in the worker: API v2 uses `wifi -disconnect`, while a v2 connect
   failure retries once and then falls back to legacy `join`, whose teardown is worker-owned
   `stopscan`;
@@ -269,7 +299,7 @@ The authoritative hardware-evidence checklist is
 
 ## ESP32 Command and Telemetry Surface
 
-Important additive command families:
+Important additive Marauder command families:
 
 - `fgcap`
 - `fgscan -type active [-ssid <ssid>] -channel <n> -duration <ms>`
@@ -293,6 +323,10 @@ Important structured UART lines:
 - `SPEED_TEST ...`
 - `WIFI_STATUS ...`
 - `WIFI_EVENT ...`
+
+The separate SDR bridge advertises `FGCAP ... SDR:1` and uses `FGSDR`/`FGRADIO` responses.
+See [the integration roadmap](sdr_lte_integration_plan.md) for its protocol and acceptance.
+This is not yet a shared ESP32 radio protocol.
 
 ## Router Sessions and Known Profiles
 

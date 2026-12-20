@@ -1,5 +1,9 @@
 # ESP32 Marauder Upstream Notes
 
+This is a **Marauder-specific** upstream workflow, not a procedure for the ESP-SDR/NoModem
+submodules or a unified firmware. See [firmware dependencies](DEPENDENCIES.md) and
+[the integration roadmap](../../docs/sdr_lte_integration_plan.md) for the other backends.
+
 The working ESP32 firmware repo is a real local Marauder clone at
 `esp32_firmware/ESP32Marauder` (a gitignored external dependency). The sketch we build lives at
 `esp32_firmware/ESP32Marauder/esp32_marauder`.

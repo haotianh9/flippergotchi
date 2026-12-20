@@ -111,3 +111,16 @@ For crash cases, cite this checklist and the next-boot observations instead.
   still recorded worker-owned teardown with `disconnect_command=stopscan`,
   matching the single `TX stopscan`. Host-stream capture also included all
   module records, including teardown, after extending capture through CLI close.
+
+## Follow-up hardware acceptance — 2026-12-10 and 2026-12-19/20
+
+- [December 10 validation](../experiments/walk_survey/live_validation_2026-12-10/validation_summary.md):
+  normal passive stop, successful router API v2 connection and worker-owned disconnect,
+  forced-reboot startup recovery, and complete module mirroring were observed.
+- [SDR Phase 2 acceptance](../experiments/sdr_integration/phase2_uart_acceptance_final_20261219_234724/report.md):
+  all 30 repeated runs completed, returned successful completion markers and recorded normal cleanup.
+  The SDR worker uses its own stop request; existing Marauder `stopscan` recovery evidence must
+  not be interpreted as universal recovery across backends.
+
+A future single-image system must independently demonstrate safe teardown, timeout, restart and
+resource release for each backend. Those combined-firmware gates are not validated.

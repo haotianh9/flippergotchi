@@ -10,7 +10,8 @@ Everything that runs on hardware.
 
 - `firmware/flipper_app/` — Flipper Zero app (unified action catalog, three-mission agent core —
   Survey / Owned Link / Protocol Lab, services, two-level UI)
-- `firmware/esp32_firmware/` — owned Marauder-compatible ESP32 firmware
+- `firmware/esp32_firmware/ESP32Marauder/` — ignored owned Marauder working clone
+- `firmware/esp32_firmware/sdr_bridge/` — owned ESP-SDR build-time UART overlay (separate image)
 - `firmware/usb_cdc_probe/`, `firmware/usb_csi_probe/` — ESP32 probe sketches used during bring-up
 
 ### 2. `tools/` — host ↔ hardware
@@ -77,7 +78,7 @@ import fgutil
 
 ### 4. `experiments/` — retained run data
 
-Raw JSONL/PCAP/CSV files are gitignored here; a fresh clone keeps manifests only. The tracked
+Raw captures are ignored here; a fresh clone keeps manifests and sanitized derived reports. The tracked
 synthetic substitute is `tests/fixtures/minimal_run/`. See `docs/evidence_policy.md`.
 
 - `flipper_sd/` — dated `devrun_*` bundles plus `supplemental/`
@@ -96,6 +97,9 @@ synthetic substitute is `tests/fixtures/minimal_run/`. See `docs/evidence_policy
   `tools/verify_walk_manifest.py`, `analysis/analyze_walk_survey.py`,
   `tools/report_walk_bundle.py` (one-command offline review) and
   `analysis/shadow_stop_eval.py`
+- `sdr_integration/` — S2 direct USB and Flipper UART SDR build/acceptance evidence
+- `uart_stress/` — attempted synthetic UART stress reports and unresolved acceptance
+
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md` — historical baseline map
 
 ## Content Tracks
@@ -144,11 +148,15 @@ Build the Flipper app:
 cd firmware/flipper_app && ufbt
 ```
 
-Build the v1.0 release artifacts (Flipper app + ESP32 firmware + flasher bundle):
+Build the Marauder v1.0 release artifacts (Flipper app + ESP32 firmware + flasher bundle):
 
 ```
 powershell -ExecutionPolicy Bypass -File tools/build_v08_release.ps1
 ```
+
+The ESP-SDR standalone/bridge builds are separate targets; see
+[firmware dependencies](firmware/esp32_firmware/DEPENDENCIES.md).
+The unified Radio OS is a roadmap, not a buildable firmware in this tree.
 
 Analyse a pulled capture directory:
 

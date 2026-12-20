@@ -1,6 +1,6 @@
 ---
 name: build-firmware
-description: Build the Flipper Zero app and ESP32 Marauder firmware for FlipperGotchi. Includes release packaging and deployment to Flipper.
+description: Build the Flipper Zero app and the separate Marauder or receive-only ESP-SDR firmware backend; distinguish build, staging and deployment.
 triggers:
   - build firmware
   - build flipper app
@@ -69,7 +69,7 @@ C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
 **Warning**: The flagless experimental build at `C:\fg\b_flipper_uart\` hits `BROWN_OUT_RST` loops
 during Flipper-path smoke tests. Always use the `-DMARAUDER_DEBUG_USB_BOOT` build for Flipper runtime.
 
-## Build Full v0.8 Release
+## Build Marauder v1.0 Release (historical v08 helper name)
 
 One-pass build of Flipper app + ESP32 firmware + flasher bundle:
 
@@ -113,6 +113,13 @@ Direct USB flashing bypasses the Flipper:
 ```bash
 esptool.py --chip esp32s2 --port COM7 --baud 115200 write_flash -z 0x0 esp32_marauder.ino.bin
 ```
+
+## Backend and provenance boundary
+
+The Marauder commands above apply only to that Wi-Fi firmware. ESP-SDR is a separate pinned
+ESP-IDF backend; consult `firmware/esp32_firmware/DEPENDENCIES.md` and the SDR build notes for its
+build profile. No combined Radio OS image is available. Building or staging never authorizes
+flashing; use the relevant hardware acceptance evidence before any release claim.
 
 ## Prerequisites
 

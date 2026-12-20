@@ -90,9 +90,9 @@ in the auto loop, and the allowlist is what makes it auto-eligible — it is not
 - WPA3/SAE attacks
 - password recovery of any kind (that lives in Layer B, own-AP only)
 
-### Next milestone — reviewable Walk Survey
+### Current Wi-Fi evidence milestone — reviewable Walk Survey
 
-Walk Survey is the next autonomous-agent milestone. It reuses the Survey Auto action set, but the
+Walk Survey is implemented; its reliability and confirmatory scientific acceptance remain open. It reuses the Survey Auto action set, but the
 outer mode sets `passive_only = true`; before any readiness or interval check, the policy rejects
 every non-passive descriptor. A router session or an owned-deauth target becoming available during
 a walk cannot widen that action set.
@@ -104,10 +104,13 @@ get an honest review:
 - [x] discoveries per minute, channel coverage, UART drops, incomplete records, and radio cleanup evidence;
 - [x] explicit `unavailable` status for scheduler branch usage when the scheduler-window file is empty;
 - [ ] end-to-end evidence from a UART stress run and a 30-minute passive walk with manual MARK events —
-      the 30-minute walk completed; synthetic UART stress remains blocked on manual `BOOT`/`RESET`;
+      the 30-minute run completed with scripted MARKs but failed the reliability gate;
+      synthetic UART stress was attempted and produced no valid source frames;
 - [x] fresh `choice_reason` traces collected before any scheduler-policy tuning.
 
 Runbook and acceptance criteria: [`docs/walk_survey.md`](docs/walk_survey.md).
+
+### Next system milestone — Radio OS feasibility
 
 ESP-SDR Phase 1 and Phase 2 passed on hardware (see
 [`docs/sdr_lte_integration_plan.md`](docs/sdr_lte_integration_plan.md)). The next milestone is

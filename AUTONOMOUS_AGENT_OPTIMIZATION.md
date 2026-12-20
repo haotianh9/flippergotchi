@@ -23,6 +23,20 @@ baseline snapshot — do not mix the three.
 
 ---
 
+## Current evidence and scope update (2026-12-20)
+
+The original v1.0 specification below is retained for context. The
+[December scheduler trace](experiments/scheduler_optimization/fresh_trace_2026-12-10.md)
+supersedes the early branch-reachability observation: the 30-minute Walk reached
+`score-coverage` in 95/107 windows, whereas the old six-window sample reached it in none.
+Python replay agreed on only 5/106 comparable next-channel decisions. The long-run
+UART reliability gate failed. Neither result establishes a policy advantage.
+
+The policy, eligibility and stopping thresholds remain unchanged pending matched evidence.
+Confirmatory multi-site A/B and synthetic UART stress acceptance remain open. Manual SDR
+actions are outside the current auto policy; the future resource-aware radio agent is R8 in
+[the Radio OS roadmap](docs/sdr_lte_integration_plan.md), not a completed v1.0 feature.
+
 ## 1. What This Agent Is
 
 > An autonomous, uncertainty-aware wireless reconnaissance and authorized-assessment agent: it selects

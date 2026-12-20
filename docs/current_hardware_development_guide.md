@@ -15,17 +15,28 @@ Use it together with:
 
 ## Current Hardware Boundary
 
-The current product and curriculum stay inside this stack:
+The current product supports this stack; the established Wi-Fi curriculum remains narrower.
 
 - `Flipper Zero`
 - `current ESP32 Wi-Fi board`
 - `current v1.0 FlipperGotchi app`
-- `current owned Marauder-compatible firmware`
+- separate S2 Marauder-compatible Wi-Fi and ESP-SDR receive-only firmware images
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
 
 Anything requiring Linux monitor-mode adapters, GPS, ESP32-C5, LoRa, HaLow, or other new boards is
 out of scope for the current-hardware completion line and belongs in `learning/study_guides/future_extensions.md`.
+
+## Firmware and hardware tracks
+
+| Track | Status | Build / evidence |
+| --- | --- | --- |
+| S2 Marauder | Validated Wi-Fi baseline | Existing release workflow below; [dependency pin](../firmware/esp32_firmware/DEPENDENCIES.md) |
+| S2 ESP-SDR | Direct USB Phase 1 and Flipper UART Phase 2 passed | `tools/build_espsdr_s2.ps1`, `tools/build_espsdr_flipper.ps1`; [build notes](../experiments/sdr_integration/build_notes.md) |
+| S3 / Unified Radio OS | R0 offline baseline only | [Radio OS roadmap](sdr_lte_integration_plan.md) |
+
+Keep firmware provenance and rollback artifacts distinct. Installing the FAP alone does not
+change the ESP32 backend. Building/staging does not authorize flashing.
 
 ## Keep This Doc Set Small
 
@@ -60,8 +71,7 @@ either support one of those files or stay close to the lesson/data it describes.
 
 ## Current Accepted State
 
-Retained current-hardware results (last reviewed `2026-11-08`; the entries below date from the
-2026-06 validation campaign and remain accepted evidence):
+Historical Wi-Fi results (reviewed 2026-11-08, retained from the 2026-06 campaign):
 
 - unified `v1.0` Flipper-side action catalog
 - two-level `outer mode -> inner action` on-device menu
@@ -79,6 +89,9 @@ Retained current-hardware results (last reviewed `2026-11-08`; the entries below
   - throughput
 - documented Flipper-path raw-bandwidth boundary
 - bounded retained raw-ish packet exemplars on the Flipper path
+
+Use the [validation matrix](flippergotchi_validation_matrix.md) for the December cleanup, archive,
+Walk Survey and SDR results, including the open reliability and scientific acceptance gates.
 
 The main remaining curriculum tail gap is `Lesson 15`: the implementation path exists, but the repo
 still needs one accepted retained run with real `FGSCAN RESULT`.
@@ -117,10 +130,8 @@ That is the clean practical split:
 
 ## Highest-Value Next Work
 
-The canonical **P0–P5 priority list for v1.0** lives in `README.md` §*Current Hardware Priorities*.
-The `P*` labels below are historical engineering work-tracks from the 2026-06 campaign, **not** a
-second (or current) priority order; read them as implementation detail, and check README for what
-is actually scheduled next.
+The `P*` labels below are historical Wi-Fi engineering work-tracks. Current system priorities are
+in [README](../README.md); the R0–R8 gates are in [the integration roadmap](sdr_lte_integration_plan.md).
 
 ### P0: Keep One Shared Signal Model
 
@@ -199,10 +210,11 @@ done when the normal `Flipper -> UART -> ESP32` path can retain it.
 
 ### P3: Keep The Operational UI Consistent
 
-The current app now ships with a two-level menu of nine outer modes (three missions):
+The current app now ships with a two-level menu of ten outer modes (three missions):
 
 - `Auto`
 - `Walk` — one-start passive Walk Survey and UART Stress Sink
+- `SDR` — three manual receive-only actions with the SDR bridge
 - `Discovery`
 - `CSI`
 - `Connect`
@@ -245,7 +257,7 @@ Current editable parameters:
 - secondary lab-target `SSID / BSSID / client MAC / channel` for `EAPOL Capture Deauth Lab` and
   `Active Deauth`
 
-## Updating Real Hardware
+## Updating Real Hardware (Marauder)
 
 The default field update path is:
 
@@ -344,6 +356,12 @@ Direct `computer USB -> ESP32` flashing is still useful when:
 
 It should not replace the normal field workflow in the documentation or lesson path.
 
+## ESP-SDR deployment boundary
+
+Phase 1 and Phase 2 use separate ESP-IDF images, documented in [SDR build notes](../experiments/sdr_integration/build_notes.md).
+Preserve a verified rollback image and record the installed backend. No unified or S3 deployment
+has been validated.
+
 ## Engineering Guardrails
 
 - `Flipper canonical evidence` is the completion bar for product and lesson claims.
@@ -368,6 +386,7 @@ A current-hardware feature is done only when:
 The repo should keep future-development material, but keep it clearly separated:
 
 - current-hardware next steps belong here and in the lesson notes
-- extra-hardware branches belong in `learning/study_guides/future_extensions.md`
+- Radio OS feasibility and S3 engineering belong in `docs/sdr_lte_integration_plan.md`
+- extra-hardware teaching branches belong in `learning/study_guides/future_extensions.md`
 
 That keeps the codebase useful for future work without forcing the main docs to carry parallel current vs future narratives everywhere.

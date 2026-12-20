@@ -1,6 +1,7 @@
 # FlipperGotchi Validation Matrix
 
-This is the current-hardware validation map for `v1.0`.
+This is the canonical current-hardware validation map for FAP `v1.0`, reviewed 2026-12-20.
+Backend-specific functional acceptance does not imply scientific policy or combined-image acceptance.
 
 Status labels used here:
 
@@ -57,6 +58,24 @@ read.
 | `Active Deauth` | accepted | `experiments/flipper_sd/devrun_2026-05-23_171120_Deauth/` and Lesson 12 data
 | `EAPOL Capture Manual` | accepted | `learning/evidence/manual_reconnect_primary_2026-06-17/` | accepted manual reconnect EAPOL evidence |
 | `EAPOL Capture Deauth Lab` | partial | support material under Lesson 13 and Lesson 12 data | workflow boundary is documented, but a standalone accepted closed-loop retained bundle still needs to be recaptured cleanly |
+
+## Recent hardware and system acceptance
+
+| Surface / gate | Status | Evidence and scope |
+| --- | --- | --- |
+| Walk Survey / offline review | Functional pass | [Walk Survey](walk_survey.md); 30-minute run and five scripted MARKs; reliability gate failed |
+| UART diagnostics | Hardware pass | [November diagnostics](../experiments/uart_diagnostics_2026-11-20/uart_diagnostics.md); RX saturation observed |
+| Synthetic UART stress | Blocked / not accepted | [December attempt](../experiments/uart_stress/attempt_2026-12-10.md); no valid source frames |
+| Router v2 successful join and teardown, passive stop, forced reboot recovery | Hardware pass | [December validation](../experiments/walk_survey/live_validation_2026-12-10/validation_summary.md) |
+| Host stream / framed v2 resume | Representative pass | Same December validation; 82/82 representative verified exports, not exhaustive 968-file sweep |
+| ESP-SDR Phase 1, S2 direct USB | Hardware pass | [Phase 1](../experiments/sdr_integration/phase1_validation_2026-12-19.md) |
+| SDR Spectrum, Power, IQ Snapshot (Phase 2, UART) | Hardware pass | [Phase 2](../experiments/sdr_integration/phase2_uart_acceptance_final_20261219_234724/report.md); 10 runs per action, 30/30 complete, zero UART drops/parser errors, 10/10 snapshot CRCs |
+| SDR endurance / RF calibration | Open | Phase 2 was ~17 minutes repeated cycles, not a continuous 30-minute waterfall; no direct heap trend or known-emitter calibration |
+| Unified Radio OS / LTE | Not accepted | [Roadmap](sdr_lte_integration_plan.md): R0 offline baseline only; no common image or integrated S3/LTE hardware validation |
+
+The 2026-12-10 long Walk dropped 135,889 UART bytes; its comparison is exploratory and the
+co-primary gate unavailable. See the [retained report](../experiments/walk_survey/reports/walk_soak_2026-12-10/walk_bundle_report.md).
+Do not conflate zero-drop SDR trials with sustained Wi-Fi survey reliability.
 
 ## Raw-Ish Retention Matrix
 

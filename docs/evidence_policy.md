@@ -25,6 +25,15 @@ This is expected; it is not a broken commit.
   controlled store outside the repo. `experiments/**/flippergotchi/wifi_profiles*.txt`
   is always ignored.
 
+### Physical-layer evidence and firmware provenance
+
+Treat raw SDR IQ captures as sensitive raw evidence, not as redistributable fixtures. Retain raw
+data outside Git by default; review any derived spectrum/power summaries for sensitive metadata
+before committing. Existing sanitized Phase 1/2 reports remain evidence, not a substitute for raw
+capture availability. Record backend, target chip, firmware and dependency commits, SDK version,
+build artifact hash, transport, run ID and observed error counters when available. Missing
+provenance or unavailable raw data must be reported rather than silently treated as verified.
+
 ## Layer 2 — redistributable minimal dataset
 
 - Location: `tests/fixtures/minimal_run/`.
