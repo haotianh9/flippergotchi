@@ -3,13 +3,15 @@
 Status: **Phase 1 PASSED on hardware; Phase 2 PASSED on hardware**
 (bridge surface + Flipper UI/actions + 30-run 115200-baud UART acceptance; started 2026-12-19).
 This was repeated start/stop acceptance, not a continuous 30-minute soak.
-Next milestone: **Unified Radio OS feasibility** — R0 offline baseline collected; common SDK,
-S3 bring-up, combined memory layout and coexistence validation remain open (see §8).
+Next milestone: **independent S2/S3 RF characterization and S3 bring-up**, followed by
+S3-first single-image Radio OS feasibility (§8.10–8.12). Both boards are available and the
+operator reports that S3 can be connected to Flipper. S3 electrical/transport bring-up and
+calibrated RF characterization are not yet verified. Common SDK and coexistence remain open.
 Development branch: `master` (feature history merged in `41b7ec0`).
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
-**physical-layer radio sensing platform**, using the existing official ESP32-S2
-Wi-Fi board. It follows the same evidence discipline as the Walk Survey milestone:
+**physical-layer radio sensing platform**. ESP32-S2 is the validated reference board;
+ESP32-S3 is the primary integration target. It follows the same evidence discipline as the Walk Survey milestone:
 every phase has an acceptance gate, raw captures stay under ignored paths, and no
 claim is made before a retained run proves it.
 
@@ -88,7 +90,8 @@ Sources: <https://espargos.net/espsdr/>, <https://github.com/ESPARGOS/esp-sdr>
 | NoModem scanner | receive-only `apps/cell_scan`; PSS/SSS search, PCI, MIB/SIB1 decode, crystal calibration, synthetic-signal `selftest`; build checks that scanner has no TX code | NoModem README |
 | NoModem license | AGPL-3.0 | README badge / LICENSE |
 
-LTE band reachability on our S2 board (downlink, from the measured range above):
+Indicative LTE downlink coverage inferred from upstream's measured S2 tuning range, not a local
+calibrated board/antenna measurement:
 
 | Band | DL range | Reachable on S2 |
 | --- | --- | --- |
@@ -300,7 +303,7 @@ A 3-cycle tool-mechanics dry run of `tools/flipper_sdr_uart_soak.py` over ESP32-
 native USB CDC remains recorded as tool validation only, not the acceptance gate:
 `experiments/sdr_integration/phase2_soak_dryrun_2026-12-19_153347/soak.json`.
 
-### Phase 3 — Passive LTE broadcast detection on S2 (feasibility first)
+### Phase 3 — Historical S2-only passive RX feasibility (superseded by S3-first plan)
 
 Port incrementally from NoModem's `cell_scan` as *reference*, not copy-paste:
 raw IQ → PSS detection → SSS/PCI → PBCH/MIB → SIB1.
@@ -309,9 +312,10 @@ Hard feasibility math: S2 bursts are ≤12,284 samples ≈ **0.768 ms at 16 MS/s
 while LTE PSS/SSS recur every **5 ms**. A single burst cannot be assumed to
 contain a sync signal. Phase 3 must first measure whether repeated, timed
 multi-burst capture can reliably catch PSS/SSS on S2 (single core, 320 KB SRAM).
-If only PSS/SSS detection is achievable, that is still a valuable LTE signal
-identifier; MIB/SIB1 decode is a stretch goal. Consider an S3 board **only** if
-S2 capture/compute is proven insufficient — not before.
+This describes the earlier S2-only feasibility path. With S3 now available, do not make
+S2 LTE development a prerequisite for Radio OS. Keep S2 as a comparative RX reference;
+independently evaluate the S3 receiver using controlled sources and synthetic/reference
+waveforms before receive-only protocol service integration.
 
 - Gate: synthetic-signal selftest passes on-device; then retained passive scans
   with PCI/frequency/SNR records; crystal-offset estimate reported. All
@@ -465,10 +469,9 @@ Pending:
   explicit 30-minute continuous waterfall and a direct heap trend sample.
   All DSP stays on the ESP32.
 - Rollback to Marauder remains `tmp/esp_flasher/marauder_restore_stage/`.
-- **Next milestone: §8 Unified Radio OS feasibility.** S3 bring-up, common-SDK
-  compatibility, static memory layout, and raw-ADC/Wi-Fi coexistence remain
-  unrun. The offline R0 baseline (SDK versions, guard regions, binary sizes) is
-  recorded in §8.11; no hardware coexistence result is claimed.
+- **Next milestone: §8.12 independent S2/S3 RF baselines and S3 bring-up.** The
+  operator has both boards and can connect S3 to Flipper. Common SDK, combined
+  memory and no-reboot coexistence remain unverified. R0 offline evidence is in §8.11.
 
 ## 8. Unified Radio OS direction (2026-12-20 decision)
 
@@ -478,6 +481,11 @@ software system where Wi-Fi, SDR, and LTE are **services** submitting tasks to a
 shared radio resource kernel.
 
 **Positioning: FlipperGotchi Radio OS, not multi-mode radio firmware.**
+
+Hardware decision (2026-12-20): use S3 as the primary unified-image development target and
+keep S2 as a stable reference/rollback and comparative measurement platform. Do not duplicate
+the entire integration effort on S2. Both boards undergo independent receive-side RF and
+transport characterization before attributing any difference to unified firmware.
 
 - No reflashing to change function.
 - No user-visible radio-mode switch.
@@ -602,19 +610,21 @@ export on ESP32 USB for laboratory work.
 
 | Stage | Goal | Gate | Current status (2026-12-20) |
 |---|---|---|---|
-| R0 | Common firmware foundation: ESP-IDF version, dependencies, build system, memory layout | Reproducible S2/S3 baseline builds | Partial — offline baseline, no common SDK or S3 build |
-| R1 | ESP32-S3 bring-up with Flipper UART, power, reset, capability query | Flipper controls S3 stably | Not accepted; future work |
+| R0 | Independent RF baselines (§8.12) and common firmware foundation: SDK, dependencies, build system, memory layout | Reproducible standalone S2/S3 baselines; common SDK and S3 memory budget justified | Partial — offline inventory; RF comparison and common SDK open |
+| R1 | ESP32-S3 bring-up with Flipper UART, power, reset, capability query (start in parallel with R0) | Flipper controls S3 stably | Board available and connectable per operator; not yet accepted |
 | R2 | Unified Radio HAL | One RF ownership interface; no duplicate driver paths | Not accepted; future work |
 | R3 | Radio Resource Kernel | Task queue, RF arbitration, timing, fault recovery | Not accepted; future work |
 | R4 | Shared DSP pipeline | Shared IQ buffer, FFT, filter, power, spectrum | Not accepted; future work |
-| R5 | Wi-Fi/SDR coexistence | No-restart coexistence and same-frequency compatibility measured | Not accepted; future work |
+| R5 | Wi-Fi/SDR coexistence | S3 unified image matches independently measured baselines within declared tolerances, no routine restart | Not accepted; future work |
 | R6 | LTE service integration | NoModem RX + authorized lab TX under Flipper control | Not accepted; future work |
 | R7 | Single-image task switching | 100 switches without reboot or reflash; results match cold start | Not accepted; future work |
 | R8 | Autonomous Radio Agent / multi-radio option | Scheduler optimizes tasks under RF/memory/CPU/timing constraints; add independent RF paths only if single radio is insufficient | Not accepted; future work |
 
-R0–R3 are the feasibility gates. If a common SDK or fixed memory layout cannot
-be made to work, later feature work should pause rather than accumulate code
-that cannot be integrated.
+R0–R3 are the feasibility gates. Start R1 electrical/transport bring-up and independent RF
+characterization in parallel with offline SDK work. Prove a minimal S3 same-image Wi-Fi/RX-SDR
+resource lifecycle before expanding services or designing the full scheduler. If a common SDK,
+fixed memory layout or RF recovery cannot be made to work, pause later feature expansion rather
+than accumulating code that cannot be integrated.
 
 ### 8.8 Validation matrix
 
@@ -624,7 +634,8 @@ that cannot be integrated.
 | Memory integrity | Fixed sample regions do not overlap; no memory corruption |
 | Task switching | 100 cycles, no crash, results match cold start |
 | Wi-Fi regression | Existing observation/link tests pass after coexistence |
-| SDR RX | Known signal frequency and power trend correct |
+| Standalone RF baselines | Paired S2/S3 observations, valid reference source, quantified uncertainty and declared coverage; separate direct USB and Flipper paths |
+| SDR RX | Known signal frequency and power trend correct; unified S3 agrees with its own standalone baseline within declared tolerance |
 | SDR TX | Not applicable to receive-only ESP-SDR; separate authorized lab hardware requires independent review and acceptance |
 | LTE attach | Repeated registration on authorized test base station |
 | LTE data | DNS, UDP, TCP verified |
@@ -655,20 +666,25 @@ subject to RF ownership, memory, CPU, and timing feasibility
 Strict-timing tasks must pass a feasibility check before any reward-based
 decision; they are not merely high-weight candidates.
 
-### 8.10 Immediate experiments — R0 baseline partially collected
+### 8.10 Immediate work order — S3-first
 
-1. S3 board bring-up: UART, power budget, reset, capability query.
-2. Common SDK feasibility: minimal Arduino component inside ESP-IDF 6.1.1, or a
-   documented decision to migrate Marauder functions to public ESP-IDF APIs.
-3. Static memory layout: linker map and `idf.py size` with NoModem/ESP-SDR guard
-   regions reserved; verify no overlap with Wi-Fi buffers and task stacks.
-4. Raw ADC/Wi-Fi coexistence: measure how long Wi-Fi remains functional after
-   the SDR debug interface takes and releases the receive path.
-5. Binary-size baseline: measure whether two app partitions fit, purely as a
-   fallback measurement, not as the intended final architecture.
+1. **Hardware and transport (R1, in parallel):** identify both boards, validate S3 power,
+   pinout and Flipper UART/USB communication; retain existing S2 images and checksums.
+2. **RF characterization (R0, §8.12):** measure each board independently with pinned standalone
+   software and common reference signals. Separate native USB from Flipper path effects.
+3. **Common SDK and static memory (R0, in parallel):** evaluate the recorded toolchains,
+   independently reproduce S3 Wi-Fi and receive-only SDR builds, choose a common SDK using
+   actual build results, and inspect linker maps and memory headroom. Keep the S3 receive-only
+   protocol/reference baseline independent; it is not required for the first Wi-Fi/SDR image.
+4. **Minimal S3 single image:** verify normal Wi-Fi observation and RX-only SDR tasks against
+   standalone S3 baselines. Measure resource restoration and functional regression before
+   expanding the HAL/resource kernel. No reflash or reboot as normal task execution.
+5. **Service and control integration:** only after the feasibility gates, expand existing
+   supported services, common observations and Flipper task control; receive-only protocol
+   integration and resource-aware autonomous research remain later work.
 
-The offline SDK, reserved-region and binary-size inventory is recorded in §8.11. Common SDK,
-combined build, S3 bring-up and coexistence experiments remain open.
+The offline SDK, reserved-region and binary-size inventory is in §8.11. This work order is
+a plan, not completed experimental evidence.
 
 ### 8.11 R0 offline baseline (collected 2026-12-20)
 
@@ -725,4 +741,85 @@ about a NoModem image; that measurement remains open.
   stacks in one merged image.
 - Whether raw ADC capture and the native Wi-Fi driver can coexist without
   reboot on real hardware.
-- Whether an S3 board is available; no S3 USB device is currently connected.
+- S3 is now available and can be connected to Flipper according to the operator; exact board/module,
+  flash/PSRAM, antenna, wiring, electrical safety and actual enumeration/transport acceptance still
+  need to be recorded. The earlier offline baseline had no connected S3 device.
+
+### 8.12 Independent RF characterization campaign (RF0–RF6)
+
+**Scientific objective.** Separate board-level RF performance, firmware implementation,
+transport limitations and later integration losses. The two boards are experimental systems,
+not interchangeable samples of the bare chips. An antenna/module difference must not be
+misattributed to S2 vs S3 silicon. Characterization is receive-first and uses owned normal
+Wi-Fi sources or authorized controlled laboratory references. No arbitrary RF transmission,
+third-party content collection, or live cellular attach is part of this campaign.
+
+#### Experimental factors and controls
+
+| Factor | Levels / control |
+|---|---|
+| Device under test (DUT) | S2 reference, S3 primary target; one receiver under test at a time |
+| Firmware | Pinned standalone native Wi-Fi and ESP-SDR receive-only builds; record capabilities and exact SDK/hash |
+| Transport | PC/direct USB first; then equivalent Flipper-mediated run; record any unavoidable firmware or power-path difference |
+| Signal reference | Independent source, not the DUT; fixed owned AP for normal Wi-Fi tests; calibrated RF source/reference instrument in a properly contained lab when available |
+| Physical setup | Same position, orientation, polarization and surroundings; documented antenna/module, power arrangement and reference distance; never assume antenna equivalence |
+| Repetition | Pilot to verify measurement range; then at least five paired measurement blocks per selected condition, alternate/randomize board order and preserve failed runs |
+
+First measure what each board genuinely supports; compare common settings only. Report extra
+capabilities separately. An unsupported setting is not a failed measurement. A command accepted
+by the firmware is not proof of RF reception. Hardware identity is distinct from chip identity;
+absolute input power requires a calibrated reference at the DUT input. Do not connect RF ports
+or power sources until board documentation, ratings, attenuation and safe wiring are verified.
+
+#### Measurement work packages
+
+| ID | Question and measurements | Acceptance / interpretation |
+|---|---|---|
+| RF0 — identity and transport | Chip/module/revision, flash/PSRAM, antenna type, supply, firmware/SDK/hash; direct USB and Flipper enumeration, capability response, stability, reset/cleanup | Record both boards and verify communication separately; S2 historical results retained, S3 not yet run |
+| RF1 — ordinary Wi-Fi RX | On the same owned AP and common legal 2.4 GHz channels, compare RSSI distributions, received reference-frame count and completeness, packet/CSI availability where supported; repeat at controlled signal levels/geometry | Matched ordinary traffic and reference counts; no sensitivity in dBm claimed from uncalibrated over-the-air RSSI |
+| RF2 — SDR frequency response | Verify a known received signal, frequency error, reproducible detected frequency range, effective bandwidth/passband and unsupported settings; distinguish center/DC artifact from real signal | Compare against a known reference, not command range or ambient energy. Full range requires an appropriate contained/calibrated reference setup |
+| RF3 — SDR signal quality | Measure relative noise floor, SNR, gain repeatability, linearity/compression, clipping and usable dynamic range; absolute sensitivity only with calibrated input levels and defined detection criterion | Report raw codes/relative units when uncalibrated; record gain mode and measurement bandwidth. Do not compare raw FFT magnitudes from unmatched settings |
+| RF4 — capture and timing | Supported sample rates/widths, burst length, acquisition duration, inter-burst gap, valid-sample throughput, capture duty cycle, missing/corrupt data, frequency/timing stability and heap trend | Distinguish ADC rate, usable samples, wall-clock capture coverage and export throughput; do not assume continuous sampling or infer precise gaps without valid timestamps |
+| RF5 — Flipper transport | Repeat common RF1–RF4 observables at compatible settings via Flipper; compare checksums, UART/USB errors, end-to-end delay, coverage and bounded continuous-session behavior | Validate each board/backend independently; report transport/firmware/power confounds. Existing S2 30-run acceptance is not an S3 result |
+| RF6 — compare and freeze | Summarize paired results, variability, uncertainty, board-specific limits and retained baseline IDs; preregister equivalence tolerances for later unified S3 regression | No superiority claim from one ambient capture; missing calibrated equipment is explicitly a limitation, not a reason to invent RF metrics |
+
+Ordinary standards-compliant owned-link TX behavior may be checked separately if needed for
+Wi-Fi regression. Absolute transmitter power or modulation-quality claims require appropriate
+instrumentation and a separate authorized measurement setup; they are not a prerequisite for
+the receive-first unified-image milestone.
+
+#### Metrics and evidence
+
+For a valid common observation interval, report reference-signal detection probability,
+frequency error, SNR (with the stated signal/noise estimator and bandwidth), clipping fraction,
+and board-to-board paired differences with uncertainty. Report median and dispersion or
+intervals across paired blocks, rather than only the best run. For capture coverage, use
+valid acquired time divided by measured observation time, and report missing/invalid intervals.
+If timing is unavailable, mark coverage unavailable rather than assuming gap-free capture.
+
+At 115200 baud with 8N1 the nominal serial payload ceiling is 11,520 B/s before application
+framing. A complex 8-bit I + 8-bit Q stream sampled at 16 MS/s would require 32 MB/s before
+framing. Therefore direct USB and Flipper UART measurements must distinguish raw acquisition
+from bounded summaries and exported snapshots. Neither transport should be assumed to provide
+continuous lossless IQ at the ADC sample rate.
+
+Retain a per-run manifest with board ID, chip/module, firmware hash, SDK, transport, supply and
+antenna setup, source/reference calibration status, common configuration, timestamps, quality
+metrics, failure flags and raw-evidence availability. Keep sensitive/raw captures outside Git;
+commit sanitized derived tables, aggregate plots, configuration metadata and acceptance reports
+under `experiments/sdr_integration/` according to [the evidence policy](evidence_policy.md).
+
+**Two evidence tiers.** Tier A can begin immediately with owned normal Wi-Fi traffic, direct
+USB and Flipper paths: functionality, relative comparisons, capture timing and data integrity.
+Tier B uses suitable calibrated instrumentation and contained RF fixtures for defensible
+frequency-response, sensitivity and dynamic-range measurements. Tier A is not a replacement
+for Tier B. Do not block all software work on unavailable laboratory instruments; label the
+unmeasured RF quantities and close them before claiming calibrated performance.
+
+**Integration gate.** Freeze the independently measured S3 baseline and common comparison
+protocol before accepting the minimal unified image. Compare unified S3 against standalone S3,
+not against S2 alone. A first same-image milestone requires repeatable normal Wi-Fi observation
+and RX-SDR tasks, restored resources, unchanged reference metrics within preregistered tolerances,
+no routine reboot/reflash and retained failure accounting. Preserve S2 as an independent control.
+The later 100-transition and endurance gates remain separate. No RF0–RF6 results are claimed
+in this plan.

@@ -18,6 +18,7 @@ firmware is a future research goal.
 | Walk Survey | Implemented; long-run reliability and confirmatory A/B open |
 | ESP-SDR Phase 1 | S2 direct USB receive-only hardware pass |
 | ESP-SDR Phase 2 | 30 repeated Flipper UART actions passed |
+| Independent S2/S3 RF baselines / R0–R1 | Both boards available; S3 can connect to Flipper per operator; measurement and S3 bring-up open |
 | Unified Radio OS R0 | Offline SDK, memory and image-size baseline collected; common SDK open |
 | R1–R8 / integrated LTE | Not yet accepted; no unified image |
 
@@ -454,8 +455,10 @@ policy ladder it is nevertheless auto-eligible once the owned-target plan is rea
 ## Current Hardware Priorities
 
 The next system milestone is single-image Radio OS feasibility, not another user-facing firmware
-switching workflow. Preserve the existing validated Wi-Fi and manual SDR baselines. R0 must
-resolve common SDK and static-memory feasibility; R1 hardware bring-up remains open.
+switching workflow. S3 is the primary integration platform and S2 is the independent reference.
+First establish [independent RF baselines](docs/sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6)
+and verify both Flipper transport paths. R0 common-SDK and static-memory work can run in parallel
+with R1 S3 bring-up; accept integration only against retained standalone baselines.
 
 The separate Wi-Fi scientific workstream still requires reliable Walk Survey data, replay parity
 and confirmatory multi-site comparisons before policy conclusions. The outstanding Wi-Fi

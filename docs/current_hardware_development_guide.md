@@ -18,7 +18,7 @@ Use it together with:
 The current product supports this stack; the established Wi-Fi curriculum remains narrower.
 
 - `Flipper Zero`
-- `current ESP32 Wi-Fi board`
+- ESP32-S2 reference board and ESP32-S3 integration board (both available per operator)
 - `current v1.0 FlipperGotchi app`
 - separate S2 Marauder-compatible Wi-Fi and ESP-SDR receive-only firmware images
 - `Flipper SD`
@@ -33,7 +33,12 @@ out of scope for the current-hardware completion line and belongs in `learning/s
 | --- | --- | --- |
 | S2 Marauder | Validated Wi-Fi baseline | Existing release workflow below; [dependency pin](../firmware/esp32_firmware/DEPENDENCIES.md) |
 | S2 ESP-SDR | Direct USB Phase 1 and Flipper UART Phase 2 passed | `tools/build_espsdr_s2.ps1`, `tools/build_espsdr_flipper.ps1`; [build notes](../experiments/sdr_integration/build_notes.md) |
-| S3 / Unified Radio OS | R0 offline baseline only | [Radio OS roadmap](sdr_lte_integration_plan.md) |
+| S3 / Unified Radio OS | Board available; Flipper connection possible per operator, acceptance open | [Radio OS roadmap](sdr_lte_integration_plan.md) |
+
+Before unified firmware acceptance, independently characterize both boards with direct USB and
+Flipper paths; see [RF0–RF6](sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6).
+S2 is the stable reference, S3 is the integration target. Verify the actual S3 module, antenna,
+board pinout and power requirements before electrical connection. Availability is not hardware acceptance.
 
 Keep firmware provenance and rollback artifacts distinct. Installing the FAP alone does not
 change the ESP32 backend. Building/staging does not authorize flashing.
