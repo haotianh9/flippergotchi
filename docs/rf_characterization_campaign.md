@@ -150,6 +150,7 @@ Do not create another repository. Add benchmark support to FlipperGotchi and reu
 ```text
 firmware/esp32_firmware/rf_benchmark/   shared S2/S3 standard Wi-Fi benchmark firmware
 tools/build_espsdr_s3.ps1               S3 standalone ESP-SDR build
+tools/build_rf_benchmark.ps1            S2/S3 benchmark firmware build
 tools/rf_benchmark_runner.py            experiment execution
 tools/rf_benchmark_manifest.py          per-run configuration and provenance records
 analysis/analyze_rf_benchmark.py        per-run statistics
@@ -160,11 +161,13 @@ experiments/sdr_integration/reports/        charts and statistical reports
 tests/test_rf_benchmark.py                  offline tests
 ```
 
-Implemented so far: `tools/build_espsdr_s3.ps1`, `tools/rf_benchmark_manifest.py`,
-`analysis/analyze_rf_benchmark.py`, `analysis/compare_rf_boards.py` and
-`tests/test_rf_benchmark.py`. The shared S2/S3 Wi-Fi benchmark firmware, `rf_benchmark_runner.py`
-and on-device execution remain future work. Paths above are the target layout, not proof that
-every module exists. Raw captures stay outside Git under the
+Implemented so far: `tools/build_espsdr_s3.ps1`, `firmware/esp32_firmware/rf_benchmark/`
+(shared passive Wi-Fi benchmark firmware, S2/S3 builds pass offline), `tools/build_rf_benchmark.ps1`,
+`tools/rf_benchmark_runner.py`, `tools/rf_benchmark_manifest.py`,
+`analysis/analyze_rf_benchmark.py`, `analysis/compare_rf_boards.py`,
+`tests/test_rf_benchmark.py` and `tests/test_rf_benchmark_runner.py`. On-device execution,
+CSI capture (E10) and unified-firmware regression (E24) remain future work. Paths above are the
+target layout, not proof that every module exists. Raw captures stay outside Git under the
 [evidence policy](evidence_policy.md); commit only sanitized manifests, tables, aggregate
 figures and acceptance reports.
 
@@ -241,5 +244,10 @@ Autonomous Radio Agent          optimal information gathering under resource con
   build passed and is recorded in
   [`build_s3_2026-12-20.md`](../experiments/sdr_integration/build_s3_2026-12-20.md).
   No flashing was performed.
-- Benchmark manifest/analysis scaffolding is implemented and covered by offline tests, but no
-  real S2/S3 run data, comparison figure or RF measurement exists for this campaign.
+- Shared passive Wi-Fi benchmark firmware (`firmware/esp32_firmware/rf_benchmark/`) compiles for
+  both S2 and S3 with Arduino core 2.0.11; hashes and sizes are in
+  [`build_rf_benchmark_2026-12-20.md`](../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md).
+  Host runner, manifest schema, analyzer and comparator are implemented and unit-tested; the
+  offline `--simulate` path was validated end-to-end and is clearly marked simulated.
+- No real S2/S3 run data, comparison figure or RF measurement exists for this campaign, and no
+  benchmark firmware was flashed.

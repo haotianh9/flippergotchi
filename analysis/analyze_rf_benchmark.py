@@ -75,7 +75,7 @@ def render_markdown(rows: list[dict[str, Any]], manifests: list[dict[str, Any]])
             "{min:.3g} | {max:.3g} | {failures} |".format(
                 experiment_id=row["experiment_id"],
                 board=row["board"],
-                conditions=row["conditions"],
+                conditions=row["conditions"].replace("|", " "),
                 count=stats["count"],
                 median=stats["median"],
                 mad=stats["mad"],
