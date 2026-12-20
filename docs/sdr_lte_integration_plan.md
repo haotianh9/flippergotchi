@@ -520,10 +520,14 @@ simultaneity is not.
   regions on S3. Static `.bss`, `.data`, IRAM, and task stacks must be budgeted
   with linker maps, `idf.py size`, and runtime heap statistics.
 - Arduino ESP32 Core 4.0.0 maps to ESP-IDF 5.5; NoModem currently pins
-  ESP-IDF 6.1.1. This combination is **not yet confirmed compatible**. ESP-IDF
-  is the preferred final framework; Arduino is kept as a component only if a
-  compatible SDK version is proven. Otherwise, migrate Marauder's high-level
-  functions onto public ESP-IDF APIs incrementally.
+  ESP-IDF 6.1.1. On this machine the installed Arduino core is 2.0.11 (IDF
+  4.4.5, no CMake component support) and the latest available 3.3.9 declares
+  `idf: ">=5.3,<6.1"`. A minimal IDF 6.1.1 project containing that manifest
+  fails configure with `no versions of idf match >=5.3,<6.1`, so **Arduino as
+  an IDF component is not viable with the pinned upstreams**. ESP-IDF 6.1.1
+  is the preferred base; migrate Marauder's high-level functions onto public
+  ESP-IDF APIs incrementally. Evidence:
+  [`r0_common_sdk_feasibility_2026-12-20.md`](../experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md).
 
 ### 8.3 Implementation options and decision
 
@@ -610,7 +614,7 @@ export on ESP32 USB for laboratory work.
 
 | Stage | Goal | Gate | Current status (2026-12-20) |
 |---|---|---|---|
-| R0 | Independent RF baselines (§8.12) and common firmware foundation: SDK, dependencies, build system, memory layout | Reproducible standalone S2/S3 baselines; common SDK and S3 memory budget justified | Partial — offline inventory; RF comparison and common SDK open |
+| R0 | Independent RF baselines (§8.12) and common firmware foundation: SDK, dependencies, build system, memory layout | Reproducible standalone S2/S3 baselines; common SDK and S3 memory budget justified | Partial — offline SDK/size/memory inventory and Arduino-component decision recorded; RF comparison and common-SDK build open |
 | R1 | ESP32-S3 bring-up with Flipper UART, power, reset, capability query (start in parallel with R0) | Flipper controls S3 stably | Board available and connectable per operator; not yet accepted |
 | R2 | Unified Radio HAL | One RF ownership interface; no duplicate driver paths | Not accepted; future work |
 | R3 | Radio Resource Kernel | Task queue, RF arbitration, timing, fault recovery | Not accepted; future work |
@@ -683,8 +687,14 @@ decision; they are not merely high-weight candidates.
    supported services, common observations and Flipper task control; receive-only protocol
    integration and resource-aware autonomous research remain later work.
 
-The offline SDK, reserved-region and binary-size inventory is in §8.11. This work order is
-a plan, not completed experimental evidence.
+The offline SDK, reserved-region and binary-size inventory is in §8.11 and in
+[`experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md`](../experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md).
+The SDK question in item 3 is resolved as a **decision**: Arduino-as-IDF-component is not viable
+with IDF 6.1.1; see [`r0_common_sdk_feasibility_2026-12-20.md`](../experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md)
+and the public-API migration path in §8.2. Combined build, migration implementation and
+coexistence experiments remain open. This work order is a plan, not completed experimental
+evidence. The board attached on 2026-12-20 failed USB enumeration (`VID_0000:PID_0003`,
+configuration descriptor error), so hardware item 1 is still blocked on a working connection.
 
 ### 8.11 R0 offline baseline (collected 2026-12-20)
 
@@ -726,24 +736,36 @@ they must be handled at link time, not by heap allocation.
 | Marauder Arduino app (`C:/fg/b_flipper_uart_dbg/esp32_marauder.ino.bin`) | 1,001,408 B | current Flipper-path build |
 | ESP-SDR S2 standalone (`vendor/esp-sdr/build-s2/esp_sdr.bin`) | 644,416 B | Phase 1 image |
 | ESP-SDR Flipper bridge (`tmp/espsdr_flipper_build/build-flipper/esp_sdr.bin`) | 649,312 B | Phase 2 image |
-| NoModem app | not measured | no built application image present in `C:/fg/NoModem` |
+| NoModem `cell_scan` (`C:/fg/NoModem/apps/cell_scan/build/cell_scan.bin`) | 327,104 B | RX-only image; DIRAM 94,166 B / 341,760 B |
+| NoModem `lte_sockets` (`C:/fg/NoModem/apps/lte_sockets/build/lte_sockets.bin`) | 566,304 B | lab-configured TX-capable image, example cell/placeholder SIM; DIRAM 113,510 B / 341,760 B |
 
 The existing Marauder 4 MB partition table already provides `app0` and `app1`
-at 1,920 KiB each. Marauder + bridge totals 1,650,720 B, so a dual-partition
-baseline for those two images looks feasible on flash size. This says nothing
-about a NoModem image; that measurement remains open.
+at 1,920 KiB each. Marauder + bridge totals 1,650,720 B, and Marauder +
+`lte_sockets` totals 1,567,712 B; both fit a 1,920 KiB app partition on flash
+size alone. These are sums of separate builds, not a merged image.
+
+The linker maps show the tightest fixed-memory margin is `lte_sockets` `.bss`:
+`_bss_end = 0x3fca3c20` leaves **50,144 B** before the reserved
+`0x3fcb0000..0x3fce0000` S3 dump banks; IRAM margin is 106,752 B before
+`0x403a0000`. A merged Wi-Fi/SDR/LTE image must fit Marauder buffers and task
+stacks inside that margin or relocate them. Full per-image figures and hashes
+are in the R0 evidence report linked in §8.10.
 
 **Still unknown**
 
-- Whether IDF 6.1.1 can host the Arduino Core as a component, or whether
-  Marauder features must be migrated onto public IDF APIs.
+- Arduino 2.0.11 has no IDF component build; Arduino 3.3.9 requires IDF
+  `<6.1` and is rejected by IDF 6.1.1. Marauder features must be migrated
+  onto public IDF APIs for a merged image (decision recorded in §8.10).
+  The migration itself is not implemented.
 - Whether the fixed S3 RF region can coexist with Wi-Fi buffers and FreeRTOS
   stacks in one merged image.
 - Whether raw ADC capture and the native Wi-Fi driver can coexist without
   reboot on real hardware.
 - S3 is now available and can be connected to Flipper according to the operator; exact board/module,
   flash/PSRAM, antenna, wiring, electrical safety and actual enumeration/transport acceptance still
-  need to be recorded. The earlier offline baseline had no connected S3 device.
+  need to be recorded. The board attached on 2026-12-20 failed USB enumeration
+  (`VID_0000:PID_0003`, configuration descriptor failure), so S3 UART, power, reset and capability
+  query remain unverified. NoModem's console uses USB-Serial-JTAG, not the CH343 UART0 bridge.
 
 ### 8.12 Independent RF characterization campaign (RF0–RF6)
 
