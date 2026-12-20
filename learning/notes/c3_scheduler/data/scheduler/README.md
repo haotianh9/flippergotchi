@@ -18,10 +18,11 @@ Contents:
   - ESP32 API v2 with all four capabilities (`CSI`, `WIFI_SESSION`,
     `LINK_RSSI`, `RAW_CSI`)
   - the module metadata JSON no longer contains an `auto_allowed` key: the
-    always-true field and the compile-time gating flags were removed, so
-    auto-eligibility is now decided by runtime readiness only
-    (`requires_profile`, `requires_router_session`, `requires_allowlist`,
-    `runnable`)
+    always-true field and the old compile-time gating flags were removed.
+    Current eligibility is the registry's per-action `auto_eligible` flag plus
+    runtime gates (`runnable`, `requires_profile`, `requires_router_session`,
+    `requires_allowlist`, capabilities and mission state); most manual actions
+    are not auto-eligible
   - compare against `auto_primary/flippergotchi/modules/module_112.jsonl` to see
     that the emitted schema is unchanged apart from that one dropped key
 

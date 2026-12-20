@@ -1,0 +1,15 @@
+cleanup: app_free no active run
+action=RLink profiles_loaded=1 selected_profile=0 profile_count=1
+ok: started RLink
+worker: action=RLink enter
+worker: fgcap seen=0 api=1 wifi=0 link=0 csi=0 raw=0
+worker: profile=<redacted-target> use_v2=0 router_speed_test=0
+worker: tx connect
+cleanup: app_free stop requested
+worker: legacy router join not ready ip=0 gateway=0 failed=0 detail=-
+cleanup: app_free worker idle, radio stop event recorded
+cleanup: app_free no active run
+cleanup: app_free no active run
+cleanup: app_free no active run
+cleanup: app_free no active run
+cleanup: app_free no active run

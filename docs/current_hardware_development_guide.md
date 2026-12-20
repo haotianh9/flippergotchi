@@ -199,9 +199,10 @@ done when the normal `Flipper -> UART -> ESP32` path can retain it.
 
 ### P3: Keep The Operational UI Consistent
 
-The current app now ships with a two-level menu of eight outer modes (three missions):
+The current app now ships with a two-level menu of nine outer modes (three missions):
 
 - `Auto`
+- `Walk` — one-start passive Walk Survey and UART Stress Sink
 - `Discovery`
 - `CSI`
 - `Connect`

@@ -1,0 +1,8 @@
+{
+  "power": {
+    "mean": 65,
+    "peak": 136,
+    "unit": "CODE"
+  },
+  "done": "FGRADIO DONE STATUS:OK"
+}

@@ -8,6 +8,7 @@ synthetic data, so they pass on a fresh clone without hardware captures.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
@@ -71,6 +73,59 @@ class BeliefReplayTest(unittest.TestCase):
         self.assertIn(report["agreement_pct"], (0.0, 100.0))
         self.assertEqual(len(report["decisions"]), 1)
         self.assertIn("reason", report["decisions"][0])
+
+    def test_walk_survey_windows_are_scheduler_driven(self) -> None:
+        row = {
+            "type": "window",
+            "session_id": "passive_1",
+            "tick": 0,
+            "ch": 6,
+            "dwell_s": 5,
+            "strategy": "walk-survey-passive",
+            "choice_reason": "score-coverage",
+            "new_in_session": 1,
+            "new_in_window": 1,
+            "aps_seen": 1,
+        }
+        report = rs.replay([row, dict(row, tick=1, ch=11)], "new")
+        self.assertEqual(report["scheduler_driven_windows"], 2)
+        self.assertEqual(report["comparable_decisions"], 1)
+
+    def test_replay_cli_writes_device_branch_usage_once(self) -> None:
+        window = {
+            "type": "window",
+            "session_id": "s1",
+            "tick": 0,
+            "ch": 6,
+            "dwell_s": 5,
+            "strategy": "auto-policy",
+            "choice_reason": "unvisited-observed",
+            "new_in_session": 1,
+            "new_in_window": 1,
+            "aps_seen": 1,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            windows = Path(tmp) / "windows.jsonl"
+            out = Path(tmp) / "replay.json"
+            windows.write_text(json.dumps(window) + "\n", encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "analysis" / "replay_scheduler.py"),
+                    str(windows),
+                    "--json-out",
+                    str(out),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(
+                data["on_device_branch_usage"], {"unvisited-observed": 1}
+            )
+            self.assertIn("new", data)
 
     def test_replay_uses_shared_reward_config(self) -> None:
         self.assertEqual(rs.EXPLORATION_BONUS_X100, EXPLORATION_BONUS_X100)
@@ -751,6 +806,386 @@ class FileStreamProtocolTest(unittest.TestCase):
         tool = load_tool("fgc_protocol")
         self.assertEqual(tool.crc32(b"abc"), 0x352441C2)
         self.assertEqual(tool.crc32(b"c", tool.crc32(b"ab")), 0x352441C2)
+
+
+class CaptureClassifierTest(unittest.TestCase):
+    def test_airgorah_message_classification_and_pmkid_guard(self) -> None:
+        tool = load_tool("capture_classifier")
+        self.assertEqual(tool.classify_message(0x008A), 1)
+        self.assertEqual(tool.classify_message(0x010A), 2)
+        self.assertEqual(tool.classify_message(0x13CA), 3)
+        self.assertEqual(tool.classify_message(0x030A), 4)
+        self.assertIsNone(tool.classify_message(0x0382))  # group rekey
+        pmkid_data = tool.PMKID_OUI + b"\x11" * 16
+        self.assertTrue(tool.has_crackable_pmkid(0x0001, pmkid_data))
+        self.assertFalse(tool.has_crackable_pmkid(0x0000, pmkid_data))  # WPA3-SAE
+        self.assertFalse(tool.has_crackable_pmkid(0x0001, tool.PMKID_OUI + b"\x00" * 16))
+
+    def test_bitmask_timeline_marks_first_crackable_material(self) -> None:
+        tool = load_tool("capture_classifier")
+        bssid = bytes.fromhex("001122334455")
+        sta = bytes.fromhex("66778899aabb")
+        pmkid_bssid = bytes.fromhex("aabbccddeeff")
+        keys = [
+            {"bssid": bssid, "sta": sta, "key_info": 0x008A, "key_data": b""},
+            {"bssid": bssid, "sta": sta, "key_info": 0x010A, "key_data": b""},
+            {
+                "bssid": pmkid_bssid,
+                "sta": sta,
+                "key_info": 0x0001,
+                "key_data": tool.PMKID_OUI + b"\x11" * 16,
+            },
+        ]
+        records = [(1000, b"m1"), (2000, b"m2"), (3000, b"pmkid")]
+        with mock.patch.object(tool.extract_handshake, "parse_eapol", side_effect=keys):
+            result = tool.classify_records(
+                tool.LINKTYPE_IEEE802_11, records, "test.pcap"
+            )
+        rows = {row["bssid"]: row for row in result["bssids"]}
+        self.assertTrue(rows[bssid.hex()]["handshake"])
+        self.assertEqual(rows[bssid.hex()]["first_handshake_ms"], 2000)
+        self.assertTrue(rows[pmkid_bssid.hex()]["pmkid"])
+        self.assertEqual(rows[pmkid_bssid.hex()]["first_pmkid_ms"], 3000)
+        self.assertTrue(result["offline_only"])
+        self.assertTrue(result["no_password_recovery"])
+
+    def test_capture_material_is_a_coprimary_ab_metric(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        windows = []
+        telemetry = []
+        capture_events = []
+        for i in range(1, 6):
+            for arm, value in (("baseline", 1), ("adaptive", 3)):
+                tick = i * 100 + (-10 if arm == "baseline" else 10)
+                windows.append(
+                    {
+                        "tick": tick,
+                        "arm": arm,
+                        "pair_id": f"p{i:02d}",
+                        "warmup": False,
+                        "reference": False,
+                        "observation": "valid",
+                        "new_in_session": value,
+                        "actual_dwell_ms": 10000,
+                        "rx_dropped_delta": 0,
+                    }
+                )
+                telemetry.extend(
+                    {"tick": tick, "bssid": f"{arm}_{i:02d}_{n}"} for n in range(value)
+                )
+                capture_events.extend(
+                    {"tick": tick, "bssid": f"cap_{arm}_{i:02d}_{n}", "kind": "handshake"}
+                    for n in range(value)
+                )
+        capture = {
+            "available": True,
+            "aligned_to_walk_ticks": True,
+            "material_timeline": capture_events,
+        }
+        result = tool.crossover_analysis(windows, telemetry, capture)
+        self.assertTrue(result["capture_material_available"])
+        self.assertTrue(result["capture_material_sufficient"])
+        self.assertGreater(result["adaptive_minus_baseline_capture_mean"], 0)
+        self.assertTrue(result["co_primary_gate_passed"])
+        self.assertEqual(
+            [m["name"] for m in result["primary_metrics"]],
+            ["bssid_discovery_rate_per_s", "crackable_material_rate_per_s"],
+        )
+
+        missing = tool.crossover_analysis(
+            windows, telemetry, {"available": False, "aligned_to_walk_ticks": False}
+        )
+        self.assertFalse(missing["capture_material_available"])
+        self.assertIsNone(missing["co_primary_gate_passed"])
+
+        site = tool.site_ground_truth(
+            [],
+            [],
+            {"reliability_gate_passed": True, "pairs": [], "co_primary_gate_passed": False},
+        )
+        self.assertFalse(site["confirmatory_gate_passed"])
+        self.assertTrue(any("co-primary" in reason for reason in site["reasons"]))
+
+
+class ProtocolV2Test(unittest.TestCase):
+    def test_hello_and_offset_begin_records_parse(self) -> None:
+        tool = load_tool("fgc_protocol")
+        self.assertEqual(tool.PROTOCOL_VERSION, "fgc-file-v2")
+        hello = tool.HELLO_RE.match("@FGC:FILE HELLO version=fgc-file-v2")
+        self.assertIsNotNone(hello)
+        begin = tool.BEGIN_RE.match(
+            "@FGC:FILE BEGIN path=/ext/apps_data/flippergotchi/logs/session_1.log "
+            "bytes=10 crc32=ieee version=fgc-file-v2 offset=4 prefix_crc32=9be7e8de"
+        )
+        self.assertIsNotNone(begin)
+        self.assertEqual(begin.group(3), "ieee")
+        self.assertEqual(begin.group(5), "4")
+        data = tool.DATA_RE.match("@FGC:FILE DATA 4 YWJjZA==")
+        self.assertEqual(int(data.group(1)), 4)
+
+    def test_firmware_emits_v2_contract(self) -> None:
+        source = (ROOT / "firmware/flipper_app/services/file_stream.c").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("@FGC:FILE HELLO version=%s", source)
+        self.assertIn("prefix_crc32=%08lx", source)
+        self.assertIn("@FGC:FILE DATA %lu %s", source)
+        launcher = (ROOT / "firmware/flipper_app/flippergotchi.c").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("stream_offset", launcher)
+
+
+class RadioCleanupTest(unittest.TestCase):
+    def test_walk_report_counts_radio_cleanup_events(self) -> None:
+        tool = load_tool("analyze_walk_survey")
+        radio = [
+            {
+                "event": "stop-command",
+                "stop_command_sent": True,
+                "disconnect_command": "stopscan",
+            },
+            {
+                "event": "worker-idle",
+                "stop_command_sent": True,
+                "disconnect_command": "stopscan",
+            },
+            {
+                "event": "stop-command",
+                "router_teardown_by_worker": True,
+                "disconnect_command": "wifi -disconnect",
+            },
+            {
+                "event": "startup-recovery",
+                "disconnect_command": "stopscan",
+            },
+        ]
+        report = tool.reliability([], [], radio)
+        self.assertTrue(report["radio_cleanup_logged"])
+        self.assertEqual(report["radio_stop_command_events"], 2)
+        self.assertEqual(report["radio_worker_idle_events"], 1)
+        self.assertEqual(report["radio_router_teardown_events"], 1)
+        self.assertEqual(report["radio_startup_recovery_events"], 1)
+        self.assertEqual(
+            report["radio_disconnect_commands"],
+            ["stopscan", "wifi -disconnect"],
+        )
+        self.assertFalse(tool.reliability([], [], [])["radio_cleanup_logged"])
+
+    def test_cleanup_contract_exists_in_firmware_and_docs(self) -> None:
+        source = (ROOT / "firmware/flipper_app/flippergotchi.c").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('"stop-command"', source)
+        self.assertIn('"worker-idle"', source)
+        self.assertIn("disconnect_command", source)
+        self.assertIn("flippergotchi_write_radio_state_locked", source)
+        doc = ROOT / "docs/radio_state_restore_acceptance.md"
+        self.assertTrue(doc.is_file())
+        text = doc.read_text(encoding="utf-8")
+        self.assertIn("router-transport", text)
+        self.assertIn("Crash / power-cycle recovery", text)
+
+
+class DependencyPolicyTest(unittest.TestCase):
+    def test_optional_tools_are_not_required_at_startup(self) -> None:
+        tool = load_tool("dependency_policy")
+        result = tool.analysis_dependencies(raw_pcap_available=True)
+        self.assertFalse(result["fail_closed"])
+        self.assertTrue(all(item["status"] == "not-required" for item in result["tools"]))
+        self.assertEqual(result["degradation"], [])
+
+    def test_missing_recovery_tools_degrade_explicitly(self) -> None:
+        tool = load_tool("dependency_policy")
+        result = tool.analysis_dependencies(
+            offline_recovery_requested=True,
+            explicit={
+                "hashcat": "/definitely/missing/hashcat",
+                "aircrack-ng": "/definitely/missing/aircrack-ng",
+                "hcxpcapngtool": "/definitely/missing/hcxpcapngtool",
+            },
+        )
+        self.assertTrue(all(not item["available"] for item in result["tools"][:3]))
+        self.assertEqual(len(result["degradation"]), 3)
+        self.assertIn("material classification retained", result["degradation"][0])
+        audit = (ROOT / "analysis/audit_handshake.py").read_text(encoding="utf-8")
+        self.assertIn("dependency_fallbacks", audit)
+        self.assertNotIn(
+            "die(\"--use-hashcat requested but hashcat was not found", audit
+        )
+
+
+class UartStressVerifierTest(unittest.TestCase):
+    def test_missing_source_is_not_reported_as_loss(self) -> None:
+        tool = load_tool("verify_uart_stress")
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "session.log"
+            log.write_text("BOOT_PROBE: begin\nTX stopscan\n", encoding="utf-8")
+            report = tool.analyse(log)
+            self.assertEqual(report["verdict"], "no_source_frames")
+            self.assertEqual(report["frames_received"], 0)
+
+
+class WalkBundleReportTest(unittest.TestCase):
+    def _write_jsonl(self, path: Path, rows: list[dict], malformed: bool = False) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = "\n".join(json.dumps(row) for row in rows) + "\n"
+        if malformed:
+            text += "{not json}\n"
+        path.write_text(text, encoding="utf-8")
+
+    def _make_bundle(self, bundle: Path, with_windows: bool = True) -> Path:
+        bundle = Path(bundle)
+        module_rel = Path("flippergotchi/modules/module_1.jsonl")
+        module_rows = [
+            {
+                "type": "module",
+                "phase": "walk",
+                "walk_event": "start",
+                "tick": 1000,
+                "schema_version": "2.1",
+                "walk_start_tick": 1000,
+                "uart_dropped": 0,
+                "rx_queue_peak": 0,
+                "parser_errors": 0,
+            },
+            {
+                "type": "walk_window",
+                "tick": 2000,
+                "ch": 6,
+                "arm": "baseline",
+                "pair_id": "p01",
+                "observation": "valid",
+                "execution": "completed",
+                "actual_dwell_ms": 5000,
+                "requested_dwell_ms": 5000,
+                "new_in_session": 1,
+                "rx_dropped_delta": 0,
+            },
+            {
+                "type": "outcome",
+                "tick": 4500,
+                "action": "Beacon",
+                "observation": "valid",
+                "execution": "completed",
+            },
+            {
+                "type": "radio_state",
+                "tick": 5000,
+                "phase": "stop",
+                "event": "stop-command",
+                "stop_command_sent": True,
+                "router_teardown_by_worker": False,
+                "disconnect_command": "stopscan",
+            },
+            {
+                "type": "radio_state",
+                "tick": 5100,
+                "phase": "stop",
+                "event": "worker-idle",
+                "stop_command_sent": True,
+                "router_teardown_by_worker": False,
+                "disconnect_command": "stopscan",
+            },
+        ]
+        self._write_jsonl(bundle / module_rel, module_rows, malformed=True)
+        self._write_jsonl(
+            bundle / "flippergotchi/telemetry/session_1.jsonl",
+            [
+                {"tick": 1500, "bssid": "aa:bb:cc:dd:ee:01", "channel": 6},
+                {"tick": 2500, "bssid": "aa:bb:cc:dd:ee:02", "channel": 11},
+            ],
+        )
+        if with_windows:
+            self._write_jsonl(
+                bundle / "flippergotchi/windows/windows_1.jsonl",
+                [
+                    {
+                        "type": "window",
+                        "tick": 3000,
+                        "ch": 6,
+                        "dwell_s": 5,
+                        "strategy": "auto-policy",
+                        "choice_reason": "score-coverage",
+                        "session_id": 1,
+                        "new_in_session": 1,
+                        "new_in_window": 1,
+                        "aps_seen": 1,
+                    },
+                    {
+                        "type": "window",
+                        "tick": 4000,
+                        "ch": 11,
+                        "dwell_s": 5,
+                        "strategy": "auto-policy",
+                        "choice_reason": "score-coverage",
+                        "session_id": 1,
+                        "new_in_session": 1,
+                        "new_in_window": 1,
+                        "aps_seen": 1,
+                    },
+                ],
+            )
+        digest = hashlib.sha256((bundle / module_rel).read_bytes()).hexdigest()
+        (bundle / "run_info.json").write_text(
+            json.dumps(
+                {
+                    "manifest_version": 2,
+                    "control_port": "COM5",
+                    "include_raw": False,
+                    "artifact_sha256": {module_rel.as_posix(): digest},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return bundle
+
+    def test_report_reuses_verifier_analyzer_and_replay(self) -> None:
+        tool = load_tool("report_walk_bundle")
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = self._make_bundle(Path(tmp) / "walk_1")
+            report = tool.build_bundle_report(bundle)
+            self.assertEqual(report["manifest"]["status"], "verified")
+            self.assertEqual(report["review"]["unique_bssids"], 2)
+            self.assertGreater(report["review"]["discoveries_per_minute"], 0)
+            self.assertIn(6, report["review"]["channel_coverage"]["union"])
+            self.assertEqual(
+                report["review"]["incomplete_records"]["json_parse_errors"], 1
+            )
+            self.assertTrue(report["review"]["cleanup_observed"])
+
+            scheduler = report["scheduler"]
+            self.assertEqual(scheduler["status"], "available")
+            self.assertEqual(scheduler["on_device_score_branch_windows"], 2)
+            self.assertGreaterEqual(scheduler["replay_score_branch_windows"], 1)
+            markdown = tool.render_markdown(
+                {
+                    "report_version": tool.REPORT_VERSION,
+                    "bundles": [report],
+                }
+            )
+            self.assertIn("Scheduler decisions", markdown)
+            self.assertIn("per minute", markdown)
+
+    def test_empty_scheduler_windows_are_explicitly_unavailable(self) -> None:
+        tool = load_tool("report_walk_bundle")
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_path = self._make_bundle(Path(tmp) / "walk_1", with_windows=False)
+            report = tool.build_bundle_report(bundle_path)
+            scheduler = report["scheduler"]
+            self.assertEqual(scheduler["status"], "unavailable")
+            self.assertIsNone(scheduler["on_device_score_branch_windows"])
+            self.assertIn("no scheduler-window records", scheduler["reason"])
+            self.assertEqual(report["review"]["incomplete_records_total"], 1)
+
+    def test_parent_directory_discovers_nested_bundles(self) -> None:
+        tool = load_tool("report_walk_bundle")
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "validation"
+            first = self._make_bundle(parent / "devrun_1")
+            second = self._make_bundle(parent / "devrun_2", with_windows=False)
+            found = tool.discover_bundles([str(parent)])
+            self.assertEqual(found, [first, second])
 
 
 if __name__ == "__main__":

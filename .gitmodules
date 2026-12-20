@@ -16,3 +16,10 @@
 [submodule "vendor/FZEasyMarauderFlash"]
 	path = vendor/FZEasyMarauderFlash
 	url = https://github.com/SkeletonMan03/FZEasyMarauderFlash.git
+[submodule "vendor/esp-sdr"]
+	path = vendor/esp-sdr
+	url = https://github.com/ESPARGOS/esp-sdr
+	ignore = untracked
+[submodule "vendor/NoModem"]
+	path = vendor/NoModem
+	url = https://github.com/jonathanmuller/NoModem.git

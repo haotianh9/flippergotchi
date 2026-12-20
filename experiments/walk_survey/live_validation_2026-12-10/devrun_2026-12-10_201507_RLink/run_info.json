@@ -1,0 +1,26 @@
+{
+  "action": "RLink",
+  "control_port": "COM5",
+  "stream_port": "COM6",
+  "wait_seconds": 15.0,
+  "delay_ms": 300,
+  "channel": null,
+  "mark_ms": [],
+  "capture_stream": true,
+  "artifacts": {
+    "session_log": "session_238.log",
+    "session_jsonl": "session_238.jsonl",
+    "module_jsonl": "module_238.jsonl",
+    "window_jsonl": null,
+    "raw_frame_pcap": null,
+    "start_debug": "start_debug.txt"
+  },
+  "stream_error": null,
+  "before_indices": {
+    "before_logs": "237",
+    "before_telemetry": "237",
+    "before_modules": "237",
+    "before_windows": "237",
+    "before_raw_frames": "69"
+  }
+}

@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import json
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -20,7 +21,7 @@ sys.path.insert(0, r"C:/Users/<user>/.ufbt/current/scripts")
 
 from flipper.storage import FlipperStorage  # noqa: E402
 from archive_safety import deletion_candidates, md5_file, verify_local_copy  # noqa: E402
-from fg_file_stream import stream_file  # noqa: E402
+from fg_file_stream import StreamError, stream_file  # noqa: E402
 from run_flippergotchi_action import detect_flipper_ports, open_storage_with_retry  # noqa: E402
 
 APP_DATA = "/ext/apps_data/flippergotchi"
@@ -38,6 +39,21 @@ def collect_device_files(storage: FlipperStorage) -> list[tuple[str, str]]:
         except Exception as exc:  # missing optional folder is normal
             print(f"skip {base}: {exc}")
     return found
+
+
+def reopen_control_storage(storage: FlipperStorage, port: str) -> FlipperStorage:
+    """Get a fresh CLI handle after stream mode re-enumerates the control CDC.
+
+    ``stream_file`` stops/restarts the supplied storage handle while launching
+    stream mode. On Windows the restarted handle can no longer write after the
+    FAP exits, so callers that keep using storage must replace it before the
+    MD5 verification.
+    """
+    try:
+        storage.stop()
+    except Exception:
+        pass
+    return open_storage_with_retry(port, retries=15, delay_s=0.5)
 
 
 def main() -> int:
@@ -97,10 +113,9 @@ def main() -> int:
     stream_port = ""
     if args.stream:
         _control, detected_stream = detect_flipper_ports()
+        # Empty is valid: the stream-mode app launch creates COM6 and the
+        # reader discovers it after launch.
         stream_port = detected_stream if args.stream_port == "auto" else args.stream_port
-        if not stream_port:
-            storage.stop()
-            raise SystemExit("--stream requires a host-stream port (use --stream-port)")
     files = collect_device_files(storage)
     manifest: dict[str, object] = {
         "type": "flippergotchi_device_archive",
@@ -153,8 +168,22 @@ def main() -> int:
         try:
             remote_size = storage.size(remote)
             if args.stream:
-                stream_result = stream_file(storage, stream_port, remote, local)
-                stream_crc = str(stream_result.get("crc32", ""))
+                # A CDC window can be lost while the FAP exits stream mode.
+                # Retry a bounded number of times with a fresh control handle
+                # instead of marking an otherwise good file as failed.
+                for attempt in range(4):
+                    try:
+                        stream_result = stream_file(
+                            storage, stream_port, remote, local, resume=True
+                        )
+                        stream_crc = str(stream_result.get("crc32", ""))
+                        break
+                    except StreamError:
+                        if attempt == 3:
+                            raise
+                        time.sleep(0.5)
+                    finally:
+                        storage = reopen_control_storage(storage, args.port)
             else:
                 storage.receive_file(remote, str(local))
             remote_md5 = storage.hash_flipper(remote).strip().lower()

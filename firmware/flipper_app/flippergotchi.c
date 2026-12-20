@@ -35,6 +35,7 @@
 #include "services/host_stream.h"
 #include "services/router_speed_test_config.h"
 #include "services/router_session.h"
+#include "services/sdr_session.h"
 #include "services/storage_log.h"
 #include "services/telemetry_parser.h"
 #include "services/uart_link.h"
@@ -85,6 +86,8 @@ typedef enum {
     FlipperGotchiOuterModeAuto,
     /** One-start, unbounded, strictly passive long survey (Issue #1 MVP). */
     FlipperGotchiOuterModeWalk,
+    /** Phase 2 manual ESP-SDR actions (receive-only). */
+    FlipperGotchiOuterModeSdr,
     FlipperGotchiOuterModeDiscovery,
     FlipperGotchiOuterModeCsi,
     FlipperGotchiOuterModeConnect,
@@ -146,6 +149,7 @@ typedef struct {
     uint8_t scripted_mark_count;
     bool has_stream;
     char stream_path[160];
+    uint32_t stream_offset;
 } FlipperGotchiLaunchConfig;
 
 typedef struct {
@@ -257,6 +261,8 @@ typedef struct {
     /** Mission budget and autonomous stop. */
     FlipperGotchiMissionState mission;
     FlipperGotchiCapabilityState capabilities;
+    /** Phase 2 SDR bridge state, populated from FGCAP/FGSDR CONFIG lines. */
+    SdrSessionCapability sdr_capabilities;
     FlipperGotchiWindowStats window;
     /** Completed window retained until the Walk Survey trace row is written.
         The standard window writer resets `window`, so reading it after the
@@ -361,6 +367,8 @@ typedef struct {
     bool router_join_ip_seen;
     bool router_join_gateway_seen;
     bool router_session_ready;
+    bool startup_recovery_sent;
+    bool router_legacy_fallback_active;
     bool router_connect_failed;
     bool router_link_ping_seen;
     bool router_link_ping_ok;
@@ -427,6 +435,11 @@ static const char* flippergotchi_help_text =
     "- OK: stop\n"
     "- Back: stop\n"
     "\n"
+    "SDR (receive-only)\n"
+    "- Spectrum/Power: FFT on ESP32\n"
+    "- IQ Snapshot: 2048 samples, CRC-checked\n"
+    "- Channel param maps to 2.4 GHz freq\n"
+    "\n"
     "Utility\n"
     "- WiFi Profiles: saved SSIDs\n"
     "- Logs/Session: log path hint\n";
@@ -459,6 +472,12 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_auto_actions[] = {
 static const FlipperGotchiActionKind flippergotchi_outer_mode_walk_actions[] = {
     FlipperGotchiActionKindWalkSurvey,
     FlipperGotchiActionKindUartStressSink,
+};
+
+static const FlipperGotchiActionKind flippergotchi_outer_mode_sdr_actions[] = {
+    FlipperGotchiActionKindSdrSpectrum,
+    FlipperGotchiActionKindSdrPower,
+    FlipperGotchiActionKindSdrSnapshot,
 };
 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_discovery_actions[] = {
@@ -529,6 +548,11 @@ static const FlipperGotchiOuterModeDef flippergotchi_outer_modes[] = {
          .tag = "walk",
          .actions = flippergotchi_outer_mode_walk_actions,
          .action_count = COUNT_OF(flippergotchi_outer_mode_walk_actions)},
+    [FlipperGotchiOuterModeSdr] =
+        {.name = "SDR",
+         .tag = "sdr",
+         .actions = flippergotchi_outer_mode_sdr_actions,
+         .action_count = COUNT_OF(flippergotchi_outer_mode_sdr_actions)},
     [FlipperGotchiOuterModeDiscovery] =
         {.name = "Discovery",
          .tag = "disc",
@@ -786,6 +810,7 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
         .has_channel = false,
         .channel = 0,
         .has_stream = false,
+        .stream_offset = 0,
     };
 
     if(!args || args[0] == '\0') {
@@ -847,6 +872,10 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
                     snprintf(config.stream_path, sizeof(config.stream_path), "%s", value);
                     config.has_stream = true;
                 }
+            } else if(
+                flippergotchi_equals_case_insensitive(key, "stream_offset") ||
+                flippergotchi_equals_case_insensitive(key, "offset")) {
+                config.stream_offset = flippergotchi_parse_u32_token(value, 0);
             } else if(
                 flippergotchi_equals_case_insensitive(key, "mark") ||
                 flippergotchi_equals_case_insensitive(key, "mark_ms")) {
@@ -916,6 +945,9 @@ static bool flippergotchi_action_supports_channel_param(FlipperGotchiActionKind 
     case FlipperGotchiActionKindEapolCaptureManual:
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
     case FlipperGotchiActionKindActiveDeauthTrial:
+    case FlipperGotchiActionKindSdrSpectrum:
+    case FlipperGotchiActionKindSdrPower:
+    case FlipperGotchiActionKindSdrSnapshot:
         return true;
     default:
         return false;
@@ -989,6 +1021,10 @@ static const char* flippergotchi_action_channel_base_label(FlipperGotchiActionKi
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
     case FlipperGotchiActionKindActiveDeauthTrial:
         return "lab";
+    case FlipperGotchiActionKindSdrSpectrum:
+    case FlipperGotchiActionKindSdrPower:
+    case FlipperGotchiActionKindSdrSnapshot:
+        return "ch";
     default:
         return "def";
     }
@@ -1605,7 +1641,8 @@ static void flippergotchi_host_stream_send_locked(FlipperGotchiApp* app, const c
         return;
     }
 
-    flippergotchi_host_stream_send_line(app->host_stream, line);
+    flippergotchi_host_stream_send_line_wait(
+        app->host_stream, line, FLIPPERGOTCHI_HOST_STREAM_MIRROR_TIMEOUT_MS);
 }
 
 /* Write a formatted JSON line to a storage log and mirror it to the host stream.
@@ -1634,6 +1671,42 @@ static void flippergotchi_write_json_and_stream(
     }
 
     furi_mutex_release(app->json_mutex);
+}
+
+/* Explicit radio-cleanup event. The privileged-agent lesson is that teardown
+ * must be observable: a stop is not "done" until the radio worker path and the
+ * expected idle/disconnect state are recorded. */
+static void flippergotchi_write_radio_state_locked(
+    FlipperGotchiApp* app,
+    const char* event,
+    const char* reason,
+    bool stop_command_sent,
+    bool router_teardown_by_worker,
+    const char* disconnect_command) {
+    if(!app || !flippergotchi_storage_log_is_open(app->action_log)) return;
+    const FlipperGotchiActionDescriptor* descriptor =
+        flippergotchi_action_descriptor(app->running_action);
+    const char* transport =
+        descriptor ? flippergotchi_action_transport_name(descriptor->transport_kind) : "unknown";
+    char line[384];
+    const char* phase = strcmp(event, "startup-recovery") == 0 ? "startup" : "cleanup";
+    flippergotchi_write_json_and_stream(
+        app,
+        app->action_log,
+        line,
+        sizeof(line),
+        "{\"type\":\"radio_state\",\"phase\":\"%s\",\"event\":\"%s\","
+        "\"reason\":\"%s\",\"transport_kind\":\"%s\","
+        "\"stop_command_sent\":%s,\"router_teardown_by_worker\":%s,"
+        "\"disconnect_command\":\"%s\",\"tick\":%lu}\n",
+        phase,
+        event,
+        reason,
+        transport,
+        bool_str(stop_command_sent),
+        bool_str(router_teardown_by_worker),
+        disconnect_command ? disconnect_command : "",
+        (unsigned long)furi_get_tick());
 }
 
 static const char* flippergotchi_idle_default_status(const FlipperGotchiApp* app) {
@@ -2789,6 +2862,26 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
         flippergotchi_write_start_debug(app, "rx: %s\n", line);
     }
 
+    /* Phase 2 bridge replies are not Marauder telemetry. Parse them before the
+       telemetry gate: FGCAP/FGSDR lines are deliberately not telemetry frames,
+       so an early return there would drop the SDR capability entirely. */
+    SdrSessionCapability sdr_cap;
+    if(sdr_session_parse_fgcap(line, &sdr_cap)) {
+        sdr_cap.freq_mhz = app->sdr_capabilities.freq_mhz;
+        sdr_cap.rate_msps = app->sdr_capabilities.rate_msps;
+        sdr_cap.fft_bins = app->sdr_capabilities.fft_bins;
+        sdr_cap.avg = app->sdr_capabilities.avg;
+        app->sdr_capabilities = sdr_cap;
+        flippergotchi_capability_state_update_sdr(&app->capabilities, sdr_cap.sdr);
+    } else if(sdr_session_parse_config(line, &sdr_cap)) {
+        SdrSessionCapability merged = app->sdr_capabilities;
+        merged.freq_mhz = sdr_cap.freq_mhz;
+        merged.rate_msps = sdr_cap.rate_msps;
+        merged.fft_bins = sdr_cap.fft_bins;
+        merged.avg = sdr_cap.avg;
+        app->sdr_capabilities = merged;
+    }
+
     FlipperGotchiTelemetry telemetry;
     if(!flippergotchi_telemetry_parse_line(line, &telemetry)) {
         /* A line carrying a structured marker that failed to parse is a real
@@ -2802,6 +2895,7 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
     if(telemetry.kind == FlipperGotchiTelemetryKindCapabilities) {
         flippergotchi_capability_state_update_from_telemetry(&app->capabilities, &telemetry);
     }
+
     if(telemetry.kind == FlipperGotchiTelemetryKindPacketSummary) {
         flippergotchi_window_observe_packet_summary_locked(app, &telemetry);
     }
@@ -3045,13 +3139,17 @@ static void flippergotchi_redact_command(const char* line, char* out, size_t out
     out[0] = '\0';
     if(!line) return;
 
-    /* Find " -p " or command starting with "-p " or "-p=" */
-    const char* p = strstr(line, "-p");
+    /* Find the password flag itself: "-p ", "-p=" or a trailing "-p".
+     * A plain strstr("-p") also matches "-ping", which corrupts router
+     * maintain logs with a fake redacted password. */
+    const char* p = line;
+    while((p = strstr(p, "-p")) != NULL) {
+        bool at_boundary = (p == line) || (p > line && p[-1] == ' ');
+        bool token_end = p[2] == '=' || p[2] == ' ' || p[2] == '\0';
+        if(at_boundary && token_end) break;
+        p += 2;
+    }
     if(!p) { snprintf(out, out_size, "%s", line); return; }
-
-    /* Check context: must be at start or preceded by space */
-    bool at_boundary = (p == line) || (p > line && p[-1] == ' ');
-    if(!at_boundary) { snprintf(out, out_size, "%s", line); return; }
 
     /* Copy everything before the -p */
     size_t prefix_len = (size_t)(p - line);
@@ -3603,6 +3701,7 @@ static int32_t flippergotchi_router_or_csi_worker(void* context) {
     }
 
     bool use_v2 = flippergotchi_router_session_can_use_wifi_api(&app->capabilities);
+    bool legacy_fallback = false;
     const bool router_speed_test = (action == FlipperGotchiActionKindRouterSpeedTest);
     FlipperGotchiCapabilityState legacy_capabilities = {0};
     flippergotchi_write_start_debug(
@@ -3630,7 +3729,7 @@ static int32_t flippergotchi_router_or_csi_worker(void* context) {
     const char* disconnect_command = use_v2 ? "wifi -disconnect" :
                                               flippergotchi_router_session_disconnect_command(
                                                   &legacy_capabilities);
-    const uint32_t connect_wait_ms = 4000U;
+    const uint32_t connect_wait_ms = 10000U;
     const uint32_t speed_connect_wait_ms = 15000U;
     const uint32_t legacy_connect_wait_ms = 30000U;
 
@@ -3694,7 +3793,75 @@ static int32_t flippergotchi_router_or_csi_worker(void* context) {
         return 0;
     }
 
-    if(use_v2 && !router_speed_test) {
+    if(use_v2 && !router_speed_test && !app->stop_requested) {
+        bool ready = false;
+        bool failed = false;
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        ready = flippergotchi_router_link_ready_locked(app, false);
+        failed = app->router_connect_failed;
+        furi_mutex_release(app->io_mutex);
+
+        if(!ready && !failed) {
+            ready = flippergotchi_wait_for_router_link_ready(app, 3000, false);
+            furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            failed = app->router_connect_failed;
+            furi_mutex_release(app->io_mutex);
+        }
+
+        if(!ready && failed) {
+            /* CONNECT_FAILED is definitive for this attempt. Retry once before
+             * declaring the owned link down. */
+            flippergotchi_write_start_debug(app, "worker: wifi-connect failed, retry once\n");
+            furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+            flippergotchi_router_link_state_reset_locked(app);
+            furi_mutex_release(app->io_mutex);
+            flippergotchi_wait_or_stop(app, 200);
+            flippergotchi_tx_line(app, command);
+            ready = flippergotchi_wait_for_router_link_ready(app, connect_wait_ms, false);
+            if(!ready) {
+                flippergotchi_write_start_debug(app, "worker: wifi-connect retry failed\n");
+                if(!flippergotchi_router_session_build_connect_command(
+                       command, sizeof(command), &legacy_capabilities, profile)) {
+                    flippergotchi_tx_line(app, disconnect_command);
+                    flippergotchi_model_set_status(
+                        app, FlipperGotchiRunStateError, "Router connect failed");
+                    return 0;
+                }
+
+                /* The legacy join path accepts some APs that reject the v2
+                 * session API. Try it once, then use its teardown command. */
+                flippergotchi_write_start_debug(
+                    app, "worker: falling back to legacy join after wifi-connect failure\n");
+                furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+                flippergotchi_router_link_state_reset_locked(app);
+                furi_mutex_release(app->io_mutex);
+                disconnect_command =
+                    flippergotchi_router_session_disconnect_command(&legacy_capabilities);
+                furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+                app->router_legacy_fallback_active = true;
+                furi_mutex_release(app->io_mutex);
+                flippergotchi_tx_line(app, command);
+                ready = flippergotchi_wait_for_router_link_ready(
+                    app, legacy_connect_wait_ms, false);
+                if(!ready) {
+                    flippergotchi_write_start_debug(app, "worker: legacy join fallback failed\n");
+                    flippergotchi_tx_line(app, disconnect_command);
+                    flippergotchi_model_set_status(
+                        app, FlipperGotchiRunStateError, "Router connect failed");
+                    return 0;
+                }
+                legacy_fallback = true;
+            }
+        } else if(!ready) {
+            flippergotchi_write_start_debug(app, "worker: wifi-connect no link after grace\n");
+            flippergotchi_tx_line(app, disconnect_command);
+            flippergotchi_model_set_status(
+                app, FlipperGotchiRunStateError, "Router connect timed out");
+            return 0;
+        }
+    }
+
+    if(use_v2 && !legacy_fallback && !router_speed_test) {
         if(flippergotchi_router_session_build_maintain_command(
                command,
                sizeof(command),
@@ -4884,6 +5051,114 @@ static int32_t flippergotchi_uart_stress_sink_worker(void* context) {
     return 0;
 }
 
+static bool flippergotchi_action_is_sdr(FlipperGotchiActionKind action) {
+    return action == FlipperGotchiActionKindSdrSpectrum ||
+           action == FlipperGotchiActionKindSdrPower ||
+           action == FlipperGotchiActionKindSdrSnapshot;
+}
+
+/* sdr_session_cmd_* produce LF-terminated lines, but uart_link_tx_line() adds
+   the LF itself. Strip it so logs/UI status do not contain embedded newlines. */
+static void flippergotchi_trim_line_ending(char* line) {
+    if(!line) return;
+    size_t len = strlen(line);
+    while(len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+        line[--len] = '\0';
+    }
+}
+
+/* The ESP32 bridge answers fgcap asynchronously over the 115200-baud UART.
+   A fixed 400 ms wait is too short for the first reply after app startup; wait
+   for the parsed capability instead, with a bounded timeout. */
+static bool flippergotchi_wait_for_sdr_capability(FlipperGotchiApp* app, uint32_t timeout_ms) {
+    uint32_t waited = 0;
+
+    while(waited < timeout_ms) {
+        if(app->stop_requested) return false;
+
+        bool ready = false;
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        ready = app->sdr_capabilities.sdr;
+        furi_mutex_release(app->io_mutex);
+        if(ready) return true;
+
+        uint32_t step = MIN(50UL, timeout_ms - waited);
+        furi_delay_ms(step);
+        waited += step;
+    }
+
+    return false;
+}
+
+static int32_t flippergotchi_sdr_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    FlipperGotchiActionKind action = app->running_action;
+    char command[FLIPPERGOTCHI_WIFI_COMMAND_SIZE];
+    uint32_t cycle_count = 0;
+    uint32_t dwell_ms = flippergotchi_action_effective_duration_ms(app, action);
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    app->cycle_count++;
+    cycle_count = app->cycle_count;
+    furi_mutex_release(app->io_mutex);
+
+    flippergotchi_write_start_debug(app, "worker: sdr action=%s enter\n",
+                                    flippergotchi_action_short_name(action));
+    flippergotchi_set_stage(app, "sdr-fgcap", 0, dwell_ms, cycle_count, "SDR capability probe");
+    flippergotchi_tx_line(app, "fgcap");
+    if(!flippergotchi_wait_for_sdr_capability(app, 3000)) {
+        if(app->stop_requested) return 0;
+        flippergotchi_model_set_status(
+            app, FlipperGotchiRunStateError, "SDR bridge unavailable");
+        return 0;
+    }
+
+    uint8_t channel = app->channel_override_by_action[action];
+    int freq_mhz = 2437;
+    if(channel >= 1 && channel <= 14) freq_mhz = 2412 + 5 * ((int)channel - 1);
+    flippergotchi_write_start_debug(app, "sdr: capability ok channel=%u freq=%d\n",
+                                    channel, freq_mhz);
+
+    if(sdr_session_cmd_config(
+           command, sizeof(command), freq_mhz, 16, 256, 4, "auto") == 0) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "SDR config too long");
+        return 0;
+    }
+    flippergotchi_trim_line_ending(command);
+    flippergotchi_write_start_debug(app, "sdr: config cmd=%s\n", command);
+    flippergotchi_set_stage(app, "sdr-config", channel, dwell_ms, cycle_count, command);
+    flippergotchi_tx_line(app, command);
+    if(flippergotchi_wait_or_stop(app, 250)) return 0;
+
+    bool ok = false;
+    const char* stage = "sdr";
+    if(action == FlipperGotchiActionKindSdrSpectrum) {
+        ok = sdr_session_cmd_spectrum(command, sizeof(command), dwell_ms) != 0;
+        stage = "sdr-spectrum";
+    } else if(action == FlipperGotchiActionKindSdrPower) {
+        ok = sdr_session_cmd_power(command, sizeof(command), dwell_ms) != 0;
+        stage = "sdr-power";
+    } else {
+        ok = sdr_session_cmd_snapshot(command, sizeof(command), 2048) != 0;
+        stage = "sdr-snapshot";
+    }
+    if(!ok) {
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateError, "SDR command too long");
+        return 0;
+    }
+    flippergotchi_trim_line_ending(command);
+
+    flippergotchi_set_stage(app, stage, channel, dwell_ms, cycle_count, command);
+    flippergotchi_tx_line(app, command);
+    bool stop_waiting = flippergotchi_wait_or_stop(app, dwell_ms);
+    flippergotchi_tx_line(app, "fgradio stop");
+    flippergotchi_model_set_status(
+        app,
+        FlipperGotchiRunStateRunning,
+        stop_waiting ? "SDR stopped" : "SDR done, OK close");
+    return 0;
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
@@ -4926,6 +5201,10 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
     if(selected_action == FlipperGotchiActionKindUartStressSink) {
         return flippergotchi_uart_stress_sink_worker(context);
+    }
+
+    if(flippergotchi_action_is_sdr(selected_action)) {
+        return flippergotchi_sdr_worker(context);
     }
 
     if(selected_action != FlipperGotchiActionKindAutoAgent &&
@@ -5394,7 +5673,9 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
         app->mission.low_value_streak_limit = 0;
     }
     flippergotchi_capability_state_reset(&app->capabilities);
+    memset(&app->sdr_capabilities, 0, sizeof(app->sdr_capabilities));
     flippergotchi_router_link_state_reset_locked(app);
+    app->router_legacy_fallback_active = false;
     flippergotchi_raw_frame_state_reset_locked(app);
     flippergotchi_storage_log_close(app->raw_frame_log);
     app->seen_bssid_hash_count = 0;
@@ -5417,6 +5698,16 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
 
     if(ready) {
         flippergotchi_write_module_metadata_locked(app, "start");
+        if(app->startup_recovery_sent) {
+            flippergotchi_write_radio_state_locked(
+                app,
+                "startup-recovery",
+                "previous-session-unknown",
+                true,
+                false,
+                FLIPPERGOTCHI_STOP_COMMAND);
+            app->startup_recovery_sent = false;
+        }
         if(app->walk.active) {
             flippergotchi_write_walk_event_locked(app, "header", "walk session header");
             flippergotchi_write_walk_event_locked(app, "start", "walk survey started");
@@ -5483,10 +5774,24 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
        the worker. Sending `stopscan` at a live Wi-Fi session and then issuing
        the disconnect races two teardown paths on the ESP32 and can brown it
        out, so only send the scan-stop for non-router actions. */
-    if(flippergotchi_action_descriptor(app->running_action)->transport_kind !=
-       FlipperGotchiActionTransportRouter) {
+    bool router_teardown_by_worker =
+        flippergotchi_action_descriptor(app->running_action)->transport_kind ==
+        FlipperGotchiActionTransportRouter;
+    bool stop_command_sent = !router_teardown_by_worker;
+    const char* disconnect_command =
+        router_teardown_by_worker && !app->router_legacy_fallback_active ?
+            flippergotchi_router_session_disconnect_command(&app->capabilities) :
+            FLIPPERGOTCHI_STOP_COMMAND;
+    if(stop_command_sent) {
         flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
     }
+    flippergotchi_write_radio_state_locked(
+        app,
+        "stop-command",
+        app->stop_requested ? "operator-stop" : "completed",
+        stop_command_sent,
+        router_teardown_by_worker,
+        disconnect_command);
 
     if(app->automation_thread) {
         furi_thread_join(app->automation_thread);
@@ -5496,6 +5801,13 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
 
     furi_mutex_acquire(app->io_mutex, FuriWaitForever);
     app->running = false;
+    flippergotchi_write_radio_state_locked(
+        app,
+        "worker-idle",
+        "worker-joined",
+        stop_command_sent,
+        router_teardown_by_worker,
+        disconnect_command);
     app->running_action = app->selected_action;
     flippergotchi_window_finish_locked(app, "stop");
     flippergotchi_write_module_metadata_locked(app, "stop");
@@ -6468,7 +6780,12 @@ static void flippergotchi_app_free(FlipperGotchiApp* app) {
     }
 
     if(app->running) {
+        flippergotchi_write_start_debug(app, "cleanup: app_free stop requested\n");
         flippergotchi_stop_run(app);
+        flippergotchi_write_start_debug(
+            app, "cleanup: app_free worker idle, radio stop event recorded\n");
+    } else {
+        flippergotchi_write_start_debug(app, "cleanup: app_free no active run\n");
     }
 
     if(app->uart) {
@@ -6522,9 +6839,28 @@ int32_t flippergotchi_app(void* p) {
 
     FlipperGotchiApp* app = flippergotchi_app_alloc();
     if(app) {
+        /* A previous session may have ended without app_free (crash, reboot,
+         * power cut). Put the ESP32 radio back to a known idle state before
+         * any new action is allowed to drive it. */
+        if(!launch_config.has_stream && app->uart) {
+            flippergotchi_write_start_debug(app, "startup: radio recovery stopscan\n");
+            flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+            app->startup_recovery_sent = true;
+            furi_delay_ms(300);
+        }
+
         if(launch_config.has_stream) {
+            /* Let the host open the second CDC interface before the first
+             * protocol frame; otherwise HELLO/BEGIN can be lost while COM6 is
+             * still being enumerated. */
+            if(launch_config.startup_delay_ms > 0) {
+                furi_delay_ms(launch_config.startup_delay_ms);
+            }
             flippergotchi_file_stream_send(
-                app->storage, app->host_stream, launch_config.stream_path);
+                app->storage,
+                app->host_stream,
+                launch_config.stream_path,
+                launch_config.stream_offset);
         } else {
             app->scripted_mark_count = launch_config.scripted_mark_count;
             memcpy(
@@ -6541,6 +6877,10 @@ int32_t flippergotchi_app(void* p) {
             if(launch_config.has_channel) {
                 app->passive_csi_channel = launch_config.channel;
                 app->active_channel = launch_config.channel;
+                if(launch_config.has_action &&
+                   flippergotchi_action_supports_channel_param(launch_config.action)) {
+                    app->channel_override_by_action[launch_config.action] = launch_config.channel;
+                }
                 flippergotchi_channel_scheduler_init(&app->scheduler);
                 flippergotchi_channel_scheduler_add_candidate(&app->scheduler, launch_config.channel);
             }

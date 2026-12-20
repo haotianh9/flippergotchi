@@ -14,7 +14,7 @@ C compiler or ARM emulator).
 | 1 | Selection bugs: tie-break, rotation override, dead state | Shipped (`1e02614`). Moves 13/42 replayed decisions; correct hygiene, does not fix allocation. |
 | 2 | Throughput reward → information-gain reward | Shipped (`de6fc09`). corr(new entities/s) −0.160 → +0.534. See `step2_reward_validation/`. |
 | 3 | Per-channel mean + variance → UCB index | Not started. Now clearly the right next step: the reward is correct, so an uncertainty term has something sound to be uncertain about. |
-| 4 | Scheduler decision trace in the window JSONL | Not started. Needed to measure on-device reachability rather than infer it. |
+| 4 | Scheduler decision trace in the window JSONL | Shipped: `choice_reason` is retained and `replay_scheduler.on_device_branch_usage()` reads it. Fresh trace reviewed in [`fresh_trace_2026-12-10.md`](fresh_trace_2026-12-10.md); no policy tuning. |
 
 ## The blocking finding
 
@@ -26,6 +26,17 @@ unvisited-observed   25
 score-coverage        0
 coverage-rotation     0
 ```
+
+Reproduce the device-versus-replay split on the six retained verification windows:
+
+```bash
+python analysis/replay_scheduler.py \
+  experiments/scheduler_optimization/step2_hardware_verification/windows_63.jsonl
+```
+
+The replay reaches `score-coverage` 5 times on the same sequence, while the device reaches it
+0 times. That is a model/device reachability gap, not evidence that the score branch is better;
+the replay policy is not promoted until fresh traces and matched field data say so.
 
 So all the scoring machinery — yield, novelty, exploration, the EMA — has never influenced a
 channel choice on real data. Two causes:
@@ -47,5 +58,5 @@ reachable. Step 4 (trace) plus a candidate-population fix are the prerequisite.
   influence; the terms that decide the ranking are the ones with variance.
 - Sessions re-init the scheduler on every app start, so replay must reset per `session_id`.
 - Non-scheduler actions (EAPOL manual, deauth lab) choose their channel from the
-  owned-target , so their dwell must be excluded from any scheduler-allocation
+  owned-target allowlist, so their dwell must be excluded from any scheduler-allocation
   measurement.

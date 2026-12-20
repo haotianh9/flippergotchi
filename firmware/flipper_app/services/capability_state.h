@@ -12,7 +12,13 @@ typedef struct {
     bool wifi_session;
     bool link_rssi;
     bool raw_csi;
+    /** Phase 2 ESP-SDR bridge (`FGCAP ... SDR:1`). */
+    bool sdr;
 } FlipperGotchiCapabilityState;
+
+void flippergotchi_capability_state_update_sdr(
+    FlipperGotchiCapabilityState* state,
+    bool sdr);
 
 void flippergotchi_capability_state_reset(FlipperGotchiCapabilityState* state);
 

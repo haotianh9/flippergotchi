@@ -58,6 +58,9 @@ ACTION_CLASS = {
     "Auto": APSCAN,
     "Walk": APSCAN,  # Walk Survey launcher: passive, same neutral class as Auto/Bench
     "StressSink": APSCAN,  # diagnostic UART sink, passive telemetry
+    "SDRSpec": APSCAN,  # manual SDR spectrum: passive, neutral belief class
+    "SDRPwr": APSCAN,  # manual SDR power: passive, neutral belief class
+    "SDRIQ": APSCAN,  # manual SDR IQ snapshot: passive, neutral belief class
     "APScan": APSCAN,
     "Beacon": BEACON,
     "Packet": PACKET,

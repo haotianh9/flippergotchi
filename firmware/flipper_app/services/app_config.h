@@ -95,6 +95,12 @@
 #define FLIPPERGOTCHI_HOST_STREAM_ENABLED (1)
 #endif
 
+/* Mirror writes retry briefly while the CDC endpoint drains. Without this,
+ * bursty telemetry is written to SD but silently dropped from COM6. */
+#ifndef FLIPPERGOTCHI_HOST_STREAM_MIRROR_TIMEOUT_MS
+#define FLIPPERGOTCHI_HOST_STREAM_MIRROR_TIMEOUT_MS (30U)
+#endif
+
 #ifndef FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_COMMAND
 #define FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_COMMAND "sniffpmkid"
 #endif

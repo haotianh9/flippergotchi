@@ -15,7 +15,11 @@ except ImportError as exc:  # pragma: no cover - dependency guard
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", required=True, help="Flipper USB CDC port, for example COM5")
+    parser.add_argument(
+        "--port",
+        required=True,
+        help="Flipper host-stream USB CDC port, for example COM6 (COM5 is the control port)",
+    )
     parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate")
     parser.add_argument("--out", type=Path, help="Append NDJSON lines to a file")
     parser.add_argument(

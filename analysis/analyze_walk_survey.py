@@ -34,6 +34,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
+import capture_classifier  # noqa: E402
+import dependency_policy  # noqa: E402
 import fgutil  # noqa: E402
 
 
@@ -59,6 +61,7 @@ def load_records(bundle: Path) -> dict[str, list[dict[str, Any]]]:
         "walk_window": [],
         "window": [],
         "outcome": [],
+        "radio_state": [],
         "telemetry": [],
     }
     for path in sorted((root / "modules").glob("*.jsonl")):
@@ -71,6 +74,8 @@ def load_records(bundle: Path) -> dict[str, list[dict[str, Any]]]:
                 result["walk_window"].append(row)
             elif row.get("type") == "outcome":
                 result["outcome"].append(row)
+            elif row.get("type") == "radio_state":
+                result["radio_state"].append(row)
     for path in sorted((root / "telemetry").glob("session_*.jsonl")):
         for row in fgutil.load_jsonl(path, collect_parse_errors=True):
             if isinstance(row, dict):
@@ -194,7 +199,9 @@ def segment_rf_context(
 
 
 def reliability(
-    walk: list[dict[str, Any]], outcome: list[dict[str, Any]]
+    walk: list[dict[str, Any]],
+    outcome: list[dict[str, Any]],
+    radio_state: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     health = [r for r in walk if r.get("walk_event") in {"start", "health", "stop", "reference"}]
     dropped = [_as_int(r.get("uart_dropped")) for r in health]
@@ -209,9 +216,34 @@ def reliability(
 
     final_drop = max(dropped, default=0)
     final_peak = max(peaks, default=0)
+    radio = radio_state or []
+    stop_events = [
+        r for r in radio if r.get("event") in {"stop-command", "worker-idle"}
+    ]
     return {
         "health_records": len(health),
         "outcome_records": len(outcome),
+        "radio_state_records": len(radio),
+        "radio_startup_recovery_events": sum(
+            1 for r in radio if r.get("event") == "startup-recovery"
+        ),
+        "radio_stop_command_events": sum(
+            1 for r in radio if r.get("event") == "stop-command"
+        ),
+        "radio_worker_idle_events": sum(
+            1 for r in radio if r.get("event") == "worker-idle"
+        ),
+        "radio_router_teardown_events": sum(
+            1 for r in radio if r.get("router_teardown_by_worker") is True
+        ),
+        "radio_disconnect_commands": sorted(
+            {
+                str(r.get("disconnect_command"))
+                for r in radio
+                if r.get("disconnect_command")
+            }
+        ),
+        "radio_cleanup_logged": len(stop_events) >= 2,
         "uart_dropped_max_cumulative": final_drop,
         "rx_queue_peak_max": final_peak,
         "parser_errors_max": max(parser, default=0),
@@ -248,6 +280,11 @@ def session_header(walk: list[dict[str, Any]], manifest: dict[str, Any]) -> dict
     header: dict[str, Any] = {}
     for row in walk:
         if row.get("walk_event") in {"header", "start", "reference", "health", "footer"}:
+            if (
+                row.get("walk_event") in {"header", "start"}
+                and "walk_start_tick" not in header
+            ):
+                header["walk_start_tick"] = _as_int(row.get("tick"))
             for key in (
                 "schema_version",
                 "boot_id",
@@ -273,6 +310,23 @@ def session_header(walk: list[dict[str, Any]], manifest: dict[str, Any]) -> dict
     header["export_manifest_version"] = manifest.get("manifest_version")
     header["export_privacy_mode"] = manifest.get("privacy_mode")
     return header
+
+
+def session_tick_epoch_offset(header: dict[str, Any]) -> int | None:
+    """Map device ticks to pcap epoch ms using the session header anchor.
+
+    The header records both ``tick`` and ``utc_time`` at essentially the same
+    moment. Their difference lets raw-frame timestamps be placed on the same
+    tick axis as AB/BA windows. If UTC was invalid at boot, no honest alignment
+    is possible and capture-material A/B stays unavailable.
+    """
+    tick = _as_int(header.get("walk_start_tick"))
+    if tick <= 0 or header.get("utc_valid") not in (True, "true", 1):
+        return None
+    utc_ms = capture_classifier.utc_time_to_ms(str(header.get("utc_time") or ""))
+    if utc_ms is None:
+        return None
+    return utc_ms - tick
 
 
 def bootstrap_ci(values: list[float], seed: int = 20261120) -> list[float]:
@@ -301,6 +355,7 @@ def _window_observation_ms(row: dict[str, Any]) -> int | None:
 def _annotate_arm_discoveries(
     walk_windows: list[dict[str, Any]],
     telemetry: list[dict[str, Any]],
+    capture_material: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Add per-arm discovery counts derived from telemetry, not global order.
 
@@ -315,6 +370,13 @@ def _annotate_arm_discoveries(
         for row in telemetry
         if row.get("bssid")
     )
+    capture_events: list[tuple[int, str]] = []
+    if capture_material and capture_material.get("aligned_to_walk_ticks"):
+        capture_events = sorted(
+            (_as_int(row.get("tick")), str(row.get("bssid")))
+            for row in capture_material.get("material_timeline", [])
+            if row.get("tick") is not None and row.get("bssid")
+        )
     groups: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
     for idx, row in enumerate(annotated):
         arm = str(row.get("arm") or "")
@@ -329,6 +391,7 @@ def _annotate_arm_discoveries(
 
     for items in groups.values():
         seen_by_arm: dict[str, set[str]] = {"baseline": set(), "adaptive": set()}
+        seen_capture_by_arm: dict[str, set[str]] = {"baseline": set(), "adaptive": set()}
         last_tick = min(tick for tick, _, _ in items) - 1
         for tick, idx, arm in sorted(items):
             interval = [bssid for t, bssid in tel if last_tick < t <= tick]
@@ -336,9 +399,20 @@ def _annotate_arm_discoveries(
             fresh = [bssid for bssid in interval if bssid not in seen]
             annotated[idx]["_new_in_arm"] = len(fresh)
             seen.update(interval)
+
+            capture_interval = [
+                bssid for t, bssid in capture_events if last_tick < t <= tick
+            ]
+            capture_seen = seen_capture_by_arm[arm]
+            fresh_capture = [
+                bssid for bssid in capture_interval if bssid not in capture_seen
+            ]
+            annotated[idx]["_new_capture_material"] = len(fresh_capture)
+            capture_seen.update(capture_interval)
             last_tick = max(last_tick, tick)
 
     for row in annotated:
+        row.setdefault("_new_capture_material", 0)
         row["_observation_ms"] = _window_observation_ms(row)
     return annotated
 
@@ -346,6 +420,7 @@ def _annotate_arm_discoveries(
 def crossover_analysis(
     walk_windows: list[dict[str, Any]],
     telemetry: list[dict[str, Any]] | None = None,
+    capture_material: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Analyse balanced AB/BA blocks without silently excluding bad windows.
 
@@ -354,8 +429,13 @@ def crossover_analysis(
     per-arm discoveries divided by actual observation time, so unequal dwell
     lengths cannot masquerade as a policy effect. Reliability-gated intervals
     only use pairs where neither arm lost UART bytes.
+
+    Crackable-material first sightings are a co-primary metric: they use the same
+    pairs, per-arm first-sighting rule and time normalization as BSSID discovery,
+    but only when raw PCAP evidence is present and tick-aligned. Missing capture
+    evidence is reported as unavailable, never as a zero discovery rate.
     """
-    annotated = _annotate_arm_discoveries(walk_windows, telemetry or [])
+    annotated = _annotate_arm_discoveries(walk_windows, telemetry or [], capture_material)
     pairs: dict[str, dict[str, list[dict[str, Any]]]] = {}
     exclusions = {
         "warmup": 0,
@@ -366,6 +446,11 @@ def crossover_analysis(
     }
     usable: dict[str, list[dict[str, Any]]] = {"baseline": [], "adaptive": []}
     arm_rows: dict[str, list[dict[str, Any]]] = {"baseline": [], "adaptive": []}
+    capture_available = bool(
+        capture_material
+        and capture_material.get("available")
+        and capture_material.get("aligned_to_walk_ticks")
+    )
 
     for row in annotated:
         arm = str(row.get("arm") or "")
@@ -393,15 +478,23 @@ def crossover_analysis(
     for arm, rows in usable.items():
         global_discoveries = [_as_int(r.get("new_in_session")) for r in rows]
         arm_discoveries = [_as_int(r.get("_new_in_arm")) for r in rows]
+        capture_discoveries = [
+            _as_int(r.get("_new_capture_material")) for r in rows
+        ]
         observed_ms = [_as_int(r.get("_observation_ms")) for r in rows]
         total_discoveries = sum(arm_discoveries)
+        total_capture = sum(capture_discoveries)
         total_ms = sum(observed_ms)
         per_arm[arm] = {
             "windows": len(rows),
             "global_new_in_session_total": sum(global_discoveries),
             "arm_new_total": total_discoveries,
+            "arm_capture_material_total": total_capture,
             "observed_ms_total": total_ms,
             "arm_discoveries_per_s": round(total_discoveries * 1000.0 / total_ms, 6)
+            if total_ms > 0
+            else None,
+            "arm_capture_material_per_s": round(total_capture * 1000.0 / total_ms, 6)
             if total_ms > 0
             else None,
             "drop_windows": sum(1 for r in rows if _as_int(r.get("rx_dropped_delta")) > 0),
@@ -415,12 +508,20 @@ def crossover_analysis(
 
     diffs_all: list[float] = []
     diffs_clean: list[float] = []
+    capture_diffs_all: list[float] = []
+    capture_diffs_clean: list[float] = []
     pair_rows = []
     for pair, arms in sorted(pairs.items()):
         if not arms["baseline"] or not arms["adaptive"]:
             continue
         b_new = sum(_as_int(r.get("_new_in_arm")) for r in arms["baseline"])
         a_new = sum(_as_int(r.get("_new_in_arm")) for r in arms["adaptive"])
+        b_capture = sum(
+            _as_int(r.get("_new_capture_material")) for r in arms["baseline"]
+        )
+        a_capture = sum(
+            _as_int(r.get("_new_capture_material")) for r in arms["adaptive"]
+        )
         b_ms = sum(_as_int(r.get("_observation_ms")) for r in arms["baseline"])
         a_ms = sum(_as_int(r.get("_observation_ms")) for r in arms["adaptive"])
         if b_ms <= 0 or a_ms <= 0:
@@ -429,6 +530,11 @@ def crossover_analysis(
         a_rate = a_new * 1000.0 / a_ms
         diff = round(a_rate - b_rate, 6)
         diffs_all.append(diff)
+        b_capture_rate = b_capture * 1000.0 / b_ms
+        a_capture_rate = a_capture * 1000.0 / a_ms
+        capture_diff = round(a_capture_rate - b_capture_rate, 6)
+        if capture_available:
+            capture_diffs_all.append(capture_diff)
         clean = all(
             _as_int(r.get("rx_dropped_delta")) == 0
             and str(r.get("observation") or "") != "failed"
@@ -436,6 +542,8 @@ def crossover_analysis(
         )
         if clean:
             diffs_clean.append(diff)
+            if capture_available:
+                capture_diffs_clean.append(capture_diff)
         time_ratio = round(max(a_ms, b_ms) / float(min(a_ms, b_ms)), 4)
         pair_rows.append(
             {
@@ -446,9 +554,14 @@ def crossover_analysis(
                 "adaptive_observed_ms": a_ms,
                 "baseline_arm_new": b_new,
                 "adaptive_arm_new": a_new,
+                "baseline_capture_material_new": b_capture,
+                "adaptive_capture_material_new": a_capture,
                 "baseline_rate_per_s": round(b_rate, 6),
                 "adaptive_rate_per_s": round(a_rate, 6),
                 "adaptive_minus_baseline_rate_per_s": diff,
+                "baseline_capture_material_rate_per_s": round(b_capture_rate, 6),
+                "adaptive_capture_material_rate_per_s": round(a_capture_rate, 6),
+                "adaptive_minus_baseline_capture_rate_per_s": capture_diff,
                 "observation_time_ratio": time_ratio,
                 "time_balanced": time_ratio <= 1.5,
                 "reliability_clean": clean,
@@ -457,7 +570,14 @@ def crossover_analysis(
 
     ci_all = bootstrap_ci(diffs_all)
     ci_clean = bootstrap_ci(diffs_clean)
+    capture_ci_all = bootstrap_ci(capture_diffs_all)
+    capture_ci_clean = bootstrap_ci(capture_diffs_clean)
     sufficient = bool(telemetry) and len(diffs_all) >= 5 and len(diffs_clean) >= 5
+    capture_sufficient = (
+        capture_available
+        and len(capture_diffs_all) >= 5
+        and len(capture_diffs_clean) >= 5
+    )
     clean_pairs = [p for p in pair_rows if p["reliability_clean"]]
     reliability_ok = (
         sufficient
@@ -465,10 +585,37 @@ def crossover_analysis(
         and sum(v["drop_windows"] for v in per_arm.values()) == 0
         and all(p["time_balanced"] for p in clean_pairs)
     )
+    co_primary_gate_passed = (
+        None
+        if not capture_available
+        else bool(
+            capture_sufficient
+            and capture_ci_clean[0] > 0
+            and reliability_ok
+        )
+    )
     decision = "insufficient-data" if not sufficient else "exploratory"
     return {
         "units": "predeclared AB/BA pair blocks, per-arm discoveries per observed second",
         "comparison_metric": "arm_new_total / observed_ms_total * 1000",
+        "co_primary_metric": (
+            "arm_capture_material_total / observed_ms_total * 1000"
+        ),
+        "primary_metrics": [
+            {
+                "name": "bssid_discovery_rate_per_s",
+                "available": bool(telemetry),
+                "definition": "arm_new_total / observed_ms_total * 1000",
+            },
+            {
+                "name": "crackable_material_rate_per_s",
+                "available": capture_available,
+                "definition": (
+                    "arm_capture_material_total / observed_ms_total * 1000; "
+                    "first crackable BSSID per arm from tick-aligned raw PCAP"
+                ),
+            },
+        ],
         "observed_time_definition": (
             "actual_dwell_ms for each window: real observation including "
             "start/stop overhead inside that cycle; inter-cycle waits excluded"
@@ -487,6 +634,16 @@ def crossover_analysis(
         else None,
         "ci95_all_pairs": ci_all,
         "ci95_reliability_clean_pairs": ci_clean,
+        "capture_material_available": capture_available,
+        "capture_material_sufficient": capture_sufficient,
+        "adaptive_minus_baseline_capture_mean": round(
+            statistics.fmean(capture_diffs_all), 6
+        )
+        if capture_diffs_all
+        else None,
+        "ci95_capture_all_pairs": capture_ci_all,
+        "ci95_capture_clean_pairs": capture_ci_clean,
+        "co_primary_gate_passed": co_primary_gate_passed,
         "exclusions": exclusions,
         "reliability_gate_passed": reliability_ok,
         "decision": decision,
@@ -535,11 +692,17 @@ def site_ground_truth(
         reasons.append("fewer than 5 balanced pairs at each of 3 sites")
     if not crossover.get("reliability_gate_passed"):
         reasons.append("UART reliability gate failed")
+    co_primary = crossover.get("co_primary_gate_passed")
+    if co_primary is False:
+        reasons.append("co-primary crackable-material gate failed")
     return {
         "operator_marks": len(mark_rows),
         "annotation_count": len(annotations),
         "distinct_stable_sites": len(sites),
         "pairs_per_site": per_site,
+        "co_primary_status": (
+            "unavailable" if co_primary is None else ("pass" if co_primary else "fail")
+        ),
         "confirmatory_gate_passed": not reasons,
         "reasons": reasons,
         "note": (
@@ -557,6 +720,11 @@ def render_md(report: dict[str, Any]) -> str:
     hdr = report.get("session", {})
     cross = report.get("crossover", {})
     sites = report.get("site_ground_truth", {})
+    capture = report.get("capture_material", {})
+    deps = report.get("tool_dependencies", {})
+    dep_summary = ", ".join(
+        f"{tool.get('name')}={tool.get('status')}" for tool in deps.get("tools", [])
+    ) or "none"
     lines = [
         "# Walk Survey analysis",
         "",
@@ -579,6 +747,35 @@ def render_md(report: dict[str, Any]) -> str:
         "",
         f"- Unique BSSIDs observed: **{disc['unique_bssids_total']}**",
         f"- Discovery curve points: {len(disc['points'])}",
+        "",
+        "## First crackable material timeline",
+        "",
+        f"- Raw PCAP evidence available: **{capture.get('available', False)}**",
+        f"- Tick-aligned to Walk Survey: **{capture.get('aligned_to_walk_ticks', False)}**",
+        f"- Handshake / PMKID BSSIDs: "
+        f"{capture.get('summary', {}).get('handshake_bssids', 0)} / "
+        f"{capture.get('summary', {}).get('pmkid_bssids', 0)}",
+        f"- Crackable BSSIDs: **{capture.get('summary', {}).get('crackable_bssids', 0)}**",
+        f"- Offline-only classifier: {capture.get('classifier', 'unavailable')}; "
+        "no password recovery is performed.",
+        f"- Optional tool checks: {dep_summary}",
+        "",
+    ]
+    capture_rows = capture.get("material_timeline", [])
+    if capture_rows:
+        lines += [
+            "| BSSID | Kind | Timestamp (ms) | Walk tick |",
+            "|---|---|---|---|",
+        ]
+        for row in capture_rows:
+            tick = row.get("tick")
+            lines.append(
+                f"| `{row['bssid']}` | {row['kind']} | "
+                f"{row.get('timestamp_ms')} | {'n/a' if tick is None else tick} |"
+            )
+    else:
+        lines.append("No crackable material found (or no raw PCAP was exported).")
+    lines += [
         "",
         "## RF context segmentation",
         "",
@@ -611,7 +808,14 @@ def render_md(report: dict[str, Any]) -> str:
         f"reliability-clean: {cross.get('ci95_reliability_clean_pairs')}",
         f"- Time basis: {cross.get('observed_time_definition', 'n/a')}",
         f"- Discovery basis: {cross.get('discovery_definition', 'n/a')}",
-
+        f"- Co-primary crackable-material metric: "
+        f"{cross.get('co_primary_metric', 'n/a')} · "
+        f"available: **{cross.get('capture_material_available', False)}**",
+        f"adaptive − baseline capture rate: "
+        f"{cross.get('adaptive_minus_baseline_capture_mean')} materials/s "
+        f"(clean 95% CI: {cross.get('ci95_capture_clean_pairs')})",
+        f"- Co-primary gate passed: **{cross.get('co_primary_gate_passed')}** "
+        "(None = raw PCAP evidence unavailable)",
         f"- Reliability gate passed: **{cross.get('reliability_gate_passed', False)}**",
         f"- Exclusions: {cross.get('exclusions', {})}",
         "",
@@ -646,6 +850,13 @@ def render_md(report: dict[str, Any]) -> str:
         "## Device reliability",
         "",
         f"- Health records: {rel['health_records']}, outcome records: {rel['outcome_records']}",
+        f"- Radio startup recovery: {rel.get('radio_startup_recovery_events', 0)} "
+        f"(normal stop is the cleanup contract)",
+        f"- Radio cleanup logged: **{rel.get('radio_cleanup_logged', False)}** "
+        f"(stop-command {rel.get('radio_stop_command_events', 0)}, "
+        f"worker-idle {rel.get('radio_worker_idle_events', 0)}, "
+        f"router-teardown {rel.get('radio_router_teardown_events', 0)}, "
+        f"commands {', '.join(rel.get('radio_disconnect_commands', [])) or 'none'})",
         f"- UART dropped (cumulative max): {rel['uart_dropped_max_cumulative']}",
         f"- RX queue peak: {rel['rx_queue_peak_max']} / {rel['queue_cap_bytes']} "
         f"({'cap hit' if rel['queue_cap_hit'] else 'below cap'})",
@@ -665,23 +876,37 @@ def analyse(
     bundle: Path,
     overlap_threshold: float = 0.5,
     annotations: list[dict[str, Any]] | None = None,
+    check_recovery_tools: bool = False,
+    check_tshark: bool = False,
 ) -> dict[str, Any]:
     records = load_records(bundle)
     manifest_path = bundle / "run_info.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
-    cross = crossover_analysis(records["walk_window"], records["telemetry"])
+    header = session_header(records["walk"], manifest)
+    tick_anchor = session_tick_epoch_offset(header)
+    capture = capture_classifier.classify_bundle(bundle, tick_epoch_offset_ms=tick_anchor)
+    deps = dependency_policy.analysis_dependencies(
+        raw_pcap_available=capture.get("available", False),
+        offline_recovery_requested=check_recovery_tools,
+        wireshark_inspection_requested=check_tshark,
+    )
+    cross = crossover_analysis(records["walk_window"], records["telemetry"], capture)
     report = {
         "type": "walk_survey_analysis",
         "bundle": repo_display(bundle),
         "exported_at": manifest.get("exported_at"),
         "control_port": manifest.get("control_port"),
         "overlap_threshold": overlap_threshold,
-        "session": session_header(records["walk"], manifest),
+        "session": header,
+        "capture_material": capture,
+        "tool_dependencies": deps,
         "crossover": cross,
         "site_ground_truth": site_ground_truth(records["walk"], annotations or [], cross),
         "discovery": discovery_curve(records["telemetry"]),
         "rf_context": segment_rf_context(records["walk"], records["telemetry"], overlap_threshold),
-        "reliability": reliability(records["walk"], records["outcome"]),
+        "reliability": reliability(
+            records["walk"], records["outcome"], records["radio_state"]
+        ),
         "marks": marks(records["walk"]),
         "record_counts": {k: len(v) for k, v in records.items()},
         "ab_note": (
@@ -706,6 +931,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--json-out", required=True)
     p.add_argument("--md-out", required=True)
+    p.add_argument(
+        "--check-recovery-tools",
+        action="store_true",
+        help="Check hashcat/aircrack-ng/hcxpcapngtool for a later offline audit; never abort",
+    )
+    p.add_argument(
+        "--check-tshark",
+        action="store_true",
+        help="Check tshark for later Wireshark inspection; never abort",
+    )
     args = p.parse_args(argv)
 
     bundle = Path(args.bundle).resolve()
@@ -720,7 +955,13 @@ def main(argv: list[str] | None = None) -> int:
             print("error: annotations must be a JSON list", file=sys.stderr)
             return 2
         annotations = [row for row in loaded if isinstance(row, dict)]
-    report = analyse(bundle, args.overlap_threshold, annotations)
+    report = analyse(
+        bundle,
+        args.overlap_threshold,
+        annotations,
+        check_recovery_tools=args.check_recovery_tools,
+        check_tshark=args.check_tshark,
+    )
 
     json_out = ROOT / args.json_out
     md_out = ROOT / args.md_out

@@ -30,6 +30,8 @@ typedef enum {
     FlipperGotchiActionCapWifiSession = 1U << 1,
     FlipperGotchiActionCapLinkRssi = 1U << 2,
     FlipperGotchiActionCapRawCsi = 1U << 3,
+    /** Phase 2: ESP-SDR bridge advertised `FGCAP ... SDR:1` over the ESP32 UART. */
+    FlipperGotchiActionCapSdr = 1U << 4,
 } FlipperGotchiActionCapabilityFlags;
 
 typedef enum {
@@ -39,6 +41,10 @@ typedef enum {
     FlipperGotchiActionKindWalkSurvey,
     /** Diagnostic sink for the synthetic ESP32->Flipper UART stress mode. */
     FlipperGotchiActionKindUartStressSink,
+    /** Phase 2 manual SDR actions. Receive-only; all DSP stays on the ESP32. */
+    FlipperGotchiActionKindSdrSpectrum,
+    FlipperGotchiActionKindSdrPower,
+    FlipperGotchiActionKindSdrSnapshot,
     FlipperGotchiActionKindApScan,
     FlipperGotchiActionKindBeaconSniffer,
     FlipperGotchiActionKindPacketSniffer,

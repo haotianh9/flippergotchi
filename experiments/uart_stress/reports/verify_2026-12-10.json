@@ -1,0 +1,23 @@
+{
+  "type": "uart_stress_verification",
+  "source": "C:\\Users\\<user>\\<redacted-cloud-path>",
+  "source_header": null,
+  "source_footer": null,
+  "offered_bytes_per_s": null,
+  "achieved_source_bytes_per_s": null,
+  "received_payload_bytes": 0,
+  "received_payload_bytes_per_s": null,
+  "frames_received": 0,
+  "frames_sent": 0,
+  "missing_frames": 0,
+  "gaps": [],
+  "checksum_or_length_errors": 0,
+  "error_samples": [],
+  "flipper_health": {
+    "final_rx_bytes": 3534,
+    "final_rx_dropped": 0,
+    "rx_queue_peak": 289
+  },
+  "verdict": "no_source_frames",
+  "note": "Sequence gaps localise loss; checksum/length errors localise corruption. Compare queue peak with the 2048-byte RX cap to separate saturation from corruption."
+}

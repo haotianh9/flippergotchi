@@ -29,6 +29,15 @@ drive actions, but they do not analyse data.
   writes a per-location manifest under `experiments/ab_multilocation/`
 - `listen_flippergotchi_stream.py` — read the live USB CDC stream
 - `provision_marauder_wifi.py` — provision Wi-Fi on the ESP32 over serial
+- `espsdr_probe.py` — PC-direct ESP-SDR probe client (Phase 1 of
+  `docs/sdr_lte_integration_plan.md`): SYNC/INFO/CAPS/FREQ/CAP16/CAP20/SPEC with CRC32 checks
+- `build_espsdr_s2.ps1` — build ESP-SDR for ESP32-S2 from the read-only `vendor/esp-sdr` submodule
+- `build_espsdr_flipper.ps1` — build the Phase 2 Flipper bridge firmware: copies `vendor/esp-sdr`
+  to a throwaway work dir, applies `firmware/esp32_firmware/sdr_bridge/` (fgcap/fgradio/fgsdr
+  bridge, UART0 115200), builds `build-flipper` without touching the submodule
+- `flipper_sdr_bridge.py` — host client for the bridge protocol (cap/config/spectrum/power/snapshot)
+- `package_espsdr_flash_bundle.py` — stage the ESP-SDR ESP-IDF flash bundle + esptool command
+  (staging only; flashing needs explicit approval and manual BOOT/RESET recovery)
 - `write_router_speed_test_config.py`, `router_speed_test_receiver.py` — router speed-test rig
 
 **`fgflipper.py`** is the shared helper for this folder. `detect_flipper_control_port()` and
@@ -84,7 +93,8 @@ synthetic substitute is `tests/fixtures/minimal_run/`. See `docs/evidence_policy
   `analysis/audit_uart_diagnostics.py`
 - `walk_survey/` — exported one-start passive Walk Survey bundles (raw, git-ignored) and their
   committed analysis; see `docs/walk_survey.md`, `tools/export_walk_survey.py`,
-  `tools/verify_walk_manifest.py`, `analysis/analyze_walk_survey.py` and
+  `tools/verify_walk_manifest.py`, `analysis/analyze_walk_survey.py`,
+  `tools/report_walk_bundle.py` (one-command offline review) and
   `analysis/shadow_stop_eval.py`
 - `experiments/flipper_sd/validation_snapshot_2026-05-23.md` — historical baseline map
 
@@ -116,7 +126,8 @@ See `learning/README.md` for details.
 ## Shared (root level)
 
 - `vendor/` — upstream reference repos (read-only submodules)
-- `docs/` — shared cross-cutting docs (architecture, validation matrix, hardware guide, report)
+- `docs/` — shared cross-cutting docs (architecture, validation matrix, hardware guide, report,
+  SDR/LTE integration plan in `docs/sdr_lte_integration_plan.md`)
 - `experiments/` — retained experiment data referenced by both tracks
 - `shared/` — empty placeholder from the original development plan; no protocol
   schemas live here. The real command/telemetry surface is defined in

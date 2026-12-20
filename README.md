@@ -4,6 +4,10 @@ FlipperGotchi is a Flipper Zero external app that orchestrates UART workflows fo
 board. The Flipper side owns the action catalog, Wi-Fi profiles, logging, structured telemetry, and
 host USB export. The ESP32 side remains a Marauder-compatible command receiver and sensor.
 
+> **Document scope.** This README is the onboarding entry point. Service ownership lives in
+> [`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md); current autonomous
+> behavior and the next milestone live in [`AUTONOMOUS_AGENT.md`](AUTONOMOUS_AGENT.md).
+
 ## Dual-Track Structure
 
 This project is organized into two complementary tracks:
@@ -31,7 +35,8 @@ The app uses one unified action catalog instead of separate `Legacy` and `Sensin
 Every first-class function is exposed through the same action browser and logging path. The current
 UI is a two-level menu: outer modes for navigation, then inner action selection inside each mode.
 
-- `Auto`: Auto Agent, Scheduler Benchmark — *Survey mission*
+- `Auto`: Auto Agent, Scheduler Benchmark, Walk Survey — *Survey mission*
+- `Walk`: Walk Survey, UART Stress Sink — *Survey mission, one-start passive capture / diagnostic sink*
 - `Discovery`: AP Scan, Beacon Sniffer, Packet Sniffer, Tracked AP, Targeted Beacon Sniffer, EAPOL Capture Manual — *Survey*
 - `CSI`: Passive CSI Summary, Passive CSI Raw, Router CSI Summary, Router CSI Raw — *Survey*
 - `Connect`: Router Link Check, Router Speed Test — *Survey*
@@ -40,7 +45,7 @@ UI is a two-level menu: outer modes for navigation, then inner action selection 
 - `Owned Link`: Owned Link Agent (autonomous), Router Link Check, Router Speed Test, Router CSI Summary — *Owned Link mission, router-transport only*
 - `Protocol Lab`: Protocol Lab Agent (autonomous, authorization-gated, passive-only), EAPOL Capture Manual — *Protocol Lab mission*
 
-**Missions.** The eight outer modes share one agent core but resolve to three missions, selected by
+**Missions.** The nine outer modes share one agent core but resolve to three missions, selected by
 the operator — never inferred from what an action observed:
 
 - **Survey** (default for `Auto`/`Discovery`/`CSI`/`Connect`/`Active`/`Utility`): environment
@@ -110,10 +115,16 @@ Code is separated by **where it runs**:
   - `docs/current_hardware_bandwidth_constraints.md`
   - `docs/next_experiments_2026-11-20.md` — current progress and the Experiment 1–4 validation
     roadmap (Q1/Q2/Q3), with the 2026-11-20 UART diagnostic hardware result
-  - `docs/walk_survey.md` — one-start, strictly passive Walk Survey (Issue #1): schema v2,
-    pseudonymous export, AB/BA crossover, UART stress tooling, analysis gates and limits
+  - `docs/walk_survey.md` — one-start, strictly passive Walk Survey (Issue #1): schema v2/v2.1,
+    pseudonymous export, AB/BA crossover, framed v2 archive, offline capture classification,
+    co-primary metric, UART stress tooling, one-command offline bundle review, analysis gates and limits
+  - `docs/sdr_lte_integration_plan.md` — ESP-SDR Phase 1/2 completed on ESP32-S2; next milestone
+    is the §8 Unified Radio OS feasibility work (S3 bring-up, common SDK, static memory layout,
+    raw-ADC/Wi-Fi coexistence). Authorized TX remains lab-gated.
+  - `docs/radio_state_restore_acceptance.md` — hardware evidence for stop / disconnect / router
+    fallback / crash recovery, including startup `stopscan` and `radio_state` events
   - `pentest/docs/auto_agent_data_summary.md`
-  - `AUTONOMOUS_AGENT.md` — frozen scope for the on-device Auto Agent
+  - `AUTONOMOUS_AGENT.md` — current autonomous behavior and the Walk Survey milestone
   - `AUTONOMOUS_AGENT_OPTIMIZATION.md` — objective, time scales, and the improvement plan
   - `AGENTS.md` — instruction set for any AI agent working on this repo
 
@@ -122,12 +133,13 @@ Code is separated by **where it runs**:
 The v1.0 app is organized around explicit subsystems — the canonical per-file inventory with roles
 lives in [`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md). Highlights:
 
-- `action_registry.c/.h`: unified action catalog — 23 actions with category, transport/output kind,
+- `action_registry.c/.h`: unified action catalog — 28 actions with category, transport/output kind,
   risk, manual eligibility, profile/allowlist requirements
 - `auto_policy.c/.h`: integrated auto-agent selection policy (readiness ladder + belief survey)
 - `agent_belief.c/.h`: per (instrument, channel) belief state and value-per-second scoring
 - `mission_state.c/.h`: three-mission model (Survey / Owned Link / Protocol Lab); the mission kind
-  follows the operator's selected outer mode and is never inferred from observations
+  follows the operator's selected outer mode and is never inferred from observations. The `Walk`
+  outer mode uses Survey with `passive_only = true`
 - `channel_scheduler.c/.h`: information-gain channel scoring, next-channel selection, dwell choice
 - `telemetry_parser.c/.h`: AP/beacon/CSI/router capability and status parsing
 - `capability_state.c/.h`: `fgcap` feature tracking
@@ -155,9 +167,11 @@ The owned-network active trial defaults live in `app_config.h`
 overridable at runtime through `/ext/apps_data/flippergotchi/active_targets.txt`. Edit the header
 to change the stored defaults.
 
-Active use in the auto-agent is governed by runtime readiness (selected profile, router
-session, allowlist, capabilities) rather than compile-time gates; every action is
-auto-eligible.
+Active use in the auto-agent is governed by the registry's per-action `auto_eligible` flag plus
+runtime readiness (selected profile, router session, allowlist, capabilities, scheduling interval,
+fault backoff) and mission-specific gates. There are no compile-time enable/disable flags, but most
+manual actions are deliberately not auto-eligible; the authoritative table is
+[`docs/agent_action_contract.md`](docs/agent_action_contract.md).
 
 ### Authorization & Mission Safety
 
@@ -254,13 +268,35 @@ in the development guide.
 
 ## Host USB Stream
 
-The Flipper app mirrors structured NDJSON over the host USB CDC side:
+While the app is running, the Flipper exposes two USB CDC interfaces on Windows:
+
+- **COM5 — control/RPC**: CLI keys, artifact pull, `loader open` / `loader close`.
+- **COM6 — host stream**: structured NDJSON mirror and framed SD-file export.
+
+Port numbers are examples; auto-detection or Device Manager should decide, and the host-stream CDC
+may re-enumerate after the app launches. NDJSON is split into 63-byte writes because the USB
+endpoint is 64 bytes; the firmware also applies a bounded 30 ms wait when mirroring each line.
+
+For a live stream, use the host-stream port, not the control port:
 
 ```powershell
-python tools/listen_flippergotchi_stream.py --port COM5 --out experiments\live\flipper_stream.ndjson --tee
+python tools/listen_flippergotchi_stream.py --port COM6 --out experiments\live\flipper_stream.ndjson --tee
 ```
 
-Raw CSI is not mirrored live. It remains in the Flipper SD raw session log.
+The preferred PC-driven path is `run_flippergotchi_action.py --capture-stream`: it launches the app
+first, then verifies/retries the stream port, and keeps capture through worker teardown and
+`loader close`. Raw CSI is still not mirrored live; it remains in the Flipper SD raw session log.
+
+Framed file export uses the same stream CDC with the `fgc-file-v2` contract: `HELLO` with a protocol
+version, `BEGIN` with `offset` and `prefix_crc32`, absolute `DATA` offsets, and CRC32/MD5 checks
+before any device deletion. See [`docs/walk_survey.md`](docs/walk_survey.md) for archive commands
+and resume semantics.
+
+Radio state is restored explicitly after stop, disconnect, app exit, or crash. Normal stops log
+`stop-command` / `worker-idle`; the next boot after an unclean exit logs `startup-recovery` and
+sends one `stopscan`. Router teardown stays worker-owned and records the actual
+`disconnect_command` (`wifi -disconnect` for API v2, `stopscan` for legacy/fallback). The hardware
+checklist is [`docs/radio_state_restore_acceptance.md`](docs/radio_state_restore_acceptance.md).
 
 ## Developer Loop
 
@@ -290,6 +326,14 @@ This writes a timestamped run folder under `experiments/flipper_sd/devrun_*` con
 - `run_info.json`
 
 This is the recommended path for unattended `computer -> Flipper -> ESP32` validation.
+
+These host tools require `pyserial`. If the default Python does not have it, use the ufbt-bundled
+Python, for example:
+
+```powershell
+& "$env:USERPROFILE\.ufbt\toolchain\x86_64-windows\python\python.exe" `
+  tools\run_flippergotchi_action.py --action CSIPSum --wait-seconds 20 --capture-stream
+```
 
 The historical action-by-action baseline snapshot is tracked in
 `experiments/flipper_sd/validation_snapshot_2026-05-23.md`. Newer accepted lesson-tail captures now

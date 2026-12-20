@@ -1,6 +1,6 @@
 # FlipperGotchi Architecture
 
-This note describes the current `v1.0` architecture of the FlipperGotchi stack. The eight outer modes
+This note describes the current `v1.0` architecture of the FlipperGotchi stack. The nine outer modes
 resolve to three missions — Survey (default), Owned Link (router-transport only), and Protocol Lab
 (passive-only, authorization-gated).
 
@@ -10,6 +10,8 @@ Use it together with:
 - `docs/current_hardware_development_guide.md`
 - `docs/flippergotchi_validation_matrix.md`
 - `docs/current_hardware_bandwidth_constraints.md`
+- `docs/walk_survey.md`
+- `docs/radio_state_restore_acceptance.md`
 
 ## Product Boundary
 
@@ -56,9 +58,12 @@ The owned Marauder-compatible firmware is responsible for:
 The host-side Python tooling is responsible for:
 
 - pulling logs from Flipper
+- framed v2 SD-file export/resume over the host CDC (`tools/fg_file_stream.py`, `tools/fgc_protocol.py`)
 - packaging ESP Flasher bundles
 - pushing release artifacts to Flipper
 - analyzing retained JSONL and packet summaries
+- classifying crackable WPA material offline from raw PCAP (`analysis/capture_classifier.py`)
+- checking optional analysis dependencies only at point of use (`analysis/dependency_policy.py`)
 - generating lesson-facing and report-facing summaries
 
 ## Unified Action Catalog
@@ -69,11 +74,15 @@ The current app uses a two-level menu:
 - inner action selection inside that mode
 - a parameter pane inside the inner action view for per-action tuning
 
-Current outer modes (eight, resolving to the three missions):
+Current outer modes (nine, resolving to the three missions):
 
 - `Auto` — *Survey mission*
   - `Auto Agent`
   - `Scheduler Benchmark`
+  - `Walk Survey`
+- `Walk` — *Survey mission, one-start passive capture / diagnostic sink*
+  - `Walk Survey`
+  - `UART Stress Sink`
 - `Discovery` — *Survey mission*
   - `AP Scan`
   - `Beacon Sniffer`
@@ -140,7 +149,7 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
 (main lifecycle, UI, worker dispatch, JSONL writers); everything else is one service file:
 
 - `services/action_registry.c/.h`
-  - unified action catalog: 23 actions with transport/output kind, risk level, and prerequisite
+  - unified action catalog: 28 actions with transport/output kind, risk level, and prerequisite
     metadata (including `auto_eligible`); runtime labels
 - `services/action_outcome_derive.c/.h`
   - pure outcome classification, extracted from the app shell so it can be tested without hardware
@@ -158,6 +167,10 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
   - channel candidate scoring and next-window selection
 - `services/telemetry_parser.c/.h`
   - normalization of UART lines into structured telemetry
+- `services/sdr_session.c/.h`
+  - Phase 2 SDR command formatting and response parsing (`fgsdr config/spectrum/power/snapshot`,
+    `FGRADIO` completion, `FGCAP` capability fields); used by the SDR outer-mode worker in
+    `flippergotchi.c`, with manual-only actions registered in `action_registry.c`
 - `services/capability_state.c/.h`
   - `fgcap` feature tracking
 - `services/router_session.c/.h`
@@ -171,7 +184,11 @@ This is the canonical service inventory. `firmware/flipper_app/flippergotchi.c` 
 - `services/active_trials.c/.h`
   - owned-lab plans: deauth trial, targeted beacon sniff, EAPOL capture
 - `services/host_stream.c/.h`
-  - NDJSON mirroring over Flipper USB CDC
+  - NDJSON mirroring over the dedicated host USB CDC (COM6 in the usual Windows layout), with
+    63-byte chunking for the 64-byte endpoint and bounded 30 ms mirror sends
+- `services/file_stream.c/.h`
+  - framed v2 SD-file export with HELLO, version, absolute `DATA` offsets, `BEGIN` offset and
+    prefix CRC32 over the same host CDC
 - `services/uart_link.c/.h`
   - Flipper ↔ ESP32 UART transport, RX worker and health stats
 - `services/storage_log.c/.h`
@@ -195,6 +212,8 @@ Every meaningful run should retain some combination of:
 - telemetry JSONL
 - module JSONL
 - window JSONL
+- `radio_state` events for every normal stop (`stop-command`, `worker-idle`) and for the next boot
+  after an unclean exit (`startup-recovery`), each carrying the actual `disconnect_command`
 - bounded raw packet artifact when the action supports it
 
 The current shared signal model is centered on:
@@ -211,6 +230,42 @@ evidence model.
 
 The canonical behavior tag is now `transport_kind`. Whether an action transmits RF is derived from
 that field instead of being stored separately as `active_rf`.
+
+## Host USB and File Export
+
+The Flipper presents two CDC interfaces while the app runs:
+
+- the control/RPC CDC (`COM5` in the usual Windows layout) carries CLI keys and artifact pulls;
+- the host-stream CDC (`COM6` in the usual Windows layout) carries structured NDJSON and framed
+  file export.
+
+The stream CDC may appear or re-enumerate only after the app launches, so `run_flippergotchi_action.py`
+starts capture after launch, verifies port enumeration, retries serial open, and keeps capture
+through worker teardown and `loader close`. Firmware writes are chunked to 63 bytes because the
+USB endpoint is 64 bytes, and each mirror line has a bounded 30 ms send window so a stalled host
+cannot block the worker indefinitely.
+
+Framed export follows the `fgc-file-v2` contract: `HELLO` carries the protocol version, `BEGIN`
+carries `offset` and `prefix_crc32`, every `DATA` frame carries an absolute byte offset, and the
+host verifies prefix CRC, transfer CRC32 and file MD5 before device deletion. Repeating a `DATA`
+offset is idempotent when the bytes match, which makes `--resume` safe after CDC retries.
+
+## Radio State Restore
+
+A stop is only clean when the radio path returns to a known idle/disconnected state and that
+transition is visible in the evidence:
+
+- passive/active stops send `stopscan` and log `stop-command` then `worker-idle`;
+- router stops keep teardown in the worker: API v2 uses `wifi -disconnect`, while a v2 connect
+  failure retries once and then falls back to legacy `join`, whose teardown is worker-owned
+  `stopscan`;
+- `radio_state.disconnect_command` records the command actually used, including the legacy
+  fallback path;
+- after an unclean exit, the next boot sends one `stopscan` and logs `event=startup-recovery`
+  before new telemetry is written.
+
+The authoritative hardware-evidence checklist is
+[`docs/radio_state_restore_acceptance.md`](radio_state_restore_acceptance.md).
 
 ## ESP32 Command and Telemetry Surface
 
@@ -255,6 +310,10 @@ That design keeps the main product split clear:
 - passive actions do not require join state
 - router actions require an owned known profile
 - lab actions remain explicit and separate
+
+For API v2 router sessions, the app waits for `CONNECT_FAILED`, retries `wifi -connect` once, and
+then tries one legacy `join` fallback. The worker keeps disconnect ownership whichever path is
+used, and `radio_state.disconnect_command` reports `wifi -disconnect` or `stopscan` accordingly.
 
 ## Targeted Beacon Sniffer vs Deauth
 

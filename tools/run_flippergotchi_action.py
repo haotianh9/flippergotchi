@@ -84,18 +84,28 @@ def detect_flipper_ports() -> tuple[str | None, str | None]:
     return control, stream
 
 
-def wait_for_stream_port(current_port: str | None, timeout_s: float = 5.0) -> str | None:
-    if current_port:
-        return current_port
+def _stream_port_present(port: str | None) -> bool:
+    return bool(port) and any(info.device == port for info in list_ports.comports())
 
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        _control, stream = detect_flipper_ports()
-        if stream:
-            return stream
-        time.sleep(0.25)
 
-    return None
+def wait_for_stream_port(current_port: str | None, timeout_s: float = 8.0) -> str | None:
+    """Wait until the host-stream CDC interface is actually enumerated.
+
+    A previously detected port is not sufficient: launching the app closes and
+    reopens the USB CDC interfaces, so COM6 may disappear between detection and
+    serial open.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        _control, detected = detect_flipper_ports()
+        if _stream_port_present(current_port):
+            return current_port
+        if _stream_port_present(detected):
+            return detected
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.25, remaining))
 
 
 def refresh_control_port(current_port: str) -> str:
@@ -158,24 +168,37 @@ class NdjsonCapture(threading.Thread):
         self.outfile = outfile
         self.stop_event = threading.Event()
         self.error: str | None = None
+        self.lines_written = 0
 
     def run(self) -> None:
         self.outfile.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with serial.Serial(self.port, SERIAL_BAUD, timeout=0.5) as ser, self.outfile.open(
-                "a", encoding="utf-8"
-            ) as output:
-                while not self.stop_event.is_set():
-                    raw = ser.readline()
-                    if not raw:
-                        continue
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line or not line.startswith("{"):
-                        continue
-                    output.write(line + "\n")
-                    output.flush()
-        except Exception as exc:  # pragma: no cover - hardware/host dependent
-            self.error = str(exc)
+        last_error: Exception | None = None
+        while not self.stop_event.is_set():
+            try:
+                with serial.Serial(self.port, SERIAL_BAUD, timeout=0.5) as ser, self.outfile.open(
+                    "a", encoding="utf-8"
+                ) as output:
+                    self.error = None
+                    while not self.stop_event.is_set():
+                        raw = ser.readline()
+                        if not raw:
+                            continue
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if not line or not line.startswith("{"):
+                            continue
+                        output.write(line + "\n")
+                        output.flush()
+                        self.lines_written += 1
+                    return
+            except Exception as exc:  # pragma: no cover - hardware/host dependent
+                last_error = exc
+                # The second CDC interface appears only after the app starts;
+                # do not treat an early open failure as a terminal capture error.
+                self.stop_event.wait(0.25)
+        # A read failure after the app closes is expected teardown, not a
+        # capture failure. Only report an error if nothing was ever captured.
+        if last_error is not None and self.lines_written == 0:
+            self.error = str(last_error)
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -485,12 +508,6 @@ def main() -> int:
     run_dir = args.destination_root / f"devrun_{timestamp}_{args.action}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    capture = None
-    capture_after_launch = args.capture_stream and not stream_port
-    if args.capture_stream and stream_port:
-        capture = NdjsonCapture(stream_port, run_dir / "host_stream.ndjson")
-        capture.start()
-
     launched = launch_action(
         port=control_port,
         action=args.action,
@@ -500,17 +517,21 @@ def main() -> int:
         mark_ms=args.mark_ms,
     )
 
-    if capture_after_launch:
-        stream_port = wait_for_stream_port(stream_port, timeout_s=5.0) or ""
-        if stream_port:
+    capture = None
+    stream_error: str | None = None
+    if args.capture_stream:
+        # Start after launch: the host-stream CDC interface only exists while
+        # the FlipperGotchi app is running, and it is re-enumerated on launch.
+        ready_port = wait_for_stream_port(stream_port or None, timeout_s=8.0)
+        if ready_port:
+            stream_port = ready_port
             capture = NdjsonCapture(stream_port, run_dir / "host_stream.ndjson")
             capture.start()
+        else:
+            stream_port = ""
+            stream_error = "host-stream port not available after launch"
 
     time.sleep(args.wait_seconds)
-
-    if capture:
-        capture.stop()
-        capture.join(timeout=2.0)
 
     # Continuous-loop actions (Auto, missions) do not self-stop, so the app may
     # still own the USB CDC when the run window ends. Wait for the CLI to be
@@ -520,6 +541,12 @@ def main() -> int:
             f"Flipper CLI did not become ready on {control_port} after the run; "
             "skipping artifact pull to avoid wedging the USB port"
         )
+
+    # Keep listening through app teardown: stop-command, worker-idle and the
+    # outcome record are written only after the runner requests loader close.
+    if capture:
+        capture.stop()
+        capture.join(timeout=2.0)
 
     artifacts = pull_artifacts(
         port=control_port,
@@ -545,7 +572,7 @@ def main() -> int:
             "raw_frame_pcap": artifacts.raw_frame_pcap,
             "start_debug": artifacts.start_debug,
         },
-        "stream_error": capture.error if capture else None,
+        "stream_error": stream_error or (capture.error if capture else None),
         "before_indices": launched,
     }
     (run_dir / "run_info.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")

@@ -1,5 +1,10 @@
 # FlipperGotchi — Autonomous Agent Scope (v1.0)
 
+> **Document scope.** This page records current autonomous behavior and the next milestone.
+> Service ownership lives in [`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md);
+> the authoritative per-action permission table is
+> [`docs/agent_action_contract.md`](docs/agent_action_contract.md).
+
 This is the decision record for what ships as the **autonomous agent**. There are two layers, and
 both are frozen for **v1.0**.
 
@@ -12,15 +17,21 @@ both are frozen for **v1.0**.
 
 ## Layer A — On-device Auto Agent (what is IN)
 
-The agent is a **readiness-gated, interval-scheduled policy engine** over the unified action
-catalog. There are no compile-time enable/disable flags: every action is auto-eligible, and the
-engine decides purely from runtime state.
+The agent is a **readiness-gated, interval-scheduled policy engine** over a subset of the unified
+action catalog. There are no separate compile-time enable/disable flags, but auto-eligibility is
+**not universal**: `action_registry.c` marks eight descriptors `auto_eligible = true`, and
+`auto_policy.c` then applies runtime gates. A descriptor with `auto_eligible = false`, `runnable =
+false`, an unmet capability/profile/session/allowlist requirement, an unsatisfied mission gate, or
+an unelapsed scheduling interval cannot be selected. Manual UI availability is independent of auto
+eligibility.
 
 ### Decision inputs
+- registry metadata: `auto_eligible`, `runnable`, `transport_kind`, capability and allowlist flags
 - capability state (`fgcap`: CSI, Wi-Fi session, link RSSI, raw CSI)
 - whether a Wi-Fi profile is selected
 - whether a router session is available
-- per-action scheduling interval and channel candidates
+- mission context: `passive_only`, benchmark mode, targeted-beacon and owned-deauth readiness
+- per-action scheduling interval, fault backoff, and channel candidates
 
 ### Selection order (code truth: `flippergotchi_auto_policy_select()`)
 
@@ -49,7 +60,7 @@ frames, so none of them carries an allowlist gate. The deauth trial is the only 
 in the auto loop, and the allowlist is what makes it auto-eligible — it is not an extra opt-in.
 
 ### Included subsystems
-- unified action catalog (`action_registry.c`) — 23 actions with transport/risk/prereq/`auto_eligible` metadata
+- unified action catalog (`action_registry.c`) — 28 actions with transport/risk/prereq/`auto_eligible` metadata
 - channel scheduler (`channel_scheduler.c`) — candidate scoring and next-window selection
 - telemetry parser (`telemetry_parser.c`) — UART → structured events
 - router session (`router_session.c`) — staged Wi-Fi profile command builder
@@ -63,7 +74,7 @@ in the auto loop, and the allowlist is what makes it auto-eligible — it is not
 - compile-time config (`app_config.h`) — action, UART, auto-policy and owned-target parameters
 - logging (`storage_log.c/.h`) — raw log + telemetry JSONL + window JSONL + module JSONL on the
   Flipper SD
-- host stream (`host_stream.c`) — NDJSON mirroring over USB CDC
+- host stream (`host_stream.c`) — bounded 63-byte NDJSON mirroring over the dedicated USB CDC
 
 ### Retained guardrails (non-negotiable)
 - actions that transmit toward a specific BSSID (directed scan, EAPOL deauth lab, deauth) require an
@@ -78,6 +89,32 @@ in the auto loop, and the allowlist is what makes it auto-eligible — it is not
 - unattended ESP32 reflashing (needs `IO0/BOOT` + `EN/RESET` control lines — manual button press today)
 - WPA3/SAE attacks
 - password recovery of any kind (that lives in Layer B, own-AP only)
+
+### Next milestone — reviewable Walk Survey
+
+Walk Survey is the next autonomous-agent milestone. It reuses the Survey Auto action set, but the
+outer mode sets `passive_only = true`; before any readiness or interval check, the policy rejects
+every non-passive descriptor. A router session or an owned-deauth target becoming available during
+a walk cannot widen that action set.
+
+The milestone is complete when an operator can point one offline command at a selected bundle and
+get an honest review:
+
+- [x] run identity, manifest verification, and missing-artifact status;
+- [x] discoveries per minute, channel coverage, UART drops, incomplete records, and radio cleanup evidence;
+- [x] explicit `unavailable` status for scheduler branch usage when the scheduler-window file is empty;
+- [ ] end-to-end evidence from a UART stress run and a 30-minute passive walk with manual MARK events —
+      the 30-minute walk completed; synthetic UART stress remains blocked on manual `BOOT`/`RESET`;
+- [x] fresh `choice_reason` traces collected before any scheduler-policy tuning.
+
+Runbook and acceptance criteria: [`docs/walk_survey.md`](docs/walk_survey.md).
+
+ESP-SDR Phase 1 and Phase 2 passed on hardware (see
+[`docs/sdr_lte_integration_plan.md`](docs/sdr_lte_integration_plan.md)). The next milestone is
+the §8 **Unified Radio OS** feasibility work: ESP32-S3 bring-up, common SDK, static memory
+layout, and raw-ADC/Wi-Fi coexistence. This does not change the current auto policy: SDR actions
+remain manual-only until their own reliability evidence exists, and the autonomous scheduler is
+frozen until the Radio Resource Kernel can enforce RF, memory, CPU, and timing constraints.
 
 ---
 

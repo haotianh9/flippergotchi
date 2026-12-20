@@ -1,0 +1,5 @@
+{
+  "chip": "ESP32S2",
+  "sdr": true,
+  "lte_rx": false
+}
