@@ -614,7 +614,7 @@ export on ESP32 USB for laboratory work.
 
 | Stage | Goal | Gate | Current status (2026-12-20) |
 |---|---|---|---|
-| R0 | Independent RF baselines (§8.12) and common firmware foundation: SDK, dependencies, build system, memory layout | Reproducible standalone S2/S3 baselines; common SDK and S3 memory budget justified | Partial — offline SDK/size/memory inventory and Arduino-component decision recorded; RF comparison and common-SDK build open |
+| R0 | Independent RF baselines (§8.12) and common firmware foundation: SDK, dependencies, build system, memory layout | Reproducible standalone S2/S3 baselines; common SDK and S3 memory budget justified | Partial — S2 and S3 standalone ESP-SDR builds pass offline; SDK/size/memory inventory and Arduino-component decision recorded; RF comparison and common-SDK build open |
 | R1 | ESP32-S3 bring-up with Flipper UART, power, reset, capability query (start in parallel with R0) | Flipper controls S3 stably | Board available and connectable per operator; not yet accepted |
 | R2 | Unified Radio HAL | One RF ownership interface; no duplicate driver paths | Not accepted; future work |
 | R3 | Radio Resource Kernel | Task queue, RF arbitration, timing, fault recovery | Not accepted; future work |
@@ -768,6 +768,10 @@ are in the R0 evidence report linked in §8.10.
   query remain unverified. NoModem's console uses USB-Serial-JTAG, not the CH343 UART0 bridge.
 
 ### 8.12 Independent RF characterization campaign (RF0–RF6)
+
+The detailed 7-stage / 25-experiment execution plan (E01–E25, benchmark matrix, software
+module layout, required figures and the first-round checklist) is canonical in
+[`docs/rf_characterization_campaign.md`](rf_characterization_campaign.md).
 
 **Scientific objective.** Separate board-level RF performance, firmware implementation,
 transport limitations and later integration losses. The two boards are experimental systems,

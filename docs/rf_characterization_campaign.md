@@ -1,0 +1,245 @@
+# ESP32-S2 / S3 RF Characterization Campaign
+
+Status: **plan only** — no flashing, no on-device measurement, no results.
+Canonical detailed execution plan for roadmap §8.12 of
+[`sdr_lte_integration_plan.md`](sdr_lte_integration_plan.md). The roadmap owns stage gates;
+this document owns experiment IDs, matrices, tooling layout and reporting requirements.
+
+## 1. Overall design
+
+This is a benchmark campaign, not a contest to see which board has a stronger signal. It
+measures both boards under independent operation, mutual communication, SDR reception and
+Flipper control, with an explicit separation of four comparisons:
+
+| Comparison | Scientific question |
+| --- | --- |
+| S2 → S3 and S3 → S2 | Is bidirectional communication performance asymmetric? |
+| Router → S2 and Router → S3 | With one common reference source, how do the receive paths differ? |
+| USB vs Flipper | What data-rate and timing overhead does Flipper mediation add? |
+| Standalone S3 vs unified-firmware S3 | Does firmware integration degrade previously verified capability? |
+
+The second comparison is essential: swapping transmitter and receiver between the two boards
+alone cannot separate transmit ability from receive ability. Every Wi-Fi and SDR benchmark
+therefore uses the router (or another independent owned/authorized reference source) as a
+common source in addition to board-to-board tests.
+
+Available equipment: the two ESP32 boards, one router as common reference, a PC, and the
+Flipper. Both boards can alternate between standard Wi-Fi transmitter and receiver. Choose
+the connection path per experiment. No professional RF instrument is needed for Stages 0–5;
+Stage 6 requires calibrated equipment.
+
+## 2. Complete experiment list (7 stages, 25 tests)
+
+### Stage 0 — Hardware and communication baseline (P0)
+
+| ID | Experiment | Measurements |
+| --- | --- | --- |
+| E01 | Hardware identification | Chip/module/revision, flash, PSRAM, antenna type |
+| E02 | Direct USB connection | Enumeration, communication, firmware identity |
+| E03 | Flipper connection | UART communication, supply, capability query |
+| E04 | Baseline firmware | Independent Wi-Fi and ESP-SDR builds for both boards; restore-image verification |
+
+Both boards must be controllable independently from the PC before the Flipper path is tested.
+The existing `tools/build_espsdr_s2.ps1` and `tools/build_espsdr_flipper.ps1` target S2;
+S3 standalone build support is a prerequisite software task. Vendor upstreams remain read-only.
+
+### Stage 1 — Wi-Fi RF communication capability (P0)
+
+| ID | Experiment | Measurements |
+| --- | --- | --- |
+| E05 | Common source reception | RSSI distribution under the same router signal |
+| E06 | Reciprocal link | S2→S3 and S3→S2 reception and communication performance |
+| E07 | Channel dependence | Performance across Wi-Fi channels |
+| E08 | Distance dependence | RSSI and reception rate vs distance |
+| E09 | Antenna orientation | Antenna direction and polarization effects |
+| E10 | CSI quality | CSI availability, amplitude stability, repeatability |
+
+First-round Wi-Fi benchmark matrix (scalable; common source, both boards separately):
+
+| Factor | Levels |
+| --- | --- |
+| Wi-Fi channel | CH 1, CH 6, CH 11 |
+| Reference-source to receiver distance | 0.5 m, 1 m, 2 m, 3 m, 5 m |
+| Paired repetitions | 5 |
+| Observation per run | 30 s |
+| Total runs | 90 |
+| Net observation time | 45.0 min |
+
+The 45 min excludes cabling, configuration, device swaps, data export, the separate
+bidirectional link tests and antenna-orientation tests. Expected result: RSSI vs distance with
+repetition error bars for S2 and S3. **Do not infer absolute receive sensitivity from distance** —
+indoor reflection, multipath and antenna directionality dominate. Every figure must retain raw
+values and repeated-measurement dispersion, not only a best-run screenshot.
+
+### Stage 2 — SDR reception and spectrum capability (P0)
+
+| ID | Experiment | Measurements |
+| --- | --- | --- |
+| E11 | Known signal detection | Whether a known Wi-Fi signal is identified correctly |
+| E12 | Frequency response | Spectral position and verifiable receive range |
+| E13 | Signal bandwidth | Spectrum integrity at different sample rates |
+| E14 | Noise and SNR | Background spectrum, relative noise, signal-to-noise ratio |
+| E15 | Gain response | Gain change, linear region, saturation fraction |
+
+Use the two boards against each other: one transmits normal, standards-compliant traffic on an
+owned Wi-Fi network; the other runs ESP-SDR. Compare background vs reference-traffic spectra.
+Ordinary Wi-Fi transmission cannot cover ESP-SDR's full extended tuning range, so E12's first
+round validates only bands with a known signal. Absence of a signal elsewhere is **not** evidence
+that the hardware cannot receive there.
+
+### Stage 3 — IQ sampling and compute performance (P1)
+
+| ID | Experiment | Measurements |
+| --- | --- | --- |
+| E16 | Sampling rate | Actual sample rate and acquisition time |
+| E17 | Snapshot size | Maximum valid IQ sample count |
+| E18 | Capture coverage | Valid-sample fraction during continuous observation |
+| E19 | FFT performance | FFT processing speed, spectrum update rate |
+
+Capability differences documented by the pinned `vendor/esp-sdr` (`3ab3b65`) README and
+`docs/iq-stream.md`; these are upstream claims to be re-verified on the pinned build and on
+real hardware:
+
+| Capability | S2 | S3 |
+| --- | --- | --- |
+| Nominal maximum snapshot rate | 80 MS/s | 80 MS/s |
+| Maximum snapshot samples | 12,284 | 16,380 |
+| Theoretical max snapshot at 16 MS/s | 0.768 ms | 1.024 ms |
+| Native USB continuous capture | not supported | supported |
+| CPU cores | 1 | 2 |
+
+S3 upstream also supports a decimated continuous IQ USB output at roughly 15.625–250 kS/s. This
+is **not** the same as 16 MS/s internal capture; verify it against the pinned revision and
+hardware before treating it as a measured capability.
+
+### Stage 4 — Flipper system performance (P1)
+
+| ID | Experiment | Measurements |
+| --- | --- | --- |
+| E20 | USB vs Flipper | Latency, effective data rate, data integrity |
+| E21 | Long-duration observation | 30/60 min stability, memory trend |
+| E22 | Repeated task lifecycle | Repeated start/stop, resource restoration |
+
+E20 must keep the same reference signal and observation configuration, and record counters on
+both the ESP32 and Flipper sides where available. If the two transports require different
+firmware, compare only end-to-end system behavior; do not attribute every difference to UART.
+
+### Stage 5 — Synthesis and unified-firmware regression (P1)
+
+| ID | Experiment | Measurements |
+| --- | --- | --- |
+| E23 | Independent benchmark comparison | All common S2/S3 metrics, uncertainty and capability boundaries |
+| E24 | Unified firmware regression | Standalone S3 vs future unified-firmware S3 |
+
+Freeze data and acceptance criteria after E23. Execute E24 only after the unified firmware exists.
+
+### Stage 6 — Professional RF calibration (P2, non-blocking)
+
+| ID | Experiment | Measurements |
+| --- | --- | --- |
+| E25 | Calibrated RF characterization | Absolute sensitivity, full frequency response, absolute power, dynamic range, frequency accuracy |
+
+Only with suitable signal generators, spectrum analyzers and contained RF fixtures. Its absence
+does not block Stages 0–5; unmeasured absolute quantities must be labeled, never invented.
+
+## 3. Software modules (proposed layout; implement incrementally)
+
+Do not create another repository. Add benchmark support to FlipperGotchi and reuse
+`tools/espsdr_probe.py`, the SDR bridge and the Flipper action runner wherever possible.
+
+```text
+firmware/esp32_firmware/rf_benchmark/   shared S2/S3 standard Wi-Fi benchmark firmware
+tools/build_espsdr_s3.ps1               S3 standalone ESP-SDR build
+tools/rf_benchmark_runner.py            experiment execution
+tools/rf_benchmark_manifest.py          per-run configuration and provenance records
+analysis/analyze_rf_benchmark.py        per-run statistics
+analysis/compare_rf_boards.py           paired S2/S3 comparison and figures
+experiments/sdr_integration/rf_benchmark/   configurations and results
+experiments/sdr_integration/baseline/       frozen independent baselines
+experiments/sdr_integration/reports/        charts and statistical reports
+tests/test_rf_benchmark.py                  offline tests
+```
+
+Implemented so far: `tools/build_espsdr_s3.ps1`, `tools/rf_benchmark_manifest.py`,
+`analysis/analyze_rf_benchmark.py`, `analysis/compare_rf_boards.py` and
+`tests/test_rf_benchmark.py`. The shared S2/S3 Wi-Fi benchmark firmware, `rf_benchmark_runner.py`
+and on-device execution remain future work. Paths above are the target layout, not proof that
+every module exists. Raw captures stay outside Git under the
+[evidence policy](evidence_policy.md); commit only sanitized manifests, tables, aggregate
+figures and acceptance reports.
+
+Manifest schema (`rf-bench-v1`) records run/experiment IDs, board, chip, firmware hash and SDK,
+transport, reference-source calibration status, conditions, timestamps, numeric metrics, failure
+flags and raw-evidence availability. The analyzer emits per-condition median/MAD/min/max; the
+comparator pairs identical conditions across boards and emits a dependency-free SVG. Neither
+tool invents missing data or converts an accepted command into a measured RF capability.
+
+## 4. Required figures
+
+| Figure | Content |
+| --- | --- |
+| Fig. 1 | Hardware and benchmark experiment architecture |
+| Fig. 2 | Wi-Fi RSSI and reception rate vs distance |
+| Fig. 3 | Channel and antenna-orientation dependence |
+| Fig. 4 | SDR spectrum and reference-signal detection |
+| Fig. 5 | SNR, gain, saturation and relative noise |
+| Fig. 6 | IQ snapshot length and capture coverage |
+| Fig. 7 | FFT and signal-processing performance |
+| Fig. 8 | USB vs Flipper transport performance |
+| Fig. 9 | Long-duration stability |
+| Fig. 10 | Independent S2/S3 performance and later unified-firmware comparison |
+
+## 5. First round — minimum closed loop, not all 25 experiments
+
+Priority: **E01–E05 and E11**. Hardware identification, independent firmware builds, common-source
+reception, and known-signal spectrum verification. Only after these pass, expand to full parameter
+sweeps, reciprocal tests, sampling performance and Flipper transport.
+
+- [ ] Connect S3 directly to the PC; identify module, USB interface, flash, PSRAM and antenna.
+- [x] Complete the S3 standalone ESP-SDR build (offline build PASS: `esp_sdr.bin` 675,056 B,
+      SHA-256 `d0b40288…`; see [`build_s3_2026-12-20.md`](../experiments/sdr_integration/build_s3_2026-12-20.md)).
+      S2 image and restore images are retained; vendor upstreams were not modified. Flashing and
+      on-device `INFO` stay pending.
+- [ ] Verify `INFO` / `CAPS` / `LIMITS` on both boards to establish real firmware capability.
+- [ ] Run the common-source Wi-Fi reception test: fixed channel, distance and orientation, five paired repetitions.
+- [ ] Run the common-source SDR spectrum test: confirm the reference Wi-Fi signal is visible on both boards.
+- [ ] Establish unified data recording and automatic analysis; generate the first S2/S3 comparison figure.
+      Schema, analyzer and comparator are implemented and unit-tested; no real run data exists yet.
+- [ ] Verify S3–Flipper communication: safe wiring and supply first, then repeat the independent tests.
+
+Existing capability query commands (implemented in `tools/espsdr_probe.py`):
+
+```bash
+python tools/espsdr_probe.py --port COMX info
+python tools/espsdr_probe.py --port COMX caps
+python tools/espsdr_probe.py --port COMX limits
+```
+
+Replace `COMX` with the actual port. These require the board to enumerate correctly.
+
+## 6. Research route
+
+```text
+Independent RF Benchmark      current task: S2/S3 physical capability
+Independent Firmware Benchmark  Wi-Fi / SDR functional baselines
+Flipper System Benchmark        transport and system performance
+Unified Radio OS                single S3 firmware
+Regression Benchmark            quantify integration cost
+Autonomous Radio Agent          optimal information gathering under resource constraints
+```
+
+## 7. Current status and blockers (2026-12-20)
+
+- Remote roadmap is synced to a single `master` branch.
+- R0 offline evidence exists: NoModem image sizes and fixed-memory headroom
+  (`experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md`) and the Arduino/IDF
+  common-SDK decision (`experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md`).
+- The S3 board attached on 2026-12-20 failed USB enumeration (`VID_0000:PID_0003`,
+  configuration descriptor failure); no valid port was exposed. E01/E02/E03, E05 and E11
+  therefore cannot start until the board is reconnected through its native USB port.
+- S3 standalone ESP-SDR build support was added via `tools/build_espsdr_s3.ps1`; the offline
+  build passed and is recorded in
+  [`build_s3_2026-12-20.md`](../experiments/sdr_integration/build_s3_2026-12-20.md).
+  No flashing was performed.
+- Benchmark manifest/analysis scaffolding is implemented and covered by offline tests, but no
+  real S2/S3 run data, comparison figure or RF measurement exists for this campaign.

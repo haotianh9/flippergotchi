@@ -140,6 +140,9 @@ Code is separated by **where it runs**:
   - `docs/sdr_lte_integration_plan.md` — ESP-SDR Phase 1/2 completed on ESP32-S2; next milestone
     is the §8 Unified Radio OS feasibility work (S3 bring-up, common SDK, static memory layout,
     raw-ADC/Wi-Fi coexistence). Authorized TX remains lab-gated.
+  - `docs/rf_characterization_campaign.md` — canonical 7-stage / 25-experiment S2/S3 RF benchmark
+    (E01–E25): hardware/transport baselines, common-source Wi-Fi and SDR tests, IQ/FFT performance,
+    Flipper overhead, unified-firmware regression, and the first-round E01–E05/E11 checklist.
   - `docs/radio_state_restore_acceptance.md` — hardware evidence for stop / disconnect / router
     fallback / crash recovery, including startup `stopscan` and `radio_state` events
   - `pentest/docs/auto_agent_data_summary.md`
@@ -456,7 +459,7 @@ policy ladder it is nevertheless auto-eligible once the owned-target plan is rea
 
 The next system milestone is single-image Radio OS feasibility, not another user-facing firmware
 switching workflow. S3 is the primary integration platform and S2 is the independent reference.
-First establish [independent RF baselines](docs/sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6)
+First establish [independent RF baselines](docs/rf_characterization_campaign.md)
 and verify both Flipper transport paths. R0 common-SDK and static-memory work can run in parallel
 with R1 S3 bring-up; accept integration only against retained standalone baselines.
 

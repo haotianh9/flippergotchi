@@ -131,7 +131,8 @@ See `learning/README.md` for details.
 
 - `vendor/` — upstream reference repos (read-only submodules)
 - `docs/` — shared cross-cutting docs (architecture, validation matrix, hardware guide, report,
-  SDR/LTE integration plan in `docs/sdr_lte_integration_plan.md`)
+  SDR/LTE integration plan in `docs/sdr_lte_integration_plan.md`, and the detailed S2/S3 RF
+  benchmark campaign in `docs/rf_characterization_campaign.md`)
 - `experiments/` — retained experiment data referenced by both tracks
 - `shared/` — empty placeholder from the original development plan; no protocol
   schemas live here. The real command/telemetry surface is defined in

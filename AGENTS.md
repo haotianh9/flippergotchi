@@ -12,6 +12,7 @@
 | How to connect hardware | [Hardware Connection](#hardware-connection) |
 | How to run an action | [Run Actions](#run-actions) |
 | Walk Survey / framed archive | [walk_survey.md](docs/walk_survey.md) |
+| S2/S3 RF benchmark campaign | [rf_characterization_campaign.md](docs/rf_characterization_campaign.md) |
 | Host stream / framed export | [USB CDC Stream](#usb-cdc-stream) |
 | How to pull and analyze logs | [Pull & Analyze](#pull--analyze-logs) |
 | Radio cleanup acceptance | [radio_state_restore_acceptance.md](docs/radio_state_restore_acceptance.md) |
