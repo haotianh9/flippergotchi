@@ -1,185 +1,96 @@
 # FlipperGotchi — Project Structure
 
-FlipperGotchi separates code by **where it runs**, and keeps study content in two tracks.
+This page owns **where code and data live**. [README](README.md) is the user entry point;
+[docs/README.md](docs/README.md) assigns technical document ownership. The
+[Radio OS roadmap](docs/sdr_lte_integration_plan.md) alone owns future R0–R10 stage gates.
 
-## Code Buckets
+## Device code — firmware
 
-### 1. `firmware/` — device-side code
+| Location | Responsibility |
+| --- | --- |
+| [firmware/flipper_app/](firmware/flipper_app) | FAP, operator UI, action catalog, UART, storage, telemetry and current policy |
+| `firmware/esp32_firmware/ESP32Marauder/` | Ignored working clone of the pinned owned fork; existing Wi-Fi image, not the clean vendor reference |
+| [firmware/esp32_firmware/sdr_bridge/](firmware/esp32_firmware/sdr_bridge) | Owned overlay for the separate RX-only ESP-SDR image |
+| [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
+| [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
+| [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
+| `firmware/esp32_firmware/unified/` | **Planned, not present.** Future single ESP-IDF runtime; create incrementally only when R2 work starts |
 
-Everything that runs on hardware.
+Start with the [ESP32 firmware index](firmware/esp32_firmware/README.md) and
+[dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP
+service inventory belongs in [architecture](docs/flippergotchi_architecture.md).
 
-- `firmware/flipper_app/` — Flipper Zero app (unified action catalog, three-mission agent core —
-  Survey / Owned Link / Protocol Lab, services, two-level UI)
-- `firmware/esp32_firmware/ESP32Marauder/` — ignored owned Marauder working clone
-- `firmware/esp32_firmware/sdr_bridge/` — owned ESP-SDR build-time UART overlay (separate image)
-- `firmware/usb_cdc_probe/`, `firmware/usb_csi_probe/` — ESP32 probe sketches used during bring-up
+## Host tools — tools
 
-### 2. `tools/` — host ↔ hardware
+Hardware-facing orchestration, build/export, and repository verification. Keep filenames
+stable for existing scripts, CI and reproducible experiments; new tools should reuse
+`fgflipper.py` for Flipper connection/storage and the existing shared protocol modules.
 
-Scripts that talk to the Flipper or the ESP32 over USB/serial. They build, flash, push, pull, and
-drive actions, but they do not analyse data.
+| Purpose | Existing entry points |
+| --- | --- |
+| Build and package reference images | `build_v08_release.ps1`, `build_espsdr_s2.ps1`, `build_espsdr_s3.ps1`, `build_espsdr_flipper.ps1`, `build_rf_benchmark.ps1`, packaging helpers |
+| Device lifecycle and retrieval | `run_flippergotchi_action.py`, `pull_flippergotchi_logs.ps1`, `listen_flippergotchi_stream.py`, archive/export helpers |
+| SDR and RF reference measurements | `espsdr_probe.py`, `flipper_sdr_bridge.py`, `flipper_sdr_uart_soak.py`, `rf_benchmark_runner.py`, `rf_benchmark_manifest.py` |
+| Reproducibility and experiments | `run_ab_trials.py`, `run_packet_repeatability.py`, `export_walk_survey.py`, `report_walk_bundle.py` |
+| Integrity | `check_doc_links.py`, `check_reward_parity.py`, `check_no_secrets.py`, manifest verification helpers |
 
-- `build_v08_release.ps1` — one-pass Flipper + ESP32 release build (historical name; emits the
-  current v1.0 FAP)
-- `push_flippergotchi_fap.py`, `push_v08_release_to_flipper.py`, `blind_flash_v08_via_flipper.py`
-- `package_esp_flasher_bundle.py` — build the ESP Flasher bundle
-- `pull_flippergotchi_logs.ps1` — pull logs from the Flipper SD
-- `clean_flippergotchi_logs.ps1`
-- `run_flippergotchi_action.py`, `run_packet_repeatability.py` — drive actions on the Flipper
-- `run_ab_trials.py` — randomised multi-location A/B harness (adaptive `Auto` vs baseline `Bench`);
-  writes a per-location manifest under `experiments/ab_multilocation/`
-- `listen_flippergotchi_stream.py` — read the live USB CDC stream
-- `provision_marauder_wifi.py` — provision Wi-Fi on the ESP32 over serial
-- `espsdr_probe.py` — PC-direct ESP-SDR probe client (Phase 1 of
-  `docs/sdr_lte_integration_plan.md`): SYNC/INFO/CAPS/FREQ/CAP16/CAP20/SPEC with CRC32 checks
-- `build_espsdr_s2.ps1` — build ESP-SDR for ESP32-S2 from the read-only `vendor/esp-sdr` submodule
-- `build_espsdr_flipper.ps1` — build the Phase 2 Flipper bridge firmware: copies `vendor/esp-sdr`
-  to a throwaway work dir, applies `firmware/esp32_firmware/sdr_bridge/` (fgcap/fgradio/fgsdr
-  bridge, UART0 115200), builds `build-flipper` without touching the submodule
-- `flipper_sdr_bridge.py` — host client for the bridge protocol (cap/config/spectrum/power/snapshot)
-- `package_espsdr_flash_bundle.py` — stage the ESP-SDR ESP-IDF flash bundle + esptool command
-  (staging only; flashing needs explicit approval and manual BOOT/RESET recovery)
-- `write_router_speed_test_config.py`, `router_speed_test_receiver.py` — router speed-test rig
+Full operation and approval boundaries: [AGENTS.md](AGENTS.md), [hardware guide](docs/current_hardware_development_guide.md).
+The tool directory is not an independent analysis framework.
 
-**`fgflipper.py`** is the shared helper for this folder. `detect_flipper_control_port()` and
-`open_storage()` live there once instead of being copied into four scripts; `ensure_ufbt_scripts()`
-puts the uFBT CLI scripts on `sys.path` idempotently. Every script here adds its own directory to
-`sys.path` and then imports it.
+## Offline analysis — analysis
 
-### 3. `analysis/` — on-computer analysis (no hardware)
+Pure processing of retained or synthetic data; no radio control.
 
-Pure offline processing of captured data.
+| Purpose | Existing entry points |
+| --- | --- |
+| Common logs, evidence and reports | `analyze_flippergotchi.py`, `write_flippergotchi_latex_report.py`, `fgutil.py` |
+| Wi-Fi measurement and authorized offline evidence review | Wireshark/export/inspection and bounded own-network analysis tools |
+| Scheduler and statistics | `belief_model.py`, `calibrate_scheduler.py`, `replay_scheduler.py`, `analyze_ab_trials.py`, `shadow_stop_eval.py` |
+| Walk / UART health | `analyze_walk_survey.py`, UART audit and verification helpers |
+| RF reference comparison | `analyze_rf_benchmark.py`, `compare_rf_boards.py` |
 
-- `analyze_flippergotchi.py` — parse logs/telemetry/windows into summaries
-- `export_wireshark.py`, `inspect_wireshark.py`, `verify_wireshark_setup.py` — pseudo-PCAP tooling
-- `inspect_raw_80211_pcap.py` — raw 802.11 PCAP inspector
-- `extract_handshake.py` — raw 802.11 pcap → hashcat mode 22000 (FCS + QoS aware)
-- `calibrate_scheduler.py` — Phase-1 scheduler calibration from retained windows JSONL
-- `replay_scheduler.py` — replay retained windows through the scheduler policy and
-  compare candidate policies (carries a line-cited Python port of `channel_scheduler.c`)
-- `analyze_ab_trials.py` — aggregate A/B manifests: new BSSIDs/min with a bootstrap 95% CI; refuses
-  to claim a win below 3 trials per arm
-- `write_flippergotchi_latex_report.py` — LaTeX report writer
-- `clean_flippergotchi_report.ps1`
-- `audit_handshake.py` — guardrailed own-network handshake audit (Lesson 21)
-- `bench_pmk.py` — measures real PMK-derivation implementations (hashlib, `cryptography`,
-  `pycryptodome`, `passlib`, node, `openssl` CLI, multiprocessing) and candidate generators.
-  Each backend is verified against the 802.11i test vector before it is timed, so the numbers
-  quoted in the handshake-audit topic are measured rather than estimated
+Prefer shared utilities for parsing/metadata over duplicate implementations. Tool-specific
+procedures and metric definitions belong with their [experiment designs](experiments/README.md).
 
-**`fgutil.py`** is the shared helper for this folder, holding the single implementation of the PCAP
-reader (`read_pcap`) and the 802.11 frame helpers (`data_header_length`, `is_qos_data_subtype`,
-`executable_exists`). Import it the same way:
+## Tests and evidence
 
-```python
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fgutil
-```
+- [tests/](tests) owns offline tests, including SDR bridge, UART soak, RF benchmark and
+  analysis regressions; [tests/fixtures/](tests/fixtures) contains tracked synthetic fixtures.
+- [experiments/](experiments/README.md) owns measurement manifests and sanitized reports.
+  It is not a second source of implementation plans. The [evidence policy](docs/evidence_policy.md)
+  governs raw data and teaching references; raw captures stay outside Git.
+- [CI workflow](.github/workflows/build.yml) builds the FAP and runs repository/analysis checks.
+  A passing CI build is not hardware acceptance.
 
-### 4. `experiments/` — retained run data
+## Content tracks
 
-Raw captures are ignored here; a fresh clone keeps manifests and sanitized derived reports. The tracked
-synthetic substitute is `tests/fixtures/minimal_run/`. See `docs/evidence_policy.md`.
-
-- `flipper_sd/` — dated `devrun_*` bundles plus `supplemental/`
-- `experiments/flipper_sd/CAPTURES.md` — index of every `raw_frames/*.pcap`: frames, EAPOL-Key
-  count, mode-22000 records, SSID. Only one of 25 carries a handshake, so check here before
-  searching for evidence
-- `scheduler_optimization/` — the auto-agent improvement record: progress table, the offline
-  reward validation, and the hardware verification. Start at
-  `experiments/scheduler_optimization/README.md`
-- `ab_multilocation/` — the randomised multi-location A/B runbook plus collected `ab_*` bundles
-- `uart_diagnostics_2026-11-20/` — committed derived report for the Experiment 1 UART-counter
-  hardware matrix (`uart_diagnostics.md`/`.json`), generated by
-  `analysis/audit_uart_diagnostics.py`
-- `walk_survey/` — exported one-start passive Walk Survey bundles (raw, git-ignored) and their
-  committed analysis; see `docs/walk_survey.md`, `tools/export_walk_survey.py`,
-  `tools/verify_walk_manifest.py`, `analysis/analyze_walk_survey.py`,
-  `tools/report_walk_bundle.py` (one-command offline review) and
-  `analysis/shadow_stop_eval.py`
-- `sdr_integration/` — S2 direct USB and Flipper UART SDR build/acceptance evidence
-- `uart_stress/` — attempted synthetic UART stress reports and unresolved acceptance
-
-- `experiments/flipper_sd/validation_snapshot_2026-05-23.md` — historical baseline map
-
-## Content Tracks
-
-### Track 1: `pentest/` — Autonomous Penetration Testing
-
-Content for autonomous WiFi assessment: auto-agent, active scanning, EAPOL capture, deauth trials,
-and directed active operations against owned/targeted networks.
-
-- `pentest/docs/` — auto-agent policy/data summary, Marauder CSI UART API proposal
-- `pentest/experiments/EXPERIMENT_INDEX.md` — classifies devrun baselines by pentest relevance
-
-See `pentest/README.md` for details.
-
-### Track 2: `learning/` — Educational
-
-A theory-first WiFi learning path built around retained current-hardware evidence.
-
-- `learning/notes/` — three merged cluster notes (`c1_rf_discovery`, `c2_owned_link`,
-  `c3_scheduler`) plus per-topic data packs under `<cluster>/data/<topic>/`
-- `learning/evidence/` — evidence bundles shared by more than one cluster, stored once
-- `learning/study_guides/` — WiFi study plan and template, future extensions
-- `learning/docs/` — Marauder bring-up notes, vendor notes
-- `learning/experiments/EXPERIMENT_INDEX.md` — classifies devrun baselines by lesson relevance
-
-See `learning/README.md` for details.
+[learning/](learning/README.md) contains the Wi-Fi curriculum, three merged lesson notes,
+teaching data references and future extensions. [pentest/](pentest/README.md) indexes
+authorized assessment research and the existing Wi-Fi agent. Both use common code
+and evidence, not duplicated firmware trees.
 
 ## Shared (root level)
 
-- `vendor/` — upstream reference repos (read-only submodules)
-- `docs/` — shared cross-cutting docs (architecture, validation matrix, hardware guide, report,
-  SDR/LTE integration plan in `docs/sdr_lte_integration_plan.md`, and the detailed S2/S3 RF
-  benchmark campaign in `docs/rf_characterization_campaign.md`)
-- `experiments/` — retained experiment data referenced by both tracks
-- `shared/` — empty placeholder from the original development plan; no protocol
-  schemas live here. The real command/telemetry surface is defined in
-  `firmware/flipper_app/services/*.h` and documented in
-  `docs/flippergotchi_architecture.md`
-- `release/` — release artifacts
-- `out/` — build output and logs
+- [docs/](docs/README.md): canonical documentation, report source and generated fragments.
+- [vendor/](vendor): pinned read-only upstream references. The owned Marauder fork is a
+  separate dependency; no new reference project becomes a submodule merely because it
+  appears in the roadmap.
+- `.workbuddy-ai/`: agent tooling/history, not product documentation or a roadmap.
+- `tmp/`, `out/` and `release/`: local working/build artifacts, not tracked source directories.
+
+Do not create a `shared/` placeholder or a second command-schema owner. Current command
+definitions live with the firmware; future shared interfaces belong to the implemented
+unified components when those exist.
 
 ## Build
 
-Build the Flipper app:
-
-```
-cd firmware/flipper_app && ufbt
-```
-
-Build the Marauder v1.0 release artifacts (Flipper app + ESP32 firmware + flasher bundle):
-
-```
-powershell -ExecutionPolicy Bypass -File tools/build_v08_release.ps1
-```
-
-The ESP-SDR standalone/bridge builds are separate targets; see
-[firmware dependencies](firmware/esp32_firmware/DEPENDENCIES.md).
-The unified Radio OS is a roadmap, not a buildable firmware in this tree.
-
-Analyse a pulled capture directory:
-
-```
-python analysis/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir>
-```
-
-See the root `README.md` for full build, flash, and analysis instructions.
+See [README](README.md#build), [firmware index](firmware/esp32_firmware/README.md) and
+[hardware guide](docs/current_hardware_development_guide.md). Do not build a planned
+path or treat the independent reference builds as an accepted unified image.
 
 ## Security Posture
 
-This project supports both authorized penetration testing and educational use. Safety constraints
-that prevent garbage input, runaway durations, and undefined behavior are retained. Unnecessarily
-restrictive defaults that blocked legitimate authorized use have been streamlined. Lesson 21 adds a
-narrow, code-enforced exception for auditing your **own** access point only.
-
-In v1.0 the three missions are additionally bounded: **Survey** needs no authorization for passive
-observation, but its Auto policy may select a ready router-link action or an allowlisted
-`Active Deauth Trial`; **Owned Link** is router-transport-only, and **Protocol Lab** is passive-only
-and gated by a decisive
-`protocol_lab_authorized` flag (set by a deliberate manual EAPOL capture in-session, or by
-`protocol_lab_authorized=1` in `active_targets.txt`). Deauth is bounded and owned-network-only; in
-the Survey/Auto ladder it is auto-eligible only when a validated owned-target trial plan is ready,
-and it is never reached from the Owned-Link or Protocol-Lab mission loops. See
-`README.md` §*Authorization & Mission Safety* for the exact gate.
+Use the [action contract](docs/agent_action_contract.md) and [current agent scope](AUTONOMOUS_AGENT.md)
+for existing permissions. The [Radio OS roadmap](docs/sdr_lte_integration_plan.md) owns
+the future contained-lab and field boundaries. Do not duplicate or expand authorization
+rules in folder indexes.

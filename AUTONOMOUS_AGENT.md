@@ -117,7 +117,7 @@ ESP-SDR Phase 1 and Phase 2 passed on hardware (see
 the §8 **Unified Radio OS** feasibility work: ESP32-S3 bring-up, common SDK, static memory
 layout, and raw-ADC/Wi-Fi coexistence. This does not change the current auto policy: SDR actions
 remain manual-only until their own reliability evidence exists, and the autonomous scheduler is
-frozen until the Radio Resource Kernel can enforce RF, memory, CPU, and timing constraints.
+frozen until the Radio Resource Kernel can enforce RF, memory, CPU, and timing constraints. The future passive cross-protocol agent is R9; R8 is multi-service validation, and neither changes the current v1.0 Wi-Fi policy.
 
 ---
 

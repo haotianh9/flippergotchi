@@ -1,0 +1,56 @@
+# Documentation index
+
+Read [the repository README](../README.md) first. Each technical document below has a
+single responsibility; links, not copied status tables or competing roadmaps, connect them.
+
+## System design and execution
+
+| Question | Authoritative source |
+| --- | --- |
+| What is the next system milestone and eventual unified architecture? | [Radio OS roadmap](sdr_lte_integration_plan.md), especially §8 (R0–R10) |
+| What does the current FAP / ESP32 actually implement? | [Implemented architecture](flippergotchi_architecture.md) |
+| Which functions are hardware-accepted, partial, or open? | [Validation matrix](flippergotchi_validation_matrix.md) |
+| How are current hardware images built, deployed and recovered? | [Hardware development guide](current_hardware_development_guide.md) |
+| Which dependencies and firmware images exist? | [Firmware index](../firmware/esp32_firmware/README.md), [pins](../firmware/esp32_firmware/DEPENDENCIES.md) |
+| Where should new code live? | [Project structure](../PROJECT_STRUCTURE.md) |
+| How should an agent run approved work? | [AGENTS.md](../AGENTS.md) |
+
+## Experiments and contracts
+
+| Subject | Authoritative source |
+| --- | --- |
+| Independent S2/S3 RF benchmark design (E01–E25) | [RF characterization campaign](rf_characterization_campaign.md) |
+| Actual experimental evidence | [Experiment index](../experiments/README.md), [SDR/R0 evidence](../experiments/sdr_integration/README.md) |
+| Current autonomous behavior | [Agent scope](../AUTONOMOUS_AGENT.md), [action contract](agent_action_contract.md) |
+| Wi-Fi scheduler objective and research | [Optimization specification](../AUTONOMOUS_AGENT_OPTIMIZATION.md) |
+| Long-run passive data collection and comparison | [Walk Survey](walk_survey.md) |
+| Transport throughput and retention limits | [Hardware bandwidth constraints](current_hardware_bandwidth_constraints.md) |
+| Stop, disconnect and fault recovery | [Radio-state acceptance](radio_state_restore_acceptance.md) |
+| Data ownership, raw captures and fixtures | [Evidence policy](evidence_policy.md) |
+
+The Radio OS roadmap is a forward **plan**, not an implementation inventory. The RF
+campaign is the detailed experimental design, not an alternative roadmap. The existing
+Wi-Fi agent research and lesson completion remain separate workstreams.
+
+## Reports
+
+[flippergotchi_report.tex](flippergotchi_report.tex) is the stable LaTeX report template.
+The existing offline writer regenerates analysis fragments using an actual retained run:
+
+```sh
+python analysis/write_flippergotchi_latex_report.py <pull_dir> --full-summary <summary.json> --long-summary <long_summary.json>
+```
+
+Compile the template with the existing LaTeX workflow after generating the fragments.
+[generated/](generated) contains derived report fragments and historical measurement
+summaries, not editable sources of current implementation truth.
+
+## Historical and learning references
+
+- [November 20 experiment design](next_experiments_2026-11-20.md): dated Wi-Fi/UART campaign; use current evidence and Walk Survey for status.
+- [Historical simulation note](../flipper_test_simulation.md): superseded planning artifact; not an operating guide.
+- [Learning track](../learning/README.md): current curriculum, distinct from future radio research.
+- [Authorized assessment research index](../pentest/README.md).
+
+Keep original measurements and dated reports unchanged; update their interpretation in
+the validation matrix, not by retroactively editing experimental results.

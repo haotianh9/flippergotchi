@@ -1,0 +1,23 @@
+# SDR integration and Radio OS evidence
+
+This is an evidence index, **not a second roadmap**. The
+[Radio OS roadmap](../../docs/sdr_lte_integration_plan.md) owns R0–R10 and the
+[RF characterization campaign](../../docs/rf_characterization_campaign.md) owns E01–E25.
+
+| Record | Evidence tier / scope |
+| --- | --- |
+| [Initial baseline](baseline.md), [build notes](build_notes.md) | Restore provenance, standalone toolchain |
+| [Phase 1 S2 validation](phase1_validation_2026-12-19.md) | Local direct-USB RX hardware evidence |
+| [Phase 2 bridge validation](phase2_validation_2026-12-19_141506/report.md) | Bridge and protocol checks |
+| [Phase 2 short-run UART acceptance](phase2_uart_acceptance_final_20261219_234724/report.md) | Local Flipper-path hardware pass: 30 repeated actions; not a 30-minute continuous soak |
+| [Phase 2 tool-mechanics dry run](phase2_soak_dryrun_2026-12-19_153347/soak.json) | Tool validation only, not the acceptance gate |
+| [S3 reference build](build_s3_2026-12-20.md) | Build-only, no S3 measurement |
+| [S2/S3 RF benchmark builds](build_rf_benchmark_2026-12-20.md) | Build-only, synthetic tool checks; no RF measurement |
+| [Common SDK feasibility](r0_common_sdk_feasibility_2026-12-20.md) | Offline version-constraint evidence; no merged image |
+| [S3 memory baseline](r0_s3_memory_baseline_2026-12-20.md) | Standalone linker/size results; no merged memory proof |
+| [RF benchmark manifest format](rf_benchmark/README.md) | Measurement campaign receipts; no inferred calibration |
+
+Current acceptance is summarized by the [validation matrix](../../docs/flippergotchi_validation_matrix.md).
+New run results belong alongside these evidence files, with exact firmware/SDK/hash,
+board, transport and reference configuration, uncertainty, failed runs and artifact
+availability. Raw data and credentials stay outside Git.

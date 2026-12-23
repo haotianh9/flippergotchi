@@ -1,6 +1,6 @@
 # FlipperGotchi Validation Matrix
 
-This is the canonical current-hardware validation map for FAP `v1.0`, reviewed 2026-12-20.
+This is the canonical current-hardware validation map for FAP `v1.0`, reviewed 2026-12-23 (hardware evidence through 2026-12-20).
 Backend-specific functional acceptance does not imply scientific policy or combined-image acceptance.
 
 Status labels used here:
@@ -73,7 +73,9 @@ read.
 | SDR endurance / RF calibration | Open | Phase 2 was ~17 minutes repeated cycles, not a continuous 30-minute waterfall; no direct heap trend or known-emitter calibration |
 | Independent S2/S3 RF characterization (RF0–RF6) | Planned / open | [RF campaign](sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6); S2 functional evidence exists, S3 board available per operator; no calibrated paired comparison |
 | S3 Flipper bring-up (R1) | Available, not accepted | Operator reports connection possible; actual module, electrical setup and transport evidence pending |
-| Unified Radio OS / LTE | Not accepted | [Roadmap](sdr_lte_integration_plan.md): R0 offline baseline only; no common image or integrated S3/LTE hardware validation |
+| R0 common SDK / memory | Offline only | [SDK feasibility](../experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md), [S3 memory baseline](../experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md); pure-IDF direction selected, combined layout unverified |
+| Independent RF benchmark firmware | Build only | [Build receipt](../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md); no paired RF measurements |
+| Unified Radio OS / LTE / NR | Not accepted | [R0–R10 roadmap](sdr_lte_integration_plan.md): no common image or integrated S3 hardware validation |
 
 The 2026-12-10 long Walk dropped 135,889 UART bytes; its comparison is exploratory and the
 co-primary gate unavailable. See the [retained report](../experiments/walk_survey/reports/walk_soak_2026-12-10/walk_bundle_report.md).
@@ -109,7 +111,7 @@ layout and should not be followed literally):
 
 ## Current Honest Gaps
 
-The most important remaining gaps are:
+The current Wi-Fi curriculum gaps below remain open. System-wide next gates belong to the [Radio OS roadmap](sdr_lte_integration_plan.md), not this list:
 
 1. one accepted `Lesson 15` retained run with real `FGSCAN RESULT`
 2. one cleaner retained raw `EAPOL` frame-byte exemplar on the normal Flipper path

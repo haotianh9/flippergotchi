@@ -1,32 +1,26 @@
-# Experiments Data
+# Experiments — evidence index
 
-This folder keeps retained run data and firmware bring-up artifacts.
+This directory owns retained measurement manifests, sanitized results and reference-build
+receipts. It does not own the future development roadmap. Raw captures remain outside Git
+under the [evidence policy](../docs/evidence_policy.md); a tracked manifest is not proof
+that its raw files exist on a fresh clone.
 
-## Subtrees
+| Campaign | Evidence / entry point |
+| --- | --- |
+| Current Flipper-path validation and lesson source runs | [flipper_sd/](flipper_sd/README.md); [capture index](flipper_sd/CAPTURES.md) |
+| Direct ESP32 USB bring-up | [esp32_usb/](esp32_usb/README.md) |
+| Long passive Walk Survey and export | [walk_survey/](walk_survey); [runbook](../docs/walk_survey.md) |
+| Confirmatory multi-location Wi-Fi A/B | [ab_multilocation/](ab_multilocation/README.md); pilot exists, confirmatory result open |
+| Scheduler evaluation | [scheduler_optimization/](scheduler_optimization/README.md); [December trace](scheduler_optimization/fresh_trace_2026-12-10.md) |
+| UART health and synthetic stress | [diagnostics](uart_diagnostics_2026-11-20/uart_diagnostics.md), [stress attempt](uart_stress/attempt_2026-12-10.md) |
+| Host stream repair | [November report](host_stream_fix_2026-11-20/report.md) |
+| SDR and Radio OS feasibility | [sdr_integration/](sdr_integration/README.md): standalone/bridge acceptance, offline R0, independent RF baseline work |
 
-- `experiments/flipper_sd/`
-  - Flipper-path retained validation data
-  - current lesson-study source data
-  - see `experiments/flipper_sd/README.md`
-- `experiments/esp32_usb/`
-  - direct USB ESP32 bring-up and firmware proof runs
-  - see `experiments/esp32_usb/README.md`
-- `experiments/vendor_marauder_control_2026-05-20/`
-  - older vendor-control-side experimental material kept for project traceability
+Use the [validation matrix](../docs/flippergotchi_validation_matrix.md) for acceptance
+decisions. Use the [RF characterization plan](../docs/rf_characterization_campaign.md)
+and [Radio OS roadmap](../docs/sdr_lte_integration_plan.md) for prospective experiments.
 
-- `walk_survey/` — long-run passive survey, sanitized reports and [acceptance](../docs/walk_survey.md)
-- `uart_stress/` — synthetic stress attempt; valid source-frame acceptance still open
-- `uart_diagnostics_2026-11-20/` — UART diagnostic hardware matrix
-- `scheduler_optimization/` — [policy evidence](scheduler_optimization/README.md), including December replay comparison
-- `ab_multilocation/` — pilot and confirmatory A/B runbook; confirmatory data incomplete
-- `sdr_integration/` — ESP-SDR [build notes](sdr_integration/build_notes.md), Phase 1 and Phase 2 acceptance
-- `host_stream_fix_2026-11-20/` — historical host-stream validation
-
-For acceptance decisions use [the validation matrix](../docs/flippergotchi_validation_matrix.md);
-raw artifacts are governed by [the evidence policy](../docs/evidence_policy.md).
-
-## Boundary
-
-This folder is for data and experiment outputs only.
-
-Project documentation lives under `docs/`.
+Keep raw evidence, synthetic fixtures and derived reports distinct. Never treat a
+simulated run, build-only receipt or an upstream author report as a local RF result.
+Preserve existing run IDs and file paths when organizing data; record missing artifacts
+and failed trials rather than silently removing them.

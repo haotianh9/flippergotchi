@@ -34,7 +34,7 @@ UART reliability gate failed. Neither result establishes a policy advantage.
 
 The policy, eligibility and stopping thresholds remain unchanged pending matched evidence.
 Confirmatory multi-site A/B and synthetic UART stress acceptance remain open. Manual SDR
-actions are outside the current auto policy; the future resource-aware radio agent is R8 in
+actions are outside the current auto policy; the future resource-aware radio agent is R9 in
 [the Radio OS roadmap](docs/sdr_lte_integration_plan.md), not a completed v1.0 feature.
 
 ## 1. What This Agent Is

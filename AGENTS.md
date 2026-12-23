@@ -7,6 +7,10 @@
 
 | Need | Go to |
 |------|-------|
+| Canonical documentation ownership | [docs/README.md](docs/README.md) |
+| Radio OS R0–R10 (future) | [sdr_lte_integration_plan.md](docs/sdr_lte_integration_plan.md) |
+| ESP32 targets and pins | [firmware index](firmware/esp32_firmware/README.md) |
+| Experiment evidence | [experiments/README.md](experiments/README.md) |
 | How to build the Flipper app | [Build Commands](#build-commands) |
 | How to build/flash ESP32 firmware | [ESP32 Firmware](#esp32-firmware-build) |
 | How to connect hardware | [Hardware Connection](#hardware-connection) |
@@ -48,7 +52,7 @@ Flipper UI → UART → one installed ESP32 backend (Marauder OR ESP-SDR bridge)
 
 Development is on `master`. Follow the [validation matrix](docs/flippergotchi_validation_matrix.md)
 for current evidence and the [Radio OS roadmap](docs/sdr_lte_integration_plan.md) for integration work.
-R0 has an offline baseline only. Preserve historical evidence and distinguish CI, hardware and
+The canonical forward roadmap is R0–R10. R0 has offline build/SDK/memory evidence; S3 bring-up and the minimal no-reboot Wi-Fi/RX-SDR common image are unaccepted. Preserve historical evidence and distinguish CI, hardware and
 scientific acceptance. Do not infer a scheduler improvement from unreliable or unmatched data.
 
 ### Architecture Split
@@ -125,7 +129,7 @@ procedure are in
 
 ### Separate SDR backend builds
 
-See [firmware dependencies](firmware/esp32_firmware/DEPENDENCIES.md) and
+See the [firmware index](firmware/esp32_firmware/README.md), [firmware dependencies](firmware/esp32_firmware/DEPENDENCIES.md) and
 [SDR build notes](experiments/sdr_integration/build_notes.md). The profiles are distinct;
 no combined image exists, and a build-only task does not authorize flashing.
 

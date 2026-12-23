@@ -45,34 +45,11 @@ change the ESP32 backend. Building/staging does not authorize flashing.
 
 ## Keep This Doc Set Small
 
-The top-level source-of-truth set is now intentionally small:
-
-- `README.md`
-  - product overview, build basics, and repo entry points
-- `docs/flippergotchi_architecture.md`
-  - how the Flipper app, ESP32 firmware, logs, and analyzer fit together; the canonical service
-    inventory, outer-mode map, and ESP32 command/telemetry surface
-- `docs/flippergotchi_validation_matrix.md`
-  - what is accepted, partial, or still missing on current hardware
-- `docs/current_hardware_development_guide.md`
-  - roadmap, deployment workflow, and next implementation order
-- `docs/current_hardware_bandwidth_constraints.md`
-  - raw-ish capture and UART/USB/SD retention limits
-- `pentest/docs/auto_agent_data_summary.md`
-  - compact signal/dataset summary for the next auto-agent design pass
-- `AUTONOMOUS_AGENT.md`
-  - frozen scope decision for the on-device Auto Agent
-- `AUTONOMOUS_AGENT_OPTIMIZATION.md`
-  - agent objective, belief model, and the improvement plan
-- `AGENTS.md`
-  - instruction set for any AI agent working on this repo
-- `learning/study_guides/flippergotchi_wifi_study_plan.md`
-  - lesson order and curriculum boundary
-- `learning/notes/`
-  - lesson-by-lesson theory plus curated retained data
-
-Each fact lives in exactly one of those files; the others link to it. Everything else should
-either support one of those files or stay close to the lesson/data it describes.
+The [documentation index](README.md) owns document responsibilities. This guide owns current
+hardware deployment and recovery; the [validation matrix](flippergotchi_validation_matrix.md)
+owns accepted results, the [Radio OS roadmap](sdr_lte_integration_plan.md) owns future R0–R10
+gates, and the [RF campaign](rf_characterization_campaign.md) owns detailed reference experiments.
+Do not maintain a competing status or future-roadmap table here.
 
 ## Current Accepted State
 
@@ -291,7 +268,7 @@ powershell -ExecutionPolicy Bypass -File tools\build_v08_release.ps1
 ### 2. Build the Validated ESP32 Runtime Image
 
 The validated runtime profile keeps Marauder on the Flipper UART pins while still allowing USB
-flashing:
+flashing. The recorded Flipper-path build uses the USB boot-debug flag; the earlier flagless experimental image exhibited brownout reset loops and is not the deployment baseline:
 
 ```powershell
 C:\fg\arduino-cli.exe compile --config-file C:\fg\arduino-cli-local.yaml `
@@ -365,7 +342,13 @@ It should not replace the normal field workflow in the documentation or lesson p
 
 Phase 1 and Phase 2 use separate ESP-IDF images, documented in [SDR build notes](../experiments/sdr_integration/build_notes.md).
 Preserve a verified rollback image and record the installed backend. No unified or S3 deployment
-has been validated.
+has been validated. See the [firmware index](../firmware/esp32_firmware/README.md) for target separation.
+
+## Transport and recovery boundary
+
+The existing Flipper connection and host-stream procedure lives in [AGENTS.md](../AGENTS.md#usb-cdc-stream).
+The documented mirror uses 63-byte writes on the 64-byte USB endpoint with a bounded 30 ms wait per line; raw CSI remains in SD logs rather than the live mirror. Port numbers are examples. If the host tool lacks pyserial, use the project's documented uFBT Python fallback. See [transport limits](current_hardware_bandwidth_constraints.md) and [archive/resume contract](walk_survey.md).
+The current product cannot guarantee unattended ESP32 flashing; hardware download/reset control and its recovery path have not been accepted. Do not equate automated measurement with automated flashing.
 
 ## Engineering Guardrails
 

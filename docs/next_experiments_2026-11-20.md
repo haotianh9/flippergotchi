@@ -12,7 +12,7 @@
 > 其中「实验 1」已在 COM5 实机执行完毕，结果见
 > [`experiments/uart_diagnostics_2026-11-20/uart_diagnostics.md`](../experiments/uart_diagnostics_2026-11-20/uart_diagnostics.md)。
 > 所有新计数器首次获得真实硬件数据；高负载组复现了 2048-byte RX 队列饱和与丢包。
-> 实验 2–4 仍未执行，不得表述为已完成。
+> 截至该段原始记录日期，实验 2–4 尚未执行；此处是历史状态。后续尝试和未通过的门槛见页首 2026-12-20 更新与当前 Walk Survey 证据。
 
 目前的主要工作已经从功能开发转向实验验证。自主 Agent 的核心架构、Belief 更新、动作选择、
 任务管理和基本健康监测已经实现。最近又完成了 CI 修复、UART 丢包分析和低收益停止规则的离线标定。
