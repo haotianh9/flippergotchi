@@ -22,7 +22,7 @@ Canonical companions:
 - [`current_hardware_bandwidth_constraints.md`](current_hardware_bandwidth_constraints.md) — UART/SD retention limits this plan must respect
 - [`flippergotchi_architecture.md`](flippergotchi_architecture.md) — service ownership; new services are added there when they exist
 - [`walk_survey.md`](walk_survey.md) — the current autonomous-agent milestone, which stays untouched until SDR manual modes are stable
-- [`radio_state_restore_acceptance.md`](radio_state_restore_acceptance.md) — the stop/disconnect/crash recovery contract that mode switching must extend
+- [`radio_state_restore_acceptance.md`](radio_state_restore_acceptance.md) — the stop/disconnect/crash recovery contract that the resource kernel must extend
 
 ## 1. Safety and licensing boundary (receive-first, then authorized transmit)
 
@@ -130,61 +130,25 @@ our Flipper link is 115200. The Flipper bridge firmware (Phase 2) sets
 `fgsdr` layer keeps frames small (≤512 bins, ~5 FPS cap, hex payload) so the
 115200 link is never saturated; all DSP stays on the ESP32.
 
-## 4. Target architecture
+## 4. Target architecture (Phase 2 reference interface; superseded by §8)
 
-Flipper = decision, display, logging. ESP32 = capture and DSP. The three radio
-modules **share the RF hardware and are mutually exclusive** — never concurrent:
+The delivered Phase 2 system is a single installed S2 receive-only ESP-SDR bridge with
+Flipper controls. The original Marauder image is a separate baseline. A common application
+image and automatic RF resource arbitration do not yet exist. Section 8 defines the
+future task-based control model; no operator-visible global RF mode switch is a target.
 
-> Scope note: the mode-based description below is the delivered **Phase 2**
-> control surface. The long-term target is the task-based **Radio OS** in §8;
-> user-visible mode switching is not the final architecture.
+Validated Phase 2 actions are Spectrum, Power and bounded IQ Snapshot. Waterfall is a
+future display of the same FFT frames. LTE/NR service capability remains unavailable until
+the corresponding R6/R7 acceptance gates. The current bridge commands and actual hardware
+results are recorded in Phase 2 below and in
+[the UART acceptance report](../experiments/sdr_integration/phase2_uart_acceptance_final_20261219_234724/report.md).
+The future interface extends the existing capability query, SDR configuration/acquisition
+and status/stop contract with task and resource identities (§8.6), not a new global mode command.
 
-```
-outer modes (existing)          proposed additions
-  Survey / Walk / Auto ...        SDR      → Spectrum, Waterfall, Power, IQ Snapshot
-  Owned Link / Protocol Lab       LTE_RX   → Band Scan, Cell Search, Cell Details,
-                                           Signal Monitor, Crystal Cal, Self Test
-```
-
-Mode switching extends the existing recovery contract: before every switch,
-stop the running task, release the RF lease, flush buffers, restore calibrated
-registers, and log a `radio_state` event; on fault, return to a safe idle state
-(and reset the ESP32 only as a last resort). This is the SDR analogue of the
-verified `stopscan` / startup-recovery behavior.
-
-Proposed UART surface (**not implemented yet**; extends the existing
-`FGCAP`/`FGSCAN` naming style, task IDs, progress, error codes, timeouts,
-cancel-ack, drop counters and firmware version):
-
-```
-Flipper → ESP32                 purpose
-  fgcap                         capability query (adds SDR:1 LTE_RX:0/1 flags)
-  fgradio status                current radio mode/state
-  fgradio mode wifi|sdr|lte_rx  exclusive mode switch
-  fgsdr config -freq -rate -fft -avg -gain
-  fgsdr spectrum | power | snapshot
-  fglte scan | monitor | selftest
-  fgradio stop | reset | selftest
-
-ESP32 → Flipper (examples)
-  FGCAP CHIP:ESP32S2 SDR:1 LTE_RX:0
-  FGRADIO MODE:SDR STATE:READY
-  FGSDR CONFIG FREQ:2437 RATE:16 FFT:256
-  FGSDR POWER MEAN:-42.5 PEAK:-31.2
-  FGSDR SPECTRUM SEQ:12 BINS:128 DATA:...
-  FGRADIO DONE STATUS:OK
-```
-
-`LTE_RX:0` until Phase 3 proves decode on S2; the Flipper enables/disables menu
-entries from advertised capabilities, never from assumptions. Parameters
-(freq/rate/FFT/gain) must be validated against ranges the ESP32 reports
-(`LIMITS?`-style), because S2 tuning outside ~1850–2650 MHz does not lock.
-
-Initial SDR parameter defaults (proposed, subject to Phase 1 measurement):
-center 2437 MHz, rate 16 MS/s, FFT 256 (128/512 options), averaging 1/4/8/16,
-gain auto/manual, display 2–5 FPS, snapshot **≥2048 complex samples** (Phase 1
-found the S2 USB-console holds payloads under 2048 samples until the next write),
-save-to-SD on/off.
+Validate every requested parameter against capabilities and the measured board-specific
+limits. The initial reference settings are 2437 MHz, 16 MS/s, 256 FFT bins, four averages
+and auto gain. A 2048-complex-sample IQ8 snapshot was validated with CRC on the Flipper
+path. Uncalibrated power remains a relative/code-valued measurement, not dBm.
 
 ## 5. Phases and acceptance gates
 
@@ -196,7 +160,7 @@ save-to-SD on/off.
   build flags → `experiments/sdr_integration/baseline.md`.
 - Confirm known-good Marauder restore images and checksums
   (`tmp/esp_flasher/marauder_restore_stage/`).
-- Check upstream licenses and build compatibility (done: §1–2).
+- Record standalone upstream licenses and build compatibility (§1–2); combined-image compatibility remains open (§8.2, §8.13).
 - Gate: a documented, checksummed path back to the validated Marauder firmware
   exists **before** any experimental image is flashed.
 
@@ -579,8 +543,7 @@ The linker maps show the tightest fixed-memory margin is `lte_sockets` `.bss`:
 `_bss_end = 0x3fca3c20` leaves **50,144 B** before the reserved
 `0x3fcb0000..0x3fce0000` S3 dump banks; IRAM margin is 106,752 B before
 `0x403a0000`. A merged Wi-Fi/SDR/LTE image must fit Marauder buffers and task
-stacks inside that margin or relocate them. Full per-image figures and hashes
-are in the R0 evidence report linked in §8.10.
+stacks inside that margin or relocate them. Full per-image figures and hashes are in the [R0 memory baseline](../experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md); the SDK selection is supported by the [R0 common-SDK feasibility report](../experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md).
 
 **Still unknown**
 
@@ -596,7 +559,7 @@ are in the R0 evidence report linked in §8.10.
   flash/PSRAM, antenna, wiring, electrical safety and actual enumeration/transport acceptance still
   need to be recorded. The board attached on 2026-12-20 failed USB enumeration
   (`VID_0000:PID_0003`, configuration descriptor failure), so S3 UART, power, reset and capability
-  query remain unverified. NoModem's console uses USB-Serial-JTAG, not the CH343 UART0 bridge.
+  query remain unverified. The tested pinned NoModem console uses USB-Serial-JTAG, not the CH343 UART0 bridge. The newer upstream console alternative mentioned in §8.10 is not a locally verified remedy.
 
 ### 8.12 Independent RF characterization campaign (RF0–RF6)
 
