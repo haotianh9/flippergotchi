@@ -4,13 +4,13 @@ FlipperGotchi is a Flipper Zero application for Wi-Fi observation, owned-link me
 receive-only physical-layer sensing. The Flipper owns the action catalog, operator controls,
 logging and USB export. The current ESP32-S2 backends are separate firmware images: the owned
 Marauder-compatible image and an independently built ESP-SDR UART bridge. A unified radio
-firmware is a future research goal.
+firmware is a future research goal: one S3 runtime with task-based Wi-Fi/BLE, SDR, LTE and 5G NR services, automatic RF resource arbitration and no normal reboot or user-visible firmware-mode switching.
 
 > **Document scope.** This README is the onboarding entry point. Service ownership lives in
 > [`docs/flippergotchi_architecture.md`](docs/flippergotchi_architecture.md); current autonomous
 > behavior and the next milestone live in [`AUTONOMOUS_AGENT.md`](AUTONOMOUS_AGENT.md).
 
-## Current status (2026-12-20)
+## Current status (2026-12-23; hardware evidence through 2026-12-20)
 
 | Track | Status |
 | --- | --- |
@@ -19,8 +19,8 @@ firmware is a future research goal.
 | ESP-SDR Phase 1 | S2 direct USB receive-only hardware pass |
 | ESP-SDR Phase 2 | 30 repeated Flipper UART actions passed |
 | Independent S2/S3 RF baselines / R0–R1 | Both boards available; S3 can connect to Flipper per operator; measurement and S3 bring-up open |
-| Unified Radio OS R0 | Offline SDK, memory and image-size baseline collected; common SDK open |
-| R1–R8 / integrated LTE | Not yet accepted; no unified image |
+| Unified Radio OS R0 | Offline SDK, memory and image-size baseline collected; pure-IDF direction selected; common image not built |
+| R1–R10 / unified Wi-Fi, SDR, LTE and NR | Not yet accepted; S3 bring-up and minimal no-reboot Wi-Fi/RX-SDR proof are the next gates |
 
 FAP version remains 1.0; development is on `master`. The [validation matrix](docs/flippergotchi_validation_matrix.md)
 owns acceptance status, and the [Radio OS roadmap](docs/sdr_lte_integration_plan.md) owns future gates.
@@ -139,7 +139,7 @@ Code is separated by **where it runs**:
     co-primary metric, UART stress tooling, one-command offline bundle review, analysis gates and limits
   - `docs/sdr_lte_integration_plan.md` — ESP-SDR Phase 1/2 completed on ESP32-S2; next milestone
     is the §8 Unified Radio OS feasibility work (S3 bring-up, common SDK, static memory layout,
-    raw-ADC/Wi-Fi coexistence). Authorized TX remains lab-gated.
+    raw-ADC/Wi-Fi coexistence). Revised R0–R10 incorporates newmodem/NR, shared DSP and task kernel, independent lab/reference equipment and measured acceptance. Authorized cellular TX remains lab-gated.
   - `docs/rf_characterization_campaign.md` — canonical 7-stage / 25-experiment S2/S3 RF benchmark
     (E01–E25): hardware/transport baselines, common-source Wi-Fi and SDR tests, IQ/FFT performance,
     Flipper overhead, unified-firmware regression, and the first-round E01–E05/E11 checklist.
@@ -461,7 +461,7 @@ The next system milestone is single-image Radio OS feasibility, not another user
 switching workflow. S3 is the primary integration platform and S2 is the independent reference.
 First establish [independent RF baselines](docs/rf_characterization_campaign.md)
 and verify both Flipper transport paths. R0 common-SDK and static-memory work can run in parallel
-with R1 S3 bring-up; accept integration only against retained standalone baselines.
+with R1 S3 bring-up; accept integration only against retained standalone baselines. R2 minimal same-image Wi-Fi/RX-SDR resource lifecycle is the stop/go gate. Offline NR library and C/Rust ABI research may proceed in parallel; the complete R0–R10 roadmap and reference-project decisions are in the canonical integration plan (§8).
 
 The separate Wi-Fi scientific workstream still requires reliable Walk Survey data, replay parity
 and confirmatory multi-site comparisons before policy conclusions. The outstanding Wi-Fi

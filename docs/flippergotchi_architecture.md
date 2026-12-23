@@ -40,8 +40,7 @@ Flipper app (one action catalog; one UI)
 
 The Flipper app is unified; the ESP32 images are not. The SDR bridge is a build-time overlay in
 `firmware/esp32_firmware/sdr_bridge/`, not a second concurrent radio. The shared Radio HAL,
-resource kernel, LTE integration and no-reboot task transitions are future work in
-[the integration roadmap](sdr_lte_integration_plan.md).
+resource kernel, common DSP/observation interfaces, LTE and 5G NR services, and no-reboot task lifecycle are future work in [the integration roadmap](sdr_lte_integration_plan.md). The final S3 design has one runtime, task-based Flipper control and automatic RF resource arbitration; independent images remain measurement references. The existing architecture described below is implemented v1.0, not the future R0–R10 design.
 
 ## System Layers
 

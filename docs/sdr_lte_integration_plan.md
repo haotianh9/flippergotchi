@@ -1,4 +1,4 @@
-# SDR / LTE integration plan — receive-only sensing, then authorized transmit
+# FlipperGotchi Radio OS — unified Wi-Fi, SDR, LTE and 5G roadmap
 
 Status: **Phase 1 PASSED on hardware; Phase 2 PASSED on hardware**
 (bridge surface + Flipper UI/actions + 30-run 115200-baud UART acceptance; started 2026-12-19).
@@ -6,7 +6,7 @@ This was repeated start/stop acceptance, not a continuous 30-minute soak.
 Next milestone: **independent S2/S3 RF characterization and S3 bring-up**, followed by
 S3-first single-image Radio OS feasibility (§8.10–8.12). Both boards are available and the
 operator reports that S3 can be connected to Flipper. S3 electrical/transport bring-up and
-calibrated RF characterization are not yet verified. Common SDK and coexistence remain open.
+calibrated RF characterization are not yet verified. The initial SDK direction is pure ESP-IDF; a common-image build, memory budget and coexistence remain open. The 2026-12-23 revision in §8 is the canonical forward plan.
 Development branch: `master` (feature history merged in `41b7ec0`).
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
@@ -15,12 +15,7 @@ ESP32-S3 is the primary integration target. It follows the same evidence discipl
 every phase has an acceptance gate, raw captures stay under ignored paths, and no
 claim is made before a retained run proves it.
 
-**Progression: receive-only first, then authorized transmission.** Phases 0–4
-build a passive sensing foundation (SDR spectrum + LTE broadcast). Transmission is
-added only afterwards (Phase 5) and only where it is legal and authorized — the
-existing **Wi-Fi/Marauder** transmit path on owned networks. Cellular transmit is
-**not** a portable-device capability; it is a separate, gated shielded-lab research
-track (§5.1). See §1 for the boundary.
+**Progression and scope (2026-12-23).** Preserve accepted standalone S2 and Flipper bridge results, then prove a single S3 runtime for ordinary Wi-Fi and RX-SDR before expanding services. The final laboratory image includes supported Wi-Fi/BLE, SDR and cellular research services, with authorized and contained transmission capability; field cellular operation remains receive-only. No routine reboot, reflash, dual-image selection or operator-visible radio mode switch is a valid final architecture. The RF hardware remains shared, so the kernel must admit, queue or reject incompatible tasks. Sections 1–7 retain the initial phase record and constraints; §8 owns forward engineering decisions and R0–R10 gates.
 
 Canonical companions:
 
@@ -31,40 +26,10 @@ Canonical companions:
 
 ## 1. Safety and licensing boundary (receive-first, then authorized transmit)
 
-The platform is built **receive-only first**; transmit is added later and only
-where it is legal and authorized. Three distinct transmit realities:
-
-- **SDR sensing is passive — ESP-SDR has no transmit path.** ESP-SDR taps the
-  ESP32 Wi-Fi RX path; it cannot emit arbitrary waveforms. Spectrum, waterfall,
-  power and IQ-snapshot modes never transmit. There is no "SDR TX" to enable.
-- **Wi-Fi transmit is the legitimate transmit path (Phase 5).** The existing
-  Marauder Wi-Fi actions (deauth / beacon / probe, etc.) already transmit and stay
-  available under the owned-network / authorization gates. Phase 5 coordinates
-  SDR sensing with these authorized Wi-Fi actions. It does **not** add arbitrary
-  RF replay, jamming, or any transmit outside the authorized mission scope.
-- **Cellular on the portable FIELD device stays receive-only.** In the field, LTE
-  work is limited to broadcast signals (PSS/SSS/MIB/SIB1) that every phone reads
-  before attaching. No SIM, no network registration, no user-content interception,
-  and no cellular transmit in the field. Check local rules before field scans.
-- **Cellular transmit = authorized shielded-LAB research track (§5.1).** In a
-  contained, authorized lab, full transmit research is in scope (Wi-Fi and cellular
-  testbed). The containment — shielded enclosure, test SIMs / your own test UEs, no
-  live-network bridge, no targeting of real subscribers — is what makes it legal
-  and harmless, not a limitation on the research. It is a bench setup, never the
-  portable field configuration. We do not build a field IMSI catcher, jammer, or
-  third-party content interceptor.
-- **Licenses.** ESP-SDR is `GPL-3.0-or-later`; NoModem is `AGPL-3.0`. Upstream
-  sources are **read-only git submodules** (`vendor/esp-sdr`, `vendor/NoModem`),
-  pinned and never edited in place; update by fetching upstream and moving the pin
-  (§2.1). Any code we derive from them must carry the compatible license and be
-  disclosed before release; our Flipper-side bridge/services are written
-  independently against the documented wire protocol where possible. The capture
-  mechanism is discussed by upstream; this does not establish a license exemption for a
-  combined work. The root `MITNC-1.0` license was added on master. Do not assume compatibility
-  with GPL/AGPL or that submodules settle distribution obligations; review before release.
-- **No automatic flashing.** Per `AGENTS.md`, flashing ESP-SDR or any new ESP32
-  image happens only on explicit user request, and only after the known-good
-  Marauder restore path is confirmed (Phase 0).
+- **Field:** ordinary Wi-Fi/BLE operation within the existing authorization boundary; SDR and cellular observation of broadcast/reference signals only. No cellular transmission, third-party user-content interception or collection of subscriber identifiers. Walk Survey remains strictly passive and its evidence contract is unchanged.
+- **Lab:** supported standard communication and controlled RF measurement experiments require explicit authorization, owned test devices, matching test credentials, contained/cabled RF setup, verified isolation, and no connection to live subscriber networks. One lab image may contain RX and TX services, but capability is not permission. Boot, reset, controller loss and faults must not authorize emission. The transmitter remains disarmed until an approved bounded test session; independent instrument verification and a physical stop are required. No arbitrary replay, jamming, impersonation of public networks or targeting third parties. See §5.1 and §8.5.
+- **Licenses:** ESP-SDR is GPL-3.0-or-later; NoModem is AGPL-3.0; root FlipperGotchi MITNC-1.0 adds downstream restrictions. Review compatibility before combining or distributing derived code; a git submodule is not a license exemption. Existing upstream references remain pinned and read-only. See §8.2 and §8.13.
+- **No automatic flashing:** build-only and document-only tasks do not authorize flashing or radio operation. Preserve the verified restore image and require explicit operator approval for hardware work. No secrets in code, logs, manifests or commits.
 
 ## 2. Verified upstream facts (checked 2026-12-19)
 
@@ -223,8 +188,7 @@ save-to-SD on/off.
 
 ## 5. Phases and acceptance gates
 
-**Receive-only foundation: Phases 0–4. Authorized transmission: Phase 5.
-Autonomy: Phase 6. Cellular TX: gated lab track §5.1 only.**
+**Historical Phase 0–6 roadmap.** Phases 0–2 are the delivered standalone/bridge path, with outstanding measurements listed below. Phases 3–6 are superseded for forward execution by §8 (R0–R10); they do not define a second roadmap. Cellular laboratory scope is in §5.1.
 
 ### Phase 0 — Baseline and restore path (offline; in progress)
 
@@ -268,7 +232,7 @@ Autonomy: Phase 6. Cellular TX: gated lab track §5.1 only.**
   these land.
 - Actions: A1 Spectrum, A2 Waterfall (same FFT frames), A3 Power Monitor,
   A4 IQ Snapshot (bounded, chunked, CRC-verified).
-- Gate: 30-minute spectrum/waterfall run with no crash, **zero UART overflow at
+- Original target (continuous soak remains open): 30-minute spectrum/waterfall run with no crash, **zero UART overflow at
   normal load**, cancellable tasks, no sustained heap leak, SD artifacts
   reproducible offline in Python.
 
@@ -321,109 +285,35 @@ waveforms before receive-only protocol service integration.
   with PCI/frequency/SNR records; crystal-offset estimate reported. All
   receive-only.
 
-### Phase 4 — Unified firmware / mode switching
+### Phase 4 — Unified firmware / mode switching (historical; superseded)
 
-> **Superseded as a final UX by §8.** Cold reboot and dual-partition switching
-> remain useful *measurement baselines* for RF restore and binary-size questions,
-> but the delivered architecture must not require the user to switch modes or
-> reboot. See §8.3 for the decision.
+Independent images are useful as measurement references only. The final single-image, no-routine-reboot resource-lifecycle acceptance is R2/R3/R5/R8 in §8. Do not implement dual-boot or manual mode switching as a product milestone.
 
-Start with **separate firmwares** (Marauder vs SDR) — switching means reflashing.
-Then evaluate, in order: dual-app partitions (4 MB flash is tight) → single
-unified firmware (best UX, highest RF/memory/driver conflict risk). Research
-Arduino-ESP32 vs ESP-IDF coexistence before attempting the unified build; the
-validated Marauder path is Arduino-based while ESP-SDR is ESP-IDF-based.
+### Phase 5 — Authorized Wi-Fi transmit integration (historical; superseded)
 
-- Gate: 100 consecutive Wi-Fi↔SDR mode switches with full Wi-Fi regression
-  (Survey/Walk/Owned Link smoke) after each return to Wi-Fi, and a logged
-  `radio_state` restore event per switch.
+The existing owned-network communication and authorization contract is preserved as a baseline. The forward Wi-Fi/SDR service migration is R5, with a separate lab acceptance boundary. The standalone RX-only ESP-SDR image remains RX-only. Its capabilities must not be confused with NoModem's S3-specific experimental transmit support.
 
-### Phase 5 — Authorized Wi-Fi transmit integration (the transmission milestone)
+### Phase 6 — Autonomous radio survey (historical; superseded)
 
-Transmission enters the portable platform here, **after** the receive-only
-foundation (Phases 0–4) is stable. The transmit path is the existing Marauder
-Wi-Fi driver — not ESP-SDR (which cannot transmit) and not cellular.
+R9 is the sole forward autonomous sensing stage. Do not modify the validated Walk Survey policy before manual measurement, resource lifecycle and data-quality gates pass. See §8.9 for the research objective and independent baselines.
 
-- **Sense-then-act, within authorization.** Combine SDR spectrum/occupancy sensing
-  with the existing authorized Wi-Fi actions (e.g. observe channel energy, then
-  run an owned-network audit action). Every transmit action stays behind the
-  existing mission/authorization gates (`Owned Link`, authorization-gated
-  Protocol Lab); no transmit is auto-eligible without its own readiness evidence.
-- **Reuse, don't reinvent.** Transmit uses the existing `action_registry` /
-  `auto_policy` / `radio_state` restore contract. A mode switch to Wi-Fi TX must
-  stop the SDR task, release the RF lease and restore state exactly like Phase 4.
-- **Hard limits.** No arbitrary-waveform replay, no jamming, no deauth outside the
-  owned/authorized network, no cellular transmit. TX is bounded, cancellable
-  (cancel-ack), logged, and rate-limited so the 2048-byte RX queue never saturates.
-- Gate: a retained sense→act run on an **owned** network with authorization
-  recorded, zero UART overflow, clean cancel/stop, and full Wi-Fi + SDR regression
-  after returning to receive-only. TX actions gain `auto_eligible` only after
-  their own reliability evidence (same discipline as Walk Survey).
+### 5.1 Lab transmission research track (authorized, shielded)
 
-### Phase 6 — Autonomous radio survey (last)
+The lab variant uses the same service interfaces and unified runtime as the field variant. Only supported, validated laboratory communication/measurement functions are admitted; physically separate test instruments and base stations remain independent equipment. Field operation remains cellular receive-only. Laboratory work requires explicit authorization and containment (§1), independent measurement, owned test devices and test-only subscriber credentials. RF shutdown, loss-of-control, restart and fault behavior must pass before any transmit service is accepted. NoModem is an LTE **UE**, not an eNodeB; ChipCell is an independent single-user LTE base-station demonstrator. Neither can be assumed to implement the other's current air interface. See §8.5 and §8.13.
 
-Only after manual SDR modes **and** the authorized transmit path are stable:
-extend the agent action space to `a = (mode, center_freq, dwell)` with observations
-`{P(f), SNR, occupancy, signal type, uncertainty}`, maximizing expected
-information gain per unit time **including switch cost**:
-`a* = argmax E[ΔI(a)] / (T(a) + T_switch(a))`.
-This connects to `agent_belief.c`, `channel_scheduler.c`, `auto_policy.c`.
-The validated Wi-Fi Auto Agent and Walk Survey policy stay frozen until then;
-SDR actions enter the registry as new `auto_eligible` candidates only after
-their own reliability evidence exists. Any autonomous transmit stays within the
-Phase 5 authorization gates — the default autonomous survey is receive-only.
-
-### 5.1 Lab transmission research track (authorized, shielded — full TX)
-
-A **bench research track**, separate from the portable field device. In an
-authorized, shielded lab, full transmit research is in scope — this is standard RF
-testbed work (the same context NoModem upstream targets). The containment below is
-what makes it legal and harmless; it is a prerequisite, not a cap on the research:
-
-- **Shielded enclosure / RF box** — nothing radiates into real spectrum.
-- **Test SIMs and your own test UEs** — a closed test network, no real subscribers.
-- **No bridge to live networks** and no targeting of third-party devices/users.
-- **Explicit authorization** for the bands and experiments run in that lab.
-
-Inside that contained lab, transmit research is full-scope: Wi-Fi TX (deauth /
-beacon / probe / custom frames) and cellular TX (an LTE eNB/UE testbed via NoModem),
-because it affects only your own shielded test network. Running your **own test
-eNB** against your **own test UEs** is legitimate testbed research — it is not
-impersonating a real operator's base station to deceive real subscribers.
-
-**Hardware capability — honest map of "all available capability":**
-
-| Capability | ESP32-S2 (current board) | ESP32-S3 (lab board) |
+| Capability | S2 reference | S3 integration target |
 | --- | --- | --- |
-| ESP-SDR raw IQ / spectrum | **RX only** — no TX path exists | RX only (same mechanism) |
-| Wi-Fi TX (Marauder) | **yes** — the real TX capability | yes |
-| Cellular TX (NoModem modem/eNB) | **no** — NoModem is S3-only | **yes**, in the shielded lab |
-| Passive LTE broadcast RX | yes (Phase 3) | yes |
+| Standard Wi-Fi | Existing reference, authorized operation | Public-IDF migration and regression |
+| ESP-SDR I/Q and spectrum | RX-only bridge validated; calibrated performance open | Upstream RX support; local bring-up open |
+| SDR lab TX | Not validated | NoModem provides a chip-specific experimental TX implementation; independent validation required |
+| LTE / NR broadcast RX | S2 decoder not validated | NoModem / nrwave upstream prototypes; local integration open |
+| LTE / NR lab UE | Not validated / not a target | Upstream prototypes with limited supported configurations; gated local acceptance pending |
 
-So: **ESP-SDR cannot be made to transmit on any chip** (it is a receiver); the
-portable S2 board's full TX capability is Wi-Fi. Cellular TX research uses an **S3
-board in the shielded enclosure** — it is not a port to the portable S2 field device.
-
-The portable field device stays: Wi-Fi TX under owned-network authorization,
-cellular receive-only. The lab track is a separate bench setup, never the Flipper
-field configuration.
+The experimental S3 implementation does not prove arbitrary waveform support, calibrated RF output, or S2 portability. Do not claim any new on-device transmit capability before hardware, isolation, authorization and acceptance evidence exists.
 
 ## 6. Overall acceptance metrics (targets, not results)
 
-- 30-minute spectrum display without crash.
-- Zero UART overflow under normal SDR load.
-- Every task cancellable with cancel-ack.
-- No sustained memory leak (heap counters in health records, as in Walk).
-- SD artifacts reproducible offline (Python).
-- Wi-Fi regression passes after any mode switch.
-
-Transmit-phase (Phase 5) gates, in addition:
-
-- Transmit only within the recorded owned-network / authorization scope; no TX
-  outside it, no cellular TX, no arbitrary replay/jamming.
-- Sense→act run retained with authorization logged; clean stop/cancel restores
-  receive-only state; Wi-Fi **and** SDR regression pass afterwards.
-- TX actions are not `auto_eligible` until their own reliability evidence exists.
+The Phase 1/2 standalone baseline and remaining measurement requirements remain as recorded. Forward unified-image and lab acceptance is defined once in §8.8. The 30 repeated short runs are not a 30-minute continuous spectrum test; a dedicated endurance run, direct heap trend and controlled reference-source RF checks remain open.
 
 ## 7. Current status (2026-12-19)
 
@@ -473,228 +363,169 @@ Pending:
   operator has both boards and can connect S3 to Flipper. Common SDK, combined
   memory and no-reboot coexistence remain unverified. R0 offline evidence is in §8.11.
 
-## 8. Unified Radio OS direction (2026-12-20 decision)
+## 8. Unified Radio OS direction (2026-12-20 decision; revised 2026-12-23)
 
-This section records the revised long-term architecture. It supersedes the idea
-that the user should select a Wi-Fi / SDR / LTE *mode*. The target is one unified
-software system where Wi-Fi, SDR, and LTE are **services** submitting tasks to a
-shared radio resource kernel.
+**Positioning: FlipperGotchi Radio OS, not multi-mode radio firmware.** The final product is one ESP32-S3 application image and one runtime with Wi-Fi, BLE, SDR, LTE and 5G NR as services. Flipper submits tasks, not firmware modes. No reflash, reboot, dual-image selection or user-visible global radio-mode switch is permitted in normal operation. Independent images remain test references, not deployment alternatives. Fault-only recovery may reset hardware, but such a reset is a failed normal-operation trial, not a passed task transition.
 
-**Positioning: FlipperGotchi Radio OS, not multi-mode radio firmware.**
-
-Hardware decision (2026-12-20): use S3 as the primary unified-image development target and
-keep S2 as a stable reference/rollback and comparative measurement platform. Do not duplicate
-the entire integration effort on S2. Both boards undergo independent receive-side RF and
-transport characterization before attributing any difference to unified firmware.
-
-- No reflashing to change function.
-- No user-visible radio-mode switch.
-- No reboot as the intended final switching mechanism.
-- One Flipper App, one control protocol, one task model, one data model.
-- Software tasks may be concurrent; physical RF reception at different
-  frequencies is still constrained by one shared radio path.
+Use S3 as the primary integration target and S2 as a comparative/rollback platform. The operator reports both boards available; S3 identification, power, transport and RF measurement are still unaccepted. Do not duplicate complete cellular integration on S2. A single RF chain cannot continuously cover incompatible frequencies or simultaneous independent links; software concurrency is not physical RF simultaneity. The kernel admits, queues or rejects task combinations and reports coverage. If a desired concurrency requirement is physically infeasible, retain the one-image objective and report the limit; additional independent RF paths are an optional, separately approved hardware decision.
 
 ### 8.1 Why the hard part is radio ownership, not compilation
 
-Marauder and ESP-SDR/NoModem reach the same physical hardware through different
-paths: Marauder through the public ESP Wi-Fi API and a partially closed
-Wi-Fi/PHY driver; ESP-SDR through undocumented PHY/debug interfaces that hand
-the ADC receive path to the CPU. Restoring a frequency after an SDR burst is not
-enough — PLL, mixer, AGC, ADC routing, SRAM, clocks, and interrupts may all have
-changed. A Wi-Fi driver that believes it is still on channel 6 (2437 MHz) while
-the SDR has tuned to 2140 MHz cannot be assumed to recover correctly from
-`esp_wifi_stop()` → SDR → `esp_wifi_start()`.
+Public ESP Wi-Fi/BLE APIs use vendor PHY state and a partly closed implementation. The raw-radio path uses undocumented interfaces that may change PLL, mixer, AGC, ADC/DAC routing, clocks, interrupts and fixed SRAM state. A restored center frequency is not proof of restored vendor PHY state. Do not assume a stopped Wi-Fi driver can be restored merely by starting it again.
 
-The same radio is also time-shared between Wi-Fi and Bluetooth on ESP32-S3;
-there is no guarantee of continuous simultaneous reception at 2437 MHz and
-2140 MHz on one radio. Software concurrency is the target; physical
-simultaneity is not.
+The first architectural experiment is deliberately small: one S3 image, one ordinary receive-side Wi-Fi function, one bounded raw-IQ receive function, one exclusive resource contract and a known-good reference signal. Establish both directions of resource release and recovery against standalone S3 baselines before writing a large scheduler or importing full protocol stacks. Check non-overlap, actual valid observations, cleanup, timeout and repeatability. If recovery is unreliable, record the limiting state and halt dependent milestones; a boot-based workaround is not acceptance.
 
 ### 8.2 Memory and SDK constraints
 
-- ESP-SDR on S2 requires a fixed **48 KiB** internal SRAM capture region. This
-  is a hardware-engineer constraint, not a `malloc()` choice; PSRAM cannot
-  replace it. The region must be planned at link time to avoid overwriting
-  Wi-Fi buffers or FreeRTOS task stacks.
-- NoModem's `radio_guard.ld` reserves roughly **192 KiB** across fixed RX/TX
-  regions on S3. Static `.bss`, `.data`, IRAM, and task stacks must be budgeted
-  with linker maps, `idf.py size`, and runtime heap statistics.
-- Arduino ESP32 Core 4.0.0 maps to ESP-IDF 5.5; NoModem currently pins
-  ESP-IDF 6.1.1. On this machine the installed Arduino core is 2.0.11 (IDF
-  4.4.5, no CMake component support) and the latest available 3.3.9 declares
-  `idf: ">=5.3,<6.1"`. A minimal IDF 6.1.1 project containing that manifest
-  fails configure with `no versions of idf match >=5.3,<6.1`, so **Arduino as
-  an IDF component is not viable with the pinned upstreams**. ESP-IDF 6.1.1
-  is the preferred base; migrate Marauder's high-level functions onto public
-  ESP-IDF APIs incrementally. Evidence:
-  [`r0_common_sdk_feasibility_2026-12-20.md`](../experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md).
+The measured R0 results (§8.11) are the baseline, not a merged build.
+
+- Installed Arduino ESP32 2.0.11 uses IDF 4.4.5; Arduino 3.3.9 declares IDF >=5.3,<6.1 and the minimal manifest test rejected IDF 6.1.1. The Arduino-component shortcut is not viable for these pins.
+- Select **ESP-IDF 6.1.1 + FreeRTOS** as the initial common runtime (NoModem pin). Migrate supported Wi-Fi functions onto public IDF APIs, using the existing Marauder image as a behavioral reference. Adapt ESP-SDR receive code from its distinct IDF 6.2.0 pin after checking ABI/SDK differences. Do not weaken dependency constraints to obtain a superficial build.
+- The S2 receive implementation reserves 48 KiB internal SRAM; current S3 ESP-SDR/NoModem layouts reserve 192 KiB. NoModem's standalone LTE image leaves 50,144 B to the measured static .bss guard, not 50,144 B of runtime free heap. Measure the merged layout, static symbols, free/minimum heap, largest block, stack high-water marks and RF-region integrity.
+- Use one owner of fixed banks; lease ordinary working buffers from bounded pools, release on all exit paths, reuse large scratch space across mutually exclusive tasks. Place only qualified non-time-critical data in PSRAM. Neither flash nor PSRAM substitutes for fixed hardware-accessible SRAM or timing-sensitive IRAM. Measure actual board capacities; 16 MB flash / 8 MB PSRAM is a useful candidate, not an established requirement.
+- Keep C/C++ for IDF integration and a narrow C ABI for Rust nrwave. Its core is no_std, heap-free and fixed-point, while the standalone firmware uses esp-hal and esp-phy with its own runtime/interrupt model. Import the library, not the independent bootloader/firmware. First prove host tests and offline Xtensa static-library/FFI linking with a stub radio; validate ownership, alignment, panic policy, calling convention and working-memory size. Upstream reports ~180 KB working memory; do not directly add this to a different build's .bss or heap margin.
+- Complete license review before incorporating or distributing GPL/AGPL-derived code in a combined image. Keep the current root license unchanged unless the owner approves a compatible licensing arrangement (§8.13).
 
 ### 8.3 Implementation options and decision
 
-| Option | Description | Status in this plan |
-|---|---|---|
-| A — single firmware, hot task switching | One image; Radio Resource Kernel arbitrates tasks without reboot | **Final target** |
-| B — single firmware, reboot to switch radio stack | Save target mode, reboot, initialize only that backend | Measurement baseline only; not final UX |
-| C — dual app partitions selected by Flipper | Marauder and SDR/LTE images coexist; bootloader selects next image | Measurement baseline only; 4 MB flash may be tight |
-
-Reboot/dual-partition experiments are still useful to isolate RF restore,
-binary-size, and reserved-SRAM questions. They are **not** the delivered
-architecture and must not become a user-facing mode switch.
+| Option | Role |
+| --- | --- |
+| A — one image, one runtime, automatic resource arbitration | **Only final target**. No normal restart, no global mode selection; independent service requests and truthful resource state. |
+| B — one image, restart to select a stack | Cold-start reference/diagnostic only; not a deliverable or an acceptance shortcut. |
+| C — dual images or dual partitions | Standalone measurement and rollback reference only. |
+| D — additional independent RF hardware | Later option only if measured requirements cannot be satisfied with one RF chain; preserve service/data contract and seek owner approval before changing hardware scope. |
 
 ### 8.4 Radio OS architecture
 
-| Layer | Responsibility |
-|---|---|
-| Application layer | Wi-Fi, SDR, LTE feature services |
-| Radio Resource Kernel | Task scheduling, RF arbitration, memory management, timing, event bus, shared DSP, lab RF safety |
-| Radio HAL | Chip-specific RF and fixed-memory control; one HAL, no duplicate driver interfaces |
-| Control plane | Flipper UART, task parameters, session lifecycle, telemetry, diagnostics, recovery |
+Keep the existing FAP, evidence and analysis paths. New code belongs under `firmware/esp32_firmware/unified/`; the existing `rf_benchmark/`, `sdr_bridge/` and pinned Marauder fork remain independent baselines. Do not create another repository or another competing roadmap.
 
-Kernel modules:
+```text
+Flipper (task UI, action catalog, SD evidence, optional host export)
+    -> versioned UART control plane (task/session IDs, caps, events)
+    -> ESP-IDF / FreeRTOS single runtime
+       Wi-Fi | BLE | SDR | LTE UE | NR UE services
+          -> Radio Resource Kernel (admission, lifecycle, time, memory, policy)
+          -> shared observation and DSP interfaces
+          -> Radio HAL (vendor PHY adapter + raw-IQ adapter)
+          -> physical RF path / fixed sample memory
+    <- structured results, measured coverage and errors
+```
 
-| Module | Role |
-|---|---|
-| Task Scheduler | Queue and prioritize radio tasks |
-| RF Arbiter | Decide which service owns the RF path and for how long |
-| Memory Manager | Fixed sample regions, shared buffers, heap/IRAM budget |
-| Timing Manager | Protocol timing and real-time deadlines |
-| Event Bus | Share observations across services |
-| Signal Processing | Shared FFT, filters, power, spectrum, IQ analysis |
-| Lab RF Safety | Transmit permission, band/power limits, fault stop, disconnect handling |
+| Component | Contract / implementation responsibility |
+| --- | --- |
+| Radio HAL | One logical interface for capability, state, time, bounded acquisition and calibration; two implementation backends (vendor PHY and raw-IQ), not two independent owners. Do not assume closed PHY can be replaced by our HAL. Hardware-independent fake/file sources enable offline tests; measured support ranges are distinct from requested ranges. |
+| Resource kernel | Task queue, admission, exclusive RF leases, deadlines, memory pools, cancellation and fault recovery. States: submitted, waiting, running, paused where supported, completed, failed, canceled. Separate task status from actual RF ownership. Prevent stale events via task/session/boot identity. |
+| Shared DSP | Sample format, units, timebase, validity/gap metadata, bounded buffers, FFT/PSD, filters, resampling, correlation, frequency-error estimation. Preserve optimized LTE/NR implementations first; consolidate only after numerical, memory and timing equivalence tests. Later abstract OFDM, channel estimation, modulation and FEC where appropriate, not all protocol-specific semantics. |
+| Observation/event bus | Immutable observation IDs, explicit buffer lifetime and provenance, reuse only compatible valid data. Hardware-decoded Wi-Fi packets are not necessarily synchronous with I/Q. Multiple consumers must not silently overwrite or re-label data. |
+| Services | Common lifecycle/capability/result contracts with protocol-specific internals. No service independently initializes a second runtime or claims RF resources outside the kernel. |
+| Control server | Versioned commands, asynchronous events, bounded queues, health counters and backward-compatibility adapters. Real-time protocol work remains on ESP32, never UART-driven symbol-by-symbol. |
+| Lab safety and recovery | Fail-closed session policy; separate capability and permission; independent physical stop, instrumentation and fault acceptance (§1). Routine task completion must not depend on reset. |
+| Host analysis | Reuse existing Python analysis/evidence, virtual radio and known test vectors. Keep raw captures and credentials out of Git; export bulk I/Q on appropriate host transport only. |
 
-Shared observation model: center frequency, sample rate, timestamp, gain, signal
-quality, protocol type, measurement uncertainty, and capture coverage. Spectrum
-analysis and LTE broadcast detection should reuse one valid IQ capture where
-possible. Wi-Fi hardware-decoded packets may enter the same model, but must
-**not** be assumed synchronous with raw IQ until explicitly validated.
+Resource requirements R_j = (frequency, bandwidth, RF residence, deadline, CPU demand, memory). The kernel needs measured overhead, not a presumed switching period. Incompatible resources have at most one owner at a time; strict communication deadlines are feasibility constraints, not reward weights. Background analysis may reuse already-captured data, or run without RF, while a link reserves the chain. Do not promise simultaneous Wi-Fi/LTE/NR connections from a single RF front end. On a given CPU core, sum(C_j/P_j) is only a utilization estimate; actual deadline feasibility also depends on blocking, interrupts, jitter, memory/cache and protocol timing.
+
+Observation schema (versioned; optional unavailable fields are null): source/board/boot/task/observation IDs; monotonic timestamp plus optional timebase relation; center frequency, effective bandwidth, sample rate, gain; power value and unit; SNR/estimator, frequency error, uncertainty, calibration and validity; capture interval/coverage/gaps; protocol/result kind; payload or external reference. Wi-Fi RSSI, SDR relative power/code, LTE/NR RSRP and calibrated input power are distinct observables. A spectrum and a detector may refer to the same valid observation; never assume synchrony or availability.
+
+Proposed source layout (create incrementally, not empty scaffolding):
+```text
+firmware/esp32_firmware/unified/
+  main/                    # one entrypoint
+  components/
+    radio_hal/ radio_kernel/ dsp/ observation/ control_server/ safety/
+    wifi_service/ ble_service/ sdr_service/
+    lte_service/ nr_service/
+  CMakeLists.txt           # pinned common SDK and feature manifest
+firmware/flipper_app/services/  # reuse action_registry, uart_link, sdr_session,
+                               # telemetry_parser, capability_state, storage_log
+tools/ analysis/ tests/ experiments/ docs/  # existing owners and evidence
+```
 
 ### 8.5 Functional scope
 
-Wi-Fi/Bluetooth: preserve the existing Marauder/FlipperGotchi observation, CSI,
-RSSI, link, and owned-network experiment APIs. Keep UART compatibility so prior
-experiments and offline analysis remain valid.
+| Service | Initial deliverable | Later qualification |
+| --- | --- | --- |
+| Wi-Fi | Public-IDF observation, statistics, CSI/RSSI and ordinary owned-link regression against Marauder | Supported existing authorized experiments subject to own readiness/permissions; preserve old evidence and API compatibility |
+| BLE | S3 standard broadcast/connection capability where supported | coexistence, latency and resource accounting; no S2 BLE claim |
+| SDR RX | existing spectrum, power, bounded IQ; then waterfall/sweep/quality metrics | shared observations, gap-aware capture, calibrated measurements |
+| SDR lab | simulation and analysis of standard known test signals | contained, instrument-verified supported RF measurements only; no arbitrary RF replay |
+| LTE UE | offline PSS/SSS, PBCH/MIB/SIB and recorded/synthetic broadcast validation | contained authorized NoModem-compatible terminal communication, then broader supported bandwidth and endurance; no public network attach |
+| 5G NR UE | offline nrwave, FFI proof, supported broadcast acquisition/decoding | contained authorized prototype link/data and later mobility validation; no production-security or conformance claim |
+| Navigation / digital voice | architecture/algorithm study | independent appropriate front ends (GNSS; narrowband FM/M17), later decision |
+| External lab/reference | independent Wi-Fi source, qualified receive instrument and approved test system | ChipCell interop research only after compatible interfaces are independently established |
 
-SDR:
-
-| Function | RX | TX |
-|---|---|---|
-| Raw IQ snapshot / spectrum / waterfall / power / sweep / signal analysis | yes | — |
-| CW, dual-tone, AM/FM, BPSK/QPSK, OFDM, predefined IQ replay, loopback | planned | planned, lab-gated |
-
-TX items are *planned experiments*, not NoModem-verified capabilities. Each must
-be validated with a reference instrument in a shielded or cabled setup.
-
-LTE priorities: P0 cell scanner, PSS/SSS, MIB/SIB, signal quality; P1 SoftSIM,
-authorized attach, authentication/security, IP/DNS/UDP/TCP, connection quality;
-P2 long connection, 20 MHz; P3 more bands. Reuse NoModem's 10 MHz lab link before
-extending it.
+The lab version is one runtime with supported standard receive/transmit service capabilities, subject to §1. The field configuration does not expose cellular TX. No automatic authorization, live network bridging or arbitrary waveform transmission. NoModem RX/TX on S3 is an upstream prototype, not a locally verified new function. Newmodem's security gaps and tested scope must be respected (see §8.13).
 
 ### 8.6 Flipper control plane
 
-Flipper moves from *mode selection* to *task submission*. UI states: running,
-waiting for resource, paused, completed, failed. Show RF utilization and capture
-coverage, not just task status; "running" means the software task exists, not
-that it owns the RF path at that instant.
+Extend, rather than replace, the working `fgcap`, `fgsdr` and `fgradio` surfaces via compatibility adapters. The task-based interface must support capability/configuration, submit/accept/reject, task list/status, cancellation with acknowledged terminal state, resource status, observation stream, diagnostics, recovery and emergency stop. Use versioned task/session/boot identities and sequence counters to handle duplicates, stale responses, partial frames, reconnect and cancellation races. A lost response must not be treated as success. Do not replay a transmit session after reset.
 
-| Control category | Purpose |
-|---|---|
-| Capability | Chip, firmware version, available services |
-| Configuration | Task parameters and limits |
-| Session | Create, start, end with unique session ID |
-| Status | Progress, errors, current state |
-| Data | Spectrum, IQ summary, protocol results |
-| Diagnostics | Memory, CPU, UART, reset reason |
-| Recovery | Stop task, release resource, return to safe idle |
+Keep UART 115200 baud as the tested initial transport (8N1 nominal 11,520 B/s; less after framing). Preserve the 2048-byte Flipper RX queue constraints. Budget aggregate actual bytes including hex/framing, commands, headers and storage overhead; reserve control/stop capacity, use backpressure and bounded telemetry. Prefer processed spectra/power and event-driven summaries. Finite IQ transfer stays chunked and CRC-checked; continuous high-rate IQ is not a Flipper feature. Host USB capture is a separate measured transport, not evidence that the portable link sustains the same rate.
 
-Every command needs an explicit accept/reject response. Keep 115200 baud as the
-first-version control transport; send processed data over UART and keep bulk IQ
-export on ESP32 USB for laboratory work.
+UI: keep the existing action catalog and familiar navigation, but submit tasks rather than requiring users to change a global RF mode. Task list, instruments, sessions, experiments, diagnostics and saved observations are views of one runtime. Show waiting vs actual acquisition, RF ownership, coverage, errors, calibration state and TX disarmed/authorized status. The existing S2 bridge's legacy mode control remains compatibility-only.
 
-### 8.7 Radio OS roadmap (R0–R8)
+### 8.7 Radio OS roadmap (R0–R10)
 
-| Stage | Goal | Gate | Current status (2026-12-20) |
-|---|---|---|---|
-| R0 | Independent RF baselines (§8.12) and common firmware foundation: SDK, dependencies, build system, memory layout | Reproducible standalone S2/S3 baselines; common SDK and S3 memory budget justified | Partial — S2 and S3 standalone ESP-SDR builds pass offline; SDK/size/memory inventory and Arduino-component decision recorded; RF comparison and common-SDK build open |
-| R1 | ESP32-S3 bring-up with Flipper UART, power, reset, capability query (start in parallel with R0) | Flipper controls S3 stably | Board available and connectable per operator; not yet accepted |
-| R2 | Unified Radio HAL | One RF ownership interface; no duplicate driver paths | Not accepted; future work |
-| R3 | Radio Resource Kernel | Task queue, RF arbitration, timing, fault recovery | Not accepted; future work |
-| R4 | Shared DSP pipeline | Shared IQ buffer, FFT, filter, power, spectrum | Not accepted; future work |
-| R5 | Wi-Fi/SDR coexistence | S3 unified image matches independently measured baselines within declared tolerances, no routine restart | Not accepted; future work |
-| R6 | LTE service integration | NoModem RX + authorized lab TX under Flipper control | Not accepted; future work |
-| R7 | Single-image task switching | 100 switches without reboot or reflash; results match cold start | Not accepted; future work |
-| R8 | Autonomous Radio Agent / multi-radio option | Scheduler optimizes tasks under RF/memory/CPU/timing constraints; add independent RF paths only if single radio is insufficient | Not accepted; future work |
+Revised numbering keeps R0–R6 and original evidence references; R7 becomes the new NR service, the original R7 transition/acceptance gate moves into R8, and original R8 autonomous research moves to R9. R10 is optional extended laboratory research. E01–E25 remain unchanged. No completed gate is relabeled as accepted without evidence.
 
-R0–R3 are the feasibility gates. Start R1 electrical/transport bring-up and independent RF
-characterization in parallel with offline SDK work. Prove a minimal S3 same-image Wi-Fi/RX-SDR
-resource lifecycle before expanding services or designing the full scheduler. If a common SDK,
-fixed memory layout or RF recovery cannot be made to work, pause later feature expansion rather
-than accumulating code that cannot be integrated.
+| Stage | Work / deliverable | Acceptance gate and dependency | Status 2026-12-23 |
+| --- | --- | --- | --- |
+| R0 | Independent S2/S3 RF baselines; dependency, SDK, license and memory inventory | Reproducible standalone build and controlled reference results; common SDK candidate and memory plan | Partial: build/SDK evidence exists, RF measurement and common-image build open |
+| R1 | S3 identification, electrical/USB/UART/Flipper bring-up; restore image | Stable command/response and transport identity; supply/reset and recovery verified | Unaccepted: USB enumeration failure recorded on Dec 20 |
+| R2 | Minimal single-image Wi-Fi/RX-SDR HAL proof; no full protocol stacks | Both directions of resource lifecycle, known observations, guard integrity and no routine reboot; R0/R1 physical prerequisites | Not implemented/accepted |
+| R3 | Resource kernel, task IDs, queues, admission, bounded buffers, cancel/recovery | Host invariants and on-device contention/timeout/cleanup tests; R2 | Open |
+| R4 | Shared DSP and observation pipeline; test vectors and offline fake/file source | Numerical agreement, metadata/coverage correctness, measured resource/time costs; R2/R3 interface | Open |
+| R5 | Public-IDF Wi-Fi/BLE and SDR services; Flipper task UI and backward compatibility | Standalone-vs-unified matched regressions; no disturbance of current Walk Survey, approved lab qualification separately | Open |
+| R6 | NoModem LTE UE service, RX-first then separately qualified lab communication | Offline vectors, measured runtime/memory, supported reference network tests, fail-closed lab gate; R2–R5 | Open |
+| R7 | nrwave NR UE service, host library, C/Rust FFI, RX-first | Same runtime, no duplicate HAL/boot; memory and timing budget; authorized reference validation only after lab gate; offline work may parallel R6 | New, open |
+| R8 | Full multi-service validation, original R7 no-reboot gate, regression/endurance | One image, all admitted services, >=100 cross-service lifecycle trials and >=60 min endurance; retained failures; R5–R7 | Open |
+| R9 | Autonomous multi-protocol passive radio sensing | Offline replay, preregistered matched A/B with reliable data, resource-feasible actions; R8 | Open |
+| R10 | Independent ChipCell/BirriaSDR/reference system, GNSS/M17 and hardware security extensions | Separate interface/evidence gates, no mandatory expansion of core single-S3 scope | Optional research |
+
+R0/R1 and offline SDK/FFI/test-vector work may overlap. The **critical path is R0/R1 -> R2 -> R3/R4 -> R5 -> R6/R7 -> R8 -> R9**. R2 is a stop/go gate: if same-image resource release, fixed memory or driver recovery fails, diagnose and record the constraint before expanding feature scope. No reflash/reboot workaround counts. Optional reference equipment is not a prerequisite for the first common-image experiment.
 
 ### 8.8 Validation matrix
 
-| Experiment | Gate |
-|---|---|
-| Firmware build | S2/S3 target configurations reproducible |
-| Memory integrity | Fixed sample regions do not overlap; no memory corruption |
-| Task switching | 100 cycles, no crash, results match cold start |
-| Wi-Fi regression | Existing observation/link tests pass after coexistence |
-| Standalone RF baselines | Paired S2/S3 observations, valid reference source, quantified uncertainty and declared coverage; separate direct USB and Flipper paths |
-| SDR RX | Known signal frequency and power trend correct; unified S3 agrees with its own standalone baseline within declared tolerance |
-| SDR TX | Not applicable to receive-only ESP-SDR; separate authorized lab hardware requires independent review and acceptance |
-| LTE attach | Repeated registration on authorized test base station |
-| LTE data | DNS, UDP, TCP verified |
-| UART stress | No overflow at normal telemetry load |
-| Endurance | 60 minutes continuous, no abnormal restart |
-| RF shutdown | Stop, timeout, and UART disconnect all disable TX |
-| Recovery | Induced fault returns to controllable safe state |
+Targets below are proposed engineering gates, not measured outcomes. Preregister metric-specific tolerances based on repeated standalone S3 reference measurements before evaluating the unified image. Separate unsupported capability, invalid observation, valid empty observation, and actual failure. Do not delete failed runs or average incompatible conditions.
 
-Record firmware commit, SDK version, chip, reset reason, minimum heap, largest
-contiguous block, RF mode, and UART error counters for every run.
+| Gate | Required evidence |
+| --- | --- |
+| Build / dependencies | Pinned commits, SDK/toolchain, component/feature versions and image hashes, linker/partition reports; no unresolved license decision for distribution |
+| R1 physical path | Identified module/flash/PSRAM, safe wiring/supply, direct USB and Flipper transport checks, restore receipt; no inferred capability from board name |
+| R2 RF lifecycle | Wi-Fi-only and RX-SDR-only vs standalone; both orderings; cancel/timeout/duplicate task/invalid request; known reference output, no overlap, no normal reset; log restore failures |
+| Memory | Guard assertions, fixed-region integrity, measured minimum internal heap, largest block, stack high-water marks and long-run trend; no sustained leak or overwrite |
+| DSP | Deterministic known vectors, frequency/PSD/error and clipping/coverage checks; comparison with independent implementations; measure processing cost and quantization |
+| Wi-Fi/BLE | Supported ordinary observation, CSI and owned-link tests vs reference; existing action/log schema and Walk Survey regression; standard BLE capability proven on S3 |
+| SDR | Known-source signal presence, spectral position, relative power and gain trend; report uncertainty/calibration; compare unified S3 to standalone S3, not S2 alone |
+| LTE and NR | Offline vectors and broadcast decode, supported configuration and timing report; separate approved contained lab communication acceptance, no public network or interoperability claim beyond tested configuration |
+| Concurrent requests | At least 100 ordinary cross-service lifecycle trials without unplanned restart/reflash; accepted tasks obey deadlines, incompatible work waits or is rejected; data coverage reported |
+| Endurance / transport | >=60 min representative workload, >=30 min spectrum soak, zero UART overflow at declared normal load, bounded queues, CRC-valid snapshots and reproducible export |
+| Safe stop / recovery | Cancel, timeout, controller disconnect and induced fault; independent verification of RF shutdown for lab hardware; no unauthorized auto-resume, no claim based on logs alone |
+| Scientific acceptance | Firmware hash, board/config/transport/reference, timing, sample validity, raw-evidence location and failures; sanitized manifests and uncertainty; matched repeats (see §8.12) |
+
+Use existing host tests, documentation checks and CI, then add fake-HAL tests, C/Rust interface smoke tests, deterministic event replay, resource lease and cancellation invariants, DSP fixture tests and explicit hardware-only acceptance. CI build success is not on-air or RF evidence. Keep actual hardware runs manual/approved.
 
 ### 8.9 Core research questions
 
-1. **Radio virtualization** — how multiple services share one physical RF path
-   without hidden driver state conflicts.
-2. **Cross-protocol signal processing** — how spectrum, detection, and protocol
-   decode reuse one observation instead of recapturing.
-3. **Real-time resource scheduling** — how to decide which tasks can coexist
-   under CPU, memory, sampling, and timing constraints.
+1. **Radio virtualization:** Which hardware/driver resource transitions can be safely abstracted without reset, and which combinations are physically infeasible?
+2. **Cross-protocol DSP:** When can multiple analyzers share one valid observation, and what measurable CPU/RF cost does this save?
+3. **Resource-constrained modem:** What is the actual per-core, fixed SRAM and timing cost of the LTE/NR prototype under the same runtime?
+4. **Autonomous radio sensing:** Given partially observed RF activity and bounded sampling, what scheduling policy produces more reliable new information per unit time?
 
-The autonomous scheduler becomes a constrained optimization problem:
+For task a = (instrument, frequency, bandwidth, dwell, configuration), estimate expected information gain divided by observation plus overhead time over the feasible task set. Observation model y_m = H_m(x) + noise distinguishes measurement modality from latent RF environment. Hard resource/authorization rules precede utility optimization. Keep ordinary autonomous survey receive-only; existing separately authorized Wi-Fi workflows remain separate from this research policy. Reuse agent_belief, channel_scheduler and auto_policy concepts only after manual service acceptance. Compare against fixed sweep and existing Wi-Fi baselines at matched observation/time/energy budget, using held-out data, capture coverage and the existing multi-location A/B discipline; do not claim a win from a single pilot.
 
-```text
-maximize  E[ Σ_j w_j · U_j ]
-subject to RF ownership, memory, CPU, and timing feasibility
-```
-
-Strict-timing tasks must pass a feasibility check before any reward-based
-decision; they are not merely high-weight candidates.
+Metrics: valid capture coverage = valid acquired time / measured requested observation time; integration ratio = Q_unified / Q_standalone for a matched metric where a ratio is meaningful (use differences for dB or signed quantities); deadline misses, restoration failures, latency/jitter, task completion, queue/heap/stack trends, UART drops, valid observation accuracy, energy and information gain per unit time. Report unavailable values explicitly and retain failures and uncertainty.
 
 ### 8.10 Immediate work order — S3-first
 
-1. **Hardware and transport (R1, in parallel):** identify both boards, validate S3 power,
-   pinout and Flipper UART/USB communication; retain existing S2 images and checksums.
-2. **RF characterization (R0, §8.12):** measure each board independently with pinned standalone
-   software and common reference signals. Separate native USB from Flipper path effects.
-3. **Common SDK and static memory (R0, in parallel):** evaluate the recorded toolchains,
-   independently reproduce S3 Wi-Fi and receive-only SDR builds, choose a common SDK using
-   actual build results, and inspect linker maps and memory headroom. Keep the S3 receive-only
-   protocol/reference baseline independent; it is not required for the first Wi-Fi/SDR image.
-4. **Minimal S3 single image:** verify normal Wi-Fi observation and RX-only SDR tasks against
-   standalone S3 baselines. Measure resource restoration and functional regression before
-   expanding the HAL/resource kernel. No reflash or reboot as normal task execution.
-5. **Service and control integration:** only after the feasibility gates, expand existing
-   supported services, common observations and Flipper task control; receive-only protocol
-   integration and resource-aware autonomous research remain later work.
+Four parallel work packages (no hardware flashing without explicit approval):
+- **WP1 Hardware/R1:** address recorded S3 enumeration problem, identify exact board and console path, validate power/wiring/restore and Flipper transport (E01–E04). The upstream NoModem README now documents a USB-UART console alternative; this is a lead to evaluate, not a fix proved on this board.
+- **WP2 RF/R0:** run E05/E11 common known source, E18/E19 valid-sample and compute timing, E21 endurance after bring-up, using existing E01–E25 campaign and analyzer. Freeze matched standalone S3 reference metrics for E24; E25 calibrated measurements are a later tier, not a prerequisite for offline work.
+- **WP3 Foundation/R2:** choose qualified IDF dependencies, prepare license-compatible integration, offline minimal common image and linker budget, then prove ordinary Wi-Fi/RX-SDR resource lifecycle on S3. Begin with required control server, two adapters, memory guard and diagnostics, not the entire future kernel.
+- **WP4 Protocol research/R6–R7:** study pinned NoModem interfaces and nrwave library, compare supported standards and memory/time budgets, run offline reference-vector and Rust/C stub-radio tests. Do not import a second ESP runtime or enable a new transmitter before prerequisite gates.
 
-The offline SDK, reserved-region and binary-size inventory is in §8.11 and in
-[`experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md`](../experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md).
-The SDK question in item 3 is resolved as a **decision**: Arduino-as-IDF-component is not viable
-with IDF 6.1.1; see [`r0_common_sdk_feasibility_2026-12-20.md`](../experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md)
-and the public-API migration path in §8.2. Combined build, migration implementation and
-coexistence experiments remain open. This work order is a plan, not completed experimental
-evidence. The board attached on 2026-12-20 failed USB enumeration (`VID_0000:PID_0003`,
-configuration descriptor error), so hardware item 1 is still blocked on a working connection.
+After R2 acceptance build R3/R4, then migrate R5 functions incrementally. Do not block the minimal Wi-Fi/SDR feasibility study on ChipCell, BirriaSDR purchase, full LTE/NR implementation, or professional calibration equipment. Review license and board limitations before making release claims. Preserve existing standalone firmware and S2 hardware as controls.
+
+§8.11 is the offline evidence snapshot (2026-12-20); §8.12 is the canonical reference-measurement design. §8.13 records new projects' provenance and integration roles. None of revised R2–R10 tasks are claimed complete.
 
 ### 8.11 R0 offline baseline (collected 2026-12-20)
 
@@ -849,3 +680,26 @@ and RX-SDR tasks, restored resources, unchanged reference metrics within preregi
 no routine reboot/reflash and retained failure accounting. Preserve S2 as an independent control.
 The later 100-transition and endurance gates remain separate. No RF0–RF6 results are claimed
 in this plan.
+
+
+### 8.13 Upstream project roles, provenance and lab/reference architecture (2026-12-23)
+
+These are reviewed upstream capabilities and proposed integration roles, not hardware results on FlipperGotchi. Keep read-only vendor pins unchanged by this planning revision; any new direct dependency needs a reviewed pin, license inventory, reproducible build and acceptance tests. Projects used only for study or independent equipment do not need submodules.
+
+| Project / source | Verified upstream role and limitation | FlipperGotchi decision |
+| --- | --- | --- |
+| [ESP-SDR](https://github.com/ESPARGOS/esp-sdr/tree/3ab3b65bb62f2d9427ee33c2c3b627427e729294) | GPL-3.0-or-later, RX-only debug capture, board-specific frequency coverage and snapshot/stream limits | Existing reference, candidate RX HAL adapter; preserve S2 evidence |
+| [NoModem](https://github.com/jonathanmuller/NoModem/tree/961c3ac1c07193c6ed492eb3cc1704ffa9005651) | AGPL-3.0, LTE UE on S3, primarily 10 MHz FDD with experimental 20 MHz; author reports 24/24 lab tests, short links and small MTU | R6 protocol/service reference; current repository pin remains c47d28d; no base-station functionality inferred |
+| [newmodem / nrwave](https://github.com/HeroesLament/newmodem/tree/68d3b533c653906fca58b8353e505f27dad5e092) | MIT OR Apache-2.0; independent Rust implementation referencing hardware knowledge, not NoModem code. Author reports limited 5 MHz TDD NR link and mobility experiments. See [feature/evidence table](https://github.com/HeroesLament/newmodem/blob/68d3b533c653906fca58b8353e505f27dad5e092/ARE_WE_5G_YET.md): sequence-number and concealed-identity gaps; encryption/conformance not established for all paths | R7 host library and narrow C ABI first; replace standalone runtime with shared interface only after feasibility. No production security claim |
+| [ChipCell](https://github.com/whstudio123/ChipCell/tree/7e934e4a6901b243a9d4ccabe1f371c827599d0b) | GPL-3.0, independent ESP32-S31 single-user LTE base-station prototype; reported 5 MHz TDD unlike current NoModem UE FDD path. [Interop note](https://github.com/whstudio123/ChipCell/blob/7e934e4a6901b243a9d4ccabe1f371c827599d0b/docs/interop.md) explicitly unverified. Default image can emit on power-up | R10 independent authorized lab research/reference only; not an R6 dependency and not a Flipper field service. Do not power/flash an emitting configuration outside approved containment |
+| [BirriaSDR](https://github.com/luigifcruz/BirriaSDR/tree/3b227724d7a8ea9f447248b45ce8c586f818ed5f) | MIT, supported MT7961/MT7972 USB Wi-Fi dongles repurposed as RX-only SDR; reports up to 80 MS/s complex, 14-bit IQ, uncalibrated gain/sensitivity | Optional independent host reference receiver and streaming/error-model study. Not an ESP32 or Flipper driver; check actual band overlap and calibration. Professional measurement still needed for absolute power |
+| [GNSS-SDR](https://github.com/gnss-sdr/gnss-sdr) | GPL-3.0-or-later, modular source/conditioning/acquisition/tracking/observables/PVT pipeline | DSP interface and parameter-estimation reference; GNSS requires suitable RF front end, not the verified S3/Birria frequency ranges |
+| [OpenRTX](https://github.com/OpenRTX/OpenRTX/tree/d7ad4963cd03dc594f0cdffae9b222f07b575018) | GPL-3.0, portable radio firmware, platform abstraction, FM/M17 and audio pipeline | Embedded modularity reference; optional independent narrowband radio later, not evidence S3 can implement its RF bands |
+| [OpenTitan](https://github.com/lowRISC/opentitan) | Apache-2.0, open silicon root of trust, RTL and secure boot/key management | Security architecture study; use appropriate existing MCU security facilities and protect test credentials; no assumption OpenTitan is a drop-in SIM |
+| [Marauder](https://github.com/justcallmekoko/ESP32Marauder) / owned fork | Existing validated Wi-Fi baseline; separate Arduino runtime | R5 behavioral/API reference; incremental compatible public-IDF service migration, not concatenating firmware images |
+
+Reference setup: keep S2 and the existing router for independent Wi-Fi measurements, S3 as device under test, Flipper as controller, and PC/Python/GNU Radio as analysis host. Add BirriaSDR or another suitable reference receiver only if useful in the measured band. Calibrated source/power/frequency instrumentation and independently verified isolation are prerequisites for absolute claims and approved transmit qualification. Use a compatible authorized reference system for LTE/NR protocol validation rather than assuming ChipCell interoperability. The R10 test equipment may be physically independent; the S3 terminal still uses one image and one runtime.
+
+Licensing gate: MITNC-1.0 includes extra restrictions, potentially incompatible with copyleft requirements for combined derivative works. GPL/AGPL upstream permissions, Rust dependencies, proprietary PHY terms, notices and redistribution obligations all need review. Decide the license of the combined firmware and independent components with the owner before integration/distribution; do not modify root LICENSE in this revision.
+
+The review used upstream documentation as of 2026-12-23. Published upstream results do not replace local tests. No new firmware, RF emission, Git submodule update, license change or hardware operation is performed by this document revision.
