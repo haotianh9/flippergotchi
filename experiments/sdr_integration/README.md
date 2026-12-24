@@ -8,6 +8,7 @@ This is an evidence index, **not a second roadmap**. The
 | --- | --- |
 | [Initial baseline](baseline.md), [build notes](build_notes.md) | Restore provenance, standalone toolchain |
 | [Phase 1 S2 validation](phase1_validation_2026-12-19.md) | Local direct-USB RX hardware evidence |
+| [S2 ESP-SDR E11/E16–E19 baseline](s2_esp_sdr_baseline_2026-12-24.md) | Read-only S2 measurements: sampling/capture timing, max snapshot, coverage, FFT rate, fixed-gain channel-6 occupancy; uncalibrated, no S3/Flipper |
 | [Phase 2 bridge validation](phase2_validation_2026-12-19_141506/report.md) | Bridge and protocol checks |
 | [Phase 2 short-run UART acceptance](phase2_uart_acceptance_final_20261219_234724/report.md) | Local Flipper-path hardware pass: 30 repeated actions; not a 30-minute continuous soak |
 | [Phase 2 tool-mechanics dry run](phase2_soak_dryrun_2026-12-19_153347/soak.json) | Tool validation only, not the acceptance gate |

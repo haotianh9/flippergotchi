@@ -1,0 +1,42 @@
+{
+  "board": "S2",
+  "chip": "ESP32-S2",
+  "conditions": {
+    "center_mhz": 2437,
+    "fft_bins": 256,
+    "gain_mode": "manual",
+    "sample_rate_hz": 80000000
+  },
+  "experiment_id": "E19",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "a10c479fb7c3c2ca76da029d5d4b05ccf80d083b041089424b8b1b3204eea5f3",
+    "name": "esp-sdr-standalone-s2",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "abandoned": 0,
+    "drops": 0,
+    "elapsed_us": 2002545,
+    "ffts": 950,
+    "frames": 950,
+    "frames_per_s": 474.4
+  },
+  "notes": "On-chip FFT 256 bins, native USB; no drops/abandoned.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s2_2026-12-24_e19_80ms",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "none_ambient"
+  },
+  "timestamps": {
+    "date": "2026-12-24",
+    "transport_port": "COM11"
+  },
+  "transport": "usb"
+}

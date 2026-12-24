@@ -204,10 +204,13 @@ sweeps, reciprocal tests, sampling performance and Flipper transport.
       S2 image and restore images are retained; vendor upstreams were not modified. Flashing and
       on-device `INFO` stay pending.
 - [ ] Verify `INFO` / `CAPS` / `LIMITS` on both boards to establish real firmware capability.
+      S2 done on 2026-12-24 (`S2SDR 6 burst 12284`); S3 still pending.
 - [ ] Run the common-source Wi-Fi reception test: fixed channel, distance and orientation, five paired repetitions.
 - [ ] Run the common-source SDR spectrum test: confirm the reference Wi-Fi signal is visible on both boards.
+      S2 fixed-gain channel-6 occupancy measured 2026-12-24 (uncalibrated); S3 pending.
 - [ ] Establish unified data recording and automatic analysis; generate the first S2/S3 comparison figure.
-      Schema, analyzer and comparator are implemented and unit-tested; no real run data exists yet.
+      Schema, analyzer and comparator are implemented and unit-tested; S2 manifests exist
+      (`experiments/sdr_integration/rf_benchmark/s2_baseline_2026-12-24/`), paired S2/S3 figure pending.
 - [ ] Verify S3–Flipper communication: safe wiring and supply first, then repeat the independent tests.
 
 Existing capability query commands (implemented in `tools/espsdr_probe.py`):
@@ -231,9 +234,14 @@ Regression Benchmark            quantify integration cost
 Autonomous Radio Agent          optimal information gathering under resource constraints
 ```
 
-## 7. Current status and blockers (2026-12-20)
+## 7. Current status and blockers (updated 2026-12-24)
 
 - Remote roadmap is synced to a single `master` branch.
+- **S2 baseline measured (2026-12-24):** COM11 native USB, standalone ESP-SDR `S2SDR 6 burst 12284`.
+  E16/E17 capture timing and max snapshot, E18 snapshot coverage (0.736% at 16 MS/s, 0.152% at
+  80 MS/s), E19 FFT rate (~460–474 frames/s, zero drops), and E11 fixed-gain channel-6 occupancy
+  were recorded in [`s2_esp_sdr_baseline_2026-12-24.md`](../experiments/sdr_integration/s2_esp_sdr_baseline_2026-12-24.md).
+  Uncalibrated, no S3, no Flipper path, no flashing.
 - R0 offline evidence exists: NoModem image sizes and fixed-memory headroom
   (`experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md`) and the Arduino/IDF
   common-SDK decision (`experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md`).
@@ -249,5 +257,5 @@ Autonomous Radio Agent          optimal information gathering under resource con
   [`build_rf_benchmark_2026-12-20.md`](../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md).
   Host runner, manifest schema, analyzer and comparator are implemented and unit-tested; the
   offline `--simulate` path was validated end-to-end and is clearly marked simulated.
-- No real S2/S3 run data, comparison figure or RF measurement exists for this campaign, and no
-  benchmark firmware was flashed.
+- No paired S2/S3 comparison figure or calibrated RF measurement exists yet, and no
+  benchmark firmware was flashed. S3 bring-up (E01–E04) remains blocked on USB enumeration.

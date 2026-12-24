@@ -71,7 +71,7 @@ read.
 | ESP-SDR Phase 1, S2 direct USB | Hardware pass | [Phase 1](../experiments/sdr_integration/phase1_validation_2026-12-19.md) |
 | SDR Spectrum, Power, IQ Snapshot (Phase 2, UART) | Hardware pass | [Phase 2](../experiments/sdr_integration/phase2_uart_acceptance_final_20261219_234724/report.md); 10 runs per action, 30/30 complete, zero UART drops/parser errors, 10/10 snapshot CRCs |
 | SDR endurance / RF calibration | Open | Phase 2 was ~17 minutes repeated cycles, not a continuous 30-minute waterfall; no direct heap trend or known-emitter calibration |
-| Independent S2/S3 RF characterization (RF0–RF6) | Planned / open | [RF campaign](sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6); S2 functional evidence exists, S3 board available per operator; no calibrated paired comparison |
+| Independent S2/S3 RF characterization (RF0–RF6) | Partial (S2) / open | [S2 E11/E16–E19 baseline](../experiments/sdr_integration/s2_esp_sdr_baseline_2026-12-24.md): direct-USB S2 sampling/coverage/FFT timing and fixed-gain channel-6 occupancy; uncalibrated, no S3 or Flipper paired data |
 | S3 Flipper bring-up (R1) | Available, not accepted | Operator reports connection possible; actual module, electrical setup and transport evidence pending |
 | R0 common SDK / memory | Offline only | [SDK feasibility](../experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md), [S3 memory baseline](../experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md); pure-IDF direction selected, combined layout unverified |
 | Independent RF benchmark firmware | Build only | [Build receipt](../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md); no paired RF measurements |
