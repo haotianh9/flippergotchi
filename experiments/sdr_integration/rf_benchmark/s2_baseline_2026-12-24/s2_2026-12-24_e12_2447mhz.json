@@ -1,0 +1,43 @@
+{
+  "board": "S2",
+  "chip": "ESP32-S2",
+  "conditions": {
+    "center_mhz": 2447,
+    "fft_bins": 256,
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "sample_rate_hz": 80000000
+  },
+  "experiment_id": "E12",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "a10c479fb7c3c2ca76da029d5d4b05ccf80d083b041089424b8b1b3204eea5f3",
+    "name": "esp-sdr-standalone-s2",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "abandoned": 0,
+    "contrast_codes": 36.13,
+    "drops": 0,
+    "frames": 952,
+    "passband_mean_code": 51.17,
+    "stopband_mean_code": 15.04
+  },
+  "notes": "Fixed manual gain 40; 80 MS/s; 2 s; relative uncalibrated codes.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s2_2026-12-24_e12_2447mhz",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-24",
+    "transport_port": "COM11"
+  },
+  "transport": "usb"
+}

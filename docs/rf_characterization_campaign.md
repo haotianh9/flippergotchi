@@ -207,7 +207,8 @@ sweeps, reciprocal tests, sampling performance and Flipper transport.
       S2 done on 2026-12-24 (`S2SDR 6 burst 12284`); S3 still pending.
 - [ ] Run the common-source Wi-Fi reception test: fixed channel, distance and orientation, five paired repetitions.
 - [ ] Run the common-source SDR spectrum test: confirm the reference Wi-Fi signal is visible on both boards.
-      S2 fixed-gain channel-6 occupancy measured 2026-12-24 (uncalibrated); S3 pending.
+      S2 fixed-gain channel-6 occupancy (5 repeats), E12 sweep, E13 rate comparison and E15
+      gain sweep measured 2026-12-24 (uncalibrated); S3 pending.
 - [ ] Establish unified data recording and automatic analysis; generate the first S2/S3 comparison figure.
       Schema, analyzer and comparator are implemented and unit-tested; S2 manifests exist
       (`experiments/sdr_integration/rf_benchmark/s2_baseline_2026-12-24/`), paired S2/S3 figure pending.
@@ -239,9 +240,14 @@ Autonomous Radio Agent          optimal information gathering under resource con
 - Remote roadmap is synced to a single `master` branch.
 - **S2 baseline measured (2026-12-24):** COM11 native USB, standalone ESP-SDR `S2SDR 6 burst 12284`.
   E16/E17 capture timing and max snapshot, E18 snapshot coverage (0.736% at 16 MS/s, 0.152% at
-  80 MS/s), E19 FFT rate (~460–474 frames/s, zero drops), and E11 fixed-gain channel-6 occupancy
-  were recorded in [`s2_esp_sdr_baseline_2026-12-24.md`](../experiments/sdr_integration/s2_esp_sdr_baseline_2026-12-24.md).
-  Uncalibrated, no S3, no Flipper path, no flashing.
+  80 MS/s), E19 FFT rate (~460–474 frames/s, zero drops), E21 10 s stability (0 drops), E11
+  five-repeat fixed-gain channel-6 occupancy, E12 frequency sweep, E13 sample-rate comparison
+  and E15 manual gain sweep were recorded in
+  [`s2_esp_sdr_baseline_2026-12-24.md`](../experiments/sdr_integration/s2_esp_sdr_baseline_2026-12-24.md).
+  Uncalibrated, no S3, no Flipper path, no flash write.
+- **S2 E05 blocked:** a pre-flash 4 MB read-backup aborted at ~100 KB; no write occurred, but
+  COM11 serial open hung/denied afterward. The board needs a physical replug/reset before E05
+  or further S2 work.
 - R0 offline evidence exists: NoModem image sizes and fixed-memory headroom
   (`experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md`) and the Arduino/IDF
   common-SDK decision (`experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md`).
@@ -258,4 +264,5 @@ Autonomous Radio Agent          optimal information gathering under resource con
   Host runner, manifest schema, analyzer and comparator are implemented and unit-tested; the
   offline `--simulate` path was validated end-to-end and is clearly marked simulated.
 - No paired S2/S3 comparison figure or calibrated RF measurement exists yet, and no
-  benchmark firmware was flashed. S3 bring-up (E01–E04) remains blocked on USB enumeration.
+  benchmark firmware was flashed (E05 blocked by the S2 port state above). S3 bring-up
+  (E01–E04) remains blocked on USB enumeration.

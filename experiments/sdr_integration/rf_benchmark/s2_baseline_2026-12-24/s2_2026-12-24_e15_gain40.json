@@ -2,13 +2,13 @@
   "board": "S2",
   "chip": "ESP32-S2",
   "conditions": {
-    "center_mhz": 2462,
+    "center_mhz": 2437,
     "fft_bins": 256,
     "gain_index": 40,
     "gain_mode": "manual",
     "sample_rate_hz": 80000000
   },
-  "experiment_id": "E11",
+  "experiment_id": "E15",
   "failures": [],
   "firmware": {
     "image_sha256": "a10c479fb7c3c2ca76da029d5d4b05ccf80d083b041089424b8b1b3204eea5f3",
@@ -18,18 +18,19 @@
   },
   "metrics": {
     "abandoned": 0,
-    "contrast_codes": 17.56,
     "drops": 0,
-    "frames": 949,
-    "passband_mean_code": 28.55,
-    "stopband_mean_code": 11.0
+    "frames": 950,
+    "max_code": 52.22,
+    "passband_mean_code": 36.34,
+    "saturated_bins": 0,
+    "stopband_mean_code": 11.67
   },
-  "notes": "Owned AP on channel 6 (2437 MHz); relative uncalibrated power codes; passband |f|<=10 MHz, stopband 20-35 MHz; AGC disabled; ambient/other APs not excluded.",
+  "notes": "Fixed manual gain index; 80 MS/s; 2 s; relative uncalibrated codes; gain index is PHY table entry, not dB.",
   "raw_evidence": {
     "available": false,
     "location": null
   },
-  "run_id": "s2_2026-12-24_e11_ch11_2462",
+  "run_id": "s2_2026-12-24_e15_gain40",
   "schema": "rf-bench-v1",
   "source": {
     "calibration_status": "uncalibrated",

@@ -2,7 +2,7 @@
   "board": "S2",
   "chip": "ESP32-S2",
   "conditions": {
-    "center_mhz": 2412,
+    "center_mhz": 2437,
     "fft_bins": 256,
     "gain_index": 40,
     "gain_mode": "manual",
@@ -18,18 +18,18 @@
   },
   "metrics": {
     "abandoned": 0,
-    "contrast_codes": 23.17,
+    "contrast_codes": 30.3,
     "drops": 0,
     "frames": 950,
-    "passband_mean_code": 36.12,
-    "stopband_mean_code": 12.95
+    "passband_mean_code": 45.47,
+    "stopband_mean_code": 15.16
   },
-  "notes": "Owned AP on channel 6 (2437 MHz); relative uncalibrated power codes; passband |f|<=10 MHz, stopband 20-35 MHz; AGC disabled; ambient/other APs not excluded.",
+  "notes": "Owned AP on channel 6; 5 repeated 2 s blocks at fixed manual gain 40; uncalibrated relative codes; passband |f|<=10 MHz, stopband 20-35 MHz; ambient/other APs not excluded.",
   "raw_evidence": {
     "available": false,
     "location": null
   },
-  "run_id": "s2_2026-12-24_e11_ch1_2412",
+  "run_id": "s2_2026-12-24_e11_ch6_2437_r4",
   "schema": "rf-bench-v1",
   "source": {
     "calibration_status": "uncalibrated",

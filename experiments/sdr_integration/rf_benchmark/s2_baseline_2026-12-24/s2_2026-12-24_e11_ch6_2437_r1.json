@@ -18,18 +18,18 @@
   },
   "metrics": {
     "abandoned": 0,
-    "contrast_codes": 31.07,
+    "contrast_codes": 41.35,
     "drops": 0,
     "frames": 950,
-    "passband_mean_code": 49.64,
-    "stopband_mean_code": 18.57
+    "passband_mean_code": 56.93,
+    "stopband_mean_code": 15.58
   },
-  "notes": "Owned AP on channel 6 (2437 MHz); relative uncalibrated power codes; passband |f|<=10 MHz, stopband 20-35 MHz; AGC disabled; ambient/other APs not excluded.",
+  "notes": "Owned AP on channel 6; 5 repeated 2 s blocks at fixed manual gain 40; uncalibrated relative codes; passband |f|<=10 MHz, stopband 20-35 MHz; ambient/other APs not excluded.",
   "raw_evidence": {
     "available": false,
     "location": null
   },
-  "run_id": "s2_2026-12-24_e11_ch6_2437",
+  "run_id": "s2_2026-12-24_e11_ch6_2437_r1",
   "schema": "rf-bench-v1",
   "source": {
     "calibration_status": "uncalibrated",

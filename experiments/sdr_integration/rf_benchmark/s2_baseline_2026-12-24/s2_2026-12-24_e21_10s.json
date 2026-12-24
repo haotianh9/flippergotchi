@@ -1,0 +1,44 @@
+{
+  "board": "S2",
+  "chip": "ESP32-S2",
+  "conditions": {
+    "center_mhz": 2437,
+    "fft_bins": 256,
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "sample_rate_hz": 16000000
+  },
+  "experiment_id": "E21",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "a10c479fb7c3c2ca76da029d5d4b05ccf80d083b041089424b8b1b3204eea5f3",
+    "name": "esp-sdr-standalone-s2",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "abandoned": 0,
+    "coverage_pct": 0.7565,
+    "drops": 0,
+    "elapsed_us": 10001523,
+    "frames": 4729,
+    "frames_per_s": 472.8,
+    "passband_mean_code": 53.66
+  },
+  "notes": "Short 10 s native-USB spectrum stability check, not the 60-minute endurance gate.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s2_2026-12-24_e21_10s",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-24",
+    "transport_port": "COM11"
+  },
+  "transport": "usb"
+}
