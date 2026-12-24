@@ -1,0 +1,37 @@
+{
+  "condition_fields": [
+    "channel",
+    "distance_m",
+    "antenna"
+  ],
+  "manifest_count": 5,
+  "metric": "rssi_median",
+  "rows": [
+    {
+      "board": "S2",
+      "conditions": "channel=6|distance_m=0.0|antenna=board",
+      "experiment_id": "E05",
+      "failure_runs": [],
+      "metric": "rssi_median",
+      "run_ids": [
+        "s2_e05_ch6_desk_2026-12-24_r1",
+        "s2_e05_ch6_desk_2026-12-24_r2",
+        "s2_e05_ch6_desk_2026-12-24_r3",
+        "s2_e05_ch6_desk_2026-12-24_r4",
+        "s2_e05_ch6_desk_2026-12-24_r5"
+      ],
+      "statistics": {
+        "count": 5,
+        "mad": 1.0,
+        "max": -45.0,
+        "mean": -47.0,
+        "median": -46.0,
+        "min": -49.0
+      },
+      "transports": [
+        "usb"
+      ]
+    }
+  ],
+  "schema": "rf-bench-summary-v1"
+}

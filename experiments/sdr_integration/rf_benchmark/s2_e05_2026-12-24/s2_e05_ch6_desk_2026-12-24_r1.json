@@ -1,0 +1,46 @@
+{
+  "board": "S2",
+  "chip": "ESP32-S2",
+  "conditions": {
+    "antenna": "board",
+    "channel": 6,
+    "distance_m": 0.0,
+    "duration_ms": 30000,
+    "mode": "passive_rx"
+  },
+  "experiment_id": "E05",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "8859280134b1fc983ef446a65753e334530b6afe9c555a120f2580a0d0b63c09",
+    "name": "rf-benchmark",
+    "sdk": "arduino-esp32-2.0.11",
+    "source_commit": "bd14909"
+  },
+  "metrics": {
+    "csi_frames": 0,
+    "elapsed_ms": 30000,
+    "frame_count": 22966,
+    "mgmt_frame_count": 1403,
+    "rssi_mad": 1.0,
+    "rssi_max": -18,
+    "rssi_mean": -41.62070016546199,
+    "rssi_median": -46.0,
+    "rssi_min": -92
+  },
+  "notes": "Owned AP channel 6; board stationary on desk; distance_m=0 sentinel means distance not measured; uncalibrated RSSI.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s2_e05_ch6_desk_2026-12-24_r1",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "duration_ms": 30000,
+    "repeat": 1
+  },
+  "transport": "usb"
+}

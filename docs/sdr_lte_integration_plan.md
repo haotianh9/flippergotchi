@@ -433,7 +433,7 @@ Revised numbering keeps R0–R6 and original evidence references; R7 becomes the
 
 | Stage | Work / deliverable | Acceptance gate and dependency | Status 2026-12-23 |
 | --- | --- | --- | --- |
-| R0 | Independent S2/S3 RF baselines; dependency, SDK, license and memory inventory | Reproducible standalone build and controlled reference results; common SDK candidate and memory plan | Partial: S2 E11/E16–E19 direct-USB baseline measured (uncalibrated); S3 RF measurement and common-image build open |
+| R0 | Independent S2/S3 RF baselines; dependency, SDK, license and memory inventory | Reproducible standalone build and controlled reference results; common SDK candidate and memory plan | Partial: S2 E05/E11–E19/E21 direct-USB baseline measured (uncalibrated, single E05 condition); S3 RF measurement and common-image build open |
 | R1 | S3 identification, electrical/USB/UART/Flipper bring-up; restore image | Stable command/response and transport identity; supply/reset and recovery verified | Unaccepted: USB enumeration failure recorded on Dec 20 |
 | R2 | Minimal single-image Wi-Fi/RX-SDR HAL proof; no full protocol stacks | Both directions of resource lifecycle, known observations, guard integrity and no routine reboot; R0/R1 physical prerequisites | Not implemented/accepted |
 | R3 | Resource kernel, task IDs, queues, admission, bounded buffers, cancel/recovery | Host invariants and on-device contention/timeout/cleanup tests; R2 | Open |

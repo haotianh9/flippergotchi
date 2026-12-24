@@ -206,6 +206,8 @@ sweeps, reciprocal tests, sampling performance and Flipper transport.
 - [ ] Verify `INFO` / `CAPS` / `LIMITS` on both boards to establish real firmware capability.
       S2 done on 2026-12-24 (`S2SDR 6 burst 12284`); S3 still pending.
 - [ ] Run the common-source Wi-Fi reception test: fixed channel, distance and orientation, five paired repetitions.
+      S2 E05 first pass done 2026-12-24: 5×30 s, channel 6, desk position, RSSI median -46 dBm
+      (range -49..-45); distance/orientation not swept.
 - [ ] Run the common-source SDR spectrum test: confirm the reference Wi-Fi signal is visible on both boards.
       S2 fixed-gain channel-6 occupancy (5 repeats), E12 sweep, E13 rate comparison and E15
       gain sweep measured 2026-12-24 (uncalibrated); S3 pending.
@@ -245,9 +247,12 @@ Autonomous Radio Agent          optimal information gathering under resource con
   and E15 manual gain sweep were recorded in
   [`s2_esp_sdr_baseline_2026-12-24.md`](../experiments/sdr_integration/s2_esp_sdr_baseline_2026-12-24.md).
   Uncalibrated, no S3, no Flipper path, no flash write.
-- **S2 E05 blocked:** a pre-flash 4 MB read-backup aborted at ~100 KB; no write occurred, but
-  COM11 serial open hung/denied afterward. The board needs a physical replug/reset before E05
-  or further S2 work.
+- **S2 E05 done (2026-12-24):** with user flashing approval, `rf_benchmark` S2 was flashed
+  (hash verified), 5×30 s common-source RSSI at channel 6 was recorded (median -46 dBm,
+  range -49..-45; frame counts 3,209–27,077), and ESP-SDR was restored from verified build
+  artifacts and confirmed (`S2SDR 6 burst 12284`). Full flash backup was not obtained;
+  the restored image is the vendor rebuild `d402bb…`, not the pre-flash `a10c479f…` build.
+  Details: [`s2_e05_2026-12-24.md`](../experiments/sdr_integration/s2_e05_2026-12-24.md).
 - R0 offline evidence exists: NoModem image sizes and fixed-memory headroom
   (`experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md`) and the Arduino/IDF
   common-SDK decision (`experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md`).
@@ -263,6 +268,5 @@ Autonomous Radio Agent          optimal information gathering under resource con
   [`build_rf_benchmark_2026-12-20.md`](../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md).
   Host runner, manifest schema, analyzer and comparator are implemented and unit-tested; the
   offline `--simulate` path was validated end-to-end and is clearly marked simulated.
-- No paired S2/S3 comparison figure or calibrated RF measurement exists yet, and no
-  benchmark firmware was flashed (E05 blocked by the S2 port state above). S3 bring-up
+- No paired S2/S3 comparison figure or calibrated RF measurement exists yet. S3 bring-up
   (E01–E04) remains blocked on USB enumeration.
