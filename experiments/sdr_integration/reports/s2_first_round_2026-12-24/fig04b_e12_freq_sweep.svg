@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440">
+<rect width="100%" height="100%" fill="white"/>
+<text x="84" y="28" font-family="sans-serif" font-size="17" font-weight="bold" fill="#222222">Fig. 4b - S2 E12 frequency sweep (passband mean code)</text>
+<text x="84" y="48" font-family="sans-serif" font-size="12" fill="#555555">metric: passband_mean_code | n=9 points | uncalibrated, descriptive only</text>
+<line x1="84" y1="354.0" x2="864" y2="354.0" stroke="#e0e0e0" stroke-width="1"/><text x="76" y="358.0" text-anchor="end" font-family="sans-serif" font-size="11" fill="#222222">24.8</text>
+<line x1="84" y1="296.8" x2="864" y2="296.8" stroke="#e0e0e0" stroke-width="1"/><text x="76" y="300.8" text-anchor="end" font-family="sans-serif" font-size="11" fill="#222222">36.62</text>
+<line x1="84" y1="239.6" x2="864" y2="239.6" stroke="#e0e0e0" stroke-width="1"/><text x="76" y="243.6" text-anchor="end" font-family="sans-serif" font-size="11" fill="#222222">48.45</text>
+<line x1="84" y1="182.4" x2="864" y2="182.4" stroke="#e0e0e0" stroke-width="1"/><text x="76" y="186.4" text-anchor="end" font-family="sans-serif" font-size="11" fill="#222222">60.27</text>
+<line x1="84" y1="125.2" x2="864" y2="125.2" stroke="#e0e0e0" stroke-width="1"/><text x="76" y="129.2" text-anchor="end" font-family="sans-serif" font-size="11" fill="#222222">72.1</text>
+<line x1="84" y1="68.0" x2="864" y2="68.0" stroke="#e0e0e0" stroke-width="1"/><text x="76" y="72.0" text-anchor="end" font-family="sans-serif" font-size="11" fill="#222222">83.92</text>
+<text x="474.0" y="422" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#222222">center_mhz</text>
+<text x="20" y="211.0" text-anchor="middle" transform="rotate(-90 20 211.0)" font-family="sans-serif" font-size="12" fill="#222222">Passband mean code</text>
+<text x="84.0" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2400</text>
+<line x1="84.0" y1="326.3" x2="84.0" y2="326.3" stroke="#555555" stroke-width="1"/><line x1="79.0" y1="326.3" x2="89.0" y2="326.3" stroke="#555555" stroke-width="1"/><line x1="79.0" y1="326.3" x2="89.0" y2="326.3" stroke="#555555" stroke-width="1"/>
+<circle cx="84.0" cy="326.3" r="4.5" fill="#1f77b4"/>
+<text x="181.5" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2410</text>
+<line x1="181.5" y1="307.1" x2="181.5" y2="307.1" stroke="#555555" stroke-width="1"/><line x1="176.5" y1="307.1" x2="186.5" y2="307.1" stroke="#555555" stroke-width="1"/><line x1="176.5" y1="307.1" x2="186.5" y2="307.1" stroke="#555555" stroke-width="1"/>
+<circle cx="181.5" cy="307.1" r="4.5" fill="#1f77b4"/>
+<text x="279.0" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2420</text>
+<line x1="279.0" y1="295.8" x2="279.0" y2="295.8" stroke="#555555" stroke-width="1"/><line x1="274.0" y1="295.8" x2="284.0" y2="295.8" stroke="#555555" stroke-width="1"/><line x1="274.0" y1="295.8" x2="284.0" y2="295.8" stroke="#555555" stroke-width="1"/>
+<circle cx="279.0" cy="295.8" r="4.5" fill="#1f77b4"/>
+<text x="376.5" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2427</text>
+<line x1="376.5" y1="236.3" x2="376.5" y2="236.3" stroke="#555555" stroke-width="1"/><line x1="371.5" y1="236.3" x2="381.5" y2="236.3" stroke="#555555" stroke-width="1"/><line x1="371.5" y1="236.3" x2="381.5" y2="236.3" stroke="#555555" stroke-width="1"/>
+<circle cx="376.5" cy="236.3" r="4.5" fill="#1f77b4"/>
+<text x="474.0" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2437</text>
+<line x1="474.0" y1="95.7" x2="474.0" y2="95.7" stroke="#555555" stroke-width="1"/><line x1="469.0" y1="95.7" x2="479.0" y2="95.7" stroke="#555555" stroke-width="1"/><line x1="469.0" y1="95.7" x2="479.0" y2="95.7" stroke="#555555" stroke-width="1"/>
+<circle cx="474.0" cy="95.7" r="4.5" fill="#1f77b4"/>
+<text x="571.5" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2447</text>
+<line x1="571.5" y1="226.4" x2="571.5" y2="226.4" stroke="#555555" stroke-width="1"/><line x1="566.5" y1="226.4" x2="576.5" y2="226.4" stroke="#555555" stroke-width="1"/><line x1="566.5" y1="226.4" x2="576.5" y2="226.4" stroke="#555555" stroke-width="1"/>
+<circle cx="571.5" cy="226.4" r="4.5" fill="#1f77b4"/>
+<text x="669.0" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2454</text>
+<line x1="669.0" y1="248.9" x2="669.0" y2="248.9" stroke="#555555" stroke-width="1"/><line x1="664.0" y1="248.9" x2="674.0" y2="248.9" stroke="#555555" stroke-width="1"/><line x1="664.0" y1="248.9" x2="674.0" y2="248.9" stroke="#555555" stroke-width="1"/>
+<circle cx="669.0" cy="248.9" r="4.5" fill="#1f77b4"/>
+<text x="766.5" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2462</text>
+<line x1="766.5" y1="231.4" x2="766.5" y2="231.4" stroke="#555555" stroke-width="1"/><line x1="761.5" y1="231.4" x2="771.5" y2="231.4" stroke="#555555" stroke-width="1"/><line x1="761.5" y1="231.4" x2="771.5" y2="231.4" stroke="#555555" stroke-width="1"/>
+<circle cx="766.5" cy="231.4" r="4.5" fill="#1f77b4"/>
+<text x="864.0" y="374" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#222222">2472</text>
+<line x1="864.0" y1="313.3" x2="864.0" y2="313.3" stroke="#555555" stroke-width="1"/><line x1="859.0" y1="313.3" x2="869.0" y2="313.3" stroke="#555555" stroke-width="1"/><line x1="859.0" y1="313.3" x2="869.0" y2="313.3" stroke="#555555" stroke-width="1"/>
+<circle cx="864.0" cy="313.3" r="4.5" fill="#1f77b4"/>
+</svg>

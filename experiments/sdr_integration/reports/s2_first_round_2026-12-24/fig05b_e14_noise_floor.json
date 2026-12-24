@@ -1,0 +1,63 @@
+{
+  "experiment_id": "E14",
+  "metric": "noise_floor_code",
+  "mode": "groups",
+  "points": [
+    {
+      "count": 5,
+      "high": 11.5887,
+      "label": "2400",
+      "low": 10.6511,
+      "mad": 0.35350000000000037,
+      "run_ids": [
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r1",
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r2",
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r3",
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r4",
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r5"
+      ],
+      "x": 2400,
+      "y": 11.0046,
+      "yerr": null
+    },
+    {
+      "count": 5,
+      "high": 20.5703,
+      "label": "2437",
+      "low": 14.6392,
+      "mad": 1.9176999999999982,
+      "run_ids": [
+        "s2_2026-12-24_e14_ch6_reference_2437_r1",
+        "s2_2026-12-24_e14_ch6_reference_2437_r2",
+        "s2_2026-12-24_e14_ch6_reference_2437_r3",
+        "s2_2026-12-24_e14_ch6_reference_2437_r4",
+        "s2_2026-12-24_e14_ch6_reference_2437_r5"
+      ],
+      "x": 2437,
+      "y": 16.5569,
+      "yerr": null
+    },
+    {
+      "count": 5,
+      "high": 12.1363,
+      "label": "2472",
+      "low": 10.8342,
+      "mad": 0.28659999999999997,
+      "run_ids": [
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r1",
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r2",
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r3",
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r4",
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r5"
+      ],
+      "x": 2472,
+      "y": 11.1831,
+      "yerr": null
+    }
+  ],
+  "schema": "rf-bench-figure-v1",
+  "title": "Fig. 5b - S2 E14 relative noise floor vs tuned center",
+  "warnings": [],
+  "x_field": "center_mhz",
+  "yerr_field": null
+}

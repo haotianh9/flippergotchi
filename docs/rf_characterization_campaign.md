@@ -163,11 +163,14 @@ tests/test_rf_benchmark.py                  offline tests
 
 Implemented so far: `tools/build_espsdr_s3.ps1`, `firmware/esp32_firmware/rf_benchmark/`
 (shared passive Wi-Fi benchmark firmware, S2/S3 builds pass offline), `tools/build_rf_benchmark.ps1`,
-`tools/rf_benchmark_runner.py`, `tools/rf_benchmark_manifest.py`,
+`tools/rf_benchmark_runner.py`, `tools/run_s2_e14_noise_snr.py`, `tools/rf_benchmark_manifest.py`,
 `analysis/analyze_rf_benchmark.py`, `analysis/compare_rf_boards.py`,
-`tests/test_rf_benchmark.py` and `tests/test_rf_benchmark_runner.py`. On-device execution,
-CSI capture (E10) and unified-firmware regression (E24) remain future work. Paths above are the
-target layout, not proof that every module exists. Raw captures stay outside Git under the
+`analysis/plot_rf_benchmark.py`, `analysis/esp_sdr_noise.py`,
+`analysis/make_s2_first_round_report.py`, `tests/test_rf_benchmark.py`,
+`tests/test_rf_benchmark_runner.py` and `tests/test_esp_sdr_noise.py`. On-device S2 execution
+(E05, E11–E19, E21, E14) is done; CSI capture (E10), S3 measurements, Flipper transport and
+unified-firmware regression (E24) remain future work. Paths above are the target layout, not
+proof that every module exists. Raw captures stay outside Git under the
 [evidence policy](evidence_policy.md); commit only sanitized manifests, tables, aggregate
 figures and acceptance reports.
 
@@ -212,8 +215,11 @@ sweeps, reciprocal tests, sampling performance and Flipper transport.
       S2 fixed-gain channel-6 occupancy (5 repeats), E12 sweep, E13 rate comparison and E15
       gain sweep measured 2026-12-24 (uncalibrated); S3 pending.
 - [ ] Establish unified data recording and automatic analysis; generate the first S2/S3 comparison figure.
-      Schema, analyzer and comparator are implemented and unit-tested; S2 manifests exist
-      (`experiments/sdr_integration/rf_benchmark/s2_baseline_2026-12-24/`), paired S2/S3 figure pending.
+      Schema, analyzer, comparator and dependency-free SVG figure generator are implemented and
+      unit-tested; 9 first-round S2 figures and a Markdown index were generated from the committed
+      E05/E11–E19/E21/E14 manifests under
+      [`reports/s2_first_round_2026-12-24/`](../experiments/sdr_integration/reports/s2_first_round_2026-12-24/).
+      Paired S2/S3 figure pending S3 bring-up.
 - [ ] Verify S3–Flipper communication: safe wiring and supply first, then repeat the independent tests.
 
 Existing capability query commands (implemented in `tools/espsdr_probe.py`):
@@ -268,5 +274,15 @@ Autonomous Radio Agent          optimal information gathering under resource con
   [`build_rf_benchmark_2026-12-20.md`](../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md).
   Host runner, manifest schema, analyzer and comparator are implemented and unit-tested; the
   offline `--simulate` path was validated end-to-end and is clearly marked simulated.
+- **S2 E14 done (2026-12-24):** read-only on the restored ESP-SDR S2 image (COM10, fixed manual
+  gain 40, 80 MS/s, 256 bins, 5×2 s at 2437/2400/2472 MHz, 15 captures, 0 drops). Relative
+  stopband noise floor 16.56 codes at channel 6 vs ~11.0–11.2 at the quiet band edges; SNR
+  contrast 30.96 vs 17.29 / 21.89 codes (uncalibrated relative FFT codes, not dB SNR). Details:
+  [`s2_e14_2026-12-24.md`](../experiments/sdr_integration/s2_e14_2026-12-24.md).
+- **First-round S2 figures generated (2026-12-24):** 9 dependency-free SVG figures + JSON
+  sidecars covering Fig. 2 (E05 RSSI), Fig. 4a/4b (E11/E12), Fig. 5/5b/5c (E15/E14), Fig. 6
+  (E18), Fig. 7a/7b (E19/E13) under
+  [`reports/s2_first_round_2026-12-24/`](../experiments/sdr_integration/reports/s2_first_round_2026-12-24/),
+  reproducible via `analysis/make_s2_first_round_report.py`.
 - No paired S2/S3 comparison figure or calibrated RF measurement exists yet. S3 bring-up
   (E01–E04) remains blocked on USB enumeration.

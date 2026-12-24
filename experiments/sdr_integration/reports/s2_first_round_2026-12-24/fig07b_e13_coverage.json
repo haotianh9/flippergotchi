@@ -1,0 +1,51 @@
+{
+  "experiment_id": "E13",
+  "metric": "coverage_pct",
+  "mode": "runs",
+  "points": [
+    {
+      "count": 1,
+      "high": null,
+      "label": "16000000",
+      "low": null,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e13_rate6"
+      ],
+      "x": 16000000,
+      "y": 0.7526,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": null,
+      "label": "40000000",
+      "low": null,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e13_rate1"
+      ],
+      "x": 40000000,
+      "y": 0.3014,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": null,
+      "label": "80000000",
+      "low": null,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e13_rate0"
+      ],
+      "x": 80000000,
+      "y": 0.1496,
+      "yerr": null
+    }
+  ],
+  "schema": "rf-bench-figure-v1",
+  "title": "Fig. 7b - S2 E13 coverage vs sample rate (2437 MHz)",
+  "warnings": [],
+  "x_field": "sample_rate_hz",
+  "yerr_field": null
+}

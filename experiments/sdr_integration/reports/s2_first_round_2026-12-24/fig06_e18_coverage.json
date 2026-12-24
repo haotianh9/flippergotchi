@@ -1,0 +1,38 @@
+{
+  "experiment_id": "E18",
+  "metric": "coverage_pct",
+  "mode": "runs",
+  "points": [
+    {
+      "count": 1,
+      "high": null,
+      "label": "16000000",
+      "low": null,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e18_16ms"
+      ],
+      "x": 16000000,
+      "y": 0.7358,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": null,
+      "label": "80000000",
+      "low": null,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e18_80ms"
+      ],
+      "x": 80000000,
+      "y": 0.1518,
+      "yerr": null
+    }
+  ],
+  "schema": "rf-bench-figure-v1",
+  "title": "Fig. 6 - S2 E18 capture coverage vs sample rate",
+  "warnings": [],
+  "x_field": "sample_rate_hz",
+  "yerr_field": null
+}

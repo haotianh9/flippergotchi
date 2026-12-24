@@ -1,0 +1,77 @@
+{
+  "experiment_id": "E05",
+  "metric": "rssi_median",
+  "mode": "runs",
+  "points": [
+    {
+      "count": 1,
+      "high": -45.0,
+      "label": "1",
+      "low": -47.0,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_e05_ch6_desk_2026-12-24_r1"
+      ],
+      "x": 1,
+      "y": -46.0,
+      "yerr": 1.0
+    },
+    {
+      "count": 1,
+      "high": -45.0,
+      "label": "2",
+      "low": -47.0,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_e05_ch6_desk_2026-12-24_r2"
+      ],
+      "x": 2,
+      "y": -46.0,
+      "yerr": 1.0
+    },
+    {
+      "count": 1,
+      "high": -44.0,
+      "label": "3",
+      "low": -46.0,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_e05_ch6_desk_2026-12-24_r3"
+      ],
+      "x": 3,
+      "y": -45.0,
+      "yerr": 1.0
+    },
+    {
+      "count": 1,
+      "high": -47.0,
+      "label": "4",
+      "low": -51.0,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_e05_ch6_desk_2026-12-24_r4"
+      ],
+      "x": 4,
+      "y": -49.0,
+      "yerr": 2.0
+    },
+    {
+      "count": 1,
+      "high": -47.0,
+      "label": "5",
+      "low": -51.0,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_e05_ch6_desk_2026-12-24_r5"
+      ],
+      "x": 5,
+      "y": -49.0,
+      "yerr": 2.0
+    }
+  ],
+  "schema": "rf-bench-figure-v1",
+  "title": "Fig. 2 - S2 E05 common-source RSSI (5 repeats, CH 6, 30 s each)",
+  "warnings": [],
+  "x_field": "repeat",
+  "yerr_field": "rssi_mad"
+}

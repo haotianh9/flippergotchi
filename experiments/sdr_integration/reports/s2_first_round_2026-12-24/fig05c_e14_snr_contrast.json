@@ -1,0 +1,63 @@
+{
+  "experiment_id": "E14",
+  "metric": "snr_contrast_codes",
+  "mode": "groups",
+  "points": [
+    {
+      "count": 5,
+      "high": 17.4299,
+      "label": "2400",
+      "low": 16.8608,
+      "mad": 0.1377999999999986,
+      "run_ids": [
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r1",
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r2",
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r3",
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r4",
+        "s2_2026-12-24_e14_quiet_low_edge_2400_r5"
+      ],
+      "x": 2400,
+      "y": 17.2921,
+      "yerr": null
+    },
+    {
+      "count": 5,
+      "high": 31.8418,
+      "label": "2437",
+      "low": 27.6542,
+      "mad": 0.7641999999999989,
+      "run_ids": [
+        "s2_2026-12-24_e14_ch6_reference_2437_r1",
+        "s2_2026-12-24_e14_ch6_reference_2437_r2",
+        "s2_2026-12-24_e14_ch6_reference_2437_r3",
+        "s2_2026-12-24_e14_ch6_reference_2437_r4",
+        "s2_2026-12-24_e14_ch6_reference_2437_r5"
+      ],
+      "x": 2437,
+      "y": 30.9619,
+      "yerr": null
+    },
+    {
+      "count": 5,
+      "high": 24.7741,
+      "label": "2472",
+      "low": 18.3812,
+      "mad": 2.3232999999999997,
+      "run_ids": [
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r1",
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r2",
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r3",
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r4",
+        "s2_2026-12-24_e14_quiet_high_edge_2472_r5"
+      ],
+      "x": 2472,
+      "y": 21.8854,
+      "yerr": null
+    }
+  ],
+  "schema": "rf-bench-figure-v1",
+  "title": "Fig. 5c - S2 E14 relative SNR contrast vs tuned center",
+  "warnings": [],
+  "x_field": "center_mhz",
+  "yerr_field": null
+}

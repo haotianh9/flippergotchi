@@ -1,0 +1,38 @@
+{
+  "experiment_id": "E19",
+  "metric": "frames_per_s",
+  "mode": "runs",
+  "points": [
+    {
+      "count": 1,
+      "high": null,
+      "label": "16000000",
+      "low": null,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e19_16ms"
+      ],
+      "x": 16000000,
+      "y": 459.9,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": null,
+      "label": "80000000",
+      "low": null,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e19_80ms"
+      ],
+      "x": 80000000,
+      "y": 474.4,
+      "yerr": null
+    }
+  ],
+  "schema": "rf-bench-figure-v1",
+  "title": "Fig. 7a - S2 E19 FFT / spectrum update rate vs sample rate",
+  "warnings": [],
+  "x_field": "sample_rate_hz",
+  "yerr_field": null
+}

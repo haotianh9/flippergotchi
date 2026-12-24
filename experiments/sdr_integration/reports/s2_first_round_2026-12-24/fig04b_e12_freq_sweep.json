@@ -1,0 +1,129 @@
+{
+  "experiment_id": "E12",
+  "metric": "passband_mean_code",
+  "mode": "groups",
+  "points": [
+    {
+      "count": 1,
+      "high": 30.52,
+      "label": "2400",
+      "low": 30.52,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2400mhz"
+      ],
+      "x": 2400,
+      "y": 30.52,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 34.49,
+      "label": "2410",
+      "low": 34.49,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2410mhz"
+      ],
+      "x": 2410,
+      "y": 34.49,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 36.82,
+      "label": "2420",
+      "low": 36.82,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2420mhz"
+      ],
+      "x": 2420,
+      "y": 36.82,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 49.13,
+      "label": "2427",
+      "low": 49.13,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2427mhz"
+      ],
+      "x": 2427,
+      "y": 49.13,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 78.2,
+      "label": "2437",
+      "low": 78.2,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2437mhz"
+      ],
+      "x": 2437,
+      "y": 78.2,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 51.17,
+      "label": "2447",
+      "low": 51.17,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2447mhz"
+      ],
+      "x": 2447,
+      "y": 51.17,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 46.53,
+      "label": "2454",
+      "low": 46.53,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2454mhz"
+      ],
+      "x": 2454,
+      "y": 46.53,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 50.14,
+      "label": "2462",
+      "low": 50.14,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2462mhz"
+      ],
+      "x": 2462,
+      "y": 50.14,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 33.21,
+      "label": "2472",
+      "low": 33.21,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e12_2472mhz"
+      ],
+      "x": 2472,
+      "y": 33.21,
+      "yerr": null
+    }
+  ],
+  "schema": "rf-bench-figure-v1",
+  "title": "Fig. 4b - S2 E12 frequency sweep (passband mean code)",
+  "warnings": [],
+  "x_field": "center_mhz",
+  "yerr_field": null
+}

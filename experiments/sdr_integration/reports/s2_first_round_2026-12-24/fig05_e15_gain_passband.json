@@ -1,0 +1,77 @@
+{
+  "experiment_id": "E15",
+  "metric": "passband_mean_code",
+  "mode": "groups",
+  "points": [
+    {
+      "count": 1,
+      "high": 12.44,
+      "label": "0",
+      "low": 12.44,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e15_gain0"
+      ],
+      "x": 0,
+      "y": 12.44,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 21.31,
+      "label": "20",
+      "low": 21.31,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e15_gain20"
+      ],
+      "x": 20,
+      "y": 21.31,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 36.34,
+      "label": "40",
+      "low": 36.34,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e15_gain40"
+      ],
+      "x": 40,
+      "y": 36.34,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 71.23,
+      "label": "60",
+      "low": 71.23,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e15_gain60"
+      ],
+      "x": 60,
+      "y": 71.23,
+      "yerr": null
+    },
+    {
+      "count": 1,
+      "high": 109.04,
+      "label": "82",
+      "low": 109.04,
+      "mad": 0.0,
+      "run_ids": [
+        "s2_2026-12-24_e15_gain82"
+      ],
+      "x": 82,
+      "y": 109.04,
+      "yerr": null
+    }
+  ],
+  "schema": "rf-bench-figure-v1",
+  "title": "Fig. 5 - S2 E15 gain response (passband mean code)",
+  "warnings": [],
+  "x_field": "gain_index",
+  "yerr_field": null
+}

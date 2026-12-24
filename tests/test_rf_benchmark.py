@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT / "analysis"))
 
 import analyze_rf_benchmark as analyzer  # noqa: E402
 import compare_rf_boards as comparator  # noqa: E402
+import make_s2_first_round_report as report  # noqa: E402
+import plot_rf_benchmark as plotter  # noqa: E402
 import rf_benchmark_manifest as schema  # noqa: E402
 
 
@@ -96,6 +98,87 @@ class AnalysisTest(unittest.TestCase):
         svg = comparator.render_svg([], "rssi_dbm")
         self.assertIn("<svg", svg)
         self.assertIn("No paired", svg)
+
+
+class FigureTest(unittest.TestCase):
+    def test_runs_mode_with_yerr(self) -> None:
+        manifests = [
+            make_manifest("r1", "S2", -50.0, 1),
+            make_manifest("r2", "S2", -46.0, 1),
+        ]
+        for i, m in enumerate(manifests, start=1):
+            m["timestamps"]["repeat"] = i
+            m["metrics"]["rssi_mad"] = 1.5
+        points, warnings = plotter.build_points(
+            manifests, "E05", "rssi_dbm", "runs", "repeat", "rssi_mad"
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual([p["y"] for p in points], [-50.0, -46.0])
+        self.assertEqual(points[0]["yerr"], 1.5)
+        self.assertEqual(points[0]["low"], -51.5)
+        self.assertEqual(points[0]["high"], -48.5)
+
+    def test_groups_mode_aggregates_by_condition(self) -> None:
+        manifests = [
+            make_manifest("r1", "S2", -50.0, 1),
+            make_manifest("r2", "S2", -46.0, 1),
+            make_manifest("r3", "S2", -70.0, 2),
+        ]
+        points, warnings = plotter.build_points(
+            manifests, "E05", "rssi_dbm", "groups", "distance_m"
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual([p["x"] for p in points], [1, 2])
+        self.assertEqual(points[0]["y"], -48.0)
+        self.assertEqual(points[0]["mad"], 2.0)
+        self.assertEqual(points[0]["count"], 2)
+        self.assertEqual(points[0]["low"], -50.0)
+        self.assertEqual(points[0]["high"], -46.0)
+
+    def test_missing_experiment_and_fields_warn(self) -> None:
+        points, warnings = plotter.build_points([], "E99", "rssi_dbm", "groups", "channel")
+        self.assertEqual(points, [])
+        self.assertTrue(any("no manifests" in w for w in warnings))
+        manifest = make_manifest("r1", "S2", -50.0, 1)
+        points, warnings = plotter.build_points(
+            [manifest], "E05", "rssi_dbm", "runs", "repeat"
+        )
+        self.assertEqual(points, [])
+        self.assertTrue(any("missing x field" in w for w in warnings))
+
+    def test_cli_writes_svg_and_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = make_manifest("r1", "S2", -50.0, 1)
+            (root / "r1.json").write_text(json.dumps(manifest), encoding="utf-8")
+            plotter.main(
+                [
+                    str(root), "--experiment", "E05", "--metric", "rssi_dbm",
+                    "--mode", "groups", "--x-field", "distance_m",
+                    "--svg-out", str(root / "fig.svg"), "--json-out", str(root / "fig.json"),
+                ]
+            )
+            self.assertIn("<svg", (root / "fig.svg").read_text(encoding="utf-8"))
+            payload = json.loads((root / "fig.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["schema"], "rf-bench-figure-v1")
+            self.assertEqual(len(payload["points"]), 1)
+            empty = plotter.render_svg([], "empty", "x", "y", "metric")
+            self.assertIn("No data", empty)
+
+    def test_first_round_report_definitions_resolve_to_real_data(self) -> None:
+        stems = [figure[0] for figure in report.FIGURES]
+        self.assertEqual(len(stems), len(set(stems)))
+        manifests = (
+            schema.load_manifests(report.BASELINE_DIR)
+            + schema.load_manifests(report.E05_DIR)
+            + schema.load_manifests(report.E14_DIR)
+        )
+        for stem, experiment_id, metric, mode, x_field, yerr_field, _title, _y, _desc in report.FIGURES:
+            points, warnings = plotter.build_points(
+                manifests, experiment_id, metric, mode, x_field, yerr_field
+            )
+            self.assertEqual(warnings, [], f"{stem}: {warnings}")
+            self.assertGreater(len(points), 0, f"{stem}: no points")
 
 
 if __name__ == "__main__":

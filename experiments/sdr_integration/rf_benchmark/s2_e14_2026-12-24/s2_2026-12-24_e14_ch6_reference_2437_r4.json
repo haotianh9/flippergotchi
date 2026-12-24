@@ -1,0 +1,52 @@
+{
+  "board": "S2",
+  "chip": "ESP32-S2",
+  "conditions": {
+    "center_mhz": 2437,
+    "duration_ms": 2000,
+    "fft_bins": 256,
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "label": "ch6_reference",
+    "sample_rate_hz": 80000000
+  },
+  "experiment_id": "E14",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "d402bb745df377da24d7db7eba0989857977693e1f1cdc6027a3e5f84fde1565",
+    "info": "S2SDR 6 burst 12284",
+    "name": "esp-sdr-standalone-s2",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "abandoned": 0,
+    "drops": 0,
+    "frames": 952,
+    "gain_index_median": 40.0,
+    "noise_bin_std_code": 25.5316,
+    "noise_floor_code": 20.5703,
+    "noise_floor_mad": 8.7897,
+    "passband_mad_code": 22.7473,
+    "passband_mean_code": 51.8858,
+    "snr_contrast_codes": 31.3154,
+    "snr_ratio": 2.5224
+  },
+  "notes": "Relative uncalibrated FFT power codes; manual gain 40; passband |f|<=10 MHz, stopband 20-35 MHz; 20*log10 in normalized Q15 domain. snr_contrast_codes is passband_mean_code - noise_floor_code, not calibrated dB SNR. Ambient APs not excluded. Raw spectrum under ignored tmp/s2_rf_2026-12-24/.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s2_2026-12-24_e14_ch6_reference_2437_r4",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-24",
+    "repeat": 4,
+    "transport_port": "COM10"
+  },
+  "transport": "usb"
+}
