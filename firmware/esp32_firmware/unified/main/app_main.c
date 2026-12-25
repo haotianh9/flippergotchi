@@ -27,6 +27,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -217,7 +218,7 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 
 static void cmd_uinfo(void)
 {
-    replyf("UINFO fw=unified-r7-3 target=esp32s3 idf=%s rx_only=1 ble=%d"
+    replyf("UINFO fw=unified-r8-0 target=esp32s3 idf=%s rx_only=1 ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), ble_rx_is_enabled() ? 1 : 0,
@@ -945,32 +946,223 @@ static void cmd_unr_sync_selftest(void)
            st.neg_rejected ? 1 : 0, (unsigned)st.scratch_bytes, st.elapsed_us);
 }
 
+typedef struct {
+    bool ok;
+    bool detected;
+    uint16_t pci;
+    uint8_t sf;
+    uint8_t best_nid2;
+    uint32_t bursts_tried;
+    float best_papr_db;
+    float best_corr;
+    int status;
+    uint32_t crc32;
+    int64_t capture_us;
+    int64_t elapsed_us;
+} cell_multi_result_t;
+
+typedef struct {
+    float *re;
+    float *im;
+    uint32_t max_out;
+    uint32_t ratio_num;
+    uint32_t ratio_den;
+    uint32_t dec_got;
+    uint32_t crc32;
+    int64_t cap_us;
+} cell_multi_decim_ctx_t;
+
+static void cell_multi_decim_cb(const uint32_t *raw, uint32_t count, int64_t cap_us, void *ctx)
+{
+    cell_multi_decim_ctx_t *mc = (cell_multi_decim_ctx_t *)ctx;
+    mc->cap_us = cap_us;
+    mc->dec_got = 0U;
+    uint32_t crc = 0U;
+    for (uint32_t j = 0U; j < mc->max_out; j++) {
+        uint32_t i0 = (uint32_t)(((uint64_t)j * mc->ratio_num) / mc->ratio_den);
+        uint32_t i1 = (uint32_t)(((uint64_t)(j + 1U) * mc->ratio_num) / mc->ratio_den);
+        if (i1 > count) i1 = count;
+        if (i0 >= i1) break;
+        int32_t si = 0, sq = 0, cnt = 0;
+        for (uint32_t k = i0; k < i1; k++) {
+            si += (int32_t)fg_dsp_unpack_i(raw[k]);
+            sq += (int32_t)fg_dsp_unpack_q(raw[k]);
+            cnt++;
+        }
+        int32_t iv = si / cnt;
+        int32_t qv = sq / cnt;
+        mc->re[j] = (float)iv;
+        mc->im[j] = (float)qv;
+        uint32_t w = pack_s10_word(iv, qv);
+        crc = esp_rom_crc32_le(crc, (const uint8_t *)&w, sizeof(w));
+        mc->dec_got++;
+    }
+    mc->crc32 = crc;
+}
+
+static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code,
+                                uint32_t bursts, cell_multi_result_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->status = (int)FG_PHY_ERR_NO_SYNC;
+    out->best_papr_db = -999.0f;
+
+    const size_t n_dec = 1024U;
+    const size_t scratch_len = is_nr ? fg_nr_rx_scratch_bytes() : fg_lte_rx_scratch_bytes();
+    uint8_t *sbuf = (uint8_t *)malloc(scratch_len);
+    float *cap_re = (float *)malloc(n_dec * sizeof(float));
+    float *cap_im = (float *)malloc(n_dec * sizeof(float));
+    if (sbuf == NULL || cap_re == NULL || cap_im == NULL) {
+        free(sbuf);
+        free(cap_re);
+        free(cap_im);
+        out->status = (int)FG_PHY_ERR_NOMEM;
+        return;
+    }
+
+    fg_phy_scratch_t scratch = {.ptr = sbuf, .len_bytes = scratch_len, .align_bytes = 4U};
+    cell_multi_decim_ctx_t dctx = {
+        .re = cap_re,
+        .im = cap_im,
+        .max_out = (uint32_t)n_dec,
+        .ratio_num = 25U,
+        .ratio_den = is_nr ? 6U : 3U,
+    };
+    const uint32_t raw_samples = is_nr ? 4271U : 8542U;
+    int64_t t0 = esp_timer_get_time();
+
+    /* Hold a single SDR_RX lease across all bursts so LO and AGC stay locked. */
+    sdr_rx_session_t sess;
+    esp_err_t err = sdr_rx_session_open(&sess, freq_mhz, 16U, gain_code);
+    if (err != ESP_OK) {
+        out->status = (err == ESP_ERR_INVALID_STATE) ? (int)FG_PHY_ERR_BUSY : (int)FG_PHY_ERR_ARG;
+        free(sbuf);
+        free(cap_re);
+        free(cap_im);
+        return;
+    }
+
+    bool sess_ok = true;
+    for (uint32_t b = 0U; b < bursts; b++) {
+        int64_t cap_us = 0;
+        err = sdr_rx_session_capture(&sess, raw_samples, cell_multi_decim_cb, &dctx, &cap_us, NULL);
+        if (err != ESP_OK) {
+            out->status = (err == ESP_ERR_TIMEOUT) ? (int)FG_PHY_ERR_TIMEOUT : (int)FG_PHY_ERR_ARG;
+            sess_ok = false;
+            break;
+        }
+        out->bursts_tried++;
+        out->capture_us += cap_us;
+        if (dctx.dec_got < (is_nr ? FG_NR_FFT_LEN : FG_LTE_PSS_FFT_LEN)) {
+            continue;
+        }
+
+        if (!is_nr) {
+            fg_lte_pss_result_t pr;
+            fg_phy_status_t st = fg_lte_pss_detect(cap_re, cap_im, dctx.dec_got, &scratch, &pr);
+            if (pr.papr_db > out->best_papr_db) {
+                out->best_papr_db = pr.papr_db;
+                out->best_corr = pr.corr_mag;
+                out->best_nid2 = pr.nid2;
+                out->crc32 = dctx.crc32;
+            }
+            if (st == FG_PHY_OK && pr.detected) {
+                uint16_t pci = pr.nid2;
+                uint8_t sf = 0U;
+                if (pr.peak_index >= FG_LTE_SSS_SYM_STRIDE) {
+                    uint32_t sss_idx = pr.peak_index - FG_LTE_SSS_SYM_STRIDE;
+                    fg_lte_sss_result_t sr;
+                    if (fg_lte_sss_detect(&cap_re[pr.peak_index], &cap_im[pr.peak_index],
+                                          &cap_re[sss_idx], &cap_im[sss_idx],
+                                          pr.nid2, &scratch, &sr) == FG_PHY_OK && sr.detected) {
+                        pci = sr.pci;
+                        sf = sr.subframe;
+                    }
+                }
+                out->detected = true;
+                out->pci = pci;
+                out->sf = sf;
+                out->best_nid2 = pr.nid2;
+                out->best_papr_db = pr.papr_db;
+                out->best_corr = pr.corr_mag;
+                out->crc32 = dctx.crc32;
+                out->status = (int)FG_PHY_OK;
+                break;
+            }
+        } else {
+            fg_nr_sync_result_t nr;
+            fg_phy_status_t st = fg_nr_sync_detect(cap_re, cap_im, dctx.dec_got, &scratch, &nr);
+            if (nr.pss_papr_db > out->best_papr_db) {
+                out->best_papr_db = nr.pss_papr_db;
+                out->best_corr = nr.pss_corr;
+                out->best_nid2 = nr.nid2;
+                out->crc32 = dctx.crc32;
+            }
+            if (st == FG_PHY_OK && nr.detected) {
+                out->detected = true;
+                out->pci = nr.pci;
+                out->best_nid2 = nr.nid2;
+                out->best_papr_db = nr.pss_papr_db;
+                out->best_corr = nr.pss_corr;
+                out->crc32 = dctx.crc32;
+                out->status = (int)FG_PHY_OK;
+                break;
+            }
+        }
+
+        if (b + 1U < bursts) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+    }
+
+    (void)sdr_rx_session_close(&sess, sess_ok, is_nr ? "nr_scan_multi" : "lte_scan_multi", NULL);
+    out->elapsed_us = esp_timer_get_time() - t0;
+    if (out->best_papr_db < -900.0f) {
+        out->best_papr_db = 0.0f;
+    }
+    out->ok = sess_ok && (out->status == (int)FG_PHY_OK || out->status == (int)FG_PHY_ERR_NO_SYNC);
+    free(sbuf);
+    free(cap_re);
+    free(cap_im);
+}
+
 static void cmd_cell_scan(bool is_nr, char *args)
 {
     uint32_t freq = 0U;
+    uint32_t bursts = is_nr ? 8U : 12U;
     int32_t gain = SDR_RX_GAIN_AUTO;
     char *save = NULL;
     for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
         if (parse_u32_kv(tok, "freq", &freq)) continue;
+        if (parse_u32_kv(tok, "bursts", &bursts)) continue;
         if (parse_gain_kv(tok, &gain)) continue;
         replyf("UERR code=EINVAL msg=bad_scan_arg:%s\n", tok);
         return;
     }
-    if (freq < SDR_RX_FREQ_MIN_MHZ || freq > SDR_RX_FREQ_MAX_MHZ) {
-        replyf("UERR code=EINVAL msg=scan_freq_range\n");
+    if (freq < SDR_RX_FREQ_MIN_MHZ || freq > SDR_RX_FREQ_MAX_MHZ ||
+        bursts < 1U || bursts > 20U) {
+        replyf("UERR code=EINVAL msg=scan_arg_range\n");
         return;
     }
-    fg_cell_obs_t cell;
-    memset(&cell, 0, sizeof(cell));
-    int64_t cap_us = 0, el_us = 0;
-    fg_phy_status_t st = run_cell_scan(is_nr, freq, gain, &cell, &cap_us, &el_us);
-    const char *tag = is_nr ? "UNR_SCAN" : "ULTE_SCAN";
-    replyf("%s ok=%d detected=%d freq=%" PRIu32 " pci=%u snr_db=%.1f"
-           " status=%d crc32=%08" PRIx32 " capture_us=%" PRId64 " elapsed_us=%" PRId64 "\n",
-           tag, (st == FG_PHY_OK || st == FG_PHY_ERR_NO_SYNC) ? 1 : 0,
-           (st == FG_PHY_OK && cell.valid != 0U) ? 1 : 0,
-           freq, (unsigned)cell.pci, (double)cell.snr_x10_db / 10.0,
-           (int)st, cell.crc32, cap_us, el_us);
+    cell_multi_result_t r;
+    run_cell_scan_multi(is_nr, freq, gain, bursts, &r);
+    if (!is_nr) {
+        replyf("ULTE_SCAN ok=%d detected=%d freq=%" PRIu32 " pci=%u sf=%u"
+               " bursts_tried=%" PRIu32 " best_papr_db=%.2f best_corr=%.3f best_nid2=%u"
+               " snr_db=%.1f status=%d crc32=%08" PRIx32
+               " capture_us=%" PRId64 " elapsed_us=%" PRId64 "\n",
+               r.ok ? 1 : 0, r.detected ? 1 : 0, freq, (unsigned)r.pci, (unsigned)r.sf,
+               r.bursts_tried, r.best_papr_db, r.best_corr, (unsigned)r.best_nid2,
+               r.best_papr_db, r.status, r.crc32, r.capture_us, r.elapsed_us);
+    } else {
+        replyf("UNR_SCAN ok=%d detected=%d freq=%" PRIu32 " pci=%u"
+               " bursts_tried=%" PRIu32 " best_papr_db=%.2f best_corr=%.3f best_nid2=%u"
+               " snr_db=%.1f status=%d crc32=%08" PRIx32
+               " capture_us=%" PRId64 " elapsed_us=%" PRId64 "\n",
+               r.ok ? 1 : 0, r.detected ? 1 : 0, freq, (unsigned)r.pci,
+               r.bursts_tried, r.best_papr_db, r.best_corr, (unsigned)r.best_nid2,
+               r.best_papr_db, r.status, r.crc32, r.capture_us, r.elapsed_us);
+    }
 }
 
 static void cmd_uobs_selftest(void)
@@ -1094,34 +1286,24 @@ static void ucsi_diag_cb(const void *info_ptr, void *ctx)
     portEXIT_CRITICAL(&st->mux);
 }
 
-static void cmd_ucsi(char *args)
+static esp_err_t run_ucsi_window(uint32_t channel, uint32_t ms, ucsi_diag_state_t *snap_out,
+                                 uint32_t *cd0c_out, uint32_t *dump_ctrl_out,
+                                 uint32_t *dump_cfg_out, uint32_t *sram_u3_out,
+                                 radio_guard_status_t *guard_out)
 {
-    uint32_t channel = 6U;
-    uint32_t ms = 3000U;
-    char *save = NULL;
-    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
-        if (parse_u32_kv(tok, "channel", &channel)) continue;
-        if (parse_u32_kv(tok, "ms", &ms)) continue;
-        replyf("UERR code=EINVAL msg=bad_ucsi_arg:%s\n", tok);
-        return;
-    }
-    if (channel < 1U || channel > 14U || ms < 100U || ms > 30000U) {
-        replyf("UERR code=EINVAL msg=ucsi_range\n");
-        return;
-    }
-
     ucsi_diag_state_t st;
     memset(&st, 0, sizeof(st));
     portMUX_INITIALIZE(&st.mux);
 
     esp_err_t err = wifi_rx_csi_start((uint8_t)channel, ucsi_diag_cb, &st, NULL);
     if (err != ESP_OK) {
-        replyf("UCSI ok=0 frames=0 len=0 first_word_invalid=0"
-               " b0..b15=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 b_end=0,0,0,0,0,0,0,0"
-               " amp_mean_x100=0 amp_std_x100=0 ramp_detected=0 distinct_means=0"
-               " guard_ok=0 err=%d\n",
-               (int)err);
-        return;
+        if (snap_out != NULL) memset(snap_out, 0, sizeof(*snap_out));
+        if (cd0c_out != NULL) *cd0c_out = 0U;
+        if (dump_ctrl_out != NULL) *dump_ctrl_out = 0U;
+        if (dump_cfg_out != NULL) *dump_cfg_out = 0U;
+        if (sram_u3_out != NULL) *sram_u3_out = 0U;
+        if (guard_out != NULL) memset(guard_out, 0, sizeof(*guard_out));
+        return err;
     }
 
     uint32_t remaining = ms;
@@ -1140,10 +1322,48 @@ static void cmd_ucsi(char *args)
     esp_err_t stop_err = wifi_rx_csi_stop(true, "ucsi_stop", &guard);
 
     portENTER_CRITICAL(&st.mux);
-    ucsi_diag_state_t snap = st;
+    if (snap_out != NULL) *snap_out = st;
     portEXIT_CRITICAL(&st.mux);
 
-    bool ok = (stop_err == ESP_OK) && guard.all_ok;
+    if (cd0c_out != NULL) *cd0c_out = cd0c;
+    if (dump_ctrl_out != NULL) *dump_ctrl_out = dump_ctrl;
+    if (dump_cfg_out != NULL) *dump_cfg_out = dump_cfg;
+    if (sram_u3_out != NULL) *sram_u3_out = sram_u3;
+    if (guard_out != NULL) *guard_out = guard;
+    return stop_err;
+}
+
+static void cmd_ucsi(char *args)
+{
+    uint32_t channel = 6U;
+    uint32_t ms = 3000U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "channel", &channel)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        replyf("UERR code=EINVAL msg=bad_ucsi_arg:%s\n", tok);
+        return;
+    }
+    if (channel < 1U || channel > 14U || ms < 100U || ms > 30000U) {
+        replyf("UERR code=EINVAL msg=ucsi_range\n");
+        return;
+    }
+
+    ucsi_diag_state_t snap;
+    uint32_t cd0c = 0U, dump_ctrl = 0U, dump_cfg = 0U, sram_u3 = 0U;
+    radio_guard_status_t guard = {0};
+    esp_err_t err = run_ucsi_window(channel, ms, &snap, &cd0c, &dump_ctrl,
+                                    &dump_cfg, &sram_u3, &guard);
+    if (err != ESP_OK && snap.frames == 0U && !guard.all_ok) {
+        replyf("UCSI ok=0 frames=0 len=0 first_word_invalid=0"
+               " b0..b15=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 b_end=0,0,0,0,0,0,0,0"
+               " amp_mean_x100=0 amp_std_x100=0 ramp_detected=0 distinct_means=0"
+               " guard_ok=0 err=%d\n",
+               (int)err);
+        return;
+    }
+
+    bool ok = (err == ESP_OK) && guard.all_ok;
     replyf("UCSI ok=%d frames=%" PRIu32 " len=%u first_word_invalid=%d"
            " b0..b15=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d"
            " b_end=%d,%d,%d,%d,%d,%d,%d,%d"
@@ -1162,6 +1382,105 @@ static void cmd_ucsi(char *args)
            snap.amp_mean_x100, snap.amp_std_x100,
            snap.ramp_detected ? 1 : 0, snap.distinct_means,
            guard.all_ok ? 1 : 0, cd0c, dump_ctrl, dump_cfg, sram_u3);
+}
+
+static void cmd_ucycle3(char *args)
+{
+    uint32_t count = 0U;
+    uint32_t channel = 6U;
+    uint32_t ms = 300U;
+    uint32_t freq = 2437U;
+    uint32_t samples = 4096U;
+    uint32_t ble_ms = 400U;
+    uint32_t csi_ms = 1500U;
+
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "count", &count)) continue;
+        if (parse_u32_kv(tok, "channel", &channel)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        if (parse_u32_kv(tok, "freq", &freq)) continue;
+        if (parse_u32_kv(tok, "samples", &samples)) continue;
+        if (parse_u32_kv(tok, "ble_ms", &ble_ms)) continue;
+        if (parse_u32_kv(tok, "csi_ms", &csi_ms)) continue;
+        replyf("UERR code=EINVAL msg=bad_ucycle3_arg:%s\n", tok);
+        return;
+    }
+    if (count < 1U || count > 20U || channel < 1U || channel > 14U ||
+        ms < 100U || ms > 5000U ||
+        freq < SDR_RX_FREQ_MIN_MHZ || freq > SDR_RX_FREQ_MAX_MHZ ||
+        samples < SDR_RX_SAMPLES_MIN || samples > SDR_RX_SAMPLES_MAX ||
+        ble_ms < 100U || ble_ms > 5000U || csi_ms < 100U || csi_ms > 10000U) {
+        replyf("UERR code=EINVAL msg=ucycle3_range\n");
+        return;
+    }
+
+    const bool ble_en = ble_rx_is_enabled();
+    radio_hal_mem_t mem_start;
+    radio_hal_get_mem(&mem_start);
+    uint32_t wifi_ok = 0U, sdr_ok = 0U, ble_ok = 0U, csi_ok = 0U, ramp_hits = 0U;
+    uint32_t cd0c_last = 0U;
+    bool guard_all_ok = mem_start.guard.all_ok;
+
+    for (uint32_t i = 1U; i <= count; i++) {
+        wifi_rx_result_t wr;
+        (void)wifi_rx_run((uint8_t)channel, ms, &wr);
+        if (wr.ok) wifi_ok++;
+        if (!wr.guard.all_ok) guard_all_ok = false;
+
+        sdr_rx_result_t sr;
+        (void)sdr_rx_run(freq, samples, 80U, SDR_RX_GAIN_AUTO, &sr);
+        if (sr.ok) sdr_ok++;
+        if (!sr.guard.all_ok) guard_all_ok = false;
+
+        int ble_flag = -1;
+        uint32_t ble_adv = 0U;
+        if (ble_en) {
+            ble_rx_result_t br;
+            (void)ble_rx_run(ble_ms, &br);
+            ble_flag = br.ok ? 1 : 0;
+            ble_adv = br.adv_count;
+            if (br.ok) ble_ok++;
+            if (!br.guard.all_ok) guard_all_ok = false;
+        }
+
+        ucsi_diag_state_t cs;
+        uint32_t cd0c = 0U;
+        radio_guard_status_t cg = {0};
+        esp_err_t ce = run_ucsi_window(channel, csi_ms, &cs, &cd0c, NULL, NULL, NULL, &cg);
+        cd0c_last = cd0c;
+        bool csi_pass = (ce == ESP_OK) && cg.all_ok && !cs.ramp_detected;
+        if (csi_pass) csi_ok++;
+        if (cs.ramp_detected) ramp_hits++;
+        if (!cg.all_ok) guard_all_ok = false;
+
+        replyf("UEVT3 cycle=%" PRIu32 " wifi=%d sdr=%d ble=%d ble_adv=%" PRIu32
+               " csi=%d csi_frames=%" PRIu32 " ramp=%d cd0c=0x%08" PRIx32 "\n",
+               i, wr.ok ? 1 : 0, sr.ok ? 1 : 0, ble_flag, ble_adv,
+               csi_pass ? 1 : 0, cs.frames, cs.ramp_detected ? 1 : 0, cd0c);
+    }
+
+    radio_hal_mem_t mem_end;
+    radio_hal_get_mem(&mem_end);
+    radio_hal_status_t st;
+    radio_hal_get_status(&st);
+    if (!mem_end.guard.all_ok) guard_all_ok = false;
+
+    int64_t heap_delta = (int64_t)mem_end.heap_int_free - (int64_t)mem_start.heap_int_free;
+    bool ok = (wifi_ok == count) && (sdr_ok == count) &&
+              (!ble_en || ble_ok == count) && (csi_ok == count) &&
+              (ramp_hits == 0U) && guard_all_ok && (st.owner == RADIO_OWNER_IDLE);
+
+    replyf("UCYCLE3 ok=%d count=%" PRIu32 " ble_enabled=%d"
+           " wifi_ok=%" PRIu32 " sdr_ok=%" PRIu32
+           " ble_ok=%" PRIu32 " csi_ok=%" PRIu32 " ramp_hits=%" PRIu32
+           " cd0c_last=0x%08" PRIx32
+           " heap_int_start=%" PRIu32 " heap_int_end=%" PRIu32
+           " heap_int_delta=%" PRId64 " guard_ok=%d\n",
+           ok ? 1 : 0, count, ble_en ? 1 : 0,
+           wifi_ok, sdr_ok, ble_ok, csi_ok, ramp_hits, cd0c_last,
+           mem_start.heap_int_free, mem_end.heap_int_free,
+           heap_delta, guard_all_ok ? 1 : 0);
 }
 
 static void cmd_ubootloader(char *args)
@@ -1243,6 +1562,8 @@ static void handle_line(char *line)
         cmd_cell_scan(true, args);
     } else if (strcmp(line, "UCSI") == 0) {
         cmd_ucsi(args);
+    } else if (strcmp(line, "UCYCLE3") == 0) {
+        cmd_ucycle3(args);
     } else if (strcmp(line, "UBOOTLOADER") == 0) {
         cmd_ubootloader(args);
     } else if (strcmp(line, "URESET") == 0) {

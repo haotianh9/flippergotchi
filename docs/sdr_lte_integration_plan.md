@@ -15,22 +15,31 @@ real tasks, R4 `UDSP_SELFTEST`/`UOBS_SELFTEST`, R5a live `CSI_SUM` + `obs_id=5`,
 `ENOTSUP ble_disabled_mem_guard`, and **152 transitions** `UCYCLE 50 wifi_first` + `25 sdr_first`
 with `total_leases=158`, `0` faults, `0 B` heap drift;
 [R5 HW report](../experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md)).
-**`unified-r7-3` (`9787dbdb...`, `677,840 B`, `+0 B` DIRAM/IRAM/`.data`/`.bss` vs `r5`–`r7-2`,
-`no_tx.cmake` PASS, 0 TX symbols) PASSED 12/12 `tools/test_unified_r7.py` on live S3 `COM9`
-(`ramp_hits: 0`)** and is synced to local `release/esp_flasher/flippergotchi_s3_unified/` and
-Flipper SD (4/4 exact sizes; `flippergotchi_s3_espsdr/` untouched at `d0b40288...`). The
-ESP-IDF 6.1.1 / `libphy.a` `0x6001cd0c` CSI test-ramp bug (`4527/2611`, `0,1,2...`) was
-disassembly-proven (`register_chipv7_phy` clears bits 10–11 once on boot; Wi-Fi power-down
-resets it) and fixed cleanly via `REG_CLR_BIT(0x6001cd0cU, 0x00000c00U)` in
-`wifi_rx_csi_start()` ([R7 HW validation](../experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)).
-Clean-room LTE SSS (504 PCI + sf 0/5) and 5G NR PSS/SSS (1008 PCI) selftests + `ULTE_SCAN`/
-`UNR_SCAN` + `UTASK lte_rx/nr_rx` + `UBOOTLOADER` guard all passed on real silicon; golden
-vectors: [`cell_nr_vectors.py`](../experiments/sdr_integration/cell_nr_vectors_2026-12-25.md)
-(7/7, `--selftest` 10/10). **R9:** offline simulator only (`"simulated": true`;
+**4-service `unified-r8-0` (`BLE:1`, `7e2b837b...`, `813,264 B`, `DIRAM=107,533 B`, `_bss_end`
+margin `56,128 B`, `_iram_end` margin `99,072 B`, zero IDF patches, `no_tx.cmake` PASS incl.
+BLE TX/connect) PASSED 12/12 `tools/test_unified_r7.py` on live S3 `COM9` (`ramp_hits: 0`)**
+and is synced 4/4 to local `release/esp_flasher/flippergotchi_s3_unified/` and Flipper SD
+(`flippergotchi_s3_espsdr/` untouched at `d0b40288...`): `FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1
+LTE_RX:0 FLAGS:CSI,SDR,BLE`, `UBLE ms=2000` (`adv=126`, `unique_addr=27`, `guard_ok=1`), 5/5
+`UTASK submit` (`ble_rx`/`wifi_rx`/`sdr_rx`/`lte_rx`/`nr_rx`, `obs_id=1..5`,
+`restoration_failures=0`), **2× `UCYCLE3 count=5`** (`Wi-Fi->SDR->BLE->CSI`, **`0 B` heap drift
+on both runs**, `ramp_hits=0`, `cd0c=0x00000007`), multi-burst `ULTE_SCAN` (`bursts=12`,
+`1850/2140/2650`) & `UNR_SCAN` (`bursts=8`, `2140/2650`, honest `detected=0 status=-5`), all 6
+selftests `ok=1` (`ULTE_PSS` `69.2 ms`, `ULTE_CELL` `87.6 ms`, `UNR_SYNC` `73.3 ms`), final
+`UMEM` `free=122,800 min=57,952 stack_hwm=2,504 guard_b0=b1=b2=1`
+([R8 HW](../experiments/sdr_integration/r8_s3_hw_validation_2026-12-25.md),
+[R8 build](../experiments/sdr_integration/r8_ble_multiservice_2026-12-25.md)). Non-BLE default
+`b_unified_s3_r8` (`72529d73...`, `680,496 B`, `+0 B` DIRAM/IRAM/`.data`/`.bss` vs `r5`–`r7-3`)
+also passed `no_tx.cmake`. Phase A on `r7-3` (`9787dbdb...`) completed **202 transitions**
+(`203` cleanups, `0` faults, `0 B` drift, `cd0c=0x00000007`) plus **live `UBOOTLOADER
+confirm=1` proof** (`esptool --before no-reset --after hard-reset chip-id` `rc=0`).
+Clean-room golden vectors: [`cell_nr_vectors.py`](../experiments/sdr_integration/cell_nr_vectors_2026-12-25.md)
+(7/7, `--selftest` 10/10) + [`lte_mib_vectors.py`](../experiments/sdr_integration/lte_mib_vectors_2026-12-25.md)
+(8/8, `--selftest` 10/10, offline synthetic). **R9:** offline simulator only (`"simulated": true`;
 [R9 sim](../experiments/sdr_integration/r9_scheduler_sim_2026-12-25.md)).
-Flipper `COM5` `CSIPSum` re-check on `r7-3`, multi-burst >=5 ms OTA LTE/NR capture, S3
-native-USB ring `SPEC`, 60-min R8 soak, and calibrated RF (E25) remain open. Owner handles
-§8.13 licensing separately (`vendor/` untouched; new code clean-room `LicenseRef-MITNC-1.0`).
+Flipper `COM5` `CSIPSum`/`BLE:1` re-check on `r8_ble`, outdoor/high-gain OTA LTE/NR sync &
+PBCH/MIB, S3 native-USB ring `SPEC`, 60-min R8 soak, and calibrated RF (E25) remain open. Owner
+handles §8.13 licensing separately (`vendor/` untouched; new code clean-room `LicenseRef-MITNC-1.0`).
 Development branch: `master` (feature history merged in `41b7ec0`).
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
@@ -462,10 +471,10 @@ Revised numbering keeps R0–R6 and original evidence references; R7 becomes the
 | R2 | Minimal single-image Wi-Fi/RX-SDR HAL proof; no full protocol stacks | Both directions of resource lifecycle, known observations, guard integrity and no routine reboot; R0/R1 physical prerequisites | **Hardware pass + 78-run endurance (2026-12-25):** `unified_r2.bin` (`337f06f3...`) passed direct `COM9` (`43/43` + `19/19` leases, 0 B drift) and **78/78 live Flipper `COM5` runs** (`session_325..402`, `840,598 B`, `SEQ:0..659`, 0 drops, 0 parser errors, 10-min Walk Survey `53` BSSIDs, 2×60 s `SDRSpec` @ `4.00 FPS`, `14/14` IQ CRC32 OK; [bring-up](../experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md), [endurance](../experiments/sdr_integration/flipper_s3_endurance_2026-12-25.md), [R5 endurance](../experiments/sdr_integration/flipper_s3_r5_endurance_2026-12-25.md)); §8.13 license gate open |
 | R3 | Resource kernel, task IDs, queues, admission, bounded buffers, cancel/recovery | Host invariants and on-device contention/timeout/cleanup tests; R2 | **Hardware pass on S3 `COM9` (2026-12-25):** `UTASK_SELFTEST ok=1`, 4/4 real `UTASK submit` `COMPLETED` (`restoration_failures=0`, `deadline_misses=0`) ([R5 HW](../experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md)) |
 | R4 | Shared DSP and observation pipeline; test vectors and offline fake/file source | Numerical agreement, metadata/coverage correctness, measured resource/time costs; R2/R3 interface | **Hardware pass on S3 `COM9` (2026-12-25):** `UDSP_SELFTEST ok=1`, `UOBS_SELFTEST ok=1`, 4 valid `obs_v1` records + FFT `<1e-10` vs `analysis/esp_sdr_iq.py` ([R5 HW](../experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md)) |
-| R5 | Public-IDF Wi-Fi/BLE and SDR services; Flipper task UI and backward compatibility | Standalone-vs-unified matched regressions; no disturbance of current Walk Survey, approved lab qualification separately | **Hardware pass on `COM9` (`0x6001cd0c` CSI ramp bug FIXED; BLE gated):** `unified-r7-3` (`9787dbdb...`) verified `cd0c=0x00000007`, `ramp_hits=0`, real varying `CSI_SUM` pre/post-SDR & post-`UCYCLE` ([R7 HW](../experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)); Flipper `COM5` re-check on `r7-3` open |
-| R6 | Clean-room / NoModem LTE UE service, RX-first then separately qualified lab communication | Offline vectors, measured runtime/memory, supported reference network tests, fail-closed lab gate; R2–R5 | **Live pass on `COM9` (PSS + 504-PCI SSS selftest + `ULTE_SCAN`):** `unified-r7-3` (`9787dbdb...`): `ULTE_PSS` ~69 ms, `ULTE_CELL` 504-PCI sf 0/5 ~87 ms, `ULTE_SCAN` 3/3 `status=-5`, `UTASK lte_rx` `COMPLETED`; multi-burst >=5 ms OTA capture & MIB/SIB1 open ([R7 HW](../experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)) |
-| R7 | Clean-room / nrwave NR UE service, host library, C/Rust FFI, RX-first | Same runtime, no duplicate HAL/boot; memory and timing budget; authorized reference validation only after lab gate; offline work may parallel R6 | **Live pass on `COM9` (1008-PCI selftest + `UNR_SCAN`):** `unified-r7-3` (`9787dbdb...`, `+0 B` DIRAM/IRAM/`.bss`, `no_tx.cmake` PASS): `UNR_SYNC` 1008-PCI ~73 ms, `UNR_SCAN` 3/3 `status=-5`, `UTASK nr_rx` `COMPLETED`, `cell_nr_vectors.py` 10/10 ([R7 HW](../experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)) |
-| R8 | Full multi-service validation, original R7 no-reboot gate, regression/endurance | One image, all admitted services, >=100 cross-service lifecycle trials and >=60 min endurance; retained failures; R5–R7 | **Partial (152 transitions + 36-run `r6` Flipper + 720-frame waterfall; 60-min soak open):** [R5 HW](../experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md) + [R6 live](../experiments/sdr_integration/flipper_s3_r6_live_2026-12-25.md) (`session_403..438`, `SEQ:0..739`, `0` drops) |
+| R5 | Public-IDF Wi-Fi/BLE and SDR services; Flipper task UI and backward compatibility | Standalone-vs-unified matched regressions; no disturbance of current Walk Survey, approved lab qualification separately | **Hardware pass on `COM9` (`BLE:1` + `0x6001cd0c` CSI fix):** `unified-r8-0` (`7e2b837b...`, `sdkconfig.defaults.ble`, zero IDF patches, `no_tx.cmake` PASS incl. BLE TX/connect): `UBLE ms=2000` (`adv=126`, `unique_addr=27`, `guard_ok=1`), 2× `UCYCLE3 count=5` (`0 B` drift, `ramp_hits=0`, `cd0c=0x00000007`) ([R8 HW](../experiments/sdr_integration/r8_s3_hw_validation_2026-12-25.md)); Flipper `COM5` re-check on `r8_ble` open |
+| R6 | Clean-room / NoModem LTE UE service, RX-first then separately qualified lab communication | Offline vectors, measured runtime/memory, supported reference network tests, fail-closed lab gate; R2–R5 | **Live pass on `COM9` (PSS + 504-PCI SSS + multi-burst `ULTE_SCAN`):** `unified-r8-0` (`7e2b837b...`): `ULTE_PSS` `69.2 ms`, `ULTE_CELL` `87.6 ms`, `ULTE_SCAN` (`bursts=12`, `1850/2140/2650`, `status=-5`), `UTASK lte_rx` `COMPLETED`; offline [`lte_mib_vectors.py`](../experiments/sdr_integration/lte_mib_vectors_2026-12-25.md) 10/10 ([R8 HW](../experiments/sdr_integration/r8_s3_hw_validation_2026-12-25.md)) |
+| R7 | Clean-room / nrwave NR UE service, host library, C/Rust FFI, RX-first | Same runtime, no duplicate HAL/boot; memory and timing budget; authorized reference validation only after lab gate; offline work may parallel R6 | **Live pass on `COM9` (1008-PCI + multi-burst `UNR_SCAN` + `UBOOTLOADER`):** `unified-r8-0` (`7e2b837b...`): `UNR_SYNC` `73.3 ms`, `UNR_SCAN` (`bursts=8`, `2140/2650`, `status=-5`), `UTASK nr_rx` `COMPLETED`, `tools/test_unified_r7.py` **12/12 PASS**; live `UBOOTLOADER confirm=1` (`rc=0`) proved on `r7-3` ([R8 HW](../experiments/sdr_integration/r8_s3_hw_validation_2026-12-25.md)) |
+| R8 | Full multi-service validation, original R7 no-reboot gate, regression/endurance | One image, all admitted services, >=100 cross-service lifecycle trials and >=60 min endurance; retained failures; R5–R7 | **Partial (**202 transitions** + 2× `UCYCLE3` + 36-run `r6` Flipper + 720-frame waterfall; 60-min soak open):** [R8 HW](../experiments/sdr_integration/r8_s3_hw_validation_2026-12-25.md) (`203` cleanups, `0` faults, `0 B` drift) + [R6 live](../experiments/sdr_integration/flipper_s3_r6_live_2026-12-25.md) (`session_403..438`, `SEQ:0..739`, `0` drops) |
 | R9 | Autonomous multi-protocol passive radio sensing | Offline replay, preregistered matched A/B with reliable data, resource-feasible actions; R8 | Open (**offline sim only**, `"simulated": true` — NOT live RF; [R9 sim](../experiments/sdr_integration/r9_scheduler_sim_2026-12-25.md)) |
 | R10 | Independent ChipCell/BirriaSDR/reference system, GNSS/M17 and hardware security extensions | Separate interface/evidence gates, no mandatory expansion of core single-S3 scope | Optional research |
 

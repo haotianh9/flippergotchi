@@ -150,7 +150,9 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
 
     if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
         (void)nimble_port_stop();
+        vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
+        out->guard = radio_hal_check_guard(true);
         out->step = "ble_sync_timeout";
         out->err = ESP_ERR_TIMEOUT;
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
@@ -167,7 +169,9 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     int rc = ble_gap_disc(s_own_addr_type, (int32_t)duration_ms, &params, gap_event_cb, NULL);
     if (rc != 0) {
         (void)nimble_port_stop();
+        vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
+        out->guard = radio_hal_check_guard(true);
         out->step = "ble_gap_disc";
         out->err = ESP_FAIL;
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
@@ -179,6 +183,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     out->capture_us = esp_timer_get_time() - t0;
 
     (void)nimble_port_stop();
+    vTaskDelay(pdMS_TO_TICKS(10));
     (void)nimble_port_deinit();
 
     portENTER_CRITICAL(&s_ble.mux);
