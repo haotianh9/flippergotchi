@@ -5,18 +5,18 @@ S3 CH343-UART bring-up (E01–E04), paired S2/S3 runs (E05/E07, E10 passive CSI,
 E13 rate, E15 gain, E16/E17, CAP16 E11/E14, >=60 s E21 stability; 9 paired SVG figures),
 live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`78/78` `r2` + `36/36` `r6`,
 `SEQ:0..739`, 3×60 s `720`-frame `SDRSpec` @ `4.00 FPS`, `0` drops, `0` parser errors), and
-**live `COM9` `unified-r8-3` (`532da4e0...`, `822,016 B`): 19/19 `test_unified_r7.py --cell`
-PASS**, `fgcell selftest` `OK:1`, `fgcell lte/nr`, `fgcell bad` -> `FGRADIO ERR ARG`, **Flipper
-`COM5` 5/5 MD5 SD sync w/ bridge FAP `403C63EF...` (`139,936 B`) & live `COM6` dual-CDC bridge
-at `115200`/`230400`**, plus prior `COM5` `BLEObs` **43/43 sessions (`session_482..524`)**
-(`820/820` `SDRSpec` `SEQ:0..819` @ `4.00 FPS`, `57/57` `CSI_SUM` ramp-free, `0` drops/reboots)
-are recorded under [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
+**live Flipper `COM5` zero-touch 4-wire `bridge` flashing (`app-only` `115200` `72.98 s` +
+`full` `230400` `59.10 s`, 3/3 `Hash of data verified.`, `watchdog-reset`, zero `RST` tap) +
+`3× LTEScan`/`3× NRScan` (`6/6`) + 27-run 9-action 4-radio loop (`27/27 PASS`, `0` ramp hits,
+`60/60` `SDRSpec` `SEQ:0..59`, `3/3` IQ CRC32 OK, `0` drops/reboots)** on `unified-r8-3`
+(`532da4e0...`) are recorded under
+[`experiments/sdr_integration/`](../experiments/sdr_integration/README.md) (see
+[campaign summary](../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)).
 Golden vectors pass (`cell_nr_vectors.py` 10/10, `lte_mib_vectors.py` 10/10,
 `nr_mib_vectors.py` 7/7); R9 hardware replay (`analysis/r9_hardware_replay.py`) is
-`"simulated": true`. All RF measurements are **uncalibrated**; unplugging `COM9` for live
-Flipper `LTEScan`/`NRScan` + `flash_s3_via_flipper.py` end-to-end, outdoor/high-gain OTA
-LTE/NR sync & PBCH/MIB, S3 native-USB ring `SPEC`, 60-min R8 soak, distance/orientation sweeps
-(E08/E09), and calibrated RF (E25) remain open.
+`"simulated": true`. All RF measurements are **uncalibrated**; outdoor/high-gain OTA LTE/NR
+capture with a Band 1/3/7/40 antenna, S3 native-USB ring `SPEC`, 60-min R8 soak, R9 on-device
+A/B trials, distance/orientation sweeps (E08/E09), and calibrated RF (E25) remain open.
 Canonical detailed execution plan for roadmap §8.12 of
 [`sdr_lte_integration_plan.md`](sdr_lte_integration_plan.md). The roadmap owns stage gates;
 this document owns experiment IDs, matrices, tooling layout and reporting requirements.

@@ -143,12 +143,49 @@ def parse_storage_list(text: str) -> list[str]:
     return dirs + files
 
 
+RTC_CNTL_OPTION1_REG = "0x6000812C"
+
+
+def build_clear_force_dl_cmd(
+    cdc1_port: str,
+    *,
+    after: str = "watchdog-reset",
+    no_stub: bool = False,
+    python_exe: str = sys.executable,
+) -> list[str]:
+    """Clear ``RTC_CNTL_FORCE_DOWNLOAD_BOOT`` (bit 0 of ``0x6000812C``)."""
+    cmd = [
+        python_exe,
+        "-m",
+        "esptool",
+        "--chip",
+        "esp32s3",
+        "-p",
+        cdc1_port,
+        "-b",
+        str(CONSOLE_BAUD),
+    ]
+    if no_stub:
+        cmd.append("--no-stub")
+    return cmd + [
+        "--before",
+        "no-reset",
+        "--after",
+        after,
+        "write-mem",
+        RTC_CNTL_OPTION1_REG,
+        "0x0",
+        "0x1",
+    ]
+
+
 def build_esptool_cmd(
     cdc1_port: str,
     baud: int,
     mode: str,
     bundle_dir: Path,
     *,
+    after: str = "watchdog-reset",
     python_exe: str = sys.executable,
 ) -> list[str]:
     """Build the ``python -m esptool`` command line for ``app-only`` or ``full``."""
@@ -165,7 +202,7 @@ def build_esptool_cmd(
         "--before",
         "no-reset",
         "--after",
-        "no-reset",
+        after,
         "write-flash",
         "--flash-mode",
         "dio",
@@ -253,6 +290,12 @@ def verify_app_over_cdc1(cdc1_port: str, baud: int = 115200, wait_s: float = 2.0
 
     out = ""
     with serial.Serial(cdc1_port, baudrate=baud, timeout=0.15) as ser:
+        # Flush boot/echo noise before sending UINFO so the first line stays clean.
+        ser.write(b"\r\n")
+        ser.flush()
+        drain_end = time.monotonic() + 0.15
+        while time.monotonic() < drain_end:
+            _ = ser.read(2048)
         for cmd in (b"UINFO\n", b"fgcap\n"):
             ser.write(cmd)
             ser.flush()
@@ -289,6 +332,29 @@ def reopen_control_storage(
     return fgflipper.open_storage(port, attempts=attempts, delay_s=delay_s)
 
 
+CONSOLE_BAUD = 115200
+REMOTE_FLASHER_ROOT = "/ext/apps_data/esp_flasher"
+REMOTE_BUNDLE_NAME = "flippergotchi_s3_unified"
+
+
+def parse_storage_dirs_and_files(text: str) -> tuple[list[str], list[str]]:
+    """Return ``(dirs, files)`` preserving exact order emitted by ``storage list``."""
+    dirs: list[str] = []
+    files: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m_dir = STORAGE_DIR_RE.match(line)
+        if m_dir:
+            dirs.append(m_dir.group(1).strip())
+            continue
+        m_file = STORAGE_FILE_RE.match(line)
+        if m_file:
+            files.append(m_file.group(1).strip())
+    return dirs, files
+
+
 def run_bridge_flash(
     storage: Any,
     *,
@@ -304,6 +370,11 @@ def run_bridge_flash(
     reopen_storage_fn: Any = None,
 ) -> dict[str, Any]:
     """Execute the full ``--method bridge`` sequence.
+
+    Always opens the Flipper bridge, runs ``UBOOTLOADER confirm=1``, and verifies
+    ``UINFO``/``fgcap`` at ``115200`` baud (app console & ROM initial sync baud).
+    Passes the user-requested ``baud`` only to ``esptool`` so it syncs at
+    ``115200`` and dynamically upgrades via ``config_callback``.
 
     On Windows, switching Flipper between single and dual CDC re-enumerates
     the control port (``COM5``), raising ``ClearCommError`` on any previously
@@ -321,31 +392,62 @@ def run_bridge_flash(
         cur = reopen_storage_fn()
 
     send_cli(cur, "loader close", 0.3)
-    send_cli(cur, "power 5v 1", 0.5)
-    send_cli(cur, f'loader open "{FAP_PATH}" bridge=1,baud={baud}', 0.4)
+    send_cli(cur, "power 5v 1", 1.2)
+    send_cli(cur, f'loader open "{FAP_PATH}" bridge=1,baud={CONSOLE_BAUD}', 0.4)
     _reopen_after_usb_switch()
     cdc1 = cdc1_wait_fn()
-    bl_text = bootloader_fn(cdc1, baud=baud)
+    bl_text = bootloader_fn(cdc1, baud=CONSOLE_BAUD)
     sleep_fn(0.4)
 
-    cmd = build_esptool_cmd(cdc1, baud, mode, bundle_dir)
+    # 1. Flash FIRST with --after no-reset so the flasher stub stays alive and
+    #    ROM WDT cannot reboot prematurely before write-flash runs.
+    cmd = build_esptool_cmd(cdc1, baud, mode, bundle_dir, after="no-reset")
     proc = runner(cmd, check=False)
-    send_cli(cur, "loader close", 0.4)
-    _reopen_after_usb_switch()
-    if getattr(proc, "returncode", 1) != 0:
-        raise RuntimeError(f"esptool failed with rc={proc.returncode}")
+    esptool_rc = int(getattr(proc, "returncode", 1))
+    if esptool_rc != 0:
+        send_cli(cur, "loader close", 0.4)
+        _reopen_after_usb_switch()
+        raise RuntimeError(f"esptool failed with rc={esptool_rc}")
 
-    # Clear sticky RTC_CNTL_FORCE_DOWNLOAD_BOOT with a true 5V power cycle.
-    power_cycle_s3(cur, off_s=0.8, boot_s=1.8)
+    # 2. Clear sticky RTC_CNTL_FORCE_DOWNLOAD_BOOT (0x6000812C bit 0) and trigger
+    #    hardware RTC watchdog reset (without --no-stub so it talks to the live stub).
+    #    Tolerate rc=2 when 'E' (0x45) of "ESP-ROM:" arrives during disconnect.
+    clear_cmd = build_clear_force_dl_cmd(cdc1, after="watchdog-reset", no_stub=False)
+    clear_proc = runner(clear_cmd, check=False, capture_output=True, text=True)
+    clear_dl_rc = int(getattr(clear_proc, "returncode", 1))
+    clear_out = (getattr(clear_proc, "stdout", "") or "") + (getattr(clear_proc, "stderr", "") or "")
+    if clear_out:
+        print(clear_out, end="" if clear_out.endswith("\n") else "\n")
+    clear_ok = (
+        clear_dl_rc == 0
+        or "Wrote 0x00000000" in clear_out
+        or "Hard resetting with a watchdog" in clear_out
+    )
+    if not clear_ok:
+        send_cli(cur, "loader close", 0.4)
+        _reopen_after_usb_switch()
+        raise RuntimeError(f"esptool clear-force-dl failed with rc={clear_dl_rc}")
+
+    # Allow S3 to boot cleanly from hardware RTC watchdog reset (no 5V drop).
+    sleep_fn(2.0)
+    reset_path = "watchdog-reset"
 
     verify_info: dict[str, Any] | None = None
     if verify:
-        send_cli(cur, f'loader open "{FAP_PATH}" bridge=1,baud={baud}', 0.4)
-        _reopen_after_usb_switch()
-        cdc1_v = cdc1_wait_fn()
-        verify_info = verify_fn(cdc1_v, baud=baud)
-        send_cli(cur, "loader close", 0.4)
-        _reopen_after_usb_switch()
+        verify_info = verify_fn(cdc1, baud=CONSOLE_BAUD)
+        if not verify_info.get("uinfo_ok"):
+            # Fallback once to 5V power cycle if WDT boot didn't answer.
+            send_cli(cur, "loader close", 0.4)
+            _reopen_after_usb_switch()
+            power_cycle_s3(cur, off_s=0.8, boot_s=1.8)
+            send_cli(cur, f'loader open "{FAP_PATH}" bridge=1,baud={CONSOLE_BAUD}', 0.4)
+            _reopen_after_usb_switch()
+            cdc1_v = cdc1_wait_fn()
+            verify_info = verify_fn(cdc1_v, baud=CONSOLE_BAUD)
+            reset_path = "watchdog-reset+power-cycle-fallback"
+
+    send_cli(cur, "loader close", 0.4)
+    _reopen_after_usb_switch()
 
     return {
         "method": "bridge",
@@ -355,7 +457,9 @@ def run_bridge_flash(
         "bootloader_seen": (
             "UBOOTLOADER ok=1" in bl_text or "waiting for download" in bl_text
         ),
-        "esptool_rc": proc.returncode,
+        "clear_dl_rc": clear_dl_rc,
+        "esptool_rc": esptool_rc,
+        "reset_path": reset_path,
         "verify": verify_info,
         "final_storage": cur,
     }
@@ -375,56 +479,142 @@ def select_file_index_in_picker(
     return idx
 
 
+def select_bundle_bin_in_picker(
+    storage: Any,
+    parent_entries: list[str],
+    bundle_entries: list[str],
+    bundle_dir_name: str,
+    filename: str,
+) -> tuple[int, int]:
+    """Select ``bundle_dir_name`` from parent picker, then ``filename`` inside it."""
+    if bundle_dir_name not in parent_entries:
+        raise RuntimeError(
+            f"Bundle dir {bundle_dir_name!r} not found in {REMOTE_FLASHER_ROOT}: {parent_entries}"
+        )
+    dir_idx = parent_entries.index(bundle_dir_name)
+    for _ in range(dir_idx):
+        send_key(storage, "down", "short", 0.2)
+    send_key(storage, "ok", "short", 0.5)
+
+    bin_idx = select_file_index_in_picker(storage, bundle_entries, filename)
+    return dir_idx, bin_idx
+
+
 def run_esp_flasher_flow(
     storage: Any,
     *,
     mode: str,
     flash_wait_s: float = 120.0,
+    verify: bool = True,
+    runner: Any = subprocess.run,
+    sleep_fn: Any = time.sleep,
+    reopen_storage_fn: Any = None,
+    cdc1_wait_fn: Any = wait_for_cdc1,
+    verify_fn: Any = verify_app_over_cdc1,
 ) -> dict[str, Any]:
-    """Drive installed ``esp_flasher.fap`` using verified Browse indices."""
-    send_cli(storage, "loader close", 0.3)
-    send_cli(storage, "power 5v 1", 0.5)
+    """Drive installed ``esp_flasher.fap`` using verified Browse indices.
+
+    ``esp_flasher.fap`` opens ``dialog_file_browser_show`` at parent
+    ``/ext/apps_data/esp_flasher`` with a ``.bin`` extension filter. Each picker
+    therefore enters ``flippergotchi_s3_unified`` first and then selects the
+    target ``.bin`` entry.
+    """
+    cur = storage
+
+    def _reopen_after_usb_switch() -> None:
+        nonlocal cur
+        if reopen_storage_fn is None:
+            return
+        _safe_stop_storage(cur)
+        cur = reopen_storage_fn()
+
+    send_cli(cur, "loader close", 0.3)
+    send_cli(cur, "power 5v 1", 1.2)
     # 1. Enter ROM download mode via FlipperGotchi ESPBoot (keeps 5V OTG on exit).
     send_cli(
-        storage,
+        cur,
         f'loader open "{FAP_PATH}" action=ESPBoot,start=1,delay=500,keep_otg=1',
         3.0,
     )
-    send_cli(storage, "loader close", 0.4)
+    _reopen_after_usb_switch()
+    send_cli(cur, "loader close", 0.4)
+    _reopen_after_usb_switch()
 
-    # 2. Query actual SD directory order dynamically.
-    listing = send_cli(storage, f'storage list "{REMOTE_BUNDLE_DIR}"', 0.3)
-    entries = parse_storage_list(listing)
+    # 2. Query both parent (/ext/apps_data/esp_flasher) and bundle directory order.
+    parent_listing = send_cli(cur, f'storage list "{REMOTE_FLASHER_ROOT}"', 0.3)
+    parent_dirs, parent_files = parse_storage_dirs_and_files(parent_listing)
+    parent_bin_entries = parent_dirs + [f for f in parent_files if f.lower().endswith(".bin")]
+
+    bundle_listing = send_cli(cur, f'storage list "{REMOTE_BUNDLE_DIR}"', 0.3)
+    bundle_dirs, bundle_files = parse_storage_dirs_and_files(bundle_listing)
+    bundle_bin_entries = bundle_dirs + [f for f in bundle_files if f.lower().endswith(".bin")]
 
     # 3. Open ESP Flasher and enter Browse menu (index 0: Flash ESP).
-    send_cli(storage, f'loader open "{ESP_FLASHER_PATH}"', 1.0)
-    send_key(storage, "ok", "short", 0.6)
+    send_cli(cur, f'loader open "{ESP_FLASHER_PATH}"', 1.0)
+    send_key(cur, "ok", "short", 0.6)
 
     cursor = CursorTracker(0)
 
     def _move_and_ok(item_key: str, pause_s: float = 0.5) -> None:
         for k in cursor.move_to(ESP_FLASHER_BROWSE[item_key]):
-            send_key(storage, k, "short", 0.22)
-        send_key(storage, "ok", "short", pause_s)
+            send_key(cur, k, "short", 0.22)
+        send_key(cur, "ok", "short", pause_s)
 
     # Toggle S3/C3/C6 checkbox so Bootloader offset switches 0x1000 -> 0x0.
     _move_and_ok("select_s3", 0.35)
 
-    selected: dict[str, int] = {}
+    selected: dict[str, tuple[int, int]] = {}
     if mode == "full":
         _move_and_ok("bootloader", 0.5)
-        selected["bootloader.bin"] = select_file_index_in_picker(storage, entries, "bootloader.bin")
+        selected["bootloader.bin"] = select_bundle_bin_in_picker(
+            cur, parent_bin_entries, bundle_bin_entries, REMOTE_BUNDLE_NAME, "bootloader.bin"
+        )
         _move_and_ok("partitions", 0.5)
         # No No/Yes dialog on Part Table in 0xchocolate esp_flasher.fap.
-        selected["partitions.bin"] = select_file_index_in_picker(storage, entries, "partitions.bin")
+        selected["partitions.bin"] = select_bundle_bin_in_picker(
+            cur, parent_bin_entries, bundle_bin_entries, REMOTE_BUNDLE_NAME, "partitions.bin"
+        )
 
     _move_and_ok("firmware_a", 0.5)
-    selected["Firmware.bin"] = select_file_index_in_picker(storage, entries, "Firmware.bin")
+    selected["Firmware.bin"] = select_bundle_bin_in_picker(
+        cur, parent_bin_entries, bundle_bin_entries, REMOTE_BUNDLE_NAME, "Firmware.bin"
+    )
 
     _move_and_ok("flash_slow", flash_wait_s)
-    send_cli(storage, "loader close", 0.4)
-    power_cycle_s3(storage, off_s=0.8, boot_s=1.8)
-    return {"method": "esp-flasher", "mode": mode, "selected_indices": selected}
+    send_cli(cur, "loader close", 0.4)
+
+    # Clear sticky FORCE_DOWNLOAD_BOOT and trigger hardware WDT reboot over bridge
+    # (tolerate non-zero if chip already rebooted on its own).
+    send_cli(cur, f'loader open "{FAP_PATH}" bridge=1,baud={CONSOLE_BAUD}', 0.4)
+    _reopen_after_usb_switch()
+    cdc1_v = cdc1_wait_fn()
+    clear_proc = runner(
+        build_clear_force_dl_cmd(cdc1_v, after="watchdog-reset", no_stub=False),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    clear_dl_rc = int(getattr(clear_proc, "returncode", 1))
+    clear_out = (getattr(clear_proc, "stdout", "") or "") + (getattr(clear_proc, "stderr", "") or "")
+    if clear_out:
+        print(clear_out, end="" if clear_out.endswith("\n") else "\n")
+    sleep_fn(2.0)
+
+    verify_info: dict[str, Any] | None = None
+    if verify:
+        verify_info = verify_fn(cdc1_v, baud=CONSOLE_BAUD)
+
+    send_cli(cur, "loader close", 0.4)
+    _reopen_after_usb_switch()
+
+    return {
+        "method": "esp-flasher",
+        "mode": mode,
+        "selected_indices": selected,
+        "clear_dl_rc": clear_dl_rc,
+        "verify": verify_info,
+        "final_storage": cur,
+    }
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -455,6 +645,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Override CH343 (1A86:55D3) UART0 contention check",
     )
     parser.add_argument(
+        "--flash-wait",
+        type=float,
+        default=180.0,
+        help="Seconds to wait for esp_flasher.fap FLASH - slow (default: 180.0)",
+    )
+    parser.add_argument(
         "--no-verify",
         action="store_true",
         help="Skip post-flash UINFO/fgcap verification over bridge",
@@ -480,17 +676,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         print(f"[dry-run] method={args.method} mode={args.mode} baud={args.baud}")
         if args.method == "bridge":
-            print(f"[dry-run] 1. power 5v 1 && loader open \"{FAP_PATH}\" bridge=1,baud={args.baud}")
-            print("[dry-run] 2. CDC1: stopscan -> UBOOTLOADER confirm=1")
-            print("[dry-run] 3. " + " ".join(build_esptool_cmd("<CDC1>", args.baud, args.mode, bundle_dir)))
-            print("[dry-run] 4. loader close && power 5v 0 (0.8s) -> power 5v 1 (1.8s)")
+            print(f"[dry-run] 1. power 5v 1 (1.2s) && loader open \"{FAP_PATH}\" bridge=1,baud={CONSOLE_BAUD}")
+            print(f"[dry-run] 2. CDC1 ({CONSOLE_BAUD}): stopscan -> UBOOTLOADER confirm=1")
+            print("[dry-run] 3. " + " ".join(build_esptool_cmd("<CDC1>", args.baud, args.mode, bundle_dir, after="no-reset")))
+            print("[dry-run] 4. " + " ".join(build_clear_force_dl_cmd("<CDC1>", after="watchdog-reset", no_stub=False)))
+            print("[dry-run] 5. Sleep 2.0s (hardware WDT reboot; fallback 5V cycle only if verify misses)")
             if not args.no_verify:
-                print(f"[dry-run] 5. Verify UINFO + fgcap over bridge=1,baud={args.baud}")
+                print(f"[dry-run] 6. Verify UINFO + fgcap over open CDC1 ({CONSOLE_BAUD}), then loader close")
         else:
-            print(f"[dry-run] 1. power 5v 1 && FlipperGotchi ESPBoot (keep_otg=1)")
-            print(f"[dry-run] 2. storage list \"{REMOTE_BUNDLE_DIR}\"")
-            print(f"[dry-run] 3. esp_flasher.fap Browse indices {ESP_FLASHER_BROWSE} (mode={args.mode})")
-            print("[dry-run] 4. power 5v 0 (0.8s) -> power 5v 1 (1.8s)")
+            print(f"[dry-run] 1. power 5v 1 (1.2s) && FlipperGotchi ESPBoot (keep_otg=1)")
+            print(f"[dry-run] 2. storage list \"{REMOTE_FLASHER_ROOT}\" + \"{REMOTE_BUNDLE_DIR}\" (.bin filter)")
+            print(f"[dry-run] 3. esp_flasher.fap Browse indices {ESP_FLASHER_BROWSE} (mode={args.mode}, flash_wait={args.flash_wait}s)")
+            print("[dry-run] 4. bridge=1 (115200) -> write-mem 0x6000812C 0x0 0x1 --after watchdog-reset -> sleep 2.0s")
+            if not args.no_verify:
+                print(f"[dry-run] 5. Verify UINFO + fgcap over bridge=1,baud={CONSOLE_BAUD}")
         return 0
 
     ch343_ports = detect_ch343_ports()
@@ -519,7 +718,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             active_storage = result.pop("final_storage", active_storage)
         else:
-            result = run_esp_flasher_flow(storage, mode=args.mode)
+            result = run_esp_flasher_flow(
+                storage,
+                mode=args.mode,
+                flash_wait_s=args.flash_wait,
+                verify=not args.no_verify,
+                reopen_storage_fn=lambda: reopen_control_storage(port),
+            )
+            active_storage = result.pop("final_storage", active_storage)
     finally:
         _safe_stop_storage(active_storage)
 

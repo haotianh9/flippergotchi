@@ -33,7 +33,7 @@ out of scope for the current-hardware completion line and belongs in `learning/s
 | --- | --- | --- |
 | S2 Marauder | Validated Wi-Fi baseline | Existing release workflow below; [dependency pin](../firmware/esp32_firmware/DEPENDENCIES.md) |
 | S2 ESP-SDR | Direct USB Phase 1 and Flipper UART Phase 2 passed | `tools/build_espsdr_s2.ps1`, `tools/build_espsdr_flipper.ps1`; [build notes](../experiments/sdr_integration/build_notes.md) |
-| S3 / Unified Radio OS | **4-service `unified-r8-3` (`532da4e0...`, `822,016 B`) LIVE 19/19 PASS on `COM9` (`--cell`) + Flipper `COM5` 5/5 MD5 SD sync & live `COM6` dual-CDC bridge (`115200`/`230400`) w/ FAP `403C63EF...` (`139,936 B`)**; unplug `COM9` to run Flipper `LTEScan`/`NRScan` + `flash_s3_via_flipper.py` end-to-end | `tools/build_unified_s3.ps1`, `tools/push_unified_s3_to_flipper.py`, `tools/flash_s3_via_flipper.py`, `tools/test_unified_r7.py`, [R8-3 HW](../experiments/sdr_integration/r8_3_s3_hw_validation_2026-12-25.md) |
+| S3 / Unified Radio OS | **PROVEN zero-touch 4-wire Flipper→S3 `bridge` flash (`full` @ `230400` in `59.10 s`, 3/3 `Hash of data verified.`, `watchdog-reset`, zero `RST` tap) + live Flipper 9-action 4-radio loop (`27/27 PASS`, `0` ramp hits, `0` drops)** on `unified-r8-3` (`532da4e0...`) + FAP `403C63EF...`; `esp-flasher` honestly partial (likely drops 5V on exit) | `tools/flash_s3_via_flipper.py`, `tools/push_unified_s3_to_flipper.py`, [M15 self-update & cell](../experiments/sdr_integration/flipper_s3_self_update_and_cell_2026-12-25.md), [Campaign summary](../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md) |
 
 Before unified firmware acceptance, independently characterize both boards with direct USB and
 Flipper paths; see [RF0–RF6](sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6).
@@ -351,26 +351,30 @@ automatically unless `--allow-ch343` or `--dry-run` is passed).
    Verifies `/ext/apps/GPIO/flippergotchi.fap` and all 4 files under
    `/ext/apps_data/esp_flasher/flippergotchi_s3_unified/`; removes only the 3 stale S2 root
    copies (`00/01/02_flippergotchi_*.bin`).
-2. **PC-via-Flipper transparent dual-CDC bridge (`--method bridge`, default):**
+2. **PC-via-Flipper transparent dual-CDC bridge (`--method bridge`, recommended — PROVEN zero-touch):**
    ```powershell
    python -B tools/flash_s3_via_flipper.py --dry-run
-   python -B tools/flash_s3_via_flipper.py --port COM5 --mode app-only
+   python -B tools/flash_s3_via_flipper.py --port COM5 --method bridge --mode full --baud 230400
    ```
    Opens `flippergotchi.fap` with `bridge=1,baud=115200` (enumerates `COM6` `MI_02`), sends
-   `stopscan` + `UBOOTLOADER confirm=1`, flashes via `esptool --chip esp32s3 --before no-reset
-   --after no-reset` (`0x10000 Firmware.bin` for `app-only`, or `0x0`/`0x8000`/`0x10000` for
-   `full`), closes/reopens `COM5` across Windows single↔dual CDC re-enumeration, power-cycles
-   5V OTG (`power 5v 0` 0.8 s → `power 5v 1` 1.8 s) to clear sticky `FORCE_DOWNLOAD_BOOT`, and
-   verifies `UINFO` + `fgcap`.
-3. **Untethered Flipper (`ESPBoot` → `ESP Flasher` → `ESPPwr`):**
+   `stopscan` + `UBOOTLOADER confirm=1` at `115200`, runs `esptool write-flash --after no-reset`
+   (dynamically upgrading to `--baud`, e.g. `230400`: `0x0`/`0x8000`/`0x10000` verified in
+   **`59.10 s`** on live hardware), then clears sticky `RTC_CNTL_FORCE_DOWNLOAD_BOOT`
+   (`0x6000812C` bit 0) with `esptool write-mem --after watchdog-reset` (no `--no-stub`, no
+   5V power drop, no `RST` tap), waits `2.0 s`, flushes `\r\n`, and verifies `UINFO` + `fgcap`
+   on the same open `COM6` (`COM5` is closed/reopened across Windows single↔dual CDC switches).
+   Note: `power 5v 0/1` (`ESPPwr`) does **not** cleanly cold-reset S3 on the 4-wire harness due
+   to UART TX back-powering/cap hold; use `watchdog-reset` above.
+3. **Untethered Flipper (`ESPBoot` → `ESP Flasher` → `ESPPwr` — experimental / honestly partial):**
    - Utility → **`ESPBoot`**: sends `UBOOTLOADER confirm=1` and keeps 5V OTG enabled on exit
      (`keep_otg_on_exit` captured before `flippergotchi_app_free()`).
    - Open `ESP Flasher` (`esp_flasher.fap` 0xchocolate): toggle `[ ] Select for S3, C3 or C6`
      (Browse `0`, switches Bootloader `0x1000 → 0x0`), pick `Bootloader` (`2`), `Part Table`
-     (`3`, no No/Yes dialog), `FirmwareA` (`6`) from `flippergotchi_s3_unified/`, then
-     `FLASH - slow` (`9`).
-   - Utility → **`ESPPwr`**: cycles 5V OTG (600 ms off, 500 ms settle) to reboot into normal
-     app mode.
+     (`3`, no No/Yes dialog), `FirmwareA` (`6`) from `flippergotchi_s3_unified/` (picker
+     supports `--flash-wait 180` for uncompressed `115200` `FLASH - slow`), then `FLASH - slow` (`9`).
+   - *Caveat (Milestone 15 Proof 3):* `esp_flasher.fap` appears to drop 5V OTG on exit, which
+     can leave the 4-wire-powered S3 in the same back-powered silent state until a physical
+     `RST` tap. Prefer `--method bridge` above whenever a PC is attached.
 
 ## ESP-SDR deployment boundary
 

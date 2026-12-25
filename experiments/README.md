@@ -14,7 +14,7 @@ that its raw files exist on a fresh clone.
 | Scheduler evaluation | [scheduler_optimization/](scheduler_optimization/README.md); [December trace](scheduler_optimization/fresh_trace_2026-12-10.md) |
 | UART health and synthetic stress | [diagnostics](uart_diagnostics_2026-11-20/uart_diagnostics.md), [stress attempt](uart_stress/attempt_2026-12-10.md) |
 | Host stream repair | [November report](host_stream_fix_2026-11-20/report.md) |
-| SDR and Radio OS feasibility | [sdr_integration/](sdr_integration/README.md): standalone/bridge acceptance, offline R0, paired S2/S3 sweeps, Unified S3 R2–R8 (`r8-3` live 19/19 `--cell`), Flipper `BLEObs`/dual-CDC bridge, and simulated R9 replay |
+| SDR and Radio OS feasibility | [sdr_integration/](sdr_integration/README.md): standalone/bridge acceptance, offline R0, paired S2/S3 sweeps, Unified S3 R2–R8 (`r8-3` zero-touch Flipper→S3 `bridge` flash + 27/27 9-action loop; [campaign summary](sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)), simulated R9 replay |
 
 Use the [validation matrix](../docs/flippergotchi_validation_matrix.md) for acceptance
 decisions. Use the [RF characterization plan](../docs/rf_characterization_campaign.md)

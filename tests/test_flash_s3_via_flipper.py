@@ -53,7 +53,19 @@ class FlashS3ViaFlipperTest(unittest.TestCase):
         self.assertEqual(app_cmd[:6], ["py", "-m", "esptool", "--chip", "esp32s3", "-p"])
         self.assertIn("--before", app_cmd)
         self.assertIn("no-reset", app_cmd)
+        self.assertIn("--after", app_cmd)
+        self.assertIn("watchdog-reset", app_cmd)
         self.assertEqual(app_cmd[-2:], ["0x10000", str(b / "Firmware.bin")])
+
+        clear_cmd = fs3.build_clear_force_dl_cmd("COM6", after="watchdog-reset", no_stub=False, python_exe="py")
+        self.assertEqual(
+            clear_cmd,
+            [
+                "py", "-m", "esptool", "--chip", "esp32s3", "-p", "COM6", "-b", "115200",
+                "--before", "no-reset", "--after", "watchdog-reset",
+                "write-mem", "0x6000812C", "0x0", "0x1",
+            ],
+        )
 
         full_cmd = fs3.build_esptool_cmd("COM6", 115200, "full", b, python_exe="py")
         self.assertEqual(
@@ -84,14 +96,39 @@ class FlashS3ViaFlipperTest(unittest.TestCase):
             (Path(tmp) / "Firmware.bin").write_bytes(b"x")
             rc = fs3.main(["--dry-run", "--bundle-dir", tmp])
             self.assertEqual(rc, 0)
+            rc2 = fs3.main(["--dry-run", "--method", "esp-flasher", "--flash-wait", "210"])
+            self.assertEqual(rc2, 0)
+        self.assertEqual(fs3.parse_args(["--method", "esp-flasher"]).flash_wait, 180.0)
+        self.assertEqual(fs3.parse_args(["--method", "esp-flasher", "--flash-wait", "210"]).flash_wait, 210.0)
 
     def test_mocked_bridge_flow_and_power_cycle(self) -> None:
         st = _FakeStorage()
         seen_cmds: list[list[str]] = []
+        seen_bauds: dict[str, int] = {}
 
-        def fake_runner(cmd: list[str], check: bool = False) -> types.SimpleNamespace:
+        def fake_runner(
+            cmd: list[str],
+            check: bool = False,
+            capture_output: bool = False,
+            text: bool = False,
+        ) -> types.SimpleNamespace:
             seen_cmds.append(cmd)
-            return types.SimpleNamespace(returncode=0)
+            if "write-mem" in cmd:
+                # Simulate real S3 disconnect noise: rc=2 with 'E' (0x45) after watchdog reset!
+                return types.SimpleNamespace(
+                    returncode=2,
+                    stdout="Wrote 0x00000000 with mask 0x00000001 to 0x6000812c.\nHard resetting with a watchdog...\n",
+                    stderr="Invalid head of packet (0x45)\n",
+                )
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def fake_bootloader(port: str, baud: int = 115200) -> str:
+            seen_bauds["bootloader"] = baud
+            return "UBOOTLOADER ok=1\nwaiting for download"
+
+        def fake_verify(port: str, baud: int = 115200) -> dict[str, bool]:
+            seen_bauds["verify"] = baud
+            return {"uinfo_ok": True, "fgcap_ok": True}
 
         reopened: list[_FakeStorage] = []
 
@@ -105,27 +142,109 @@ class FlashS3ViaFlipperTest(unittest.TestCase):
             (bdir / "Firmware.bin").write_bytes(b"fw")
             res = fs3.run_bridge_flash(
                 st,
-                baud=115200,
+                baud=230400,
                 mode="app-only",
                 bundle_dir=bdir,
                 verify=True,
                 runner=fake_runner,
                 cdc1_wait_fn=lambda: "COM6",
-                bootloader_fn=lambda p, baud=115200: "UBOOTLOADER ok=1\nwaiting for download",
-                verify_fn=lambda p, baud=115200: {"uinfo_ok": True, "fgcap_ok": True},
+                bootloader_fn=fake_bootloader,
+                verify_fn=fake_verify,
                 sleep_fn=lambda s: None,
                 reopen_storage_fn=fake_reopen,
             )
 
         self.assertTrue(res["bootloader_seen"])
+        self.assertEqual(res["clear_dl_rc"], 2)  # tolerated because Wrote 0x00000000 / Hard resetting seen
         self.assertEqual(res["esptool_rc"], 0)
+        self.assertEqual(res["reset_path"], "watchdog-reset")
         self.assertTrue(res["verify"]["uinfo_ok"])
-        self.assertEqual(len(seen_cmds), 1)
-        # Reopened after each single <-> dual CDC transition (open, close, verify-open, verify-close).
-        self.assertEqual(len(reopened), 4)
+        # Order: (1) write-flash --after no-reset FIRST, (2) write-mem 0x6000812C --after watchdog-reset (no --no-stub).
+        self.assertEqual(len(seen_cmds), 2)
+        self.assertIn("write-flash", seen_cmds[0])
+        self.assertIn("no-reset", seen_cmds[0])
+        self.assertIn("230400", seen_cmds[0])
+        self.assertIn("write-mem", seen_cmds[1])
+        self.assertIn("0x6000812C", seen_cmds[1])
+        self.assertIn("watchdog-reset", seen_cmds[1])
+        self.assertNotIn("--no-stub", seen_cmds[1])
+        # Console, bootloader trigger, and post-flash verify stay at 115200; esptool gets 230400.
+        self.assertEqual(seen_bauds["bootloader"], 115200)
+        self.assertEqual(seen_bauds["verify"], 115200)
+        # Only 2 reopens needed now (bridge open + final loader close) because verify stays on CDC1!
+        self.assertEqual(len(reopened), 2)
         all_cmds = st.commands + [c for s in reopened for c in s.commands]
-        self.assertIn("power 5v 0", all_cmds)
-        self.assertIn("power 5v 1", all_cmds)
+        self.assertIn(f'loader open "{fs3.FAP_PATH}" bridge=1,baud=115200', all_cmds)
+        self.assertNotIn(f'loader open "{fs3.FAP_PATH}" bridge=1,baud=230400', all_cmds)
+        self.assertNotIn("power 5v 0", all_cmds)
+        self.assertIs(res["final_storage"], reopened[-1])
+
+    def test_esp_flasher_flow_two_level_picker_and_reopen(self) -> None:
+        parent_list = (
+            "[D] flippergotchi_s3_espsdr\n"
+            "[D] flippergotchi_s3_unified\n"
+            "[F] notes.txt 120b\n"
+        )
+        bundle_list = (
+            "[F] README.txt 1288b\n"
+            "[F] bootloader.bin 18832b\n"
+            "[F] partitions.bin 3072b\n"
+            "[F] Firmware.bin 822016b\n"
+        )
+
+        class _TwoDirStorage(_FakeStorage):
+            def send_and_wait_prompt(self, cmd: str) -> str:
+                text = cmd.strip()
+                self.commands.append(text)
+                if text == f'storage list "{fs3.REMOTE_FLASHER_ROOT}"':
+                    return parent_list
+                if text == f'storage list "{fs3.REMOTE_BUNDLE_DIR}"':
+                    return bundle_list
+                return "OK"
+
+        st = _TwoDirStorage()
+        reopened: list[_TwoDirStorage] = []
+
+        def fake_reopen() -> _TwoDirStorage:
+            nxt = _TwoDirStorage()
+            reopened.append(nxt)
+            return nxt
+
+        seen_wdt: list[list[str]] = []
+
+        def fake_wdt_runner(
+            cmd: list[str],
+            check: bool = False,
+            capture_output: bool = False,
+            text: bool = False,
+        ) -> types.SimpleNamespace:
+            seen_wdt.append(cmd)
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(fs3.time, "sleep", lambda s: None):
+            res = fs3.run_esp_flasher_flow(
+                st,
+                mode="full",
+                flash_wait_s=0.0,
+                verify=True,
+                runner=fake_wdt_runner,
+                sleep_fn=lambda s: None,
+                reopen_storage_fn=fake_reopen,
+                cdc1_wait_fn=lambda: "COM6",
+                verify_fn=lambda p, baud=115200: {"uinfo_ok": True, "fgcap_ok": True},
+            )
+
+        # 2 reopens around ESPBoot + 2 reopens around WDT clear & verify bridge.
+        self.assertEqual(len(reopened), 4)
+        self.assertEqual(len(seen_wdt), 1)
+        self.assertIn("write-mem", seen_wdt[0])
+        self.assertIn("watchdog-reset", seen_wdt[0])
+        self.assertEqual(res["clear_dl_rc"], 0)
+        # Dir index 1 (flippergotchi_s3_unified after espsdr); README.txt filtered out of .bin list!
+        self.assertEqual(res["selected_indices"]["bootloader.bin"], (1, 0))
+        self.assertEqual(res["selected_indices"]["partitions.bin"], (1, 1))
+        self.assertEqual(res["selected_indices"]["Firmware.bin"], (1, 2))
+        self.assertTrue(res["verify"]["uinfo_ok"])
         self.assertIs(res["final_storage"], reopened[-1])
 
     def test_esp_flasher_cursor_and_storage_list(self) -> None:
