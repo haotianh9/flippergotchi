@@ -57,5 +57,21 @@ Both bundles are staged locally under gitignored `release/esp_flasher/` with `bo
 ## Tests and caveats
 
 - Offline unit tests: `python -m unittest discover -s tests -p "test_unified_r2_host.py" -v` → **12/12 OK** (includes Flipper protocol token checks, `esp_wifi_connect`/TX exclusion check, and bundle staging/SHA-256 test).
-- Uncalibrated relative FFT power codes only (not dBm); no Flipper-path live S3 verification performed yet until S3 is flashed and connected over GPIO43/44.
+- Uncalibrated relative FFT power codes only (not dBm).
 - §8.13 licensing gate (`MITNC-1.0` vs `GPL-3.0`/`AGPL-3.0` + proprietary Espressif PHY blob terms) remains open before redistribution.
+
+## Live S3 hardware verification (`COM9`, 2026-12-25)
+
+Flashed `C:\fg\b_unified_s3\unified_r2.bin` (`337f06f3...`) to ESP32-S3 **`COM9`** (`--baud 460800 --flash-mode dio --flash-freq 80m --flash-size 4MB`, offsets `0x0`/`0x8000`/`0x10000`; all three images hash-verified).
+
+- **`tools/test_unified_r2.py` on `COM9` @ 115200** (`tmp/r2_flipper_compat_com9_2026-12-25.json`): **PASS (10/10)** — `boot_id=5b54af97` (`POWERON`, 0 resets), `ULEASE_TEST ok=1`, cold `USDR` + `UWIFI`, `UCYCLE count=2 wifi_first` (`heap_int_delta=0 B`), `UCYCLE count=2 sdr_first` (`heap_int_delta=0 B`), `13/13` leases, `guard_b0=1 guard_b1=1 guard_b2=1`.
+- **Direct `COM9` Flipper-compat probe** (`tmp/r2_flipper_compat_direct_2026-12-25.log`, sanitized):
+  - `fgcap` → `FGCAP API:2 CHIP:ESP32S3 SDR:1 LTE_RX:0 FLAGS:CSI,SDR`
+  - `fgradio status` → `FGRADIO MODE:IDLE STATE:READY`; `fgradio selftest` → `FGRADIO DONE STATUS:OK`
+  - `fgsdr config -freq 2437 -rate 16 -fft 256 -avg 4 -gain auto` → `FGSDR CONFIG FREQ:2437 RATE:16 FFT:256 AVG:4`
+  - `fgsdr power 600` → `FGSDR POWER MEAN:36 PEAK:144 UNIT:CODE` + `FGRADIO DONE STATUS:OK`
+  - `fgsdr spectrum 600` → 3 valid 256-bin `FGSDR SPECTRUM` frames (`SEQ:0..2`) + `FGRADIO DONE STATUS:OK`
+  - `fgsdr snapshot 2048` → `DATA 2048 8c2e3b2a 134`, **4096/4096 B, CRC32 `8c2e3b2a` OK** + `FGRADIO DONE STATUS:OK`
+  - `channel -s 6`, `sniffbeacon`, `sniffraw -serial` (`FGPKT_SUM CH:6 MGMT:55 CTRL:0 DATA:6 ... UNIQUE_TX:9 UNIQUE_RX:5 ...`), `scanall`, and `stopscan` → all live & stopped cleanly with `FGRADIO DONE STATUS:OK`.
+  - Post-probe state: `boot_id=5b54af97` unchanged, **`19/19` leases** (`wifi_leases=10`, `sdr_leases=9`, `cleanup_count=19`), `heap_int_free=152,428 B` (`0 B` drift), `guard_b0=1 guard_b1=1 guard_b2=1`.
+- **Flipper `COM5` path status:** **`[blocked-ch343]`** — live Flipper `SDRPwr` probe (`session_324`) logged `rx_bytes=0` while PC USB stayed attached to the S3 CH343 bridge (S3 `USTATUS` remained at `total_leases=19`, `last_release_ms=66594`, confirming CH343 contention on `GPIO43/44` or UART wiring). Unplug S3 PC USB before re-running Flipper `COM5` tests; `unified_r2.bin` (`337f06f3...`) remains flashed on S3. See [`flipper_s3_bringup_2026-12-25.md`](flipper_s3_bringup_2026-12-25.md).

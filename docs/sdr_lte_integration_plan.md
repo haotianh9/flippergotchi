@@ -6,11 +6,14 @@ paired S2/S3 sweeps (E05/E07, E10 passive CSI, E12/E13/E15, E16/E17, CAP16 E11/E
 stability) are recorded, and the minimal single-image ESP-IDF 6.1.1 S3 **R2 coexistence proof**
 (`firmware/esp32_firmware/unified/`) passed **43/43 non-overlapping Wi-Fi/RX-SDR leases with 0 unplanned resets and 0 B heap drift after init**
 ([R2 report](../experiments/sdr_integration/r2_unified_2026-12-25.md)). The Flipper Zero compatibility
-layer (`components/flipper_compat/`, `unified_r2.bin` `337f06f3...`) and rebuilt `.fap`
-(`130,520 B`, `D979D24C...`) are built and staged on Flipper `COM5` SD
-([Flipper compat report](../experiments/sdr_integration/r2_unified_flipper_2026-12-25.md),
-[bring-up report](../experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)), waiting
-only on flashing S3 (Option A CH343 or Option B Flipper `ESP Flasher`).
+layer (`components/flipper_compat/`, `unified_r2.bin` `337f06f3...`) is now flashed on S3 `COM9`
+and **verified live over direct `COM9`** (`test_unified_r2.py` **10/10 PASS**, `fgcap`, `fgsdr
+power`/`spectrum`/`snapshot` CRC32 `8c2e3b2a`, `sniffbeacon`, `sniffraw -serial`, `scanall`,
+`stopscan`, **19/19 leases, 0 B drift, `guard_b0/b1/b2=1`, `boot_id=5b54af97`**;
+[Flipper compat report](../experiments/sdr_integration/r2_unified_flipper_2026-12-25.md)).
+The live Flipper `COM5` `SDRPwr` probe (`session_324`) entered cleanly but saw `rx_bytes=0`
+while PC USB stayed attached to the S3 CH343 bridge holding `GPIO43/44`
+([bring-up report](../experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)).
 S3 native-USB ring `SPEC`, live Flipper–S3 UART runs (E03/E20/E22), calibrated RF (E25),
 §8.13 license review and R3–R10 remain open. The 2026-12-23 revision in §8 is the canonical forward plan.
 Development branch: `master` (feature history merged in `41b7ec0`).
@@ -441,7 +444,7 @@ Revised numbering keeps R0–R6 and original evidence references; R7 becomes the
 | --- | --- | --- | --- |
 | R0 | Independent S2/S3 RF baselines; dependency, SDK, license and memory inventory | Reproducible standalone build and controlled reference results; common SDK candidate and memory plan | Partial: S2 baseline and paired S2/S3 sweeps (E05/E07, E10 CSI, E12/E13/E15, E16/E17, CAP16 E11/E14, >=60 s E21) measured (uncalibrated); S3 native-USB ring `SPEC`, E08/E09 and E25 open |
 | R1 | S3 identification, electrical/USB/UART/Flipper bring-up; restore image | Stable command/response and transport identity; supply/reset and recovery verified | Partial: CH343 UART0 (`COM9`) verified on 2026-12-25 (ESP32-S3 QFN56, 16 MB flash, 8 MB PSRAM, ESP-SDR, `rf_benchmark` `s3_uart`, unified R2, backup in ignored `tmp/`); native USB Serial/JTAG and Flipper GPIO/UART (E03/E20/E22) open |
-| R2 | Minimal single-image Wi-Fi/RX-SDR HAL proof; no full protocol stacks | Both directions of resource lifecycle, known observations, guard integrity and no routine reboot; R0/R1 physical prerequisites | **Hardware pass (minimal proof, 2026-12-25); Flipper compat built & staged:** ESP-IDF 6.1.1 `unified_r2.bin` (`8fe2b59a...`), 43/43 leases, 0 resets, 0 B drift after init ([R2 report](../experiments/sdr_integration/r2_unified_2026-12-25.md)); Flipper compat build (`337f06f3...`, [report](../experiments/sdr_integration/r2_unified_flipper_2026-12-25.md)) + `.fap` (`D979D24C...`) staged on Flipper `COM5` SD ([bring-up](../experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)), awaiting S3 flash; §8.13 license gate open |
+| R2 | Minimal single-image Wi-Fi/RX-SDR HAL proof; no full protocol stacks | Both directions of resource lifecycle, known observations, guard integrity and no routine reboot; R0/R1 physical prerequisites | **Hardware pass (minimal proof + live `COM9` Flipper-compat, 2026-12-25):** `unified_r2.bin` (`337f06f3...`) flashed on S3 `COM9`: `test_unified_r2.py` **10/10 PASS**, direct `fgcap`/`fgsdr`/`sniff*`/`scanall` ALL live (**19/19 leases, 0 resets, 0 B drift, `guard_b0/b1/b2=1`**; [compat report](../experiments/sdr_integration/r2_unified_flipper_2026-12-25.md)). Live Flipper `COM5` `SDRPwr` probe (`session_324`) blocked by CH343 holding `GPIO43/44` while S3 PC USB attached ([bring-up](../experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)); §8.13 license gate open |
 | R3 | Resource kernel, task IDs, queues, admission, bounded buffers, cancel/recovery | Host invariants and on-device contention/timeout/cleanup tests; R2 | Open |
 | R4 | Shared DSP and observation pipeline; test vectors and offline fake/file source | Numerical agreement, metadata/coverage correctness, measured resource/time costs; R2/R3 interface | Open |
 | R5 | Public-IDF Wi-Fi/BLE and SDR services; Flipper task UI and backward compatibility | Standalone-vs-unified matched regressions; no disturbance of current Walk Survey, approved lab qualification separately | Open |
