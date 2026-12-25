@@ -1,0 +1,139 @@
+{
+  "condition_fields": [
+    "channel",
+    "distance_m",
+    "antenna"
+  ],
+  "metric": "frame_count",
+  "paired_conditions": [
+    {
+      "conditions": "channel=11|distance_m=0.0|antenna=board",
+      "delta_s3_minus_s2": {
+        "count": 9,
+        "mad": 41.0,
+        "max": 541.0,
+        "mean": 186.33333333333334,
+        "median": 200.0,
+        "min": -182.0
+      },
+      "experiment_id": "E05",
+      "metric": "frame_count",
+      "run_ids": {
+        "S2": [
+          "s2_paired_2026-12-25_e05_ch11_r1",
+          "s2_paired_2026-12-25_e05_ch11_r2",
+          "s2_paired_2026-12-25_e05_ch11_r3"
+        ],
+        "S3": [
+          "s3_paired_2026-12-25_e05_ch11_r1",
+          "s3_paired_2026-12-25_e05_ch11_r2",
+          "s3_paired_2026-12-25_e05_ch11_r3"
+        ]
+      },
+      "s2": {
+        "count": 3,
+        "mad": 10.0,
+        "max": 969.0,
+        "mean": 852.0,
+        "median": 959.0,
+        "min": 628.0
+      },
+      "s3": {
+        "count": 3,
+        "mad": 10.0,
+        "max": 1169.0,
+        "mean": 1038.3333333333333,
+        "median": 1159.0,
+        "min": 787.0
+      }
+    },
+    {
+      "conditions": "channel=1|distance_m=0.0|antenna=board",
+      "delta_s3_minus_s2": {
+        "count": 9,
+        "mad": 55.0,
+        "max": 273.0,
+        "mean": 166.33333333333334,
+        "median": 152.0,
+        "min": 74.0
+      },
+      "experiment_id": "E05",
+      "metric": "frame_count",
+      "run_ids": {
+        "S2": [
+          "s2_paired_2026-12-25_e05_ch1_r1",
+          "s2_paired_2026-12-25_e05_ch1_r2",
+          "s2_paired_2026-12-25_e05_ch1_r3"
+        ],
+        "S3": [
+          "s3_paired_2026-12-25_e05_ch1_r1",
+          "s3_paired_2026-12-25_e05_ch1_r2",
+          "s3_paired_2026-12-25_e05_ch1_r3"
+        ]
+      },
+      "s2": {
+        "count": 3,
+        "mad": 15.0,
+        "max": 506.0,
+        "mean": 456.6666666666667,
+        "median": 491.0,
+        "min": 373.0
+      },
+      "s3": {
+        "count": 3,
+        "mad": 3.0,
+        "max": 646.0,
+        "mean": 623.0,
+        "median": 643.0,
+        "min": 580.0
+      }
+    },
+    {
+      "conditions": "channel=6|distance_m=0.0|antenna=board",
+      "delta_s3_minus_s2": {
+        "count": 25,
+        "mad": 5644.0,
+        "max": 17527.0,
+        "mean": -429.4,
+        "median": -403.0,
+        "min": -18465.0
+      },
+      "experiment_id": "E05",
+      "metric": "frame_count",
+      "run_ids": {
+        "S2": [
+          "s2_paired_2026-12-25_e05_ch6_r1",
+          "s2_paired_2026-12-25_e05_ch6_r2",
+          "s2_paired_2026-12-25_e05_ch6_r3",
+          "s2_paired_2026-12-25_e05_ch6_r4",
+          "s2_paired_2026-12-25_e05_ch6_r5"
+        ],
+        "S3": [
+          "s3_paired_2026-12-25_e05_ch6_r1",
+          "s3_paired_2026-12-25_e05_ch6_r2",
+          "s3_paired_2026-12-25_e05_ch6_r3",
+          "s3_paired_2026-12-25_e05_ch6_r4",
+          "s3_paired_2026-12-25_e05_ch6_r5"
+        ]
+      },
+      "s2": {
+        "count": 5,
+        "mad": 155.0,
+        "max": 19660.0,
+        "mean": 6358.0,
+        "median": 1663.0,
+        "min": 1508.0
+      },
+      "s3": {
+        "count": 5,
+        "mad": 61.0,
+        "max": 19035.0,
+        "mean": 5928.6,
+        "median": 1256.0,
+        "min": 1195.0
+      }
+    }
+  ],
+  "schema": "rf-bench-compare-v1",
+  "unpaired_conditions": []
+}

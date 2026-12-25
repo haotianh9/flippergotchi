@@ -76,8 +76,17 @@ Relative uncalibrated FFT-code contrast (passband mean - stopband mean), not dB 
 
 Source: experiment `E14`, metric `snr_contrast_codes`, 3 plotted points (data in `fig05c_e14_snr_contrast.json`).
 
+## Paired S2/S3 figures (2026-12-25)
+
+Generated from `rf_benchmark/s3_paired_e05_2026-12-25/` via `analysis/compare_rf_boards.py`:
+
+- `fig10_paired_e05_e07_rssi.svg` — paired S2 vs S3 RSSI median on CH 1/6/11 (3 paired conditions, 0 unpaired); data in `paired_e05_e07_compare.json`.
+- `fig03_paired_e07_frames.svg` — paired S2 vs S3 frame count on CH 1/6/11; data in `paired_e07_frames_compare.json`.
+- `paired_e05_summary.md` / `paired_e05_summary.json` — per-condition summary.
+
+See [`s3_solo_paired_2026-12-25.md`](../../s3_solo_paired_2026-12-25.md) for interpretation.
+
 ## Open items
 
-- S3 standalone ESP-SDR / `rf_benchmark` measurements (blocked on S3 USB enumeration).
-- Paired S2/S3 comparison figure (`analysis/compare_rf_boards.py`) once S3 manifests exist.
-- E14 noise/SNR, E10 CSI, E20/E22 Flipper transport, E25 calibrated RF.
+- S3 native USB Serial/JTAG ring SPEC (USB-only, unavailable on CH343 UART bridge) and continuous IQ streaming.
+- E06 reciprocal link, E08/E09 distance/antenna matrix, E10 CSI, E20/E22 Flipper transport, E25 calibrated RF.

@@ -2,7 +2,7 @@
 # Uses the installed Arduino ESP32 core 2.0.11 via arduino-cli. Build only;
 # flashing requires explicit user approval (AGENTS.md).
 param(
-    [ValidateSet("s2", "s3", "both")]
+    [ValidateSet("s2", "s3", "s3_uart", "both")]
     [string]$Target = "both",
     [string]$ArduinoCli = "C:\fg\arduino-cli.exe",
     [string]$ConfigFile = "C:\fg\arduino-cli-local.yaml",
@@ -23,6 +23,12 @@ $profiles = @{
     s3 = @{
         Fqbn  = "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,UploadMode=default,FlashSize=4M,PartitionScheme=min_spiffs"
         Build = "C:\fg\b_rf_bench_s3"
+    }
+    # UART0 console (GPIO43/44) on the CH343 bridge, for S3 boards whose native
+    # USB CDC is not attached. Uses CDCOnBoot=default so Serial maps to UART0.
+    s3_uart = @{
+        Fqbn  = "esp32:esp32:esp32s3:CDCOnBoot=default,USBMode=default,UploadMode=default,FlashSize=4M,PartitionScheme=min_spiffs"
+        Build = "C:\fg\b_rf_bench_s3_uart"
     }
 }
 

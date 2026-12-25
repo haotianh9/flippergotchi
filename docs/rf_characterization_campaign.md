@@ -162,17 +162,20 @@ tests/test_rf_benchmark.py                  offline tests
 ```
 
 Implemented so far: `tools/build_espsdr_s3.ps1`, `firmware/esp32_firmware/rf_benchmark/`
-(shared passive Wi-Fi benchmark firmware, S2/S3 builds pass offline), `tools/build_rf_benchmark.ps1`,
-`tools/rf_benchmark_runner.py`, `tools/run_s2_e14_noise_snr.py`, `tools/rf_benchmark_manifest.py`,
-`analysis/analyze_rf_benchmark.py`, `analysis/compare_rf_boards.py`,
-`analysis/plot_rf_benchmark.py`, `analysis/esp_sdr_noise.py`,
+(shared passive Wi-Fi benchmark firmware, S2/S3/S3-UART builds pass offline), `tools/build_rf_benchmark.ps1`,
+`tools/rf_benchmark_runner.py`, `tools/run_s2_e14_noise_snr.py`,
+`tools/run_paired_cap16_benchmark.py`, `tools/run_paired_e05.py`,
+`tools/rf_benchmark_manifest.py`, `analysis/analyze_rf_benchmark.py`,
+`analysis/compare_rf_boards.py`, `analysis/plot_rf_benchmark.py`,
+`analysis/esp_sdr_noise.py`, `analysis/esp_sdr_iq.py`,
 `analysis/make_s2_first_round_report.py`, `tests/test_rf_benchmark.py`,
-`tests/test_rf_benchmark_runner.py` and `tests/test_esp_sdr_noise.py`. On-device S2 execution
-(E05, E11–E19, E21, E14) is done; CSI capture (E10), S3 measurements, Flipper transport and
-unified-firmware regression (E24) remain future work. Paths above are the target layout, not
-proof that every module exists. Raw captures stay outside Git under the
-[evidence policy](evidence_policy.md); commit only sanitized manifests, tables, aggregate
-figures and acceptance reports.
+`tests/test_rf_benchmark_runner.py`, `tests/test_esp_sdr_noise.py` and `tests/test_esp_sdr_iq.py`.
+On-device S2 execution (E05, E11–E19, E21, E14) and S3 solo + paired S2/S3 execution
+(E01–E04, E05/E07, E11/E14 CAP16, E16/E17) are done; CSI capture (E10), S3 native-USB
+ring SPEC, Flipper transport and unified-firmware regression (E24) remain future work. Paths
+above are the target layout, not proof that every module exists. Raw captures stay outside Git
+under the [evidence policy](evidence_policy.md); commit only sanitized manifests, tables,
+aggregate figures and acceptance reports.
 
 Manifest schema (`rf-bench-v1`) records run/experiment IDs, board, chip, firmware hash and SDK,
 transport, reference-source calibration status, conditions, timestamps, numeric metrics, failure
@@ -201,16 +204,21 @@ Priority: **E01–E05 and E11**. Hardware identification, independent firmware b
 reception, and known-signal spectrum verification. Only after these pass, expand to full parameter
 sweeps, reciprocal tests, sampling performance and Flipper transport.
 
-- [ ] Connect S3 directly to the PC; identify module, USB interface, flash, PSRAM and antenna.
+- [x] Connect S3 directly to the PC; identify module, USB interface, flash, PSRAM and antenna.
+      Done 2026-12-25 on `COM9` (CH343 UART bridge): ESP32-S3 QFN56 rev v0.2, 16 MB flash,
+      8 MB PSRAM, dual-core 240 MHz, MAC `<redacted-mac>`. Native USB Serial/JTAG not attached.
 - [x] Complete the S3 standalone ESP-SDR build (offline build PASS: `esp_sdr.bin` 675,056 B,
       SHA-256 `d0b40288…`; see [`build_s3_2026-12-20.md`](../experiments/sdr_integration/build_s3_2026-12-20.md)).
       S2 image and restore images are retained; vendor upstreams were not modified. Flashing and
       on-device `INFO` stay pending.
 - [ ] Verify `INFO` / `CAPS` / `LIMITS` on both boards to establish real firmware capability.
-      S2 done on 2026-12-24 (`S2SDR 6 burst 12284`); S3 still pending.
-- [ ] Run the common-source Wi-Fi reception test: fixed channel, distance and orientation, five paired repetitions.
+      S2 done on 2026-12-24 (`S2SDR 6 burst 12284`); S3 done on 2026-12-25
+      (`S3SDR 6 burst 16380`, `TRANSPORT UART 1000000` after `BAUD 1000000`).
+- [x] Run the common-source Wi-Fi reception test: fixed channel, distance and orientation, five paired repetitions.
       S2 E05 first pass done 2026-12-24: 5×30 s, channel 6, desk position, RSSI median -46 dBm
-      (range -49..-45); distance/orientation not swept.
+      (range -49..-45). Paired concurrent S2/S3 E05 + E07 done 2026-12-25 (CH 6 5×30 s,
+      CH 1/11 3×15 s): paired RSSI medians agree within 0–3 dB; see
+      [`s3_solo_paired_2026-12-25.md`](../experiments/sdr_integration/s3_solo_paired_2026-12-25.md).
 - [ ] Run the common-source SDR spectrum test: confirm the reference Wi-Fi signal is visible on both boards.
       S2 fixed-gain channel-6 occupancy (5 repeats), E12 sweep, E13 rate comparison and E15
       gain sweep measured 2026-12-24 (uncalibrated); S3 pending.
@@ -219,7 +227,8 @@ sweeps, reciprocal tests, sampling performance and Flipper transport.
       unit-tested; 9 first-round S2 figures and a Markdown index were generated from the committed
       E05/E11–E19/E21/E14 manifests under
       [`reports/s2_first_round_2026-12-24/`](../experiments/sdr_integration/reports/s2_first_round_2026-12-24/).
-      Paired S2/S3 figure pending S3 bring-up.
+      Paired S2/S3 figures generated 2026-12-25 (`fig10_paired_e05_e07_rssi.svg`,
+      `fig03_paired_e07_frames.svg`).
 - [ ] Verify S3–Flipper communication: safe wiring and supply first, then repeat the independent tests.
 
 Existing capability query commands (implemented in `tools/espsdr_probe.py`):
@@ -262,9 +271,10 @@ Autonomous Radio Agent          optimal information gathering under resource con
 - R0 offline evidence exists: NoModem image sizes and fixed-memory headroom
   (`experiments/sdr_integration/r0_s3_memory_baseline_2026-12-20.md`) and the Arduino/IDF
   common-SDK decision (`experiments/sdr_integration/r0_common_sdk_feasibility_2026-12-20.md`).
-- The S3 board attached on 2026-12-20 failed USB enumeration (`VID_0000:PID_0003`,
-  configuration descriptor failure); no valid port was exposed. E01/E02/E03, E05 and E11
-  therefore cannot start until the board is reconnected through its native USB port.
+- The S3 board attached on 2026-12-20 failed native USB enumeration (`VID_0000:PID_0003`,
+  configuration descriptor failure). On 2026-12-25 S3 was reachable via its CH343 UART
+  bridge (`COM9`, `1A86:55D3`), which resolved E01–E04/E16/E17 and paired E05/E07;
+  native USB Serial/JTAG (needed for S3 ring SPEC) is still not attached.
 - S3 standalone ESP-SDR build support was added via `tools/build_espsdr_s3.ps1`; the offline
   build passed and is recorded in
   [`build_s3_2026-12-20.md`](../experiments/sdr_integration/build_s3_2026-12-20.md).
@@ -284,5 +294,18 @@ Autonomous Radio Agent          optimal information gathering under resource con
   (E18), Fig. 7a/7b (E19/E13) under
   [`reports/s2_first_round_2026-12-24/`](../experiments/sdr_integration/reports/s2_first_round_2026-12-24/),
   reproducible via `analysis/make_s2_first_round_report.py`.
-- No paired S2/S3 comparison figure or calibrated RF measurement exists yet. S3 bring-up
-  (E01–E04) remains blocked on USB enumeration.
+- **S3 solo + paired S2/S3 done (2026-12-25):** both boards attached simultaneously
+  (S2 `COM10` native USB CDC 2 Mbaud, S3 `COM9` CH343 UART bridge). S3 brought up from
+  R0 `lte_sockets` to standalone ESP-SDR (`S3SDR 6 burst 16380`, 675,056 B, `d0b40288…`),
+  backed up `0x0..0x100000` (`ab5b1e5b…`), built a UART0-console `rf_benchmark` S3 variant
+  (`d52349f4…`), measured paired E16/E17 (S3 16,380 samples / 1030 µs vs S2 12,284 /
+  780 µs), paired CAP16 IQ-burst E11/E14, and concurrent paired E05/E07 (CH 6 5×30 s,
+  CH 1/11 3×15 s; RSSI medians within 0–3 dB). Both boards restored to standalone ESP-SDR.
+  Details: [`s3_solo_paired_2026-12-25.md`](../experiments/sdr_integration/s3_solo_paired_2026-12-25.md);
+  first paired figures in
+  [`reports/s2_first_round_2026-12-24/`](../experiments/sdr_integration/reports/s2_first_round_2026-12-24/).
+  Limitation: S3 native USB Serial/JTAG not attached, so S3 ring-capture `SPEC` (USB-only)
+  and continuous IQ streaming remain untested; S3 CAP16 IQ spectra are not like-for-like
+  with S2 SPEC spectra.
+- No calibrated RF measurement exists yet (E25). S3 native-USB ring SPEC and the full
+  90-run distance/channel matrix remain open.

@@ -1,0 +1,46 @@
+{
+  "board": "S3",
+  "chip": "ESP32-S3",
+  "conditions": {
+    "antenna": "board",
+    "channel": 6,
+    "distance_m": 0.0,
+    "duration_ms": 30000,
+    "mode": "passive_rx"
+  },
+  "experiment_id": "E05",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "d52349f4ec23e74da30cfffd75925a9de26a6a3db88e714495e0dc73cb5162a8",
+    "name": "rf-benchmark-1",
+    "sdk": "arduino-esp32-2.0.11",
+    "source_commit": "bd14909"
+  },
+  "metrics": {
+    "csi_frames": 0,
+    "elapsed_ms": 30000,
+    "frame_count": 1256,
+    "mgmt_frame_count": 1039,
+    "rssi_mad": 15.0,
+    "rssi_max": -32,
+    "rssi_mean": -66.68391719745223,
+    "rssi_median": -62.0,
+    "rssi_min": -95
+  },
+  "notes": "Paired common-source E05: S2 and S3 observed owned AP channel 6 concurrently in the same desk position/time window; distance_m=0 sentinel (distance not measured); uncalibrated driver RSSI; ambient traffic not controlled.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s3_paired_2026-12-25_e05_ch6_r2",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "duration_ms": 30000,
+    "repeat": 2
+  },
+  "transport": "usb"
+}

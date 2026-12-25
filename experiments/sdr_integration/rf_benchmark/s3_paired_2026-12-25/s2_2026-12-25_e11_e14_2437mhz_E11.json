@@ -1,0 +1,52 @@
+{
+  "board": "S2",
+  "chip": "ESP32-S2",
+  "conditions": {
+    "bursts": 3,
+    "center_mhz": 2437,
+    "fft_bins": 4096,
+    "format": "cap16",
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "rate_code": 0,
+    "sample_rate_hz": 80000000,
+    "samples": 4096
+  },
+  "experiment_id": "E11",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "d402bb745df377da24d7db7eba0989857977693e1f1cdc6027a3e5f84fde1565",
+    "info": "S2SDR 6 burst 12284",
+    "name": "esp-sdr-standalone-s2",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "abandoned": 0,
+    "contrast_mad_db": 0.0536,
+    "drops": 0,
+    "frames": 3,
+    "gain_index_median": 40,
+    "passband_mean_db": 67.96,
+    "snr_contrast_db": 38.8509,
+    "snr_ratio": 19401.2623,
+    "stopband_bin_mad_db": 1.8385,
+    "stopband_mean_db": 29.1092
+  },
+  "notes": "CAP16 IQ-burst power spectrum averaged over 3 bursts (4096-point FFT). Relative uncalibrated log-magnitude codes, not SPEC power codes or dBm. Passband |f|<=10 MHz, stopband 20-35 MHz; ambient APs not excluded.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s2_2026-12-25_e11_e14_2437mhz_E11",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-25",
+    "transport_port": "COM10"
+  },
+  "transport": "usb"
+}

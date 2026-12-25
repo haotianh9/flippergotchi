@@ -1,0 +1,45 @@
+{
+  "board": "S3",
+  "chip": "ESP32-S3",
+  "conditions": {
+    "format": "cap16",
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "rate_code": 6,
+    "rate_ms": 16,
+    "sample_rate_hz": 16000000,
+    "transport_baud": 1000000
+  },
+  "experiment_id": "E17",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "d0b40288c049f69ae9c121b3aaea02a1507d4f7b89431a095c3ad484d29f9a49",
+    "info": "S3SDR 6 burst 16380",
+    "name": "esp-sdr-standalone-s3",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "capture_us": 1030,
+    "crc_ok": 1,
+    "overhead_us": 6.25,
+    "samples": 16380,
+    "theoretical_us": 1023.75
+  },
+  "notes": "Maximum CAP16 snapshot at 16 MS/s; CRC32 verified; matches INFO burst length.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s3_2026-12-25_e17_max",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-25",
+    "transport_port": "COM9"
+  },
+  "transport": "usb"
+}

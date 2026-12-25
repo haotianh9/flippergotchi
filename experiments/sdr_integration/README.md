@@ -12,6 +12,7 @@ This is an evidence index, **not a second roadmap**. The
 | [S2 E05 common-source Wi-Fi RSSI](s2_e05_2026-12-24.md) | First real `rf_benchmark` run: 5×30 s at channel 6, desk position; firmware flashed with approval and ESP-SDR restored; uncalibrated, one condition |
 | [S2 E14 relative noise/SNR](s2_e14_2026-12-24.md) | Read-only 5×2 s per center (2437/2400/2472 MHz), fixed manual gain 40, 80 MS/s; relative stopband noise floor and SNR contrast; uncalibrated, no S3/Flipper |
 | [First-round S2 figures](reports/s2_first_round_2026-12-24/README.md) | 9 dependency-free SVG figures + JSON sidecars from E05/E11–E19/E21/E14 manifests; reproducible via `analysis/make_s2_first_round_report.py` |
+| [S3 solo + paired S2/S3](s3_solo_paired_2026-12-25.md) | S3 ESP-SDR bring-up via CH343 UART bridge, paired E16/E17 snapshot capability, CAP16 IQ-burst E11/E14, concurrent paired E05/E07 Wi-Fi RSSI; both boards restored to ESP-SDR; no calibrated RF or S3 native-USB ring SPEC |
 | [Phase 2 bridge validation](phase2_validation_2026-12-19_141506/report.md) | Bridge and protocol checks |
 | [Phase 2 short-run UART acceptance](phase2_uart_acceptance_final_20261219_234724/report.md) | Local Flipper-path hardware pass: 30 repeated actions; not a 30-minute continuous soak |
 | [Phase 2 tool-mechanics dry run](phase2_soak_dryrun_2026-12-19_153347/soak.json) | Tool validation only, not the acceptance gate |

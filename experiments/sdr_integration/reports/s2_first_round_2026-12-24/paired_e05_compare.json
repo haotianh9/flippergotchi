@@ -1,0 +1,57 @@
+{
+  "condition_fields": [
+    "channel",
+    "distance_m",
+    "antenna"
+  ],
+  "metric": "rssi_median",
+  "paired_conditions": [
+    {
+      "conditions": "channel=6|distance_m=0.0|antenna=board",
+      "delta_s3_minus_s2": {
+        "count": 25,
+        "mad": 15.0,
+        "max": 25.0,
+        "mean": -0.8,
+        "median": -3.0,
+        "min": -26.0
+      },
+      "experiment_id": "E05",
+      "metric": "rssi_median",
+      "run_ids": {
+        "S2": [
+          "s2_paired_2026-12-25_e05_ch6_r1",
+          "s2_paired_2026-12-25_e05_ch6_r2",
+          "s2_paired_2026-12-25_e05_ch6_r3",
+          "s2_paired_2026-12-25_e05_ch6_r4",
+          "s2_paired_2026-12-25_e05_ch6_r5"
+        ],
+        "S3": [
+          "s3_paired_2026-12-25_e05_ch6_r1",
+          "s3_paired_2026-12-25_e05_ch6_r2",
+          "s3_paired_2026-12-25_e05_ch6_r3",
+          "s3_paired_2026-12-25_e05_ch6_r4",
+          "s3_paired_2026-12-25_e05_ch6_r5"
+        ]
+      },
+      "s2": {
+        "count": 5,
+        "mad": 15.0,
+        "max": -37.0,
+        "mean": -56.2,
+        "median": -59.0,
+        "min": -74.0
+      },
+      "s3": {
+        "count": 5,
+        "mad": 1.0,
+        "max": -49.0,
+        "mean": -57.0,
+        "median": -62.0,
+        "min": -63.0
+      }
+    }
+  ],
+  "schema": "rf-bench-compare-v1",
+  "unpaired_conditions": []
+}
