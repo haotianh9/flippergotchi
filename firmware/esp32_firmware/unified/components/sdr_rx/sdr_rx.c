@@ -178,6 +178,7 @@ esp_err_t sdr_rx_session_open(sdr_rx_session_t *sess, uint32_t freq_mhz,
     phy_wifi_enable_set(1);
 
     /* Snapshot registers we modify so release restores them cleanly. */
+    sess->saved_dump_ctrl = REG_READ(DUMP_CTRL_REG);
     sess->saved_dump_cfg = REG_READ(DUMP_CONFIG_REG);
     sess->saved_sram_usage = REG_READ(DUMP_USAGE_REG);
     regi2c_enter_critical();
@@ -245,7 +246,7 @@ esp_err_t sdr_rx_session_capture(sdr_rx_session_t *sess, uint32_t samples,
     int64_t cap_us = esp_timer_get_time() - t_cap_start;
 
     /* Disarm dump engine immediately and restore register configuration. */
-    REG_WRITE(DUMP_CTRL_REG, 0U);
+    REG_WRITE(DUMP_CTRL_REG, sess->saved_dump_ctrl);
     REG_WRITE(DUMP_CONFIG_REG, sess->saved_dump_cfg);
     REG_WRITE(DUMP_USAGE_REG, sess->saved_sram_usage);
 
@@ -279,7 +280,14 @@ esp_err_t sdr_rx_session_close(sdr_rx_session_t *sess, bool ok, const char *reas
     if (sess == NULL || !sess->active) {
         return ESP_ERR_INVALID_STATE;
     }
+    /* Restore MAC dump registers and undo RX-SDR front-end overrides cleanly. */
+    REG_WRITE(DUMP_CTRL_REG, sess->saved_dump_ctrl);
+    REG_WRITE(DUMP_CONFIG_REG, sess->saved_dump_cfg);
+    REG_WRITE(DUMP_USAGE_REG, sess->saved_sram_usage);
     force_rx_gain(0U, sess->applied_gain, 0U);
+    stop_tx_tone(0U);
+    rom_pbus_xpd_rx_on(0U);
+    rom_set_rxclk_en(0U);
     regi2c_enter_critical();
     rom_chip_i2c_writeReg(LO_DIV_BLOCK, LO_DIV_HOST, LO_DIV_REG, sess->saved_lo_reg);
     regi2c_exit_critical();

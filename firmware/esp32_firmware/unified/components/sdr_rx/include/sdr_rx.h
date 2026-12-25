@@ -81,6 +81,7 @@ typedef struct {
     int32_t gain_code;
     bool gain_manual;
     uint32_t applied_gain;
+    uint32_t saved_dump_ctrl;
     uint32_t saved_dump_cfg;
     uint32_t saved_sram_usage;
     unsigned int saved_lo_reg;

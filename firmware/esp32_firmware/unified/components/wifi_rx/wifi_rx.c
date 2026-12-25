@@ -12,6 +12,10 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "soc/soc.h"
+
+#define WIFI_BB_CSI_CTRL_REG       0x6001cd0cU
+#define WIFI_BB_CSI_TEST_RAMP_MASK 0x00000c00U
 
 typedef struct {
     uint32_t frames;
@@ -60,6 +64,7 @@ esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
     if (err != ESP_OK) {
         return err;
     }
+
     wifi_csi_config_t csi_cfg = {
         .lltf_en = true,
         .htltf_en = true,
@@ -74,6 +79,16 @@ esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
     s_csi_ctx = ctx;
     err = esp_wifi_set_csi_config(&csi_cfg);
     if (err == ESP_OK) {
+        /*
+         * ESP-IDF 6.1.1 / ESP32-S3 workaround: register_chipv7_phy() writes
+         * 0x17 to 0x6001cd0c once on first boot, clearing bits 10..11 (0xc00).
+         * After esp_wifi_deinit() or sdr_rx_session_close() powers off the
+         * baseband domain, 0x6001cd0c reverts to 0x00000c00. On subsequent
+         * Wi-Fi sessions, phy_wakeup_init() skips register_chipv7_phy() and
+         * phy_chan_dump_cfg() only writes bits 0..7, leaving 0x00000c07
+         * (hardware CSI byte-ramp mode: 0,1,2,...,15; 4527/2611).
+         */
+        REG_CLR_BIT(WIFI_BB_CSI_CTRL_REG, WIFI_BB_CSI_TEST_RAMP_MASK);
         err = esp_wifi_set_csi_rx_cb(session_csi_cb, NULL);
     }
     if (err == ESP_OK) {
@@ -99,7 +114,9 @@ esp_err_t wifi_rx_csi_stop(bool ok, const char *reason, radio_guard_status_t *gu
     return ESP_ERR_NOT_SUPPORTED;
 #else
     if (s_csi_enabled) {
+        wifi_csi_config_t zero_cfg = {0};
         (void)esp_wifi_set_csi(false);
+        (void)esp_wifi_set_csi_config(&zero_cfg);
         (void)esp_wifi_set_csi_rx_cb(NULL, NULL);
         s_csi_enabled = false;
     }

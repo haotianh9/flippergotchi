@@ -3,15 +3,15 @@
 Status: **in progress (updated 2026-12-25)** — S2 direct-USB baseline (E05, E11–E19, E21, E14),
 S3 CH343-UART bring-up (E01–E04), paired S2/S3 runs (E05/E07, E10 passive CSI, E12 freq,
 E13 rate, E15 gain, E16/E17, CAP16 E11/E14, >=60 s E21 stability; 9 paired SVG figures),
-live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`78/78` `r2` runs `session_325..402`
-+ **`36/36` `r6` runs `session_403..438`, `SEQ:0..739`, 3×60 s `720`-frame `SDRSpec` @ `4.00 FPS`,
-`CSIPSum` closed, `0` drops, `0` parser errors**), and live S3 `COM9` `unified-r5-1` (R3–R5,
-152-transition R8 check) + `r6` (`ULTE_PSS_SELFTEST ok=1`, `69.1 ms`) are recorded under
-[`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
-Clean-room `r7` (`6924e78b...`, LTE SSS 504 PCI + NR PSS/SSS 1008 PCI) is built offline;
-golden vectors pass (`cell_nr_vectors.py --selftest` 10/10). All measurements are
-**uncalibrated**; `wifi_rx` `CSI_SUM` amplitude scaling check, S3 native-USB ring `SPEC`,
-60-min R8 soak, distance/orientation sweeps (E08/E09), and calibrated RF (E25) remain open.
+live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`78/78` `r2` + `36/36` `r6`,
+`SEQ:0..739`, 3×60 s `720`-frame `SDRSpec` @ `4.00 FPS`, `0` drops, `0` parser errors), and
+**live S3 `COM9` `unified-r7-3` (`9787dbdb...`: 12/12 `test_unified_r7.py` PASS, `0x6001cd0c`
+CSI ramp bug FIXED `ramp_hits: 0`, LTE 504-PCI + NR 1008-PCI selftests & `ULTE_SCAN`/`UNR_SCAN`
+live)** are recorded under [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
+Golden vectors pass (`cell_nr_vectors.py --selftest` 10/10). All measurements are
+**uncalibrated**; Flipper `COM5` `CSIPSum` re-check on `r7-3`, multi-burst >=5 ms OTA LTE/NR
+capture, S3 native-USB ring `SPEC`, 60-min R8 soak, distance/orientation sweeps (E08/E09), and
+calibrated RF (E25) remain open.
 Canonical detailed execution plan for roadmap §8.12 of
 [`sdr_lte_integration_plan.md`](sdr_lte_integration_plan.md). The roadmap owns stage gates;
 this document owns experiment IDs, matrices, tooling layout and reporting requirements.

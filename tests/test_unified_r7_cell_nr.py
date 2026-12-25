@@ -99,7 +99,7 @@ class TestR7IntegrationAndSafetyGuards(unittest.TestCase):
         self.assertIn('"lte_rx"', obs_c)
         self.assertIn('"nr_rx"', obs_c)
 
-        self.assertIn("fw=unified-r7-0", main_c)
+        self.assertIn("fw=unified-r7-3", main_c)
         self.assertIn("sdr_rx_capture_cb", main_c)
         self.assertIn("8542U", main_c)
         self.assertIn("4271U", main_c)
@@ -109,8 +109,43 @@ class TestR7IntegrationAndSafetyGuards(unittest.TestCase):
             '"ULTE_SCAN"',
             '"UNR_SYNC_SELFTEST"',
             '"UNR_SCAN"',
+            '"UCSI"',
+            '"UBOOTLOADER"',
         ):
             self.assertIn(cmd, main_c, f"missing CLI command {cmd}")
+
+    def test_r7_1_csi_fix_diag_and_ubootloader_guards(self) -> None:
+        sdr_h = (UNIFIED / "components" / "sdr_rx" / "include" / "sdr_rx.h").read_text(encoding="utf-8")
+        sdr_c = (UNIFIED / "components" / "sdr_rx" / "sdr_rx.c").read_text(encoding="utf-8")
+        fc_c = (UNIFIED / "components" / "flipper_compat" / "flipper_compat.c").read_text(encoding="utf-8")
+        main_c = (UNIFIED / "main" / "app_main.c").read_text(encoding="utf-8")
+
+        self.assertIn("saved_dump_ctrl", sdr_h)
+        self.assertIn("sess->saved_dump_ctrl = REG_READ(DUMP_CTRL_REG)", sdr_c)
+        self.assertIn("REG_WRITE(DUMP_CTRL_REG, sess->saved_dump_ctrl)", sdr_c)
+        self.assertIn("stop_tx_tone(0U)", sdr_c)
+        self.assertIn("rom_pbus_xpd_rx_on(0U)", sdr_c)
+        self.assertIn("rom_set_rxclk_en(0U)", sdr_c)
+
+        self.assertIn("info->first_word_invalid", fc_c)
+        self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:0 LTE_RX:0 FLAGS:CSI,SDR", fc_c)
+
+        wifi_c = (UNIFIED / "components" / "wifi_rx" / "wifi_rx.c").read_text(encoding="utf-8")
+        self.assertIn("0x6001cd0cU", wifi_c)
+        self.assertIn("0x00000c00U", wifi_c)
+        self.assertIn("REG_CLR_BIT(WIFI_BB_CSI_CTRL_REG, WIFI_BB_CSI_TEST_RAMP_MASK)", wifi_c)
+        self.assertNotIn("wifi_rx_csi_start_ex", wifi_c)
+        self.assertIn("esp_wifi_set_csi_config(&zero_cfg)", wifi_c)
+
+        self.assertIn("ramp_detected", main_c)
+        self.assertIn("distinct_means", main_c)
+        self.assertIn("b0..b15=", main_c)
+        self.assertIn("b_end=", main_c)
+        self.assertIn("byte_ramp", main_c)
+        self.assertIn("pair_ramp", main_c)
+        self.assertIn("ubootloader_confirm_required", main_c)
+        self.assertIn("RTC_CNTL_OPTION1_REG", main_c)
+        self.assertIn("RTC_CNTL_FORCE_DOWNLOAD_BOOT", main_c)
 
     def test_zero_forbidden_tx_substrings_anywhere_in_unified_c(self) -> None:
         for path in UNIFIED.rglob("*.c"):

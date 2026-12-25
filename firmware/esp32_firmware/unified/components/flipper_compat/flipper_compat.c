@@ -824,12 +824,16 @@ static void fc_csi_pkt_cb(const void *info_ptr, void *ctx)
         return;
     }
 
-    uint32_t pairs = info->len / 2U;
+    uint32_t start = (info->first_word_invalid && info->len > 4U) ? 4U : 0U;
+    uint32_t pairs = (info->len - start) / 2U;
+    if (pairs == 0U) {
+        return;
+    }
     double sum = 0.0;
     double sum2 = 0.0;
     for (uint32_t k = 0U; k < pairs; k++) {
-        float im = (float)info->buf[2U * k];
-        float re = (float)info->buf[2U * k + 1U];
+        float im = (float)info->buf[start + 2U * k];
+        float re = (float)info->buf[start + 2U * k + 1U];
         float amp = sqrtf(re * re + im * im);
         sum += (double)amp;
         sum2 += (double)amp * (double)amp;

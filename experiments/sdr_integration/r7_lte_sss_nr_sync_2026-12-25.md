@@ -3,7 +3,7 @@
 Companion: [`r6_cleanroom_pss_2026-12-25.md`](r6_cleanroom_pss_2026-12-25.md),
 [`cell_nr_vectors_2026-12-25.md`](cell_nr_vectors_2026-12-25.md),
 [`docs/sdr_lte_integration_plan.md`](../../docs/sdr_lte_integration_plan.md) §8.5, §8.7, §8.8.
-Status: **Offline build (`C:\fg\b_unified_s3_r7`, `fw=unified-r7-0`), unit tests, and zero-TX / linker-guard checks PASS.**
+Status: **Offline build (`C:\fg\b_unified_s3_r7`, `fw=unified-r7-0`), superseded on silicon by `fw=unified-r7-3` (`9787dbdb...`, `677,840 B`, 12/12 live PASS incl. `0x6001cd0c` CSI ramp fix — see [`r7_s3_hw_validation_2026-12-25.md`](r7_s3_hw_validation_2026-12-25.md)).**
 *Clean-room `LicenseRef-MITNC-1.0` implementation; zero `vendor/` edits, zero serial ports touched. `C:\fg\b_unified_s3` (`33f190eb...`), `C:\fg\b_unified_s3_r6` (`44bd4f04...`), and `release/esp_flasher/` were left completely untouched.*
 
 ## Components added / wired (`firmware/esp32_firmware/unified/`)

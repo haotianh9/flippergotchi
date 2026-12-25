@@ -15,6 +15,7 @@
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
  */
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -27,9 +28,13 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "soc/rtc_cntl_reg.h"
+#include "soc/sensitive_reg.h"
+#include "soc/soc.h"
 
 #include "ble_rx.h"
 #include "fg_dsp.h"
@@ -212,7 +217,7 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 
 static void cmd_uinfo(void)
 {
-    replyf("UINFO fw=unified-r7-0 target=esp32s3 idf=%s rx_only=1 ble=%d"
+    replyf("UINFO fw=unified-r7-3 target=esp32s3 idf=%s rx_only=1 ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), ble_rx_is_enabled() ? 1 : 0,
@@ -978,6 +983,202 @@ static void cmd_uobs_selftest(void)
            st.lookup_ok ? 1 : 0, st.immutable_crc_ok ? 1 : 0, st.coverage_ok ? 1 : 0);
 }
 
+#define UCSI_MAX_DISTINCT_MEANS 32U
+
+typedef struct {
+    portMUX_TYPE mux;
+    uint32_t frames;
+    uint16_t last_len;
+    bool first_word_invalid;
+    int8_t b[16];
+    int8_t b_end[8];
+    int32_t amp_mean_x100;
+    int32_t amp_std_x100;
+    bool ramp_detected;
+    int32_t seen_means[UCSI_MAX_DISTINCT_MEANS];
+    uint32_t distinct_means;
+} ucsi_diag_state_t;
+
+static void ucsi_diag_cb(const void *info_ptr, void *ctx)
+{
+    if (info_ptr == NULL || ctx == NULL) {
+        return;
+    }
+    const wifi_csi_info_t *info = (const wifi_csi_info_t *)info_ptr;
+    if (info->buf == NULL || info->len < 2U) {
+        return;
+    }
+    ucsi_diag_state_t *st = (ucsi_diag_state_t *)ctx;
+
+    int8_t raw16[16] = {0};
+    uint32_t copy_n = (info->len < 16U) ? info->len : 16U;
+    for (uint32_t i = 0U; i < copy_n; i++) {
+        raw16[i] = info->buf[i];
+    }
+    int8_t tail8[8] = {0};
+    if (info->len >= 8U) {
+        for (uint32_t i = 0U; i < 8U; i++) {
+            tail8[i] = info->buf[info->len - 8U + i];
+        }
+    } else {
+        for (uint32_t i = 0U; i < info->len; i++) {
+            tail8[i] = info->buf[i];
+        }
+    }
+
+    bool pair_ramp = false;
+    if (info->len >= 32U) {
+        pair_ramp = true;
+        for (uint32_t k = 4U; k <= 15U; k++) {
+            if (info->buf[2U * k] != (int8_t)k || info->buf[2U * k + 1U] != (int8_t)(k + 1U)) {
+                pair_ramp = false;
+                break;
+            }
+        }
+    }
+    bool byte_ramp = false;
+    if (info->len >= 16U) {
+        byte_ramp = true;
+        for (uint32_t i = 0U; i < 16U; i++) {
+            if (info->buf[i] != (int8_t)i) {
+                byte_ramp = false;
+                break;
+            }
+        }
+    }
+
+    uint32_t start = (info->first_word_invalid && info->len > 4U) ? 4U : 0U;
+    uint32_t pairs = (info->len - start) / 2U;
+    int32_t mean_x100 = 0;
+    int32_t std_x100 = 0;
+    if (pairs > 0U) {
+        double sum = 0.0;
+        double sum2 = 0.0;
+        for (uint32_t k = 0U; k < pairs; k++) {
+            float im = (float)info->buf[start + 2U * k];
+            float re = (float)info->buf[start + 2U * k + 1U];
+            float amp = sqrtf(re * re + im * im);
+            sum += (double)amp;
+            sum2 += (double)amp * (double)amp;
+        }
+        double mean = sum / (double)pairs;
+        double var = (sum2 / (double)pairs) - (mean * mean);
+        if (var < 0.0) var = 0.0;
+        mean_x100 = (int32_t)lround(mean * 100.0);
+        std_x100 = (int32_t)lround(sqrt(var) * 100.0);
+    }
+    bool sig_ramp = (mean_x100 == 4527 && std_x100 == 2611);
+    bool is_ramp = pair_ramp || byte_ramp || sig_ramp;
+
+    portENTER_CRITICAL(&st->mux);
+    st->frames++;
+    st->last_len = info->len;
+    st->first_word_invalid = info->first_word_invalid;
+    memcpy(st->b, raw16, sizeof(st->b));
+    memcpy(st->b_end, tail8, sizeof(st->b_end));
+    st->amp_mean_x100 = mean_x100;
+    st->amp_std_x100 = std_x100;
+    if (is_ramp) {
+        st->ramp_detected = true;
+    }
+    bool found = false;
+    for (uint32_t i = 0U; i < st->distinct_means; i++) {
+        if (st->seen_means[i] == mean_x100) {
+            found = true;
+            break;
+        }
+    }
+    if (!found && st->distinct_means < UCSI_MAX_DISTINCT_MEANS) {
+        st->seen_means[st->distinct_means++] = mean_x100;
+    }
+    portEXIT_CRITICAL(&st->mux);
+}
+
+static void cmd_ucsi(char *args)
+{
+    uint32_t channel = 6U;
+    uint32_t ms = 3000U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "channel", &channel)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        replyf("UERR code=EINVAL msg=bad_ucsi_arg:%s\n", tok);
+        return;
+    }
+    if (channel < 1U || channel > 14U || ms < 100U || ms > 30000U) {
+        replyf("UERR code=EINVAL msg=ucsi_range\n");
+        return;
+    }
+
+    ucsi_diag_state_t st;
+    memset(&st, 0, sizeof(st));
+    portMUX_INITIALIZE(&st.mux);
+
+    esp_err_t err = wifi_rx_csi_start((uint8_t)channel, ucsi_diag_cb, &st, NULL);
+    if (err != ESP_OK) {
+        replyf("UCSI ok=0 frames=0 len=0 first_word_invalid=0"
+               " b0..b15=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 b_end=0,0,0,0,0,0,0,0"
+               " amp_mean_x100=0 amp_std_x100=0 ramp_detected=0 distinct_means=0"
+               " guard_ok=0 err=%d\n",
+               (int)err);
+        return;
+    }
+
+    uint32_t remaining = ms;
+    while (remaining > 0U) {
+        uint32_t step = (remaining > 20U) ? 20U : remaining;
+        vTaskDelay(pdMS_TO_TICKS(step));
+        remaining -= step;
+    }
+
+    uint32_t dump_ctrl = REG_READ(0x60033d5cU);
+    uint32_t dump_cfg = REG_READ(0x60033d90U);
+    uint32_t sram_u3 = REG_READ(SENSITIVE_INTERNAL_SRAM_USAGE_3_REG);
+    uint32_t cd0c = REG_READ(0x6001cd0cU);
+
+    radio_guard_status_t guard = {0};
+    esp_err_t stop_err = wifi_rx_csi_stop(true, "ucsi_stop", &guard);
+
+    portENTER_CRITICAL(&st.mux);
+    ucsi_diag_state_t snap = st;
+    portEXIT_CRITICAL(&st.mux);
+
+    bool ok = (stop_err == ESP_OK) && guard.all_ok;
+    replyf("UCSI ok=%d frames=%" PRIu32 " len=%u first_word_invalid=%d"
+           " b0..b15=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d"
+           " b_end=%d,%d,%d,%d,%d,%d,%d,%d"
+           " amp_mean_x100=%" PRId32 " amp_std_x100=%" PRId32
+           " ramp_detected=%d distinct_means=%" PRIu32 " guard_ok=%d"
+           " cd0c=0x%08" PRIx32 " dump_ctrl=0x%08" PRIx32
+           " dump_cfg=0x%08" PRIx32 " sram_u3=0x%08" PRIx32 "\n",
+           ok ? 1 : 0, snap.frames, (unsigned)snap.last_len,
+           snap.first_word_invalid ? 1 : 0,
+           (int)snap.b[0], (int)snap.b[1], (int)snap.b[2], (int)snap.b[3],
+           (int)snap.b[4], (int)snap.b[5], (int)snap.b[6], (int)snap.b[7],
+           (int)snap.b[8], (int)snap.b[9], (int)snap.b[10], (int)snap.b[11],
+           (int)snap.b[12], (int)snap.b[13], (int)snap.b[14], (int)snap.b[15],
+           (int)snap.b_end[0], (int)snap.b_end[1], (int)snap.b_end[2], (int)snap.b_end[3],
+           (int)snap.b_end[4], (int)snap.b_end[5], (int)snap.b_end[6], (int)snap.b_end[7],
+           snap.amp_mean_x100, snap.amp_std_x100,
+           snap.ramp_detected ? 1 : 0, snap.distinct_means,
+           guard.all_ok ? 1 : 0, cd0c, dump_ctrl, dump_cfg, sram_u3);
+}
+
+static void cmd_ubootloader(char *args)
+{
+    while (*args == ' ' || *args == '\t') {
+        args++;
+    }
+    if (strcmp(args, "confirm=1") != 0) {
+        replyf("UERR code=EINVAL msg=ubootloader_confirm_required\n");
+        return;
+    }
+    replyf("UBOOTLOADER ok=1\n");
+    vTaskDelay(pdMS_TO_TICKS(50));
+    REG_SET_BIT(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+    esp_restart();
+}
+
 static void handle_line(char *line)
 {
     while (*line == ' ' || *line == '\t') {
@@ -1040,6 +1241,10 @@ static void handle_line(char *line)
         cmd_unr_sync_selftest();
     } else if (strcmp(line, "UNR_SCAN") == 0) {
         cmd_cell_scan(true, args);
+    } else if (strcmp(line, "UCSI") == 0) {
+        cmd_ucsi(args);
+    } else if (strcmp(line, "UBOOTLOADER") == 0) {
+        cmd_ubootloader(args);
     } else if (strcmp(line, "URESET") == 0) {
         replyf("URESET ok=1\n");
         vTaskDelay(pdMS_TO_TICKS(50));
