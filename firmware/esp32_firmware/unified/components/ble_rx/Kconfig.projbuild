@@ -1,0 +1,11 @@
+menu "FlipperGotchi BLE Observer"
+    config FG_ENABLE_BLE_RX
+        bool "Enable passive observer-only NimBLE scanner (BLE_RX)"
+        depends on BT_ENABLED && BT_NIMBLE_ENABLED
+        default n
+        help
+            Enables the strictly receive-only NimBLE passive advertisement
+            observer behind RADIO_OWNER_BLE_RX. Keep disabled if NimBLE
+            breaches the S3 0x3fcb0000 dump-bank guard or leaves insufficient
+            headroom for R6/R7 cellular services.
+endmenu

@@ -25,6 +25,7 @@ typedef enum {
     RK_TASK_SDR_SPEC  = 3,
     RK_TASK_SDR_POWER = 4,
     RK_TASK_FAKE_VEC  = 5,
+    RK_TASK_BLE_RX    = 6,
 } rk_task_type_t;
 
 typedef enum {

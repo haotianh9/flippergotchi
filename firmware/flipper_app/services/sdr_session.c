@@ -6,14 +6,22 @@
 
 static const char* find_record(const char* line, const char* marker) {
     /* Match marker anywhere in line (handles UART prompt/boot-log prefixes
-       like "> FGCAP ..." or "I (196) ... Calling aFGCAP ...") on a clean
-       token boundary so unrelated substrings never match. */
+       like "> FGCAP ..." or "I (196) ... Calling aFGCAP ..."). Enforce a
+       trailing token boundary (' ' or '\0') and reject uppercase/underscore
+       prefixes (e.g. "FOO_FGCAP" or "MYFGCAP") while keeping the known
+       lowercase concatenated IDF log quirk ("Calling aFGCAP"). */
     if(!line || !marker) return NULL;
-    const char* p = strstr(line, marker);
-    if(!p) return NULL;
     size_t n = strlen(marker);
-    if(p[n] != ' ' && p[n] != '\0') return NULL;
-    return p;
+    const char* search = line;
+    while((search = strstr(search, marker)) != NULL) {
+        bool trail_ok = (search[n] == ' ' || search[n] == '\0');
+        bool lead_ok =
+            (search == line) ||
+            (search[-1] != '_' && !(search[-1] >= 'A' && search[-1] <= 'Z'));
+        if(trail_ok && lead_ok) return search;
+        search += 1;
+    }
+    return NULL;
 }
 
 static const char* find_value(const char* line, const char* key) {
@@ -89,11 +97,13 @@ bool sdr_session_parse_fgcap(const char* line, SdrSessionCapability* out) {
     if(!line || !out) return false;
     const char* rec = find_record(line, "FGCAP");
     if(!rec) return false;
-    uint32_t sdr = 0, lte = 0;
+    uint32_t sdr = 0, lte = 0, ble = 0;
     bool ok = read_u32(rec, "SDR:", &sdr);
     (void)read_u32(rec, "LTE_RX:", &lte);
+    (void)read_u32(rec, "BLE:", &ble);
     out->sdr = sdr != 0;
     out->lte_rx = lte != 0;
+    out->ble = ble != 0;
     return ok;
 }
 

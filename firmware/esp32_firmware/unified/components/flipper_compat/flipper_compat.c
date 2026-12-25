@@ -36,7 +36,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "ble_rx.h"
 #include "fg_dsp.h"
+#include "obs.h"
 #include "radio_hal.h"
 #include "sdr_rx.h"
 #include "wifi_rx.h"
@@ -794,6 +796,153 @@ static void fc_handle_sniffraw(void)
     fc_write_str("FGRADIO DONE STATUS:OK\n");
 }
 
+/* ---------- Passive Wi-Fi CSI Summary handler (no raw CSI retention) ---------- */
+
+typedef struct {
+    portMUX_TYPE mux;
+    bool pending;
+    uint32_t sample_every;
+    uint32_t seen;
+    int32_t ch;
+    int32_t rssi;
+    uint8_t mac[6];
+    uint32_t csi_len;
+    int32_t amp_mean_x100;
+    int32_t amp_std_x100;
+} fc_csi_state_t;
+
+static fc_csi_state_t s_csi = {.mux = portMUX_INITIALIZER_UNLOCKED};
+
+static void fc_csi_pkt_cb(const void *info_ptr, void *ctx)
+{
+    (void)ctx;
+    if (info_ptr == NULL) {
+        return;
+    }
+    const wifi_csi_info_t *info = (const wifi_csi_info_t *)info_ptr;
+    if (info->buf == NULL || info->len < 2U) {
+        return;
+    }
+
+    uint32_t pairs = info->len / 2U;
+    double sum = 0.0;
+    double sum2 = 0.0;
+    for (uint32_t k = 0U; k < pairs; k++) {
+        float im = (float)info->buf[2U * k];
+        float re = (float)info->buf[2U * k + 1U];
+        float amp = sqrtf(re * re + im * im);
+        sum += (double)amp;
+        sum2 += (double)amp * (double)amp;
+    }
+    double mean = (pairs > 0U) ? (sum / (double)pairs) : 0.0;
+    double var = (pairs > 0U) ? ((sum2 / (double)pairs) - (mean * mean)) : 0.0;
+    if (var < 0.0) var = 0.0;
+    int32_t mean_x100 = (int32_t)lround(mean * 100.0);
+    int32_t std_x100 = (int32_t)lround(sqrt(var) * 100.0);
+
+    portENTER_CRITICAL(&s_csi.mux);
+    s_csi.seen++;
+    if ((s_csi.seen == 1U) || (s_csi.sample_every > 0U && (s_csi.seen % s_csi.sample_every) == 0U)) {
+        s_csi.ch = info->rx_ctrl.channel;
+        s_csi.rssi = info->rx_ctrl.rssi;
+        memcpy(s_csi.mac, info->mac, 6);
+        s_csi.csi_len = info->len;
+        s_csi.amp_mean_x100 = mean_x100;
+        s_csi.amp_std_x100 = std_x100;
+        s_csi.pending = true;
+    }
+    portEXIT_CRITICAL(&s_csi.mux);
+}
+
+static void fc_handle_csi_start(char *args)
+{
+    uint32_t sample_n = 32U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (strcmp(tok, "-sample") == 0) {
+            char *val = strtok_r(NULL, " \t", &save);
+            if (val == NULL) {
+                fc_write_str("FGRADIO ERR ARG\n");
+                return;
+            }
+            unsigned long v = strtoul(val, NULL, 10);
+            if (v >= 1UL && v <= 1024UL) {
+                sample_n = (uint32_t)v;
+            }
+        }
+    }
+
+    portENTER_CRITICAL(&s_csi.mux);
+    s_csi.pending = false;
+    s_csi.seen = 0U;
+    s_csi.sample_every = sample_n;
+    portEXIT_CRITICAL(&s_csi.mux);
+
+    if (wifi_rx_csi_start(s_wifi_channel, fc_csi_pkt_cb, NULL, NULL) != ESP_OK) {
+        fc_write_str("FGRADIO ERR csi_start\n");
+        return;
+    }
+    s_mode = FC_MODE_WIFI;
+
+    int64_t start_us = esp_timer_get_time();
+    int64_t last_emit_ms = 0;
+    uint32_t emitted = 0U;
+    int32_t last_rssi = 0;
+    int32_t last_ch = (int32_t)s_wifi_channel;
+
+    for (;;) {
+        if (fc_poll_stop()) {
+            break;
+        }
+        fc_csi_state_t snap = {0};
+        bool do_emit = false;
+        int64_t now_ms = esp_timer_get_time() / 1000LL;
+        if (now_ms - last_emit_ms >= 200LL) { /* <=5 Hz safe for 115200 baud */
+            portENTER_CRITICAL(&s_csi.mux);
+            if (s_csi.pending) {
+                snap = s_csi;
+                s_csi.pending = false;
+                do_emit = true;
+            }
+            portEXIT_CRITICAL(&s_csi.mux);
+        }
+        if (do_emit) {
+            last_emit_ms = now_ms;
+            last_rssi = snap.rssi;
+            last_ch = snap.ch;
+            emitted++;
+            fc_replyf("CSI_SUM CH:%" PRId32 " RSSI:%" PRId32
+                      " MAC:%02x:%02x:%02x:%02x:%02x:%02x LEN:%" PRIu32
+                      " AMP_MEAN_X100:%" PRId32 " AMP_STD_X100:%" PRId32 "\n",
+                      snap.ch, snap.rssi,
+                      snap.mac[0], snap.mac[1], snap.mac[2],
+                      snap.mac[3], snap.mac[4], snap.mac[5],
+                      snap.csi_len, snap.amp_mean_x100, snap.amp_std_x100);
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    int64_t elapsed_us = esp_timer_get_time() - start_us;
+    (void)wifi_rx_csi_stop(true, "csi_stop", NULL);
+
+    /* Record aggregate summary into obs_v1 ring (no MAC/raw CSI stored). */
+    obs_v1_t obs;
+    memset(&obs, 0, sizeof(obs));
+    obs.source_kind = OBS_SRC_WIFI_RX;
+    obs.freq_mhz = (last_ch == 14) ? 2484U : (uint32_t)(2407 + last_ch * 5);
+    obs.bw_khz = 20000U;
+    snprintf(obs.gain_mode, sizeof(obs.gain_mode), "%s", "auto");
+    snprintf(obs.power_unit, sizeof(obs.power_unit), "%s", "rssi_dbm");
+    obs.power_val = (float)last_rssi;
+    obs.capture_us = elapsed_us;
+    obs.requested_us = elapsed_us;
+    obs.valid = (emitted > 0U);
+    snprintf(obs.calibration, sizeof(obs.calibration), "%s", "uncalibrated");
+    (void)obs_record(&obs, NULL);
+
+    fc_write_str("FGRADIO DONE STATUS:OK\n");
+}
+
 /* ---------- Top-level Flipper command dispatcher ---------- */
 
 bool flipper_compat_handle_line(char *line)
@@ -803,13 +952,22 @@ bool flipper_compat_handle_line(char *line)
     }
 
     if (strcmp(line, "fgcap") == 0) {
-        fc_write_str("FGCAP API:2 CHIP:ESP32S3 SDR:1 LTE_RX:0 FLAGS:CSI,SDR\n");
+        if (ble_rx_is_enabled()) {
+            fc_write_str("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE\n");
+        } else {
+            fc_write_str("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:0 LTE_RX:0 FLAGS:CSI,SDR\n");
+        }
         return true;
     }
 
-    if (strcmp(line, "stopscan") == 0) {
-        /* Idempotent when idle; active scans catch stopscan inside poll_stop(). */
+    if (strcmp(line, "stopscan") == 0 || strcmp(line, "csi -stop") == 0) {
+        /* Idempotent when idle; active scans catch stopscan/csi -stop inside poll_stop(). */
         fc_write_str("FGRADIO DONE STATUS:OK\n");
+        return true;
+    }
+
+    if (strncmp(line, "csi -start", 10) == 0 && (line[10] == '\0' || line[10] == ' ')) {
+        fc_handle_csi_start(line + 10);
         return true;
     }
 

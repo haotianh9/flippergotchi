@@ -1,0 +1,221 @@
+/*
+ * FlipperGotchi Radio OS — R5b passive observer-only BLE 5.0 scanner.
+ * Uses NimBLE passive GAP discovery only (zero advertising, zero connect, zero TX).
+ * Never logs or retains peer MAC addresses or advertisement payloads; keeps only
+ * aggregate counts, bounded FNV-1a address hashes, and RSSI statistics.
+ *
+ * SPDX-License-Identifier: LicenseRef-MITNC-1.0
+ */
+#include "ble_rx.h"
+
+#include <string.h>
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#if defined(CONFIG_FG_ENABLE_BLE_RX) && CONFIG_FG_ENABLE_BLE_RX
+
+#include "host/ble_gap.h"
+#include "host/ble_hs.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+
+#define BLE_RX_HASH_SLOTS 64U
+
+typedef struct {
+    portMUX_TYPE mux;
+    uint32_t adv_count;
+    uint32_t uniq_count;
+    uint32_t hashes[BLE_RX_HASH_SLOTS];
+    int32_t rssi_min;
+    int32_t rssi_max;
+    int64_t rssi_sum;
+    uint32_t rssi_count;
+} ble_rx_accum_t;
+
+static ble_rx_accum_t s_ble = {.mux = portMUX_INITIALIZER_UNLOCKED};
+static SemaphoreHandle_t s_sync_sem;
+static StaticSemaphore_t s_sync_buf;
+static uint8_t s_own_addr_type;
+
+static uint32_t hash_addr(const uint8_t addr[6])
+{
+    uint32_t h = 2166136261U;
+    for (int i = 0; i < 6; i++) {
+        h ^= addr[i];
+        h *= 16777619U;
+    }
+    return (h == 0U) ? 1U : h;
+}
+
+static void record_adv(const uint8_t addr[6], int8_t rssi)
+{
+    uint32_t h = hash_addr(addr);
+    portENTER_CRITICAL(&s_ble.mux);
+    s_ble.adv_count++;
+    for (uint32_t i = 0U; i < BLE_RX_HASH_SLOTS; i++) {
+        if (s_ble.hashes[i] == h) break;
+        if (s_ble.hashes[i] == 0U) {
+            s_ble.hashes[i] = h;
+            s_ble.uniq_count++;
+            break;
+        }
+    }
+    if (rssi < s_ble.rssi_min) s_ble.rssi_min = rssi;
+    if (rssi > s_ble.rssi_max) s_ble.rssi_max = rssi;
+    s_ble.rssi_sum += rssi;
+    s_ble.rssi_count++;
+    portEXIT_CRITICAL(&s_ble.mux);
+}
+
+static int gap_event_cb(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+    if (event->type == BLE_GAP_EVENT_DISC) {
+        record_adv(event->disc.addr.val, event->disc.rssi);
+    }
+    return 0;
+}
+
+static void on_sync_cb(void)
+{
+    (void)ble_hs_id_infer_auto(0, &s_own_addr_type);
+    if (s_sync_sem != NULL) {
+        xSemaphoreGive(s_sync_sem);
+    }
+}
+
+static void nimble_host_task(void *param)
+{
+    (void)param;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+bool ble_rx_is_enabled(void)
+{
+    return true;
+}
+
+esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    out->enabled = true;
+    out->duration_ms = duration_ms;
+    out->step = "validate";
+
+    if (duration_ms < 100U || duration_ms > 15000U) {
+        out->err = ESP_ERR_INVALID_ARG;
+        return out->err;
+    }
+
+    uint32_t lease_id = 0U;
+    esp_err_t err = radio_hal_acquire(RADIO_OWNER_BLE_RX, &lease_id, "UBLE");
+    if (err != ESP_OK) {
+        out->step = "hal_acquire";
+        out->err = err;
+        return err;
+    }
+    out->lease_id = lease_id;
+
+    if (s_sync_sem == NULL) {
+        s_sync_sem = xSemaphoreCreateBinaryStatic(&s_sync_buf);
+    }
+    (void)xSemaphoreTake(s_sync_sem, 0);
+
+    portENTER_CRITICAL(&s_ble.mux);
+    memset(s_ble.hashes, 0, sizeof(s_ble.hashes));
+    s_ble.adv_count = 0U;
+    s_ble.uniq_count = 0U;
+    s_ble.rssi_min = 127;
+    s_ble.rssi_max = -128;
+    s_ble.rssi_sum = 0;
+    s_ble.rssi_count = 0U;
+    portEXIT_CRITICAL(&s_ble.mux);
+
+    esp_err_t res = nimble_port_init();
+    if (res != ESP_OK) {
+        out->step = "nimble_init";
+        out->err = res;
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return res;
+    }
+
+    ble_hs_cfg.sync_cb = on_sync_cb;
+    nimble_port_freertos_init(nimble_host_task);
+
+    if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
+        (void)nimble_port_stop();
+        (void)nimble_port_deinit();
+        out->step = "ble_sync_timeout";
+        out->err = ESP_ERR_TIMEOUT;
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return out->err;
+    }
+
+    struct ble_gap_disc_params params = {0};
+    params.passive = 1; /* Strictly passive observer: no SCAN_REQ TX */
+    params.filter_duplicates = 0;
+    params.itvl = 0x50;
+    params.window = 0x30;
+
+    int64_t t0 = esp_timer_get_time();
+    int rc = ble_gap_disc(s_own_addr_type, (int32_t)duration_ms, &params, gap_event_cb, NULL);
+    if (rc != 0) {
+        (void)nimble_port_stop();
+        (void)nimble_port_deinit();
+        out->step = "ble_gap_disc";
+        out->err = ESP_FAIL;
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return out->err;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(duration_ms + 50U));
+    (void)ble_gap_disc_cancel();
+    out->capture_us = esp_timer_get_time() - t0;
+
+    (void)nimble_port_stop();
+    (void)nimble_port_deinit();
+
+    portENTER_CRITICAL(&s_ble.mux);
+    out->adv_count = s_ble.adv_count;
+    out->unique_addr_count = s_ble.uniq_count;
+    out->rssi_min = (s_ble.rssi_count > 0U) ? s_ble.rssi_min : 0;
+    out->rssi_max = (s_ble.rssi_count > 0U) ? s_ble.rssi_max : 0;
+    out->rssi_sum = s_ble.rssi_sum;
+    out->rssi_count = s_ble.rssi_count;
+    portEXIT_CRITICAL(&s_ble.mux);
+
+    out->guard = radio_hal_check_guard(true);
+    out->step = "ok";
+    out->err = ESP_OK;
+    out->ok = true;
+    (void)radio_hal_release(RADIO_OWNER_BLE_RX, true, "ok");
+    return ESP_OK;
+}
+
+#else
+
+bool ble_rx_is_enabled(void)
+{
+    return false;
+}
+
+esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
+{
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->enabled = false;
+        out->duration_ms = duration_ms;
+        out->step = "ble_disabled_mem_guard";
+        out->err = ESP_ERR_NOT_SUPPORTED;
+        out->guard = radio_hal_check_guard(true);
+    }
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+#endif

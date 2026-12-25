@@ -3,9 +3,9 @@
 Status: **in progress (updated 2026-12-25)** — S2 direct-USB baseline (E05, E11–E19, E21, E14),
 S3 CH343-UART bring-up (E01–E04), paired S2/S3 runs (E05/E07, E10 passive CSI, E12 freq,
 E13 rate, E15 gain, E16/E17, CAP16 E11/E14, >=60 s E21 stability; 9 paired SVG figures), and
-**live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`45/45` runs, `SEQ:0..155`, `0`
-drops, `0` parser errors, real 30 s continuous `SDRSpec` `120` frames @ `4.00 FPS`, 180 s Walk
-Survey `37` BSSIDs, `134 us` IQ snapshot matching direct `COM9`)** are recorded under
+**live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`78/78` runs `session_325..402`,
+`840,598 B`, `SEQ:0..659`, `0` drops, `0` parser errors, 10-min Walk Survey `53` BSSIDs, 2×60 s
+continuous `SDRSpec` `480` frames @ `4.00 FPS`, `14/14` IQ CRC32 OK)** are recorded under
 [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
 E13 resolved the prior S3 CAP16 detection question (28.4 dB(code) @ 40 MS/s, 30.4 dB(code) @
 80 MS/s). All measurements are **uncalibrated**; S3 native-USB ring `SPEC`, full

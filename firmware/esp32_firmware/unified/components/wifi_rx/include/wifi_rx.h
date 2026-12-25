@@ -46,11 +46,19 @@ esp_err_t wifi_rx_init(void);
 /* Acquire WIFI_RX lease, capture aggregate promiscuous stats, stop & deinit Wi-Fi. */
 esp_err_t wifi_rx_run(uint8_t channel, uint32_t duration_ms, wifi_rx_result_t *out);
 
+/* Passive CSI summary callback (no raw CSI retention; invoked in Wi-Fi task context). */
+typedef void (*wifi_rx_csi_cb_t)(const void *csi_info, void *ctx);
+
 /* Session helpers for interactive passive Wi-Fi commands (sniffbeacon/scanall/sniffraw). */
 esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
                                 uint32_t *lease_id_out);
 esp_err_t wifi_rx_session_set_channel(uint8_t channel);
 esp_err_t wifi_rx_session_stop(bool ok, const char *reason, radio_guard_status_t *guard_out);
+
+/* Passive CSI session helpers (requires CONFIG_ESP_WIFI_CSI_ENABLED=y). */
+esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
+                            uint32_t *lease_id_out);
+esp_err_t wifi_rx_csi_stop(bool ok, const char *reason, radio_guard_status_t *guard_out);
 
 #ifdef __cplusplus
 }

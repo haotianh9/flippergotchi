@@ -177,7 +177,8 @@ class TestUnifiedR2StaticGuards(unittest.TestCase):
             / "flipper_compat.c"
         ).read_text(encoding="utf-8")
         for needle in (
-            "FGCAP API:2 CHIP:ESP32S3 SDR:1 LTE_RX:0 FLAGS:CSI,SDR",
+            "FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:0 LTE_RX:0 FLAGS:CSI,SDR",
+            "FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE",
             "FGRADIO MODE:%s STATE:READY",
             "FGRADIO ERR MODE_UNSUPPORTED",
             "FGRADIO DONE STATUS:OK",

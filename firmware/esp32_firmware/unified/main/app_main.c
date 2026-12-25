@@ -31,7 +31,9 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+#include "ble_rx.h"
 #include "fg_dsp.h"
+#include "fg_phy_abi.h"
 #include "flipper_compat.h"
 #include "obs.h"
 #include "radio_hal.h"
@@ -76,6 +78,7 @@ static bool uart_poll_stop(void *ctx)
             s_poll_line[s_poll_pos] = '\0';
             s_poll_pos = 0U;
             if (strcmp(s_poll_line, "stopscan") == 0 ||
+                strcmp(s_poll_line, "csi -stop") == 0 ||
                 strcmp(s_poll_line, "fgradio stop") == 0) {
                 return true;
             }
@@ -207,10 +210,11 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 
 static void cmd_uinfo(void)
 {
-    replyf("UINFO fw=unified-r4-1 target=esp32s3 idf=%s rx_only=1"
+    replyf("UINFO fw=unified-r5-1 target=esp32s3 idf=%s rx_only=1 ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
-           esp_get_idf_version(), (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
+           esp_get_idf_version(), ble_rx_is_enabled() ? 1 : 0,
+           (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
            reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000);
 }
 
@@ -219,12 +223,12 @@ static void cmd_ustatus(void)
     radio_hal_status_t st;
     radio_hal_get_status(&st);
     replyf("USTATUS owner=%s lease_id=%" PRIu32 " total_leases=%" PRIu32
-           " wifi_leases=%" PRIu32 " sdr_leases=%" PRIu32
+           " wifi_leases=%" PRIu32 " sdr_leases=%" PRIu32 " ble_leases=%" PRIu32
            " overlap_rejects=%" PRIu32 " fault_count=%" PRIu32 " cleanup_count=%" PRIu32
            " last_release_ms=%" PRId64
            " guard_ok=%d guard_b0=%d guard_b1=%d guard_b2=%d uptime_ms=%" PRId64 "\n",
            radio_hal_owner_name(st.owner), st.lease_id, st.total_leases,
-           st.wifi_leases, st.sdr_leases,
+           st.wifi_leases, st.sdr_leases, st.ble_leases,
            st.overlap_rejects, st.fault_count, st.cleanup_count,
            st.last_release_ms,
            st.guard.all_ok ? 1 : 0, st.guard.bank0_ok ? 1 : 0,
@@ -502,6 +506,22 @@ static esp_err_t rk_backend_exec(const rk_task_record_t *task, uint32_t *obs_id_
         return err;
     }
 
+    if (task->type == RK_TASK_BLE_RX) {
+        ble_rx_result_t br;
+        esp_err_t err = ble_rx_run(task->spec.duration_ms, &br);
+        obs.source_kind = OBS_SRC_BLE_RX;
+        obs.freq_mhz = 2402U;
+        obs.bw_khz = 2000U;
+        snprintf(obs.gain_mode, sizeof(obs.gain_mode), "%s", "auto");
+        snprintf(obs.power_unit, sizeof(obs.power_unit), "%s", "rssi_dbm");
+        obs.power_val = (br.rssi_count > 0U) ? ((float)br.rssi_sum / (float)br.rssi_count) : 0.0f;
+        obs.capture_us = br.capture_us;
+        obs.requested_us = (int64_t)task->spec.duration_ms * 1000LL;
+        obs.valid = br.ok;
+        (void)obs_record(&obs, obs_id_out);
+        return err;
+    }
+
     if (task->type == RK_TASK_FAKE_VEC) {
         obs.source_kind = OBS_SRC_FAKE_VEC;
         obs.freq_mhz = 2437U;
@@ -694,6 +714,36 @@ static void cmd_udsp_selftest(void)
            st.iq8_roundtrip_ok ? 1 : 0, st.clip_detect_ok ? 1 : 0);
 }
 
+static void cmd_uble(char *args)
+{
+    uint32_t ms = 1000U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (!parse_u32_kv(tok, "ms", &ms)) {
+            replyf("UERR code=EINVAL msg=bad_uble_arg:%s\n", tok);
+            return;
+        }
+    }
+    if (ms < 100U || ms > 15000U) {
+        replyf("UERR code=EINVAL msg=uble_range\n");
+        return;
+    }
+    if (!ble_rx_is_enabled()) {
+        replyf("UERR code=ENOTSUP msg=ble_disabled_mem_guard\n");
+        return;
+    }
+    ble_rx_result_t br;
+    (void)ble_rx_run(ms, &br);
+    replyf("UBLE ok=%d lease_id=%" PRIu32 " ms=%" PRIu32 " adv=%" PRIu32
+           " unique_addr=%" PRIu32 " rssi_min=%" PRId32 " rssi_max=%" PRId32
+           " rssi_sum=%" PRId64 " rssi_count=%" PRIu32 " capture_us=%" PRId64
+           " guard_ok=%d step=%s err=%d\n",
+           br.ok ? 1 : 0, br.lease_id, br.duration_ms, br.adv_count,
+           br.unique_addr_count, br.rssi_min, br.rssi_max,
+           br.rssi_sum, br.rssi_count, br.capture_us,
+           br.guard.all_ok ? 1 : 0, br.step ? br.step : "?", (int)br.err);
+}
+
 static void cmd_uobs_selftest(void)
 {
     obs_selftest_t st;
@@ -754,6 +804,8 @@ static void handle_line(char *line)
         cmd_uobs(args);
     } else if (strcmp(line, "UOBS_SELFTEST") == 0) {
         cmd_uobs_selftest();
+    } else if (strcmp(line, "UBLE") == 0) {
+        cmd_uble(args);
     } else if (strcmp(line, "URESET") == 0) {
         replyf("URESET ok=1\n");
         vTaskDelay(pdMS_TO_TICKS(50));

@@ -30,6 +30,7 @@ static uint32_t s_lease_id;
 static uint32_t s_total_leases;
 static uint32_t s_wifi_leases;
 static uint32_t s_sdr_leases;
+static uint32_t s_ble_leases;
 static uint32_t s_overlap_rejects;
 static uint32_t s_fault_count;
 static uint32_t s_cleanup_count;
@@ -89,6 +90,7 @@ esp_err_t radio_hal_init(void)
     s_total_leases = 0;
     s_wifi_leases = 0;
     s_sdr_leases = 0;
+    s_ble_leases = 0;
     s_overlap_rejects = 0;
     s_fault_count = 0;
     s_cleanup_count = 0;
@@ -117,6 +119,8 @@ const char *radio_hal_owner_name(radio_owner_t owner)
         return "WIFI_RX";
     case RADIO_OWNER_SDR_RX:
         return "SDR_RX";
+    case RADIO_OWNER_BLE_RX:
+        return "BLE_RX";
     default:
         return "UNKNOWN";
     }
@@ -153,7 +157,7 @@ radio_guard_status_t radio_hal_check_guard(bool check_bank0)
 
 esp_err_t radio_hal_acquire(radio_owner_t owner, uint32_t *lease_id_out, const char *reason)
 {
-    if (owner != RADIO_OWNER_WIFI_RX && owner != RADIO_OWNER_SDR_RX) {
+    if (owner != RADIO_OWNER_WIFI_RX && owner != RADIO_OWNER_SDR_RX && owner != RADIO_OWNER_BLE_RX) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_lock == NULL) {
@@ -175,8 +179,10 @@ esp_err_t radio_hal_acquire(radio_owner_t owner, uint32_t *lease_id_out, const c
     s_total_leases++;
     if (owner == RADIO_OWNER_WIFI_RX) {
         s_wifi_leases++;
-    } else {
+    } else if (owner == RADIO_OWNER_SDR_RX) {
         s_sdr_leases++;
+    } else {
+        s_ble_leases++;
     }
     s_acquired_ms = esp_timer_get_time() / 1000;
     if (lease_id_out != NULL) {
@@ -227,6 +233,7 @@ void radio_hal_get_status(radio_hal_status_t *out)
         out->total_leases = s_total_leases;
         out->wifi_leases = s_wifi_leases;
         out->sdr_leases = s_sdr_leases;
+        out->ble_leases = s_ble_leases;
         out->overlap_rejects = s_overlap_rejects;
         out->fault_count = s_fault_count;
         out->cleanup_count = s_cleanup_count;

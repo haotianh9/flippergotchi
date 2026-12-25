@@ -30,7 +30,84 @@ static wifi_rx_accum_t s_accum;
 static bool s_event_loop_ready;
 static wifi_rx_pkt_cb_t s_user_cb;
 static void *s_user_ctx;
+static wifi_rx_csi_cb_t s_csi_cb;
+static void *s_csi_ctx;
+static bool s_csi_enabled;
 static bool s_sess_active;
+
+#if CONFIG_ESP_WIFI_CSI_ENABLED
+static void IRAM_ATTR session_csi_cb(void *ctx, wifi_csi_info_t *data)
+{
+    (void)ctx;
+    wifi_rx_csi_cb_t cb = s_csi_cb;
+    if (cb != NULL && data != NULL) {
+        cb(data, s_csi_ctx);
+    }
+}
+#endif
+
+esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
+                            uint32_t *lease_id_out)
+{
+#if !CONFIG_ESP_WIFI_CSI_ENABLED
+    (void)channel;
+    (void)cb;
+    (void)ctx;
+    (void)lease_id_out;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
+    esp_err_t err = wifi_rx_session_start(channel, NULL, NULL, lease_id_out);
+    if (err != ESP_OK) {
+        return err;
+    }
+    wifi_csi_config_t csi_cfg = {
+        .lltf_en = true,
+        .htltf_en = true,
+        .stbc_htltf2_en = true,
+        .ltf_merge_en = true,
+        .channel_filter_en = true,
+        .manu_scale = false,
+        .shift = 0,
+        .dump_ack_en = false,
+    };
+    s_csi_cb = cb;
+    s_csi_ctx = ctx;
+    err = esp_wifi_set_csi_config(&csi_cfg);
+    if (err == ESP_OK) {
+        err = esp_wifi_set_csi_rx_cb(session_csi_cb, NULL);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_set_csi(true);
+    }
+    if (err != ESP_OK) {
+        s_csi_cb = NULL;
+        s_csi_ctx = NULL;
+        (void)wifi_rx_session_stop(false, "csi_start_fail", NULL);
+        return err;
+    }
+    s_csi_enabled = true;
+    return ESP_OK;
+#endif
+}
+
+esp_err_t wifi_rx_csi_stop(bool ok, const char *reason, radio_guard_status_t *guard_out)
+{
+#if !CONFIG_ESP_WIFI_CSI_ENABLED
+    (void)ok;
+    (void)reason;
+    (void)guard_out;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
+    if (s_csi_enabled) {
+        (void)esp_wifi_set_csi(false);
+        (void)esp_wifi_set_csi_rx_cb(NULL, NULL);
+        s_csi_enabled = false;
+    }
+    s_csi_cb = NULL;
+    s_csi_ctx = NULL;
+    return wifi_rx_session_stop(ok, reason ? reason : "csi_stop", guard_out);
+#endif
+}
 
 static void IRAM_ATTR session_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 {

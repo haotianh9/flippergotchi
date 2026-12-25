@@ -17,6 +17,7 @@
 typedef struct {
     bool sdr;
     bool lte_rx;
+    bool ble;
     uint32_t freq_mhz;
     uint32_t rate_msps;
     uint32_t fft_bins;

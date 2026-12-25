@@ -135,6 +135,17 @@ class SdrActionWiringTest(unittest.TestCase):
         self.assertIn('parser.add_argument(\n        "--dwell-ms",', runner)
         self.assertIn('launch_args += f",dwell={dwell_ms}"', runner)
 
+    def test_fgcap_parses_optional_ble_and_find_record_boundaries(self) -> None:
+        hdr = _read("services/sdr_session.h")
+        sdr = _read("services/sdr_session.c")
+        self.assertIn("bool ble;", hdr)
+        self.assertIn('read_u32(rec, "BLE:", &ble)', sdr)
+        self.assertIn("out->ble = ble != 0;", sdr)
+        # Verify leading/trailing boundary check while keeping aFGCAP quirk.
+        self.assertIn("search[-1] != '_'", sdr)
+        self.assertIn("search[n] == ' ' || search[n] == '\\0'", sdr)
+        self.assertIn("while((search = strstr(search, marker)) != NULL)", sdr)
+
 
 if __name__ == "__main__":
     unittest.main()

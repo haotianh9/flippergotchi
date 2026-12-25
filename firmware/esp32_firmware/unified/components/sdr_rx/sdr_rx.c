@@ -114,16 +114,6 @@ static bool rfpll_in_window(void)
     return (status & RFPLL_VCO_MASK) == 0U;
 }
 
-static int16_t unpack_rx_i(uint32_t word)
-{
-    return fg_dsp_unpack_i(word);
-}
-
-static int16_t unpack_rx_q(uint32_t word)
-{
-    return fg_dsp_unpack_q(word);
-}
-
 static void tune_lo_mhz(uint32_t freq_mhz)
 {
     bool divided = (freq_mhz < LO_DIV_BELOW_MHZ);

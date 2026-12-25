@@ -22,6 +22,7 @@ typedef enum {
     OBS_SRC_WIFI_RX  = 1,
     OBS_SRC_SDR_RX   = 2,
     OBS_SRC_FAKE_VEC = 3,
+    OBS_SRC_BLE_RX   = 4,
 } obs_source_kind_t;
 
 typedef struct {
