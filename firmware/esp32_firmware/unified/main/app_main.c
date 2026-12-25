@@ -34,6 +34,7 @@
 #include "ble_rx.h"
 #include "fg_dsp.h"
 #include "fg_lte_pss.h"
+#include "fg_nr_sync.h"
 #include "fg_phy_abi.h"
 #include "flipper_compat.h"
 #include "obs.h"
@@ -211,7 +212,7 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 
 static void cmd_uinfo(void)
 {
-    replyf("UINFO fw=unified-r5-1 target=esp32s3 idf=%s rx_only=1 ble=%d"
+    replyf("UINFO fw=unified-r7-0 target=esp32s3 idf=%s rx_only=1 ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), ble_rx_is_enabled() ? 1 : 0,
@@ -460,6 +461,138 @@ static uint32_t channel_to_mhz(uint32_t ch)
     return 0U;
 }
 
+/* ---------- Real sdr_rx-backed fg_phy_host_ops_t (in-callback boxcar decimation) ---------- */
+
+typedef struct {
+    uint32_t freq_mhz;
+    int32_t gain_code;
+    uint32_t raw_samples;   /* 8542 for LTE (16->1.92 MS/s), 4271 for NR (16->3.84 MS/s) */
+    uint32_t ratio_num;     /* 25 */
+    uint32_t ratio_den;     /* 3 for LTE, 6 for NR */
+    int64_t capture_us;
+    uint32_t dec_got;
+    uint32_t *out_words;
+    size_t max_words;
+} sdr_decim_ctx_t;
+
+static uint32_t pack_s10_word(int32_t iv, int32_t qv)
+{
+    if (iv > 511) iv = 511;
+    if (iv < -512) iv = -512;
+    if (qv > 511) qv = 511;
+    if (qv < -512) qv = -512;
+    return (((uint32_t)(iv & 0x3ff)) << 10U) | ((uint32_t)(qv & 0x3ff));
+}
+
+static void sdr_decim_burst_cb(const uint32_t *raw, uint32_t count, int64_t cap_us, void *ctx)
+{
+    sdr_decim_ctx_t *dc = (sdr_decim_ctx_t *)ctx;
+    dc->capture_us = cap_us;
+    dc->dec_got = 0U;
+    if (dc->out_words == NULL || dc->max_words == 0U || dc->ratio_den == 0U) {
+        return;
+    }
+    const size_t n_out = (dc->max_words < 1024U) ? dc->max_words : 1024U;
+    for (size_t j = 0U; j < n_out; j++) {
+        uint32_t i0 = (uint32_t)(((uint64_t)j * dc->ratio_num) / dc->ratio_den);
+        uint32_t i1 = (uint32_t)(((uint64_t)(j + 1U) * dc->ratio_num) / dc->ratio_den);
+        if (i1 > count) i1 = count;
+        if (i0 >= i1) break;
+        int32_t si = 0, sq = 0;
+        int32_t cnt = 0;
+        for (uint32_t k = i0; k < i1; k++) {
+            si += (int32_t)fg_dsp_unpack_i(raw[k]);
+            sq += (int32_t)fg_dsp_unpack_q(raw[k]);
+            cnt++;
+        }
+        dc->out_words[j] = pack_s10_word(si / cnt, sq / cnt);
+        dc->dec_got++;
+    }
+}
+
+static fg_phy_status_t phy_host_acquire(void *ctx, uint32_t freq_khz, uint32_t rate_hz, int32_t gain_code)
+{
+    (void)rate_hz;
+    sdr_decim_ctx_t *dc = (sdr_decim_ctx_t *)ctx;
+    dc->freq_mhz = freq_khz / 1000U;
+    dc->gain_code = gain_code;
+    return FG_PHY_OK;
+}
+
+static fg_phy_status_t phy_host_capture(void *ctx, uint32_t *out_words, size_t max_words, size_t *got_words)
+{
+    sdr_decim_ctx_t *dc = (sdr_decim_ctx_t *)ctx;
+    dc->out_words = out_words;
+    dc->max_words = max_words;
+    dc->dec_got = 0U;
+    sdr_rx_result_t sr;
+    /* Capture directly into bank 0 at 16 MS/s and decimate inside callback (zero 64 KiB heap copy). */
+    esp_err_t err = sdr_rx_capture_cb(dc->freq_mhz, dc->raw_samples, 16U,
+                                      dc->gain_code, sdr_decim_burst_cb, dc, &sr);
+    if (got_words != NULL) {
+        *got_words = dc->dec_got;
+    }
+    if (err == ESP_ERR_INVALID_STATE) return FG_PHY_ERR_BUSY;
+    if (err == ESP_ERR_TIMEOUT) return FG_PHY_ERR_TIMEOUT;
+    if (err != ESP_OK) return FG_PHY_ERR_ARG;
+    return FG_PHY_OK;
+}
+
+static void phy_host_release(void *ctx)
+{
+    (void)ctx; /* sdr_rx_capture_cb already restores hardware and releases SDR_RX lease. */
+}
+
+static int64_t phy_host_now_us(void *ctx)
+{
+    (void)ctx;
+    return esp_timer_get_time();
+}
+
+static fg_phy_status_t run_cell_scan(bool is_nr, uint32_t freq_mhz, int32_t gain_code,
+                                     fg_cell_obs_t *obs_out, int64_t *cap_us_out,
+                                     int64_t *elapsed_us_out)
+{
+    size_t scratch_len = is_nr ? fg_nr_rx_scratch_bytes() : fg_lte_rx_scratch_bytes();
+    uint8_t *sbuf = (uint8_t *)malloc(scratch_len);
+    if (sbuf == NULL) {
+        return FG_PHY_ERR_NOMEM;
+    }
+    fg_phy_scratch_t scratch = {.ptr = sbuf, .len_bytes = scratch_len, .align_bytes = 4U};
+    sdr_decim_ctx_t dctx = {
+        .freq_mhz = freq_mhz,
+        .gain_code = gain_code,
+        .raw_samples = is_nr ? 4271U : 8542U,
+        .ratio_num = 25U,
+        .ratio_den = is_nr ? 6U : 3U,
+    };
+    fg_phy_host_ops_t host = {
+        .ctx = &dctx,
+        .acquire_rf = phy_host_acquire,
+        .capture_iq = phy_host_capture,
+        .release_rf = phy_host_release,
+        .now_us = phy_host_now_us,
+    };
+    fg_cell_scan_cfg_t cfg = {
+        .center_freq_khz = freq_mhz * 1000U,
+        .sample_rate_hz = is_nr ? FG_NR_SAMPLE_RATE_HZ : FG_LTE_PSS_SAMPLE_RATE_HZ,
+        .bw_khz = is_nr ? 5000U : 10000U,
+        .dwell_ms = 10U,
+        .gain_code = gain_code,
+        .max_cells = 1U,
+    };
+
+    int64_t t0 = esp_timer_get_time();
+    size_t got = 0U;
+    fg_phy_status_t st = is_nr
+                             ? fg_nr_rx_scan(&host, &cfg, &scratch, obs_out, &got)
+                             : fg_lte_rx_scan(&host, &cfg, &scratch, obs_out, &got);
+    if (elapsed_us_out != NULL) *elapsed_us_out = esp_timer_get_time() - t0;
+    if (cap_us_out != NULL) *cap_us_out = dctx.capture_us;
+    free(sbuf);
+    return (st == FG_PHY_OK && got > 0U) ? FG_PHY_OK : st;
+}
+
 static esp_err_t rk_backend_exec(const rk_task_record_t *task, uint32_t *obs_id_out, void *ctx)
 {
     (void)ctx;
@@ -521,6 +654,33 @@ static esp_err_t rk_backend_exec(const rk_task_record_t *task, uint32_t *obs_id_
         obs.valid = br.ok;
         (void)obs_record(&obs, obs_id_out);
         return err;
+    }
+
+    if (task->type == RK_TASK_LTE_RX || task->type == RK_TASK_NR_RX) {
+        bool is_nr = (task->type == RK_TASK_NR_RX);
+        fg_cell_obs_t cell;
+        memset(&cell, 0, sizeof(cell));
+        int64_t cap_us = 0, el_us = 0;
+        fg_phy_status_t st = run_cell_scan(is_nr, task->spec.freq_mhz, task->spec.gain_code,
+                                           &cell, &cap_us, &el_us);
+        obs.source_kind = is_nr ? OBS_SRC_NR_RX : OBS_SRC_LTE_RX;
+        obs.freq_mhz = task->spec.freq_mhz;
+        obs.bw_khz = is_nr ? 5000U : 10000U;
+        obs.sample_rate_hz = is_nr ? FG_NR_SAMPLE_RATE_HZ : FG_LTE_PSS_SAMPLE_RATE_HZ;
+        snprintf(obs.gain_mode, sizeof(obs.gain_mode), "%s",
+                 (task->spec.gain_code >= 0) ? "manual" : "auto");
+        obs.gain_code = task->spec.gain_code;
+        obs.snr_val = (float)cell.snr_x10_db / 10.0f;
+        snprintf(obs.power_unit, sizeof(obs.power_unit), "%s", "db_rel");
+        obs.capture_us = cap_us;
+        obs.requested_us = is_nr ? 267 : 533;
+        obs.valid = (st == FG_PHY_OK && cell.valid != 0U);
+        obs.crc32 = cell.crc32;
+        (void)obs_record(&obs, obs_id_out);
+        if (st == FG_PHY_OK || st == FG_PHY_ERR_NO_SYNC) return ESP_OK;
+        if (st == FG_PHY_ERR_BUSY) return ESP_ERR_INVALID_STATE;
+        if (st == FG_PHY_ERR_NOMEM) return ESP_ERR_NO_MEM;
+        return ESP_FAIL;
     }
 
     if (task->type == RK_TASK_FAKE_VEC) {
@@ -755,6 +915,59 @@ static void cmd_ulte_pss_selftest(void)
            st.neg_rejected ? 1 : 0, (unsigned)st.scratch_bytes, st.elapsed_us);
 }
 
+static void cmd_ulte_cell_selftest(void)
+{
+    fg_lte_cell_selftest_t st;
+    (void)fg_lte_cell_selftest(&st);
+    replyf("ULTE_CELL_SELFTEST ok=%d pci0_ok=%d pci0=%u sf0=%u"
+           " pci1_ok=%d pci1=%u sf1=%u pci2_ok=%d pci2=%u sf2=%u"
+           " neg_rejected=%d scratch_bytes=%u elapsed_us=%" PRId64 "\n",
+           st.ok ? 1 : 0, st.pci0_ok ? 1 : 0, (unsigned)st.pci0_got, (unsigned)st.sf0_got,
+           st.pci1_ok ? 1 : 0, (unsigned)st.pci1_got, (unsigned)st.sf1_got,
+           st.pci2_ok ? 1 : 0, (unsigned)st.pci2_got, (unsigned)st.sf2_got,
+           st.neg_rejected ? 1 : 0, (unsigned)st.scratch_bytes, st.elapsed_us);
+}
+
+static void cmd_unr_sync_selftest(void)
+{
+    fg_nr_sync_selftest_t st;
+    (void)fg_nr_sync_selftest(&st);
+    replyf("UNR_SYNC_SELFTEST ok=%d pci0_ok=%d pci0=%u pci1_ok=%d pci1=%u"
+           " pci2_ok=%d pci2=%u neg_rejected=%d scratch_bytes=%u elapsed_us=%" PRId64 "\n",
+           st.ok ? 1 : 0, st.pci0_ok ? 1 : 0, (unsigned)st.pci0_got,
+           st.pci1_ok ? 1 : 0, (unsigned)st.pci1_got,
+           st.pci2_ok ? 1 : 0, (unsigned)st.pci2_got,
+           st.neg_rejected ? 1 : 0, (unsigned)st.scratch_bytes, st.elapsed_us);
+}
+
+static void cmd_cell_scan(bool is_nr, char *args)
+{
+    uint32_t freq = 0U;
+    int32_t gain = SDR_RX_GAIN_AUTO;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "freq", &freq)) continue;
+        if (parse_gain_kv(tok, &gain)) continue;
+        replyf("UERR code=EINVAL msg=bad_scan_arg:%s\n", tok);
+        return;
+    }
+    if (freq < SDR_RX_FREQ_MIN_MHZ || freq > SDR_RX_FREQ_MAX_MHZ) {
+        replyf("UERR code=EINVAL msg=scan_freq_range\n");
+        return;
+    }
+    fg_cell_obs_t cell;
+    memset(&cell, 0, sizeof(cell));
+    int64_t cap_us = 0, el_us = 0;
+    fg_phy_status_t st = run_cell_scan(is_nr, freq, gain, &cell, &cap_us, &el_us);
+    const char *tag = is_nr ? "UNR_SCAN" : "ULTE_SCAN";
+    replyf("%s ok=%d detected=%d freq=%" PRIu32 " pci=%u snr_db=%.1f"
+           " status=%d crc32=%08" PRIx32 " capture_us=%" PRId64 " elapsed_us=%" PRId64 "\n",
+           tag, (st == FG_PHY_OK || st == FG_PHY_ERR_NO_SYNC) ? 1 : 0,
+           (st == FG_PHY_OK && cell.valid != 0U) ? 1 : 0,
+           freq, (unsigned)cell.pci, (double)cell.snr_x10_db / 10.0,
+           (int)st, cell.crc32, cap_us, el_us);
+}
+
 static void cmd_uobs_selftest(void)
 {
     obs_selftest_t st;
@@ -819,6 +1032,14 @@ static void handle_line(char *line)
         cmd_uble(args);
     } else if (strcmp(line, "ULTE_PSS_SELFTEST") == 0) {
         cmd_ulte_pss_selftest();
+    } else if (strcmp(line, "ULTE_CELL_SELFTEST") == 0) {
+        cmd_ulte_cell_selftest();
+    } else if (strcmp(line, "ULTE_SCAN") == 0) {
+        cmd_cell_scan(false, args);
+    } else if (strcmp(line, "UNR_SYNC_SELFTEST") == 0) {
+        cmd_unr_sync_selftest();
+    } else if (strcmp(line, "UNR_SCAN") == 0) {
+        cmd_cell_scan(true, args);
     } else if (strcmp(line, "URESET") == 0) {
         replyf("URESET ok=1\n");
         vTaskDelay(pdMS_TO_TICKS(50));

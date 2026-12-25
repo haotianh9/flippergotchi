@@ -47,6 +47,8 @@ const char *obs_source_name(obs_source_kind_t kind)
     case OBS_SRC_SDR_RX:   return "sdr_rx";
     case OBS_SRC_FAKE_VEC: return "fake_vec";
     case OBS_SRC_BLE_RX:   return "ble_rx";
+    case OBS_SRC_LTE_RX:   return "lte_rx";
+    case OBS_SRC_NR_RX:    return "nr_rx";
     default:               return "unknown";
     }
 }

@@ -24,6 +24,9 @@ extern "C" {
 #define FG_LTE_PSS_SAMPLE_RATE_HZ  1920000U
 #define FG_LTE_PSS_PAPR_THRESH_DB  12.0f
 #define FG_LTE_PSS_MIN_CORR        0.35f
+#define FG_LTE_SSS_NID1_MAX        168U
+#define FG_LTE_SSS_MIN_CORR        0.45f
+#define FG_LTE_SSS_SYM_STRIDE      (FG_LTE_PSS_FFT_LEN + FG_LTE_PSS_CP_LEN)
 
 typedef struct {
     bool detected;
@@ -35,6 +38,15 @@ typedef struct {
 } fg_lte_pss_result_t;
 
 typedef struct {
+    bool detected;
+    uint16_t pci;            /* 0..503 = 3*nid1 + nid2 */
+    uint8_t nid1;            /* 0..167 */
+    uint8_t nid2;            /* 0..2 */
+    uint8_t subframe;        /* 0 or 5 */
+    float corr_mag;
+} fg_lte_sss_result_t;
+
+typedef struct {
     bool ok;
     bool nid0;
     bool nid1;
@@ -44,6 +56,22 @@ typedef struct {
     int64_t elapsed_us;
 } fg_lte_pss_selftest_t;
 
+typedef struct {
+    bool ok;
+    bool pci0_ok;
+    bool pci1_ok;
+    bool pci2_ok;
+    bool neg_rejected;
+    uint16_t pci0_got;
+    uint16_t pci1_got;
+    uint16_t pci2_got;
+    uint8_t sf0_got;
+    uint8_t sf1_got;
+    uint8_t sf2_got;
+    size_t scratch_bytes;
+    int64_t elapsed_us;
+} fg_lte_cell_selftest_t;
+
 /* Exact caller-owned scratch bytes required by fg_lte_rx_scan / detect. */
 size_t fg_lte_rx_scratch_bytes(void);
 
@@ -52,12 +80,26 @@ bool fg_lte_pss_gen_symbol(uint8_t nid2, uint32_t cp_len, bool unit_energy,
                            float *out_re, float *out_im,
                            float *work_re, float *work_im);
 
+/* Generate one 3GPP TS 36.211 §6.11.2 time-domain SSS symbol (FFT_LEN + cp_len). */
+bool fg_lte_sss_gen_symbol(uint8_t nid1, uint8_t nid2, uint8_t subframe,
+                           uint32_t cp_len, float *out_re, float *out_im,
+                           float *work_re, float *work_im);
+
 /* Normalized matched-filter PSS correlator across N_ID^(2) in {0, 1, 2}. */
 fg_phy_status_t fg_lte_pss_detect(const float *sig_re, const float *sig_im, size_t n_sig,
                                   fg_phy_scratch_t *scratch, fg_lte_pss_result_t *out);
 
+/* Coherent PSS-aided LTE SSS detector recovering full 504 PCI + subframe 0/5. */
+fg_phy_status_t fg_lte_sss_detect(const float *pss_re, const float *pss_im,
+                                  const float *sss_re, const float *sss_im,
+                                  uint8_t nid2, fg_phy_scratch_t *scratch,
+                                  fg_lte_sss_result_t *out);
+
 /* Deterministic on-device/offline selftest (nid2=0,1,2 + pure-noise negative control). */
 bool fg_lte_pss_selftest(fg_lte_pss_selftest_t *out);
+
+/* Deterministic PSS+SSS selftest (3 PCIs across nid2=0,1,2, sf=0/5 + noise control). */
+bool fg_lte_cell_selftest(fg_lte_cell_selftest_t *out);
 
 #ifdef __cplusplus
 }

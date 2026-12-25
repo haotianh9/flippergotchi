@@ -3,15 +3,15 @@
 Status: **in progress (updated 2026-12-25)** — S2 direct-USB baseline (E05, E11–E19, E21, E14),
 S3 CH343-UART bring-up (E01–E04), paired S2/S3 runs (E05/E07, E10 passive CSI, E12 freq,
 E13 rate, E15 gain, E16/E17, CAP16 E11/E14, >=60 s E21 stability; 9 paired SVG figures),
-live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`78/78` runs `session_325..402`,
-`840,598 B`, `SEQ:0..659`, `0` drops, `0` parser errors, 10-min Walk Survey `53` BSSIDs, 2×60 s
-continuous `SDRSpec` `480` frames @ `4.00 FPS`, `14/14` IQ CRC32 OK), and **live S3 `COM9`
-`unified-r5-1` (R3–R5, 152-transition R8 endurance, `0 B` drift) + `b_unified_s3_r6`
-(`ULTE_PSS_SELFTEST ok=1`, `69.1 ms`, `+0 B` DIRAM/IRAM/`.bss`)** are recorded under
+live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`78/78` `r2` runs `session_325..402`
++ **`36/36` `r6` runs `session_403..438`, `SEQ:0..739`, 3×60 s `720`-frame `SDRSpec` @ `4.00 FPS`,
+`CSIPSum` closed, `0` drops, `0` parser errors**), and live S3 `COM9` `unified-r5-1` (R3–R5,
+152-transition R8 check) + `r6` (`ULTE_PSS_SELFTEST ok=1`, `69.1 ms`) are recorded under
 [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
-E13 resolved the prior S3 CAP16 detection question (28.4 dB(code) @ 40 MS/s, 30.4 dB(code) @
-80 MS/s). All measurements are **uncalibrated**; S3 native-USB ring `SPEC`, 60-min multi-service
-R8 soak, full distance/orientation sweeps (E08/E09), and calibrated RF (E25) remain open.
+Clean-room `r7` (`6924e78b...`, LTE SSS 504 PCI + NR PSS/SSS 1008 PCI) is built offline;
+golden vectors pass (`cell_nr_vectors.py --selftest` 10/10). All measurements are
+**uncalibrated**; `wifi_rx` `CSI_SUM` amplitude scaling check, S3 native-USB ring `SPEC`,
+60-min R8 soak, distance/orientation sweeps (E08/E09), and calibrated RF (E25) remain open.
 Canonical detailed execution plan for roadmap §8.12 of
 [`sdr_lte_integration_plan.md`](sdr_lte_integration_plan.md). The roadmap owns stage gates;
 this document owns experiment IDs, matrices, tooling layout and reporting requirements.

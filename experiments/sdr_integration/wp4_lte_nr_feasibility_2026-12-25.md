@@ -184,6 +184,12 @@ before combining or redistributing derived binaries.*
 
 ## 6. Recommended Next Steps (Offline, Zero Hardware Risk)
 
+> **2026-12-25 §8.13 update:** Owner confirmed licensing is tracked separately and does not
+> block R6/R7 engineering progress. All `vendor/` submodules remain read-only/untouched, and
+> new R6/R7 firmware and vector code (`cell_abi`, `cell_pss`, `nr_sync`, `lte_pss_vectors.py`,
+> `cell_nr_vectors.py`) is clean-room `LicenseRef-MITNC-1.0`. Combined binary redistribution
+> of GPL/AGPL upstream code still requires separate compatibility review prior to release.
+
 1. **Owner license decision (§8.13):** decide whether `firmware/esp32_firmware/unified/` is
    licensed under **AGPL-3.0-or-later** (allows both `esp-sdr` and `NoModem` code),
    **GPL-3.0-or-later** (allows `esp-sdr` + `nrwave`, excludes `NoModem`), or clean-room

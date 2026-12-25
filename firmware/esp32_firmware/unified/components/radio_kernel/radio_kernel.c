@@ -65,6 +65,8 @@ const char *rk_type_name(rk_task_type_t type)
     case RK_TASK_SDR_POWER: return "sdr_power";
     case RK_TASK_FAKE_VEC:  return "fake_vec";
     case RK_TASK_BLE_RX:    return "ble_rx";
+    case RK_TASK_LTE_RX:    return "lte_rx";
+    case RK_TASK_NR_RX:     return "nr_rx";
     default:                return "unknown";
     }
 }
@@ -111,6 +113,14 @@ bool rk_parse_type(const char *name, rk_task_type_t *out)
         *out = RK_TASK_BLE_RX;
         return true;
     }
+    if (strcmp(name, "lte_rx") == 0) {
+        *out = RK_TASK_LTE_RX;
+        return true;
+    }
+    if (strcmp(name, "nr_rx") == 0) {
+        *out = RK_TASK_NR_RX;
+        return true;
+    }
     return false;
 }
 
@@ -138,6 +148,10 @@ static bool spec_valid(const rk_task_spec_t *spec)
         return true;
     case RK_TASK_BLE_RX:
         return (spec->duration_ms >= 100U && spec->duration_ms <= 15000U);
+    case RK_TASK_LTE_RX:
+    case RK_TASK_NR_RX:
+        return (spec->freq_mhz >= 1842U && spec->freq_mhz <= 2700U) &&
+               (spec->gain_code >= -1 && spec->gain_code <= 82);
     default:
         return false;
     }

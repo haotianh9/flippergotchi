@@ -249,12 +249,25 @@ fg_phy_status_t fg_lte_rx_scan(const fg_phy_host_ops_t *host,
     fg_lte_pss_result_t res;
     st = fg_lte_pss_detect(ws->cap_re, ws->cap_im, got, scratch, &res);
     if (st == FG_PHY_OK && res.detected) {
+        uint16_t pci = res.nid2;
+        float report_snr_db = res.papr_db;
+        /* Coherent SSS decoding requires symbol 5 (137 samples before PSS symbol 6). */
+        if (res.peak_index >= FG_LTE_SSS_SYM_STRIDE) {
+            uint32_t sss_idx = res.peak_index - FG_LTE_SSS_SYM_STRIDE;
+            fg_lte_sss_result_t sss;
+            if (fg_lte_sss_detect(&ws->cap_re[res.peak_index], &ws->cap_im[res.peak_index],
+                                  &ws->cap_re[sss_idx], &ws->cap_im[sss_idx],
+                                  res.nid2, scratch, &sss) == FG_PHY_OK && sss.detected) {
+                pci = sss.pci;
+                report_snr_db = 20.0f * log10f(sss.corr_mag > 1e-6f ? sss.corr_mag : 1e-6f) + 20.0f;
+            }
+        }
         fg_cell_obs_t *c = &out_cells[0];
         memset(c, 0, sizeof(*c));
         c->rat = 1U; /* LTE */
         c->center_freq_khz = cfg->center_freq_khz;
-        c->pci = res.nid2; /* PSS-only: reports N_ID^(2) until SSS decoder lands */
-        c->snr_x10_db = (int16_t)lroundf(res.papr_db * 10.0f);
+        c->pci = pci;
+        c->snr_x10_db = (int16_t)lroundf(report_snr_db * 10.0f);
         c->bw_mhz = (uint16_t)(cfg->bw_khz / 1000U);
         c->calibration = 0U;
         c->valid = 1U;
