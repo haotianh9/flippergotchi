@@ -163,6 +163,39 @@ class UnifiedR7DriverTest(unittest.TestCase):
         self.assertFalse(ev_ble.passed)
         self.assertFalse(ev_ble.checks["ble_ok"])
 
+    def test_optional_r8_2_nr_mib_and_ble_sum_pass_and_fail(self) -> None:
+        r8_2_lines = [
+            line.replace("ble=0", "ble=1") if line.startswith("UINFO ") else line
+            for line in GOOD_TRANSCRIPT
+        ] + [
+            "UNR_MIB_SELFTEST ok=1 mib0_ok=1 mib1_ok=1 mib2_ok=1 neg_pci_ok=1 neg_crc_ok=1 scratch_bytes=32768 elapsed_us=25000",
+            "BLE_SUM ADV:42 UNIQ:11 RSSI_MIN:-95 RSSI_MAX:-34 RSSI_MEAN:-71",
+        ]
+        ev = r7.evaluate_r7_session(r7.parse_transcript_lines(r8_2_lines))
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertTrue(ev.checks["nr_mib_selftest_ok"])
+        self.assertTrue(ev.checks["ble_sum_ok"])
+        self.assertEqual(ev.summary["nr_mib_selftest_count"], 1)
+        self.assertEqual(ev.summary["ble_sum_count"], 1)
+
+        bad_nr_mib = [
+            line.replace("neg_pci_ok=1", "neg_pci_ok=0") if line.startswith("UNR_MIB_SELFTEST ") else line
+            for line in r8_2_lines
+        ]
+        ev_nr = r7.evaluate_r7_session(r7.parse_transcript_lines(bad_nr_mib))
+        self.assertFalse(ev_nr.passed)
+        self.assertFalse(ev_nr.checks["nr_mib_selftest_ok"])
+
+        bad_ble_sum = [
+            line.replace("RSSI_MIN:-95 RSSI_MAX:-34", "RSSI_MIN:-20 RSSI_MAX:-90")
+            if line.startswith("BLE_SUM ")
+            else line
+            for line in r8_2_lines
+        ]
+        ev_bs = r7.evaluate_r7_session(r7.parse_transcript_lines(bad_ble_sum))
+        self.assertFalse(ev_bs.passed)
+        self.assertFalse(ev_bs.checks["ble_sum_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

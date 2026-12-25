@@ -10,6 +10,7 @@ void flippergotchi_capability_state_reset(FlipperGotchiCapabilityState* state) {
     state->link_rssi = false;
     state->raw_csi = false;
     state->sdr = false;
+    state->ble = false;
 }
 
 void flippergotchi_capability_state_update_sdr(
@@ -18,6 +19,14 @@ void flippergotchi_capability_state_update_sdr(
     if(!state) return;
     state->seen = true;
     state->sdr = sdr;
+}
+
+void flippergotchi_capability_state_update_ble(
+    FlipperGotchiCapabilityState* state,
+    bool ble) {
+    if(!state) return;
+    state->seen = true;
+    state->ble = ble;
 }
 
 void flippergotchi_capability_state_update_from_telemetry(
@@ -31,6 +40,9 @@ void flippergotchi_capability_state_update_from_telemetry(
     state->wifi_session = telemetry->capability_wifi_session;
     state->link_rssi = telemetry->capability_link_rssi;
     state->raw_csi = telemetry->capability_raw_csi;
+    if(telemetry->capability_ble) {
+        state->ble = true;
+    }
 }
 
 bool flippergotchi_capability_state_supports(
@@ -43,6 +55,7 @@ bool flippergotchi_capability_state_supports(
     if((capability_flags & FlipperGotchiActionCapLinkRssi) && !state->link_rssi) return false;
     if((capability_flags & FlipperGotchiActionCapRawCsi) && !state->raw_csi) return false;
     if((capability_flags & FlipperGotchiActionCapSdr) && !state->sdr) return false;
+    if((capability_flags & FlipperGotchiActionCapBle) && !state->ble) return false;
 
     return true;
 }

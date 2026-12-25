@@ -218,7 +218,7 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 
 static void cmd_uinfo(void)
 {
-    replyf("UINFO fw=unified-r8-1 target=esp32s3 idf=%s rx_only=1 ble=%d"
+    replyf("UINFO fw=unified-r8-2 target=esp32s3 idf=%s rx_only=1 ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), ble_rx_is_enabled() ? 1 : 0,
@@ -957,6 +957,17 @@ static void cmd_unr_sync_selftest(void)
            st.neg_rejected ? 1 : 0, (unsigned)st.scratch_bytes, st.elapsed_us);
 }
 
+static void cmd_unr_mib_selftest(void)
+{
+    fg_nr_mib_selftest_t st;
+    (void)fg_nr_mib_selftest(&st);
+    replyf("UNR_MIB_SELFTEST ok=%d mib0_ok=%d mib1_ok=%d mib2_ok=%d"
+           " neg_pci_ok=%d neg_crc_ok=%d scratch_bytes=%u elapsed_us=%" PRId64 "\n",
+           st.ok ? 1 : 0, st.mib0_ok ? 1 : 0, st.mib1_ok ? 1 : 0, st.mib2_ok ? 1 : 0,
+           st.neg_pci_ok ? 1 : 0, st.neg_crc_ok ? 1 : 0,
+           (unsigned)st.scratch_bytes, st.elapsed_us);
+}
+
 typedef struct {
     bool ok;
     bool detected;
@@ -1571,6 +1582,8 @@ static void handle_line(char *line)
         cmd_cell_scan(false, args);
     } else if (strcmp(line, "UNR_SYNC_SELFTEST") == 0) {
         cmd_unr_sync_selftest();
+    } else if (strcmp(line, "UNR_MIB_SELFTEST") == 0) {
+        cmd_unr_mib_selftest();
     } else if (strcmp(line, "UNR_SCAN") == 0) {
         cmd_cell_scan(true, args);
     } else if (strcmp(line, "UCSI") == 0) {

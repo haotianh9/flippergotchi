@@ -105,6 +105,12 @@ void flippergotchi_telemetry_reset(FlipperGotchiTelemetry* telemetry) {
     telemetry->capability_wifi_session = false;
     telemetry->capability_link_rssi = false;
     telemetry->capability_raw_csi = false;
+    telemetry->capability_ble = false;
+    telemetry->ble_adv_count = 0;
+    telemetry->ble_unique_count = 0;
+    telemetry->ble_rssi_min = 0;
+    telemetry->ble_rssi_max = 0;
+    telemetry->ble_rssi_mean = 0;
     telemetry->session_active = false;
     telemetry->status[0] = '\0';
     telemetry->detail[0] = '\0';
@@ -343,6 +349,26 @@ static bool flippergotchi_telemetry_parse_csi_summary(
     return true;
 }
 
+static bool flippergotchi_flags_has_token(const char* line, const char* token) {
+    const char* flags = strstr(line, "FLAGS:");
+    if(!flags || !token) return false;
+    flags += strlen("FLAGS:");
+    size_t tok_len = strlen(token);
+    const char* p = flags;
+    while(*p != '\0' && *p != ' ' && *p != '\r' && *p != '\n') {
+        const char* end = p;
+        while(*end != '\0' && *end != ',' && *end != ' ' && *end != '\r' && *end != '\n') {
+            end++;
+        }
+        if((size_t)(end - p) == tok_len && strncmp(p, token, tok_len) == 0) {
+            return true;
+        }
+        if(*end != ',') break;
+        p = end + 1;
+    }
+    return false;
+}
+
 static bool flippergotchi_telemetry_parse_fgcap(const char* line, FlipperGotchiTelemetry* out) {
     line = flippergotchi_find_record_start(line, "FGCAP API:");
     if(!line || strncmp(line, "FGCAP API:", strlen("FGCAP API:")) != 0) return false;
@@ -358,7 +384,48 @@ static bool flippergotchi_telemetry_parse_fgcap(const char* line, FlipperGotchiT
     out->capability_wifi_session = strstr(line, "WIFI_SESSION") != NULL;
     out->capability_link_rssi = strstr(line, "LINK_RSSI") != NULL;
     out->capability_raw_csi = strstr(line, "RAW_CSI") != NULL;
+    if(strstr(line, "BLE:1") != NULL) {
+        out->capability_ble = true;
+    } else if(strstr(line, "BLE:0") != NULL) {
+        out->capability_ble = false;
+    } else {
+        out->capability_ble = flippergotchi_flags_has_token(line, "BLE");
+    }
     snprintf(out->status, sizeof(out->status), "%s", "capability");
+    return true;
+}
+
+static bool flippergotchi_telemetry_parse_ble_summary(
+    const char* line,
+    FlipperGotchiTelemetry* out) {
+    line = flippergotchi_find_record_start(line, "BLE_SUM");
+    if(!line || strncmp(line, "BLE_SUM", strlen("BLE_SUM")) != 0) return false;
+
+    unsigned long adv = 0;
+    unsigned long uniq = 0;
+    int rssi_min = 0;
+    int rssi_max = 0;
+    int rssi_mean = 0;
+    int matched = sscanf(
+        line,
+        "BLE_SUM ADV:%lu UNIQ:%lu RSSI_MIN:%d RSSI_MAX:%d RSSI_MEAN:%d",
+        &adv,
+        &uniq,
+        &rssi_min,
+        &rssi_max,
+        &rssi_mean);
+    if(matched != 5) return false;
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindBleSummary;
+    out->ble_adv_count = (uint32_t)adv;
+    out->ble_unique_count = (uint32_t)uniq;
+    out->ble_rssi_min = rssi_min;
+    out->ble_rssi_max = rssi_max;
+    out->ble_rssi_mean = rssi_mean;
+    out->rssi = rssi_mean;
+    snprintf(out->status, sizeof(out->status), "%s", "ble_summary");
     return true;
 }
 
@@ -494,6 +561,7 @@ bool flippergotchi_telemetry_parse_line(const char* line, FlipperGotchiTelemetry
     }
 
     if(flippergotchi_telemetry_parse_fgcap(line, telemetry)) return true;
+    if(flippergotchi_telemetry_parse_ble_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_active_scan(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_packet_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_rssi_link(line, telemetry)) return true;
@@ -522,6 +590,7 @@ bool flippergotchi_telemetry_line_is_candidate(const char* line) {
         "FGSCAN RESULT",
         "FGPKT_SUM",
         "CSI_SUM",
+        "BLE_SUM",
         "FGCAP API:",
         "RSSI_LINK",
         "LINK_PING",

@@ -480,6 +480,7 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_sdr_actions[] = {
     FlipperGotchiActionKindSdrSpectrum,
     FlipperGotchiActionKindSdrPower,
     FlipperGotchiActionKindSdrSnapshot,
+    FlipperGotchiActionKindBleObserver,
 };
 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_discovery_actions[] = {
@@ -1051,6 +1052,8 @@ static uint32_t flippergotchi_action_duration_max_ms(FlipperGotchiActionKind act
     case FlipperGotchiActionKindEapolCaptureManual:
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
         return FLIPPERGOTCHI_EAPOL_CAPTURE_MAX_MS;
+    case FlipperGotchiActionKindBleObserver:
+        return 15000U;
     default:
         return 60000U;
     }
@@ -1909,6 +1912,8 @@ static const char*
         return "wifi_event";
     case FlipperGotchiTelemetryKindCapabilities:
         return "fgcap";
+    case FlipperGotchiTelemetryKindBleSummary:
+        return "ble_summary";
     default:
         return "unknown";
     }
@@ -2691,7 +2696,9 @@ static void flippergotchi_write_telemetry_locked(
         "\"unique_receiver_count\":%lu,\"duration_ms\":%lu,\"throughput_mbps_x100\":%lu,"
         "\"bytes\":%lu,\"rtt_ms\":%u,\"loss_pct\":%u,"
         "\"session_active\":%s,\"capability_csi\":%s,\"capability_wifi_session\":%s,"
-        "\"capability_link_rssi\":%s,\"capability_raw_csi\":%s}\n",
+        "\"capability_link_rssi\":%s,\"capability_raw_csi\":%s,\"capability_ble\":%s,"
+        "\"ble_adv_count\":%lu,\"ble_unique_count\":%lu,"
+        "\"ble_rssi_min\":%d,\"ble_rssi_max\":%d,\"ble_rssi_mean\":%d}\n",
         flippergotchi_telemetry_kind_name(telemetry->kind),
         flippergotchi_telemetry_kind_name(telemetry->kind),
         flippergotchi_outer_mode_name(
@@ -2753,7 +2760,13 @@ static void flippergotchi_write_telemetry_locked(
         bool_str(telemetry->capability_csi),
         bool_str(telemetry->capability_wifi_session),
         bool_str(telemetry->capability_link_rssi),
-        bool_str(telemetry->capability_raw_csi));
+        bool_str(telemetry->capability_raw_csi),
+        bool_str(telemetry->capability_ble),
+        (unsigned long)telemetry->ble_adv_count,
+        (unsigned long)telemetry->ble_unique_count,
+        telemetry->ble_rssi_min,
+        telemetry->ble_rssi_max,
+        telemetry->ble_rssi_mean);
 }
 
 static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char* reason) {
@@ -2885,6 +2898,7 @@ static void flippergotchi_process_line_locked(FlipperGotchiApp* app, const char*
         sdr_cap.avg = app->sdr_capabilities.avg;
         app->sdr_capabilities = sdr_cap;
         flippergotchi_capability_state_update_sdr(&app->capabilities, sdr_cap.sdr);
+        flippergotchi_capability_state_update_ble(&app->capabilities, sdr_cap.ble);
     } else if(sdr_session_parse_config(line, &sdr_cap)) {
         SdrSessionCapability merged = app->sdr_capabilities;
         merged.freq_mhz = sdr_cap.freq_mhz;
@@ -5171,6 +5185,65 @@ static int32_t flippergotchi_sdr_worker(void* context) {
     return 0;
 }
 
+static bool flippergotchi_wait_for_ble_capability(FlipperGotchiApp* app, uint32_t timeout_ms) {
+    uint32_t waited = 0;
+
+    while(waited < timeout_ms) {
+        if(app->stop_requested) return false;
+
+        bool ready = false;
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        ready = app->sdr_capabilities.ble;
+        furi_mutex_release(app->io_mutex);
+        if(ready) return true;
+
+        uint32_t step = MIN(50UL, timeout_ms - waited);
+        furi_delay_ms(step);
+        waited += step;
+    }
+
+    return false;
+}
+
+static int32_t flippergotchi_ble_observer_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    FlipperGotchiActionKind action = app->running_action;
+    char command[FLIPPERGOTCHI_WIFI_COMMAND_SIZE];
+    uint32_t cycle_count = 0;
+    uint32_t scan_ms = 3000U;
+    if(app->dwell_override_ms[action] > 0U) {
+        scan_ms = app->dwell_override_ms[action];
+    }
+    if(scan_ms < 500U) scan_ms = 500U;
+    if(scan_ms > 15000U) scan_ms = 15000U;
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    app->cycle_count++;
+    cycle_count = app->cycle_count;
+    furi_mutex_release(app->io_mutex);
+
+    flippergotchi_write_start_debug(app, "worker: ble_obs enter scan_ms=%lu\n",
+                                    (unsigned long)scan_ms);
+    flippergotchi_set_stage(app, "ble-fgcap", 0, scan_ms, cycle_count, "BLE capability probe");
+    flippergotchi_tx_line(app, "fgcap");
+    if(!flippergotchi_wait_for_ble_capability(app, 3000)) {
+        if(app->stop_requested) return 0;
+        flippergotchi_model_set_status(
+            app, FlipperGotchiRunStateError, "BLE observer unavailable");
+        return 0;
+    }
+
+    snprintf(command, sizeof(command), "ble -start %lu", (unsigned long)scan_ms);
+    flippergotchi_set_stage(app, "ble-observer", 0, scan_ms, cycle_count, command);
+    flippergotchi_tx_line(app, command);
+    bool stop_waiting = flippergotchi_wait_or_stop(app, scan_ms + 1000U);
+    flippergotchi_model_set_status(
+        app,
+        FlipperGotchiRunStateRunning,
+        stop_waiting ? "BLE stopped" : "BLE done, OK close");
+    return 0;
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
@@ -5217,6 +5290,10 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
     if(flippergotchi_action_is_sdr(selected_action)) {
         return flippergotchi_sdr_worker(context);
+    }
+
+    if(selected_action == FlipperGotchiActionKindBleObserver) {
+        return flippergotchi_ble_observer_worker(context);
     }
 
     if(selected_action != FlipperGotchiActionKindAutoAgent &&

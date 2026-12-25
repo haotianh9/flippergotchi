@@ -63,6 +63,65 @@ fg_phy_status_t fg_nr_sync_detect(const float *sig_re, const float *sig_im, size
 /* Deterministic selftest (3 PCIs across nid2=0,1,2 + noise negative control). */
 bool fg_nr_sync_selftest(fg_nr_sync_selftest_t *out);
 
+/* ---------- Clean-room 3GPP TS 38.212 §7.1/§5.3.1 & TS 38.211 §7.3.3 NR PBCH/MIB ---------- */
+#define FG_NR_PBCH_PAYLOAD_BITS 32U
+#define FG_NR_PBCH_CRC_BITS     24U
+#define FG_NR_POLAR_K           56U
+#define FG_NR_POLAR_N_LOG2      9U
+#define FG_NR_POLAR_N           512U
+#define FG_NR_PBCH_RM_BITS      864U
+#define FG_NR_PBCH_QPSK_SYMS    432U
+
+typedef struct {
+    bool decoded;
+    uint16_t sfn;                    /* 0..1023 */
+    uint8_t scs_common_khz;          /* 15 or 30 */
+    uint8_t ssb_subcarrier_offset;   /* 0..15 */
+    uint8_t dmrs_type_a_pos;         /* 2 or 3 */
+    uint8_t pdcch_cfg_sib1;          /* 0..255 */
+    uint8_t cell_barred;             /* 0 or 1 */
+    uint8_t intra_freq_reselection;  /* 0 or 1 */
+    uint8_t half_frame;              /* 0 or 1 */
+    uint8_t ssb_idx;                 /* 0..7 */
+    uint8_t spare;                   /* 0..3 */
+    uint8_t path_rank;               /* surviving SCL path rank */
+} fg_nr_mib_result_t;
+
+typedef struct {
+    bool ok;
+    bool mib0_ok;
+    bool mib1_ok;
+    bool mib2_ok;
+    bool neg_pci_ok;
+    bool neg_crc_ok;
+    size_t scratch_bytes;
+    int64_t elapsed_us;
+} fg_nr_mib_selftest_t;
+
+size_t fg_nr_mib_scratch_bytes(void);
+
+bool fg_nr_mib_pack(uint16_t sfn, uint8_t scs_common_khz,
+                    uint8_t ssb_subcarrier_offset, uint8_t dmrs_type_a_pos,
+                    uint8_t pdcch_cfg_sib1, uint8_t cell_barred,
+                    uint8_t intra_freq_reselection, uint8_t half_frame,
+                    uint8_t ssb_idx, uint8_t spare,
+                    uint8_t out_bits[FG_NR_PBCH_PAYLOAD_BITS]);
+
+bool fg_nr_mib_unpack(const uint8_t bits[FG_NR_PBCH_PAYLOAD_BITS],
+                      fg_nr_mib_result_t *out);
+
+void fg_nr_pbch_encode(const uint8_t payload32[FG_NR_PBCH_PAYLOAD_BITS],
+                       uint16_t pci,
+                       float out_re[FG_NR_PBCH_QPSK_SYMS],
+                       float out_im[FG_NR_PBCH_QPSK_SYMS]);
+
+bool fg_nr_pbch_decode(const float syms_re[FG_NR_PBCH_QPSK_SYMS],
+                       const float syms_im[FG_NR_PBCH_QPSK_SYMS],
+                       uint16_t pci, float noise_var,
+                       fg_phy_scratch_t *scratch, fg_nr_mib_result_t *out);
+
+bool fg_nr_mib_selftest(fg_nr_mib_selftest_t *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -14,11 +14,17 @@ typedef struct {
     bool raw_csi;
     /** Phase 2 ESP-SDR bridge (`FGCAP ... SDR:1`). */
     bool sdr;
+    /** Unified Radio OS passive BLE observer (`FGCAP ... BLE:1`). */
+    bool ble;
 } FlipperGotchiCapabilityState;
 
 void flippergotchi_capability_state_update_sdr(
     FlipperGotchiCapabilityState* state,
     bool sdr);
+
+void flippergotchi_capability_state_update_ble(
+    FlipperGotchiCapabilityState* state,
+    bool ble);
 
 void flippergotchi_capability_state_reset(FlipperGotchiCapabilityState* state);
 

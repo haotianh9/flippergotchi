@@ -32,6 +32,8 @@ typedef enum {
     FlipperGotchiActionCapRawCsi = 1U << 3,
     /** Phase 2: ESP-SDR bridge advertised `FGCAP ... SDR:1` over the ESP32 UART. */
     FlipperGotchiActionCapSdr = 1U << 4,
+    /** Unified Radio OS: passive BLE observer advertised `FGCAP ... BLE:1`. */
+    FlipperGotchiActionCapBle = 1U << 5,
 } FlipperGotchiActionCapabilityFlags;
 
 typedef enum {
@@ -45,6 +47,8 @@ typedef enum {
     FlipperGotchiActionKindSdrSpectrum,
     FlipperGotchiActionKindSdrPower,
     FlipperGotchiActionKindSdrSnapshot,
+    /** Unified Radio OS passive BLE 5.0 observer (`ble -start <ms>`). */
+    FlipperGotchiActionKindBleObserver,
     FlipperGotchiActionKindApScan,
     FlipperGotchiActionKindBeaconSniffer,
     FlipperGotchiActionKindPacketSniffer,

@@ -146,6 +146,70 @@ class SdrActionWiringTest(unittest.TestCase):
         self.assertIn("search[n] == ' ' || search[n] == '\\0'", sdr)
         self.assertIn("while((search = strstr(search, marker)) != NULL)", sdr)
 
+    def test_ble_observer_action_and_ble_sum_telemetry_wiring(self) -> None:
+        hdr = _read("services/action_registry.h")
+        reg = _read("services/action_registry.c")
+        cap_h = _read("services/capability_state.h")
+        cap_c = _read("services/capability_state.c")
+        tp_h = _read("services/telemetry_parser.h")
+        tp_c = _read("services/telemetry_parser.c")
+        app = _read("flippergotchi.c")
+        fc = (ROOT / "firmware" / "esp32_firmware" / "unified" / "components" / "flipper_compat" / "flipper_compat.c").read_text(encoding="utf-8")
+
+        self.assertIn("FlipperGotchiActionCapBle = 1U << 5", hdr)
+        self.assertIn("FlipperGotchiActionKindBleObserver", hdr)
+        self.assertLess(
+            hdr.index("FlipperGotchiActionKindBleObserver"),
+            hdr.index("FlipperGotchiActionKindCount"),
+        )
+
+        start = reg.index(".kind = FlipperGotchiActionKindBleObserver,")
+        block = reg[start : start + 700]
+        self.assertIn('.name = "BLE Observer"', block)
+        self.assertIn('.short_name = "BLEObs"', block)
+        self.assertIn('.strategy = "ble-passive-observer"', block)
+        self.assertIn("FlipperGotchiActionTransportPassive", block)
+        self.assertIn("FlipperGotchiActionOutputTelemetry", block)
+        self.assertIn("FlipperGotchiActionRiskLow", block)
+        self.assertIn("FlipperGotchiActionCapBle", block)
+        self.assertIn(".manual_allowed = true", block)
+        self.assertIn(".auto_eligible = false", block)
+
+        self.assertIn("bool ble;", cap_h)
+        self.assertIn("flippergotchi_capability_state_update_ble", cap_h)
+        self.assertIn("FlipperGotchiActionCapBle", cap_c)
+        self.assertIn("state->ble", cap_c)
+
+        # Verify BLE_SUM format parity with flipper_compat.c.
+        self.assertIn("FlipperGotchiTelemetryKindBleSummary", tp_h)
+        self.assertIn("bool capability_ble;", tp_h)
+        for field in (
+            "ble_adv_count",
+            "ble_unique_count",
+            "ble_rssi_min",
+            "ble_rssi_max",
+            "ble_rssi_mean",
+        ):
+            self.assertIn(field, tp_h)
+        fmt = "BLE_SUM ADV:%lu UNIQ:%lu RSSI_MIN:%d RSSI_MAX:%d RSSI_MEAN:%d"
+        self.assertIn(fmt, tp_c)
+        self.assertIn("BLE_SUM ADV:", fc)
+        self.assertIn("UNIQ:", fc)
+        self.assertIn("RSSI_MIN:", fc)
+        self.assertIn("RSSI_MAX:", fc)
+        self.assertIn("RSSI_MEAN:", fc)
+        self.assertIn('"BLE_SUM"', tp_c)
+        self.assertIn('strstr(line, "BLE:1")', tp_c)
+        self.assertIn('strstr(line, "BLE:0")', tp_c)
+
+        self.assertIn(
+            "flippergotchi_capability_state_update_ble(&app->capabilities, sdr_cap.ble);",
+            app,
+        )
+        self.assertIn("flippergotchi_ble_observer_worker", app)
+        self.assertIn('ble -start %lu', app)
+        self.assertIn("case FlipperGotchiTelemetryKindBleSummary:", app)
+
 
 if __name__ == "__main__":
     unittest.main()
