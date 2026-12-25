@@ -94,13 +94,50 @@ After ESP32-S3 (`VID_1A86:PID_55D3`, CH343 UART0 bridge) came online on **`COM9`
    - Immediate post-probe `COM9` check still returned `UINFO` (`boot_id=5b54af97`, `uptime_ms=286230`), `FGCAP API:2 CHIP:ESP32S3 SDR:1 LTE_RX:0 FLAGS:CSI,SDR`, and unchanged `USTATUS` (`total_leases=19`, `last_release_ms=66594`, `heap_int_free=152,428 B`).
    - **Diagnosis (`[blocked-ch343]`):** With PC USB still attached to the S3 CH343 bridge, CH343 holds/contends on UART0 (`GPIO43/44`) against Flipper Pin 13/14 (or the Flipper-to-S3 UART jumpers are not passing traffic yet), leaving both directions blind to Flipper while PC `COM9` works cleanly. **`unified_r2.bin` (`337f06f3...`) was left flashed on S3.**
 
-## Next step to run Flipper E03/E20/E22 (unblock CH343 contention)
+## Live Flipper Zero (`COM5`) <-> GPIO43/44 <-> ESP32-S3 Unified matrix — PASS (2026-12-25)
 
-1. Unplug the **PC USB cable from ESP32-S3** so the CH343 bridge stops driving/contending on `GPIO44`/`GPIO43`.
-2. Verify Flipper-to-S3 wiring: Flipper **Pin 13 (TX) → S3 GPIO44 (RX)**, **Pin 14 (RX) → S3 GPIO43 (TX)**, **GND → GND**, and power S3 cleanly from **one** supply (e.g., Flipper Pin 1/9 if within current budget, or a dedicated 5V/3.3V supply sharing GND — never double-power).
-3. Run the canonical-name Flipper suite directly on `COM5` (S3 already has `unified_r2.bin` flashed):
-   - `SDRPwr`, `SDRSpec`, `SDRIQ`, `Beacon`, `APScan`, `Packet`, and cross-service `Beacon → SDRSpec → SDRPwr → SDRIQ → Beacon → APScan → SDRSpec`.
-4. To restore standalone ESP-SDR later, use Option A (`esptool --flash-size 2MB`, offsets `0x0`/`0x8000`/`0x10000`) or Option B (Flipper `ESP Flasher` with `/ext/apps_data/esp_flasher/flippergotchi_s3_espsdr/`).
+After unplugging the ESP32-S3 PC USB cable (`COM9` CH343 contention cleared), **Flipper Zero (`COM5`)** powered and drove `unified_r2.bin` (`337f06f3...`) over Pin 1 (`5V`), Pin 11 (`GND`), Pin 13 (`TX → GPIO44`), and Pin 14 (`RX → GPIO43`).
 
-### Restore standalone ESP-SDR anytime
-Repeat Option A (`--flash-size 2MB`, offsets `0x0`, `0x8000`, `0x10000`) or Option B using `/ext/apps_data/esp_flasher/flippergotchi_s3_espsdr/` (app SHA-256 `D0B40288...`, `S3SDR 6 burst 16380`).
+**Aggregate across 23/23 runs (`session_325..347`):** **`60,475 B` received, `0` UART drops, `0` parser errors, max `rx_queue_peak = 325 B`**. Every run used canonical launch names (`SDRSpec`, `SDRPwr`, `SDRIQ`, `Beacon`, `APScan`, `Packet`) and saved raw artifacts under gitignored `tmp/flipper_s3_live_2026-12-25/`.
+
+### E03 + E22 — SDR cycles (3× each, 100% pass)
+
+| Action | Sessions | `rx_bytes` | `uart_dropped` | `parser_errors` | Verified result |
+| --- | --- | ---: | ---: | ---: | --- |
+| `SDRPwr` (3×10 s + xseq) | `325`, `331`, `332`, `341` | `207` each | `0` | `0` | `FGCAP API:2`, `FGSDR CONFIG`, `POWER MEAN:36/45/48/42 PEAK:110/119/127/136`, `FGRADIO DONE STATUS:OK` |
+| `SDRSpec` (3×10 s + xseq + 30 s) | `326`, `333`, `334`, `340`, `345`, `346` | `2,432–2,436` | `0` | `0` | 4× 256-bin `FGSDR SPECTRUM` frames/run; contiguous **`SEQ:0..19`** across `333..346` (zero S3 reboots) |
+| `SDRIQ` (3×10 s + xseq) | `327`, `335`, `336`, `342` | `4,333` each | `0` | `0` | **4/4 raw binary IQ `4,096/4,096 B` CRC32 OK** (`1e2f72dc`, `82ff0f8c`, `7ffba0f2`, `b27540c7`; `134 µs`), zero CRLF mangling |
+
+### Passive Wi-Fi on the SAME S3 image (no reboot)
+
+| Action | Session | `rx_bytes` | `uart_dropped` | `parser_errors` | Verified telemetry parsed |
+| --- | --- | ---: | ---: | ---: | --- |
+| `Beacon` (bootstrap) | `328` | `3,672` | `0` | `0` | `47` `beacon` + `47` `scan_ap` |
+| `APScan` | `329`, `344` | `3,608`, `3,322` | `0` | `0` | `46`/`42` `beacon` + `46`/`42` `scan_ap` |
+| `Packet` (bootstrap) | `330` | `3,362` | `0` | `0` | `43` `beacon` + `43` `scan_ap` |
+| `Beacon` (`--channel 6`, 10 s) | `337` | `3,549` | `0` | `0` | `70` `beacon` |
+| `Packet` (`--channel 6`, 10 s) | `338` | `674` | `0` | `0` | `5` `packet_summary` (`MGMT:40→206`, `DATA:2→18`, `UNIQUE_TX:11→13`, `UNIQUE_RX:3→8`, `RSSI:-65/-66`) |
+
+### Cross-service no-reboot sequence (`session_339..345`) & 30 s soaks (`session_346..347`)
+
+- 7-step alternating sequence (`Beacon(ch6) → SDRSpec → SDRPwr → SDRIQ → Beacon(ch6) → APScan → SDRSpec`, 8 s each): **7/7 PASS**, `uart_dropped=0`, `parser_errors=0`, `SEQ:8..11` → `SEQ:12..15` contiguous across Wi-Fi/APScan/SDR transitions, `SDRIQ` CRC32 `b27540c7` OK.
+- **30 s `SDRSpec` soak (`session_346`):** `rx=2,436`, `drop=0`, `perr=0`, `qpk=178`, `SEQ:16..19` (4 frames; honest caveat: current Flipper `sdr_worker` runs a single 1000 ms `fgsdr spectrum 1000` shot per launch then idles until operator stop).
+- **30 s `Beacon` (`--channel 6`) soak (`session_347`):** `rx=3,867`, `drop=0`, `perr=0`, `qpk=145`, `76` beacons parsed cleanly.
+
+### E20 — Direct PC `COM9` vs Flipper `COM5` comparison (115200 baud)
+
+| Metric | Direct PC `COM9` | Flipper `COM5` → GPIO43/44 |
+| --- | --- | --- |
+| `FGSDR SNAPSHOT 2048` `capture_us` | `134 µs` | `134 µs` (4/4 runs) |
+| `FGSDR SNAPSHOT 2048` payload / CRC32 | `4,096/4,096 B`, OK (`8c2e3b2a`) | `4,096/4,096 B`, **4/4 OK** |
+| `FGSDR POWER` (`MEAN`/`PEAK`, uncalibrated) | `36` / `144` | `36–48` / `110–136` |
+| `FGSDR SPECTRUM` frames per 1000 ms shot | 3 frames (600 ms shot) | 4 frames (1000 ms shot), `SEQ:0..19` contiguous |
+| `FGPKT_SUM` parsing | `MGMT:55→113`, `DATA:6→9` | `MGMT:40→206`, `DATA:2→18` (`5/5` parsed) |
+| Transport integrity | 0 errors | **`60,475 B`, `0` drops, `0` parser errors, max `qpk=325 B`** |
+
+## Caveats & restore note
+
+- All RF metrics (RSSI, `POWER MEAN/PEAK`, FFT codes) are **uncalibrated, relative, descriptive values** — not dBm.
+- Flipper's `sdr_worker` currently runs one 1000 ms `SDRSpec`/`SDRPwr` shot per launch (so a 30 s wait tests idle cleanup stability, not continuous 30 s spectrum streaming).
+- `SDRSpec` `session_326` logged `SEQ:3..6` before `session_333` started `SEQ:0..19` (a single power cycle occurred between `session_332` and `session_333`, then zero S3 resets across 14 consecutive sessions `333..346`).
+- `unified_r2.bin` (`337f06f3...`) remains flashed on S3. To restore standalone ESP-SDR anytime, use Option A (`esptool --flash-size 2MB`, offsets `0x0`/`0x8000`/`0x10000`) or Option B (Flipper `ESP Flasher` with `/ext/apps_data/esp_flasher/flippergotchi_s3_espsdr/`, SHA-256 `D0B40288...`).

@@ -1,12 +1,15 @@
 # ESP32-S2 / S3 RF Characterization Campaign
 
 Status: **in progress (updated 2026-12-25)** — S2 direct-USB baseline (E05, E11–E19, E21, E14),
-S3 CH343-UART bring-up (E01–E04), and paired S2/S3 runs (E05/E07, E10 passive CSI, E12 freq,
-E13 rate, E15 gain, E16/E17, CAP16 E11/E14, and >=60 s E21 stability; 9 paired SVG figures)
-are recorded under [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
+S3 CH343-UART bring-up (E01–E04), paired S2/S3 runs (E05/E07, E10 passive CSI, E12 freq,
+E13 rate, E15 gain, E16/E17, CAP16 E11/E14, >=60 s E21 stability; 9 paired SVG figures), and
+**live Flipper Zero <-> S3 Unified E03/E20/E22 (`23/23` runs, `0` drops, `0` parser errors,
+`134 us` IQ snapshot matching direct `COM9`)** are recorded under
+[`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
 E13 resolved the prior S3 CAP16 detection question (28.4 dB(code) @ 40 MS/s, 30.4 dB(code) @
-80 MS/s). All measurements are **uncalibrated**; Flipper Zero E03/E20/E22, S3 native-USB ring
-`SPEC`, full distance/orientation sweeps (E08/E09) and calibrated RF (E25) remain open.
+80 MS/s). All measurements are **uncalibrated**; S3 native-USB ring `SPEC`, full
+distance/orientation sweeps (E08/E09), continuous multi-shot `SDRSpec` soak, and calibrated
+RF (E25) remain open.
 Canonical detailed execution plan for roadmap §8.12 of
 [`sdr_lte_integration_plan.md`](sdr_lte_integration_plan.md). The roadmap owns stage gates;
 this document owns experiment IDs, matrices, tooling layout and reporting requirements.

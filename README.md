@@ -21,8 +21,8 @@ new transmission research requires approved, contained laboratory conditions.
 | Walk Survey | Implemented; 30-minute reliability gate and confirmatory multi-site A/B remain open |
 | SDR Phase 1 | S2 direct USB receive-only hardware pass |
 | SDR Phase 2 | 30 repeated Flipper UART actions passed, no UART drops; continuous soak and calibrated RF checks remain open |
-| R0 / R1 | S2 baseline (E05, E11–E19, E21, E14), S3 direct CH343 UART bring-up (`COM9`, `S3SDR 6 burst 16380`, `rf_benchmark` `s3_uart`), paired S2/S3 sweeps (E16/E17, CAP16 E11/E14, E12 freq, E13 rate, E15 gain, E21 >=60 s stability, concurrent E05/E07 CH 1/6/11, passive E10 CSI), and 9 paired SVG reports done; S3 native USB Serial/JTAG (ring `SPEC`), Flipper Zero E03/E20/E22, distance/orientation (E08/E09) and calibrated RF (E25) remain open |
-| R2 | **Hardware pass (minimal proof + live `COM9` Flipper-compat); Flipper `COM5` blocked by CH343** — `unified_r2.bin` (`337f06f3...`, `components/flipper_compat/`, `no_tx.cmake` PASS) flashed on S3 `COM9`: `test_unified_r2.py` **10/10 PASS**, direct `fgcap`/`fgsdr power`/`spectrum`/`snapshot` (CRC32 `8c2e3b2a`)/`sniffbeacon`/`sniffraw -serial`/`scanall`/`stopscan` ALL live (**19/19 leases, 0 resets, 0 B drift**; [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md), [Flipper compat report](experiments/sdr_integration/r2_unified_flipper_2026-12-25.md)). Live Flipper `COM5` `SDRPwr` probe (`session_324`) saw `rx_bytes=0` while PC USB stayed attached to S3 CH343 (`GPIO43/44` contention; [bring-up report](experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)); §8.13 license gate open |
+| R0 / R1 | **CH343 + Flipper Zero live pass** — S2 baseline (E05, E11–E19, E21, E14), S3 CH343 UART (`COM9`), paired S2/S3 sweeps (E16/E17, CAP16 E11/E14, E12/E13/E15, E21 >=60 s, E05/E07, E10 CSI, 9 SVGs), and live Flipper `COM5` <-> S3 E03/E20/E22 (`23/23` runs, `0` UART drops, `0` parser errors, max queue `325 B`) done; S3 native USB Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09) and calibrated RF (E25) remain open |
+| R2 | **Hardware pass — live Flipper Zero <-> S3 Unified (`23/23` runs, 0 drops, 0 parser errors, 0 reboots)** — ESP-IDF 6.1.1 `unified_r2.bin` (`337f06f3...`, `components/flipper_compat/`, `no_tx.cmake` PASS): direct `COM9` (`43/43` + `19/19` leases, `0 B` drift; [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md), [compat report](experiments/sdr_integration/r2_unified_flipper_2026-12-25.md)) AND live Flipper `COM5` <-> `GPIO43/44` <-> S3 (`session_325..347`, `60,475 B`, `SDRSpec` `SEQ:0..19`, `SDRIQ` 4/4 CRC32 OK `134 us`, `Beacon`/`APScan`/`Packet`, 7-step cross-service no-reboot sequence; [bring-up report](experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)); §8.13 license gate open |
 | R3–R10 | Not implemented/accepted (no integrated S3 LTE/NR service or autonomous cross-protocol scheduler) |
 
 The [validation matrix](docs/flippergotchi_validation_matrix.md) owns acceptance status;
@@ -169,13 +169,12 @@ R0/R1: S3 direct CH343 UART bring-up, paired S2/S3 sweeps (E05/E07, E10 CSI, E12
 E16/E17, CAP16 E11/E14, and >=60 s E21 stability) are complete. R2: minimal single-image S3
 Wi-Fi/RX-SDR coexistence **passed on hardware** (43/43 leases, 0 unplanned resets, 0 B heap
 drift after init; see [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md)).
-Next physical step: unplug PC USB from ESP32-S3 (`COM9`) so the CH343 bridge releases
-`GPIO43/44` (keeping Flipper Pin 13 TX -> S3 GPIO44 RX, Pin 14 RX -> S3 GPIO43 TX, shared
-GND), then re-run end-to-end Flipper `COM5` <-> S3 Unified actions (`SDRSpec`, `SDRPwr`,
-`SDRIQ`, `Beacon`, `APScan`, `Packet`, Wi-Fi -> SDR -> Wi-Fi without reboot). Then complete
-S3 native USB Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09), calibrated RF (E25),
-and §8.13 license review before expanding R3–R5 services. Offline 4G/5G library research may
-proceed in parallel. Follow
+Next physical step: close §8.13 license review and begin R3 resource-kernel / task-ID
+work (plus continuous multi-shot `SDRSpec` soak on `sdr_worker`), alongside S3 native USB
+Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09), and calibrated RF (E25).
+Live Flipper `COM5` <-> S3 Unified E03/E20/E22 and cross-service no-reboot switching are
+now **passed on hardware (`23/23` runs, `0` drops, `0` parser errors, `SEQ:0..19`)**.
+Offline 4G/5G library research may proceed in parallel. Follow
 [the canonical R0–R10 roadmap](docs/sdr_lte_integration_plan.md#87-radio-os-roadmap-r0r10)
 rather than maintaining a second implementation order.
 
