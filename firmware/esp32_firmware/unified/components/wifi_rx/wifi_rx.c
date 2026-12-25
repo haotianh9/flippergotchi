@@ -28,6 +28,118 @@ typedef struct {
 static portMUX_TYPE s_stats_mux = portMUX_INITIALIZER_UNLOCKED;
 static wifi_rx_accum_t s_accum;
 static bool s_event_loop_ready;
+static wifi_rx_pkt_cb_t s_user_cb;
+static void *s_user_ctx;
+static bool s_sess_active;
+
+static void IRAM_ATTR session_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
+{
+    wifi_rx_pkt_cb_t cb = s_user_cb;
+    if (cb != NULL && buf != NULL) {
+        cb(buf, (int)type, s_user_ctx);
+    }
+}
+
+esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
+                                uint32_t *lease_id_out)
+{
+    if (channel < 1U || channel > 14U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_sess_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = wifi_rx_init();
+    if (err != ESP_OK) {
+        return err;
+    }
+    uint32_t lease_id = 0;
+    err = radio_hal_acquire(RADIO_OWNER_WIFI_RX, &lease_id, "WIFI_SESS");
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    bool wifi_inited = false;
+    bool wifi_started = false;
+    bool promisc_on = false;
+    s_user_cb = cb;
+    s_user_ctx = ctx;
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    err = esp_wifi_init(&cfg);
+    if (err != ESP_OK) goto fail;
+    wifi_inited = true;
+
+    err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    if (err != ESP_OK) goto fail;
+    err = esp_wifi_set_mode(WIFI_MODE_NULL);
+    if (err != ESP_OK) goto fail;
+    err = esp_wifi_start();
+    if (err != ESP_OK) goto fail;
+    wifi_started = true;
+    err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (err != ESP_OK) goto fail;
+
+    wifi_promiscuous_filter_t filter = {
+        .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT |
+                       WIFI_PROMIS_FILTER_MASK_DATA |
+                       WIFI_PROMIS_FILTER_MASK_CTRL,
+    };
+    err = esp_wifi_set_promiscuous_filter(&filter);
+    if (err != ESP_OK) goto fail;
+    err = esp_wifi_set_promiscuous_rx_cb(session_rx_cb);
+    if (err != ESP_OK) goto fail;
+    err = esp_wifi_set_promiscuous(true);
+    if (err != ESP_OK) goto fail;
+    promisc_on = true;
+    err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+    if (err != ESP_OK) goto fail;
+
+    s_sess_active = true;
+    if (lease_id_out != NULL) {
+        *lease_id_out = lease_id;
+    }
+    return ESP_OK;
+
+fail:
+    if (promisc_on) (void)esp_wifi_set_promiscuous(false);
+    if (wifi_inited) (void)esp_wifi_set_promiscuous_rx_cb(NULL);
+    s_user_cb = NULL;
+    s_user_ctx = NULL;
+    if (wifi_started) (void)esp_wifi_stop();
+    if (wifi_inited) (void)esp_wifi_deinit();
+    (void)radio_hal_release(RADIO_OWNER_WIFI_RX, false, "wifi_sess_start_fail");
+    return err;
+}
+
+esp_err_t wifi_rx_session_set_channel(uint8_t channel)
+{
+    if (!s_sess_active || channel < 1U || channel > 14U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+}
+
+esp_err_t wifi_rx_session_stop(bool ok, const char *reason, radio_guard_status_t *guard_out)
+{
+    if (!s_sess_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    (void)esp_wifi_set_promiscuous(false);
+    (void)esp_wifi_set_promiscuous_rx_cb(NULL);
+    s_user_cb = NULL;
+    s_user_ctx = NULL;
+    esp_err_t e1 = esp_wifi_stop();
+    esp_err_t e2 = esp_wifi_deinit();
+    s_sess_active = false;
+    radio_guard_status_t g = radio_hal_check_guard(true);
+    if (guard_out != NULL) {
+        *guard_out = g;
+    }
+    bool clean = ok && (e1 == ESP_OK) && (e2 == ESP_OK);
+    (void)radio_hal_release(RADIO_OWNER_WIFI_RX, clean, reason ? reason : "wifi_sess_stop");
+    return (e1 != ESP_OK) ? e1 : e2;
+}
 
 static void reset_accum(void)
 {

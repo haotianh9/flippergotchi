@@ -136,49 +136,49 @@ static void tune_lo_mhz(uint32_t freq_mhz)
     }
 }
 
-esp_err_t sdr_rx_run(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
-                     int32_t gain_code, sdr_rx_result_t *out)
+static uint32_t rate_msps_to_bits(uint32_t rate_msps, bool *valid)
 {
-    if (out == NULL) {
+    if (rate_msps == 80U) {
+        *valid = true;
+        return 0U;
+    }
+    if (rate_msps == 40U) {
+        *valid = true;
+        return DUMP_CTRL_40MSPS;
+    }
+    if (rate_msps == 16U) {
+        *valid = true;
+        return DUMP_CTRL_16MSPS;
+    }
+    *valid = false;
+    return 0U;
+}
+
+esp_err_t sdr_rx_session_open(sdr_rx_session_t *sess, uint32_t freq_mhz,
+                              uint32_t rate_msps, int32_t gain_code)
+{
+    if (sess == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    memset(out, 0, sizeof(*out));
-    out->freq_mhz = freq_mhz;
-    out->samples = samples;
-    out->rate_msps = rate_msps;
-    out->gain_manual = (gain_code >= 0);
-    out->gain_code = gain_code;
-    out->step = "validate";
+    memset(sess, 0, sizeof(*sess));
 
-    uint32_t rate_bits = 0U;
-    if (rate_msps == 80U) {
-        rate_bits = 0U;
-    } else if (rate_msps == 40U) {
-        rate_bits = DUMP_CTRL_40MSPS;
-    } else if (rate_msps == 16U) {
-        rate_bits = DUMP_CTRL_16MSPS;
-    } else {
-        out->err = ESP_ERR_INVALID_ARG;
-        return out->err;
-    }
-
-    if (freq_mhz < SDR_RX_FREQ_MIN_MHZ || freq_mhz > SDR_RX_FREQ_MAX_MHZ ||
-        samples < SDR_RX_SAMPLES_MIN || samples > SDR_RX_SAMPLES_MAX ||
+    bool rate_ok = false;
+    (void)rate_msps_to_bits(rate_msps, &rate_ok);
+    if (!rate_ok || freq_mhz < SDR_RX_FREQ_MIN_MHZ || freq_mhz > SDR_RX_FREQ_MAX_MHZ ||
         gain_code < SDR_RX_GAIN_AUTO || gain_code > SDR_RX_GAIN_MAX) {
-        out->err = ESP_ERR_INVALID_ARG;
-        return out->err;
+        return ESP_ERR_INVALID_ARG;
     }
 
     uint32_t lease_id = 0;
-    esp_err_t err = radio_hal_acquire(RADIO_OWNER_SDR_RX, &lease_id, "USDR");
+    esp_err_t err = radio_hal_acquire(RADIO_OWNER_SDR_RX, &lease_id, "SDR_RX");
     if (err != ESP_OK) {
-        out->step = "hal_acquire";
-        out->err = err;
         return err;
     }
-    out->lease_id = lease_id;
 
-    int64_t t_acq_start = esp_timer_get_time();
+    sess->lease_id = lease_id;
+    sess->freq_mhz = freq_mhz;
+    sess->rate_msps = rate_msps;
+    sess->gain_manual = (gain_code >= 0);
 
     /* Power up the Wi-Fi RF domain / PHY directly (no esp_wifi_init). */
     esp_wifi_bt_power_domain_on();
@@ -187,10 +187,10 @@ esp_err_t sdr_rx_run(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
     phy_wifi_enable_set(1);
 
     /* Snapshot registers we modify so release restores them cleanly. */
-    uint32_t saved_dump_cfg = REG_READ(DUMP_CONFIG_REG);
-    uint32_t saved_sram_usage = REG_READ(DUMP_USAGE_REG);
+    sess->saved_dump_cfg = REG_READ(DUMP_CONFIG_REG);
+    sess->saved_sram_usage = REG_READ(DUMP_USAGE_REG);
     regi2c_enter_critical();
-    unsigned int saved_lo_reg = rom_chip_i2c_readReg(LO_DIV_BLOCK, LO_DIV_HOST, LO_DIV_REG);
+    sess->saved_lo_reg = rom_chip_i2c_readReg(LO_DIV_BLOCK, LO_DIV_HOST, LO_DIV_REG);
     regi2c_exit_critical();
 
     /* Configure LO and receive-only baseband front-end. */
@@ -203,14 +203,34 @@ esp_err_t sdr_rx_run(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
     rom_set_rxclk_en(1U);
 
     uint32_t max_g = gain_hw_max();
-    uint32_t apply_g = out->gain_manual ? ((uint32_t)gain_code <= max_g ? (uint32_t)gain_code : max_g)
-                                        : (AGC_DEFAULT_INDEX <= max_g ? AGC_DEFAULT_INDEX : max_g);
-    force_rx_gain(out->gain_manual ? 1U : 0U, apply_g, 0U);
-    out->gain_code = out->gain_manual ? (int32_t)apply_g : SDR_RX_GAIN_AUTO;
+    uint32_t apply_g = sess->gain_manual ? ((uint32_t)gain_code <= max_g ? (uint32_t)gain_code : max_g)
+                                         : (AGC_DEFAULT_INDEX <= max_g ? AGC_DEFAULT_INDEX : max_g);
+    force_rx_gain(sess->gain_manual ? 1U : 0U, apply_g, 0U);
+    sess->applied_gain = apply_g;
+    sess->gain_code = sess->gain_manual ? (int32_t)apply_g : SDR_RX_GAIN_AUTO;
 
     lo_select_divided(freq_mhz < LO_DIV_BELOW_MHZ);
     esp_rom_delay_us(RX_SETTLE_US);
-    out->pll_in_window = rfpll_in_window();
+    sess->pll_in_window = rfpll_in_window();
+    sess->active = true;
+    return ESP_OK;
+}
+
+esp_err_t sdr_rx_session_capture(sdr_rx_session_t *sess, uint32_t samples,
+                                 sdr_rx_burst_cb_t cb, void *ctx,
+                                 int64_t *capture_us_out, uint32_t *sentinel_hits_out)
+{
+    if (sess == NULL || !sess->active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (samples < SDR_RX_SAMPLES_MIN || samples > SDR_RX_SAMPLES_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    bool rate_ok = false;
+    uint32_t rate_bits = rate_msps_to_bits(sess->rate_msps, &rate_ok);
+    if (!rate_ok) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
     volatile uint32_t *words = (volatile uint32_t *)RADIO_HAL_DUMP_BANK0_ADDR;
     for (uint32_t i = 0; i < samples; i++) {
@@ -218,11 +238,9 @@ esp_err_t sdr_rx_run(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
     }
 
     int64_t t_cap_start = esp_timer_get_time();
-    out->acquire_us = t_cap_start - t_acq_start;
-
     REG_WRITE(DUMP_CTRL_REG, 0U);
     REG_WRITE(DUMP_CONFIG_REG, DUMP_CONFIG_IQ);
-    REG_WRITE(DUMP_USAGE_REG, (saved_sram_usage & ~DUMP_USAGE_MASK) | DUMP_USAGE_BANK0_VAL);
+    REG_WRITE(DUMP_USAGE_REG, (sess->saved_sram_usage & ~DUMP_USAGE_MASK) | DUMP_USAGE_BANK0_VAL);
 
     uint32_t ctrl = DUMP_CTRL_RUN | rate_bits | (samples & 0x3fffU);
     REG_WRITE(DUMP_CTRL_REG, ctrl);
@@ -233,12 +251,12 @@ esp_err_t sdr_rx_run(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
     while (!done && (esp_timer_get_time() - t_cap_start) < (int64_t)DUMP_TIMEOUT_US) {
         done = (REG_READ(DUMP_CTRL_REG) & DUMP_CTRL_DONE) != 0U;
     }
-    out->capture_us = esp_timer_get_time() - t_cap_start;
+    int64_t cap_us = esp_timer_get_time() - t_cap_start;
 
     /* Disarm dump engine immediately and restore register configuration. */
     REG_WRITE(DUMP_CTRL_REG, 0U);
-    REG_WRITE(DUMP_CONFIG_REG, saved_dump_cfg);
-    REG_WRITE(DUMP_USAGE_REG, saved_sram_usage);
+    REG_WRITE(DUMP_CONFIG_REG, sess->saved_dump_cfg);
+    REG_WRITE(DUMP_USAGE_REG, sess->saved_sram_usage);
 
     uint32_t sentinel_hits = 0U;
     for (uint32_t i = 0; i < samples; i++) {
@@ -246,82 +264,164 @@ esp_err_t sdr_rx_run(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
             sentinel_hits++;
         }
     }
-    out->sentinel_hits = sentinel_hits;
-
-    esp_err_t res_err = ESP_OK;
-    const char *step = "ok";
-    if (!done) {
-        res_err = ESP_ERR_TIMEOUT;
-        step = "dump_timeout";
-    } else if (sentinel_hits > 0U) {
-        res_err = ESP_ERR_INVALID_RESPONSE;
-        step = "sentinel_left";
-    } else {
-        const uint32_t *ro = (const uint32_t *)RADIO_HAL_DUMP_BANK0_ADDR;
-        out->crc32 = esp_rom_crc32_le(0U, (const uint8_t *)ro, samples * sizeof(uint32_t));
-
-        double sum_i = 0.0;
-        double sum_q = 0.0;
-        double sum_i2 = 0.0;
-        double sum_q2 = 0.0;
-        int16_t i_min = 512;
-        int16_t i_max = -512;
-        int16_t q_min = 512;
-        int16_t q_max = -512;
-        uint32_t clipped = 0U;
-
-        for (uint32_t k = 0; k < samples; k++) {
-            int16_t iv = unpack_rx_i(ro[k]);
-            int16_t qv = unpack_rx_q(ro[k]);
-            sum_i += (double)iv;
-            sum_q += (double)qv;
-            sum_i2 += (double)iv * (double)iv;
-            sum_q2 += (double)qv * (double)qv;
-            if (iv < i_min) i_min = iv;
-            if (iv > i_max) i_max = iv;
-            if (qv < q_min) q_min = qv;
-            if (qv > q_max) q_max = qv;
-            if (iv <= -511 || iv >= 511 || qv <= -511 || qv >= 511) {
-                clipped++;
-            }
-        }
-        double n = (double)samples;
-        double mi = sum_i / n;
-        double mq = sum_q / n;
-        out->i_mean = mi;
-        out->q_mean = mq;
-        out->i_var = (sum_i2 / n) - (mi * mi);
-        out->q_var = (sum_q2 / n) - (mq * mq);
-        out->power_mean = (sum_i2 + sum_q2) / n;
-        out->i_min = i_min;
-        out->i_max = i_max;
-        out->q_min = q_min;
-        out->q_max = q_max;
-        out->clipped = clipped;
+    if (capture_us_out != NULL) {
+        *capture_us_out = cap_us;
     }
+    if (sentinel_hits_out != NULL) {
+        *sentinel_hits_out = sentinel_hits;
+    }
+    if (!done) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (sentinel_hits > 0U) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    if (cb != NULL) {
+        cb((const uint32_t *)RADIO_HAL_DUMP_BANK0_ADDR, samples, cap_us, ctx);
+    }
+    return ESP_OK;
+}
 
-    /* Release raw-IQ front-end and balance PHY/domain refcounts. */
-    int64_t t_rel_start = esp_timer_get_time();
-    force_rx_gain(0U, apply_g, 0U);
+esp_err_t sdr_rx_session_close(sdr_rx_session_t *sess, bool ok, const char *reason,
+                               radio_guard_status_t *guard_out)
+{
+    if (sess == NULL || !sess->active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    force_rx_gain(0U, sess->applied_gain, 0U);
     regi2c_enter_critical();
-    rom_chip_i2c_writeReg(LO_DIV_BLOCK, LO_DIV_HOST, LO_DIV_REG, saved_lo_reg);
+    rom_chip_i2c_writeReg(LO_DIV_BLOCK, LO_DIV_HOST, LO_DIV_REG, sess->saved_lo_reg);
     regi2c_exit_critical();
     phy_wifi_enable_set(0U);
     esp_phy_disable(PHY_MODEM_WIFI);
     wifi_module_disable();
     esp_wifi_bt_power_domain_off();
-    out->release_us = esp_timer_get_time() - t_rel_start;
 
     /* Check banks 1 & 2 BEFORE re-seeding bank 0 (which capture intentionally used). */
     radio_guard_status_t g = radio_hal_check_guard(false);
     /* Re-seed bank 0 canary so a subsequent WIFI_RX detects any overwrite. */
     radio_hal_seed_guard_canaries(true);
-    out->guard = g;
+    if (guard_out != NULL) {
+        *guard_out = g;
+    }
+    sess->active = false;
+    return radio_hal_release(RADIO_OWNER_SDR_RX, ok, reason);
+}
 
-    out->err = res_err;
+esp_err_t sdr_rx_capture_cb(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
+                            int32_t gain_code, sdr_rx_burst_cb_t cb, void *ctx,
+                            sdr_rx_result_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    out->freq_mhz = freq_mhz;
+    out->samples = samples;
+    out->rate_msps = rate_msps;
+    out->gain_manual = (gain_code >= 0);
+    out->gain_code = gain_code;
+    out->step = "validate";
+
+    bool rate_ok = false;
+    (void)rate_msps_to_bits(rate_msps, &rate_ok);
+    if (!rate_ok || freq_mhz < SDR_RX_FREQ_MIN_MHZ || freq_mhz > SDR_RX_FREQ_MAX_MHZ ||
+        samples < SDR_RX_SAMPLES_MIN || samples > SDR_RX_SAMPLES_MAX ||
+        gain_code < SDR_RX_GAIN_AUTO || gain_code > SDR_RX_GAIN_MAX) {
+        out->err = ESP_ERR_INVALID_ARG;
+        return out->err;
+    }
+
+    int64_t t_acq_start = esp_timer_get_time();
+    sdr_rx_session_t sess;
+    esp_err_t err = sdr_rx_session_open(&sess, freq_mhz, rate_msps, gain_code);
+    if (err != ESP_OK) {
+        out->step = "hal_acquire";
+        out->err = err;
+        return err;
+    }
+    out->lease_id = sess.lease_id;
+    out->gain_code = sess.gain_code;
+    out->pll_in_window = sess.pll_in_window;
+    out->acquire_us = esp_timer_get_time() - t_acq_start;
+
+    int64_t cap_us = 0;
+    uint32_t sentinel_hits = 0;
+    err = sdr_rx_session_capture(&sess, samples, cb, ctx, &cap_us, &sentinel_hits);
+    out->capture_us = cap_us;
+    out->sentinel_hits = sentinel_hits;
+
+    const char *step = "ok";
+    if (err == ESP_ERR_TIMEOUT) {
+        step = "dump_timeout";
+    } else if (err == ESP_ERR_INVALID_RESPONSE) {
+        step = "sentinel_left";
+    } else if (err != ESP_OK) {
+        step = "capture_err";
+    }
+
+    int64_t t_rel_start = esp_timer_get_time();
+    (void)sdr_rx_session_close(&sess, err == ESP_OK, step, &out->guard);
+    out->release_us = esp_timer_get_time() - t_rel_start;
+
+    out->err = err;
     out->step = step;
-    out->ok = (res_err == ESP_OK);
+    out->ok = (err == ESP_OK);
+    return err;
+}
 
-    (void)radio_hal_release(RADIO_OWNER_SDR_RX, out->ok, step);
-    return res_err;
+static void stats_burst_cb(const uint32_t *ro, uint32_t samples, int64_t cap_us, void *ctx)
+{
+    (void)cap_us;
+    sdr_rx_result_t *out = (sdr_rx_result_t *)ctx;
+    out->crc32 = esp_rom_crc32_le(0U, (const uint8_t *)ro, samples * sizeof(uint32_t));
+
+    double sum_i = 0.0;
+    double sum_q = 0.0;
+    double sum_i2 = 0.0;
+    double sum_q2 = 0.0;
+    int16_t i_min = 512;
+    int16_t i_max = -512;
+    int16_t q_min = 512;
+    int16_t q_max = -512;
+    uint32_t clipped = 0U;
+
+    for (uint32_t k = 0; k < samples; k++) {
+        int16_t iv = unpack_rx_i(ro[k]);
+        int16_t qv = unpack_rx_q(ro[k]);
+        sum_i += (double)iv;
+        sum_q += (double)qv;
+        sum_i2 += (double)iv * (double)iv;
+        sum_q2 += (double)qv * (double)qv;
+        if (iv < i_min) i_min = iv;
+        if (iv > i_max) i_max = iv;
+        if (qv < q_min) q_min = qv;
+        if (qv > q_max) q_max = qv;
+        if (iv <= -511 || iv >= 511 || qv <= -511 || qv >= 511) {
+            clipped++;
+        }
+    }
+    double n = (double)samples;
+    double mi = sum_i / n;
+    double mq = sum_q / n;
+    out->i_mean = mi;
+    out->q_mean = mq;
+    out->i_var = (sum_i2 / n) - (mi * mi);
+    out->q_var = (sum_q2 / n) - (mq * mq);
+    out->power_mean = (sum_i2 + sum_q2) / n;
+    out->i_min = i_min;
+    out->i_max = i_max;
+    out->q_min = q_min;
+    out->q_max = q_max;
+    out->clipped = clipped;
+}
+
+esp_err_t sdr_rx_run(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
+                     int32_t gain_code, sdr_rx_result_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return sdr_rx_capture_cb(freq_mhz, samples, rate_msps, gain_code,
+                             stats_burst_cb, out, out);
 }

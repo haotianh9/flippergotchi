@@ -37,11 +37,20 @@ typedef struct {
     esp_err_t err;
 } wifi_rx_result_t;
 
+/* Raw promiscuous packet callback (keep fast; invoked in Wi-Fi task context). */
+typedef void (*wifi_rx_pkt_cb_t)(const void *pkt, int pkt_type, void *ctx);
+
 /* Initialize event loop once (does not initialize or start esp_wifi yet). */
 esp_err_t wifi_rx_init(void);
 
 /* Acquire WIFI_RX lease, capture aggregate promiscuous stats, stop & deinit Wi-Fi. */
 esp_err_t wifi_rx_run(uint8_t channel, uint32_t duration_ms, wifi_rx_result_t *out);
+
+/* Session helpers for interactive passive Wi-Fi commands (sniffbeacon/scanall/sniffraw). */
+esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
+                                uint32_t *lease_id_out);
+esp_err_t wifi_rx_session_set_channel(uint8_t channel);
+esp_err_t wifi_rx_session_stop(bool ok, const char *reason, radio_guard_status_t *guard_out);
 
 #ifdef __cplusplus
 }

@@ -4,6 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const char* find_record(const char* line, const char* marker) {
+    /* Match marker anywhere in line (handles UART prompt/boot-log prefixes
+       like "> FGCAP ..." or "I (196) ... Calling aFGCAP ...") on a clean
+       token boundary so unrelated substrings never match. */
+    if(!line || !marker) return NULL;
+    const char* p = strstr(line, marker);
+    if(!p) return NULL;
+    size_t n = strlen(marker);
+    if(p[n] != ' ' && p[n] != '\0') return NULL;
+    return p;
+}
+
 static const char* find_value(const char* line, const char* key) {
     /* key is "KEY:"; returns pointer just past the colon, or NULL. */
     const char* p = strstr(line, key);
@@ -74,20 +86,24 @@ size_t sdr_session_cmd_snapshot(char* out, size_t cap, uint32_t samples) {
 }
 
 bool sdr_session_parse_fgcap(const char* line, SdrSessionCapability* out) {
-    if(!line || !out || strncmp(line, "FGCAP", 5) != 0) return false;
+    if(!line || !out) return false;
+    const char* rec = find_record(line, "FGCAP");
+    if(!rec) return false;
     uint32_t sdr = 0, lte = 0;
-    bool ok = read_u32(line, "SDR:", &sdr);
-    (void)read_u32(line, "LTE_RX:", &lte);
+    bool ok = read_u32(rec, "SDR:", &sdr);
+    (void)read_u32(rec, "LTE_RX:", &lte);
     out->sdr = sdr != 0;
     out->lte_rx = lte != 0;
     return ok;
 }
 
 bool sdr_session_parse_config(const char* line, SdrSessionCapability* out) {
-    if(!line || !out || strncmp(line, "FGSDR CONFIG", 12) != 0) return false;
+    if(!line || !out) return false;
+    const char* rec = find_record(line, "FGSDR CONFIG");
+    if(!rec) return false;
     uint32_t freq = 0, rate = 0, fft = 0, avg = 0;
-    if(!read_u32(line, "FREQ:", &freq) || !read_u32(line, "RATE:", &rate) ||
-       !read_u32(line, "FFT:", &fft) || !read_u32(line, "AVG:", &avg))
+    if(!read_u32(rec, "FREQ:", &freq) || !read_u32(rec, "RATE:", &rate) ||
+       !read_u32(rec, "FFT:", &fft) || !read_u32(rec, "AVG:", &avg))
         return false;
     out->freq_mhz = freq;
     out->rate_msps = rate;
@@ -97,13 +113,15 @@ bool sdr_session_parse_config(const char* line, SdrSessionCapability* out) {
 }
 
 bool sdr_session_parse_spectrum(const char* line, SdrSpectrumFrame* out) {
-    if(!line || !out || strncmp(line, "FGSDR SPECTRUM", 14) != 0) return false;
+    if(!line || !out) return false;
+    const char* rec = find_record(line, "FGSDR SPECTRUM");
+    if(!rec) return false;
     uint32_t seq = 0, bins = 0, rate = 0, freq = 0;
-    if(!read_u32(line, "SEQ:", &seq) || !read_u32(line, "BINS:", &bins) ||
-       !read_u32(line, "RATE:", &rate) || !read_u32(line, "FREQ:", &freq))
+    if(!read_u32(rec, "SEQ:", &seq) || !read_u32(rec, "BINS:", &bins) ||
+       !read_u32(rec, "RATE:", &rate) || !read_u32(rec, "FREQ:", &freq))
         return false;
     if(bins == 0 || bins > SDR_SESSION_MAX_BINS) return false;
-    const char* data = find_value(line, "DATA:");
+    const char* data = find_value(rec, "DATA:");
     if(!data) return false;
     for(uint32_t j = 0; j < bins; j++) {
         int hi = hex_nibble(data[2 * j]);
@@ -119,17 +137,19 @@ bool sdr_session_parse_spectrum(const char* line, SdrSpectrumFrame* out) {
 }
 
 bool sdr_session_parse_power(const char* line, SdrPowerReading* out) {
-    if(!line || !out || strncmp(line, "FGSDR POWER", 11) != 0) return false;
-    return read_u32(line, "MEAN:", &out->mean) && read_u32(line, "PEAK:", &out->peak);
+    if(!line || !out) return false;
+    const char* rec = find_record(line, "FGSDR POWER");
+    if(!rec) return false;
+    return read_u32(rec, "MEAN:", &out->mean) && read_u32(rec, "PEAK:", &out->peak);
 }
 
 bool sdr_session_is_done(const char* line, bool* ok) {
     if(!line) return false;
-    if(strncmp(line, "FGRADIO DONE", 12) == 0) {
+    if(find_record(line, "FGRADIO DONE")) {
         if(ok) *ok = true;
         return true;
     }
-    if(strncmp(line, "FGRADIO ERR", 11) == 0 || strncmp(line, "FGSDR ERR", 9) == 0) {
+    if(find_record(line, "FGRADIO ERR") || find_record(line, "FGSDR ERR")) {
         if(ok) *ok = false;
         return true;
     }

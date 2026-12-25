@@ -22,7 +22,7 @@ new transmission research requires approved, contained laboratory conditions.
 | SDR Phase 1 | S2 direct USB receive-only hardware pass |
 | SDR Phase 2 | 30 repeated Flipper UART actions passed, no UART drops; continuous soak and calibrated RF checks remain open |
 | R0 / R1 | S2 baseline (E05, E11–E19, E21, E14), S3 direct CH343 UART bring-up (`COM9`, `S3SDR 6 burst 16380`, `rf_benchmark` `s3_uart`), paired S2/S3 sweeps (E16/E17, CAP16 E11/E14, E12 freq, E13 rate, E15 gain, E21 >=60 s stability, concurrent E05/E07 CH 1/6/11, passive E10 CSI), and 9 paired SVG reports done; S3 native USB Serial/JTAG (ring `SPEC`), Flipper Zero E03/E20/E22, distance/orientation (E08/E09) and calibrated RF (E25) remain open |
-| R2 | **Hardware pass (minimal proof)** — single-image ESP-IDF 6.1.1 S3 Wi-Fi/RX-SDR coexistence (`firmware/esp32_firmware/unified/`, 43/43 leases, 0 resets, 0 B drift after init); see [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md); §8.13 license gate open |
+| R2 | **Hardware pass (minimal proof); Flipper compat built & staged** — single-image ESP-IDF 6.1.1 S3 Wi-Fi/RX-SDR coexistence (`firmware/esp32_firmware/unified/`, 43/43 leases, 0 resets, 0 B drift after init; [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md)); Flipper Zero compatibility build (`unified_r2.bin` `337f06f3...`, `components/flipper_compat/`, `no_tx.cmake` PASS; [Flipper compat report](experiments/sdr_integration/r2_unified_flipper_2026-12-25.md)) and rebuilt `.fap` (`130,520 B`, `D979D24C...`) staged on Flipper `COM5` SD ([bring-up report](experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)); waiting only on flashing S3 (Option A CH343 or Option B Flipper `ESP Flasher`); §8.13 license gate open |
 | R3–R10 | Not implemented/accepted (no integrated S3 LTE/NR service or autonomous cross-protocol scheduler) |
 
 The [validation matrix](docs/flippergotchi_validation_matrix.md) owns acceptance status;
@@ -169,9 +169,13 @@ R0/R1: S3 direct CH343 UART bring-up, paired S2/S3 sweeps (E05/E07, E10 CSI, E12
 E16/E17, CAP16 E11/E14, and >=60 s E21 stability) are complete. R2: minimal single-image S3
 Wi-Fi/RX-SDR coexistence **passed on hardware** (43/43 leases, 0 unplanned resets, 0 B heap
 drift after init; see [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md)).
-Next physical step: Flipper Zero E03/E20/E22 or S3 native USB Serial/JTAG (ring `SPEC`),
-plus distance/orientation (E08/E09), calibrated RF (E25), and §8.13 license review before
-expanding R3–R5 services. Offline 4G/5G library research may proceed in parallel. Follow
+Next physical step: flash the staged `flippergotchi_s3_unified` bundle onto ESP32-S3
+(Option A: CH343 PC USB with Pin 1 disconnected; Option B: Flipper `ESP Flasher`), then
+run end-to-end Flipper `COM5` <-> GPIO43/44 <-> S3 Unified actions (`SDRSpec`, `SDRPwr`,
+`SDRIQ`, `Beacon`, `APScan`, `Packet`, Wi-Fi -> SDR -> Wi-Fi without reboot). Then complete
+S3 native USB Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09), calibrated RF (E25),
+and §8.13 license review before expanding R3–R5 services. Offline 4G/5G library research may
+proceed in parallel. Follow
 [the canonical R0–R10 roadmap](docs/sdr_lte_integration_plan.md#87-radio-os-roadmap-r0r10)
 rather than maintaining a second implementation order.
 

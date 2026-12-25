@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import sys
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -13,6 +14,14 @@ assert _SPEC is not None and _SPEC.loader is not None
 r2 = importlib.util.module_from_spec(_SPEC)
 sys.modules["unified_r2_driver"] = r2
 _SPEC.loader.exec_module(r2)
+
+_PKG_SPEC = importlib.util.spec_from_file_location(
+    "pkg_unified_s3_bundle", ROOT / "tools" / "package_unified_s3_flash_bundle.py"
+)
+assert _PKG_SPEC is not None and _PKG_SPEC.loader is not None
+pkg = importlib.util.module_from_spec(_PKG_SPEC)
+sys.modules["pkg_unified_s3_bundle"] = pkg
+_PKG_SPEC.loader.exec_module(pkg)
 
 
 def _passing_records() -> list[tuple[str, dict]]:
@@ -144,11 +153,80 @@ class TestUnifiedR2StaticGuards(unittest.TestCase):
 
     def test_no_tx_symbols_in_unified_sources(self) -> None:
         unified = ROOT / "firmware" / "esp32_firmware" / "unified"
-        forbidden = ("force_tx_gain", "rom_pbus_xpd_tx_on", "esp_wifi_80211_tx", "esp_sdr_dac_", "esp_sdr_tx_")
+        forbidden = (
+            "force_tx_gain",
+            "rom_pbus_xpd_tx_on",
+            "esp_wifi_80211_tx",
+            "esp_sdr_dac_",
+            "esp_sdr_tx_",
+            "esp_wifi_connect",
+        )
         for path in unified.rglob("*.c"):
             text = path.read_text(encoding="utf-8")
             for sym in forbidden:
                 self.assertNotIn(sym, text, f"forbidden TX symbol {sym} found in {path}")
+
+    def test_flipper_compat_protocol_strings(self) -> None:
+        fc = (
+            ROOT
+            / "firmware"
+            / "esp32_firmware"
+            / "unified"
+            / "components"
+            / "flipper_compat"
+            / "flipper_compat.c"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "FGCAP API:2 CHIP:ESP32S3 SDR:1 LTE_RX:0 FLAGS:CSI,SDR",
+            "FGRADIO MODE:%s STATE:READY",
+            "FGRADIO ERR MODE_UNSUPPORTED",
+            "FGRADIO DONE STATUS:OK",
+            "FGSDR CONFIG FREQ:",
+            "FGSDR SPECTRUM SEQ:",
+            "FGSDR POWER MEAN:",
+            "FGSDR SNAPSHOT SAMPLES:",
+            "FGPKT_SUM CH:%u MGMT:",
+            "UNIQUE_TX:",
+            "UNIQUE_RX:",
+            "RSSI_MIN:",
+            "RSSI_MAX:",
+            "RSSI_MEAN:",
+            "ESSID: %s",
+            "[CH:%u] %s %d",
+            "sniffbeacon",
+            "scanall",
+            "sniffraw -serial",
+            "channel -s ",
+            "stopscan",
+        ):
+            self.assertIn(needle, fc, f"missing Flipper compat token: {needle}")
+
+    def test_stage_s3_bundle_layout_and_checksums(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            bdir = root / "build"
+            (bdir / "bootloader").mkdir(parents=True)
+            (bdir / "partition_table").mkdir(parents=True)
+            (bdir / "bootloader" / "bootloader.bin").write_bytes(b"BOOT")
+            (bdir / "partition_table" / "partition-table.bin").write_bytes(b"PART")
+            (bdir / "unified_r2.bin").write_bytes(b"APPIMAGE")
+            (bdir / "flash_args").write_text(
+                "--flash-mode dio --flash-freq 80m --flash-size 4MB\n"
+                "0x0 bootloader/bootloader.bin\n"
+                "0x8000 partition_table/partition-table.bin\n"
+                "0x10000 unified_r2.bin\n",
+                encoding="utf-8",
+            )
+            out = root / "out"
+            meta = pkg.stage_s3_bundle(bdir, out, "Test Bundle", "unified_r2.bin")
+            self.assertEqual((out / "bootloader.bin").read_bytes(), b"BOOT")
+            self.assertEqual((out / "partitions.bin").read_bytes(), b"PART")
+            self.assertEqual((out / "Firmware.bin").read_bytes(), b"APPIMAGE")
+            readme = (out / "README.txt").read_text(encoding="utf-8")
+            self.assertIn("0x0", readme)
+            self.assertIn("0x8000", readme)
+            self.assertIn("0x10000", readme)
+            self.assertIn(str(meta["Firmware.bin"]["sha256"]), readme)
 
 
 if __name__ == "__main__":

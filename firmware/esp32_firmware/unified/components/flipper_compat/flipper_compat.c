@@ -1,0 +1,975 @@
+/*
+ * FlipperGotchi Radio OS — Receive-only FlipperGotchi UART compatibility adapter.
+ *
+ * Implements:
+ *   fgcap
+ *   fgradio status | mode sdr|wifi|lte_rx | stop | reset | selftest
+ *   fgsdr config -freq M -rate R -fft B -avg N -gain auto|manual[:]K
+ *   fgsdr spectrum [ms]
+ *   fgsdr power [ms]
+ *   fgsdr snapshot [samples]
+ *   stopscan
+ *   channel -s <1-14>
+ *   sniffbeacon
+ *   scanall
+ *   sniffraw -serial
+ *
+ * All DSP (Hann window, DC removal, radix-2 FFT, IQ8 packing + CRC32) runs on
+ * the ESP32-S3; responses are paced for the 115200-baud Flipper UART link.
+ * Strictly receive-only: zero TX, zero deauth, zero association.
+ *
+ * SPDX-License-Identifier: LicenseRef-MITNC-1.0
+ */
+#include "flipper_compat.h"
+
+#include <ctype.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_rom_crc.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "radio_hal.h"
+#include "sdr_rx.h"
+#include "wifi_rx.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define FC_MIN_BINS      128U
+#define FC_MAX_BINS      512U
+#define FC_MAX_AVG       16U
+#define FC_SNAP_MIN      256U
+#define FC_SNAP_MAX      4096U
+#define FC_SNAP_DEFAULT  2048U
+#define FC_BEACON_RING   16U
+#define FC_DEDUP_SLOTS   32U
+#define FC_MAC_SLOTS     64U
+#define FC_SPECTRUM_LINE (FC_MAX_BINS * 2U + 128U)
+
+typedef enum {
+    FC_MODE_IDLE = 0,
+    FC_MODE_WIFI = 1,
+    FC_MODE_SDR  = 2,
+} fc_mode_t;
+
+static flipper_compat_io_t s_io;
+static fc_mode_t s_mode = FC_MODE_IDLE;
+static uint32_t s_sdr_freq_mhz = 2437U;
+static uint32_t s_sdr_rate_msps = 16U;
+static uint32_t s_sdr_fft_bins = 256U;
+static uint32_t s_sdr_avg = 4U;
+static int32_t s_sdr_gain = SDR_RX_GAIN_AUTO;
+static uint32_t s_sdr_seq;
+static uint8_t s_wifi_channel = 6U;
+
+static const char s_hexd[] = "0123456789abcdef";
+
+static void fc_write_str(const char *s)
+{
+    if (s_io.write_str != NULL) {
+        s_io.write_str(s, s_io.ctx);
+    }
+}
+
+static void fc_write_bytes(const void *data, size_t len)
+{
+    if (s_io.write_bytes != NULL && len > 0U) {
+        s_io.write_bytes(data, len, s_io.ctx);
+    }
+}
+
+static void fc_replyf(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) {
+        return;
+    }
+    if ((size_t)n >= sizeof(buf)) {
+        buf[sizeof(buf) - 1U] = '\0';
+    }
+    fc_write_str(buf);
+}
+
+static bool fc_poll_stop(void)
+{
+    return (s_io.poll_stop != NULL) ? s_io.poll_stop(s_io.ctx) : false;
+}
+
+static bool fc_valid_bins(uint32_t n)
+{
+    return (n >= FC_MIN_BINS) && (n <= FC_MAX_BINS) && ((n & (n - 1U)) == 0U);
+}
+
+static bool fc_valid_rate(uint32_t r)
+{
+    return (r == 80U) || (r == 40U) || (r == 16U);
+}
+
+void flipper_compat_init(const flipper_compat_io_t *io)
+{
+    if (io != NULL) {
+        s_io = *io;
+    }
+    s_mode = FC_MODE_IDLE;
+}
+
+const char *flipper_compat_mode_name(void)
+{
+    switch (s_mode) {
+    case FC_MODE_WIFI: return "WIFI";
+    case FC_MODE_SDR:  return "SDR";
+    default:           return "IDLE";
+    }
+}
+
+/* ---------- Self-contained radix-2 FFT & spectrum code helper ---------- */
+
+typedef struct {
+    float re[FC_MAX_BINS];
+    float im[FC_MAX_BINS];
+    float win[FC_MAX_BINS];
+    float pwr[FC_MAX_BINS];
+    uint32_t bins;
+    bool ok;
+} fc_fft_ws_t;
+
+static void fc_init_hann(fc_fft_ws_t *ws, uint32_t bins)
+{
+    ws->bins = bins;
+    for (uint32_t i = 0; i < bins; i++) {
+        ws->win[i] = 0.5f * (1.0f - cosf((2.0f * (float)M_PI * (float)i) / (float)bins));
+    }
+}
+
+static void fc_radix2_fft(float *re, float *im, uint32_t n)
+{
+    /* Bit-reversal permutation */
+    for (uint32_t i = 1U, j = 0U; i < n; i++) {
+        uint32_t bit = n >> 1U;
+        for (; (j & bit) != 0U; bit >>= 1U) {
+            j ^= bit;
+        }
+        j ^= bit;
+        if (i < j) {
+            float tr = re[i]; re[i] = re[j]; re[j] = tr;
+            float ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+
+    for (uint32_t len = 2U; len <= n; len <<= 1U) {
+        float ang = -2.0f * (float)M_PI / (float)len;
+        float wlen_r = cosf(ang);
+        float wlen_i = sinf(ang);
+        for (uint32_t i = 0U; i < n; i += len) {
+            float wr = 1.0f;
+            float wi = 0.0f;
+            uint32_t half = len >> 1U;
+            for (uint32_t k = 0U; k < half; k++) {
+                uint32_t u = i + k;
+                uint32_t v = u + half;
+                float vr = re[v] * wr - im[v] * wi;
+                float vi = re[v] * wi + im[v] * wr;
+                re[v] = re[u] - vr;
+                im[v] = im[u] - vi;
+                re[u] += vr;
+                im[u] += vi;
+                float nwr = wr * wlen_r - wi * wlen_i;
+                wi = wr * wlen_i + wi * wlen_r;
+                wr = nwr;
+            }
+        }
+    }
+}
+
+/* Map relative linear FFT power (uncalibrated) to 8-bit code [0..255]. */
+static uint8_t fc_power_to_code(float p)
+{
+    if (p <= 1e-6f) {
+        return 0U;
+    }
+    /* Scaled log10 magnitude roughly matching ESP-SDR's 0..255 relative code span. */
+    float db = 10.0f * log10f(p);
+    float code = (db + 10.0f) * 3.0f;
+    if (code <= 0.0f) return 0U;
+    if (code >= 255.0f) return 255U;
+    return (uint8_t)lroundf(code);
+}
+
+static void fc_fft_burst_cb(const uint32_t *words, uint32_t count, int64_t cap_us, void *ctx)
+{
+    (void)cap_us;
+    fc_fft_ws_t *ws = (fc_fft_ws_t *)ctx;
+    uint32_t n = ws->bins;
+    if (count < n) {
+        ws->ok = false;
+        return;
+    }
+    float mean_i = 0.0f;
+    float mean_q = 0.0f;
+    for (uint32_t j = 0; j < n; j++) {
+        mean_i += (float)sdr_rx_unpack_i(words[j]);
+        mean_q += (float)sdr_rx_unpack_q(words[j]);
+    }
+    mean_i /= (float)n;
+    mean_q /= (float)n;
+
+    for (uint32_t j = 0; j < n; j++) {
+        float iv = ((float)sdr_rx_unpack_i(words[j]) - mean_i) * ws->win[j];
+        float qv = ((float)sdr_rx_unpack_q(words[j]) - mean_q) * ws->win[j];
+        ws->re[j] = iv;
+        ws->im[j] = qv;
+    }
+    fc_radix2_fft(ws->re, ws->im, n);
+
+    float inv_n2 = 1.0f / ((float)n * (float)n);
+    uint32_t half = n >> 1U;
+    for (uint32_t j = 0; j < n; j++) {
+        uint32_t src = (j + half) & (n - 1U); /* fftshift: DC at center bin */
+        ws->pwr[j] += (ws->re[src] * ws->re[src] + ws->im[src] * ws->im[src]) * inv_n2;
+    }
+    ws->ok = true;
+}
+
+static bool fc_acquire_avg_spectrum(sdr_rx_session_t *sess, fc_fft_ws_t *ws, uint32_t avg)
+{
+    memset(ws->pwr, 0, ws->bins * sizeof(float));
+    for (uint32_t a = 0; a < avg; a++) {
+        ws->ok = false;
+        esp_err_t err = sdr_rx_session_capture(sess, ws->bins, fc_fft_burst_cb, ws, NULL, NULL);
+        if (err != ESP_OK || !ws->ok) {
+            return false;
+        }
+    }
+    float inv_a = 1.0f / (float)avg;
+    for (uint32_t j = 0; j < ws->bins; j++) {
+        ws->pwr[j] *= inv_a;
+    }
+    return true;
+}
+
+/* ---------- fgsdr handlers ---------- */
+
+static void fc_handle_fgsdr_config(char *args)
+{
+    uint32_t new_freq = s_sdr_freq_mhz;
+    uint32_t new_rate = s_sdr_rate_msps;
+    uint32_t new_fft = s_sdr_fft_bins;
+    uint32_t new_avg = s_sdr_avg;
+    int32_t new_gain = s_sdr_gain;
+
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (strcmp(tok, "-freq") == 0 || strcmp(tok, "-rate") == 0 ||
+            strcmp(tok, "-fft") == 0 || strcmp(tok, "-avg") == 0 || strcmp(tok, "-gain") == 0) {
+            char *val = strtok_r(NULL, " \t", &save);
+            if (val == NULL) {
+                fc_write_str("FGSDR ERR args\n");
+                return;
+            }
+            if (strcmp(tok, "-freq") == 0) {
+                char *end = NULL;
+                unsigned long v = strtoul(val, &end, 10);
+                if (end == val || *end != '\0' || v < SDR_RX_FREQ_MIN_MHZ || v > SDR_RX_FREQ_MAX_MHZ) {
+                    fc_write_str("FGSDR ERR freq\n");
+                    return;
+                }
+                new_freq = (uint32_t)v;
+            } else if (strcmp(tok, "-rate") == 0) {
+                char *end = NULL;
+                unsigned long v = strtoul(val, &end, 10);
+                if (end == val || *end != '\0' || !fc_valid_rate((uint32_t)v)) {
+                    fc_write_str("FGSDR ERR rate\n");
+                    return;
+                }
+                new_rate = (uint32_t)v;
+            } else if (strcmp(tok, "-fft") == 0) {
+                char *end = NULL;
+                unsigned long v = strtoul(val, &end, 10);
+                if (end == val || *end != '\0' || !fc_valid_bins((uint32_t)v)) {
+                    fc_write_str("FGSDR ERR fft\n");
+                    return;
+                }
+                new_fft = (uint32_t)v;
+            } else if (strcmp(tok, "-avg") == 0) {
+                char *end = NULL;
+                unsigned long v = strtoul(val, &end, 10);
+                if (end == val || *end != '\0' || v < 1UL || v > FC_MAX_AVG) {
+                    fc_write_str("FGSDR ERR avg\n");
+                    return;
+                }
+                new_avg = (uint32_t)v;
+            } else { /* -gain auto | manual:K | manualK */
+                if (strcmp(val, "auto") == 0) {
+                    new_gain = SDR_RX_GAIN_AUTO;
+                } else if (strncmp(val, "manual", 6) == 0) {
+                    const char *num = val + 6;
+                    if (*num == ':') num++;
+                    char *end = NULL;
+                    long v = strtol(num, &end, 10);
+                    if (end == num || *end != '\0' || v < 0L || v > SDR_RX_GAIN_MAX) {
+                        fc_write_str("FGSDR ERR gain\n");
+                        return;
+                    }
+                    new_gain = (int32_t)v;
+                } else {
+                    fc_write_str("FGSDR ERR gain\n");
+                    return;
+                }
+            }
+        } else {
+            fc_write_str("FGSDR ERR args\n");
+            return;
+        }
+    }
+
+    s_sdr_freq_mhz = new_freq;
+    s_sdr_rate_msps = new_rate;
+    s_sdr_fft_bins = new_fft;
+    s_sdr_avg = new_avg;
+    s_sdr_gain = new_gain;
+    fc_replyf("FGSDR CONFIG FREQ:%" PRIu32 " RATE:%" PRIu32 " FFT:%" PRIu32 " AVG:%" PRIu32 "\n",
+              s_sdr_freq_mhz, s_sdr_rate_msps, s_sdr_fft_bins, s_sdr_avg);
+}
+
+static void fc_handle_fgsdr_spectrum(uint32_t ms)
+{
+    fc_fft_ws_t *ws = (fc_fft_ws_t *)calloc(1U, sizeof(fc_fft_ws_t));
+    char *line = (char *)malloc(FC_SPECTRUM_LINE);
+    if (ws == NULL || line == NULL) {
+        free(ws);
+        free(line);
+        fc_write_str("FGSDR ERR oom\n");
+        return;
+    }
+    fc_init_hann(ws, s_sdr_fft_bins);
+
+    sdr_rx_session_t sess;
+    if (sdr_rx_session_open(&sess, s_sdr_freq_mhz, s_sdr_rate_msps, s_sdr_gain) != ESP_OK) {
+        free(ws);
+        free(line);
+        fc_write_str("FGSDR ERR acquire\n");
+        return;
+    }
+    s_mode = FC_MODE_SDR;
+
+    bool ok = true;
+    int64_t start_us = esp_timer_get_time();
+    do {
+        if (!fc_acquire_avg_spectrum(&sess, ws, s_sdr_avg)) {
+            fc_write_str("FGSDR ERR acquire\n");
+            ok = false;
+            break;
+        }
+        int hdr = snprintf(line, FC_SPECTRUM_LINE,
+                           "FGSDR SPECTRUM SEQ:%" PRIu32 " BINS:%" PRIu32
+                           " RATE:%" PRIu32 " FREQ:%" PRIu32 " DATA:",
+                           s_sdr_seq++, s_sdr_fft_bins, s_sdr_rate_msps, s_sdr_freq_mhz);
+        if (hdr < 0) {
+            ok = false;
+            break;
+        }
+        size_t pos = (size_t)hdr;
+        for (uint32_t j = 0; j < s_sdr_fft_bins; j++) {
+            uint8_t code = fc_power_to_code(ws->pwr[j]);
+            line[pos++] = s_hexd[code >> 4U];
+            line[pos++] = s_hexd[code & 0x0fU];
+        }
+        line[pos++] = '\n';
+        line[pos] = '\0';
+        fc_write_str(line);
+
+        if (fc_poll_stop()) {
+            break;
+        }
+        /* Pace at <= ~5 FPS to protect the 115200-baud Flipper RX buffer. */
+        vTaskDelay(pdMS_TO_TICKS(200));
+        if (fc_poll_stop()) {
+            break;
+        }
+    } while (ms == 0U || (esp_timer_get_time() - start_us) < (int64_t)ms * 1000LL);
+
+    (void)sdr_rx_session_close(&sess, ok, ok ? "fgsdr_spectrum" : "fgsdr_spectrum_err", NULL);
+    free(ws);
+    free(line);
+    if (ok) {
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+    }
+}
+
+static void fc_handle_fgsdr_power(uint32_t ms)
+{
+    fc_fft_ws_t *ws = (fc_fft_ws_t *)calloc(1U, sizeof(fc_fft_ws_t));
+    if (ws == NULL) {
+        fc_write_str("FGSDR ERR oom\n");
+        return;
+    }
+    fc_init_hann(ws, s_sdr_fft_bins);
+
+    sdr_rx_session_t sess;
+    if (sdr_rx_session_open(&sess, s_sdr_freq_mhz, s_sdr_rate_msps, s_sdr_gain) != ESP_OK) {
+        free(ws);
+        fc_write_str("FGSDR ERR acquire\n");
+        return;
+    }
+    s_mode = FC_MODE_SDR;
+
+    bool ok = true;
+    uint64_t sum = 0U;
+    uint64_t count = 0U;
+    uint32_t peak = 0U;
+    int64_t start_us = esp_timer_get_time();
+    do {
+        if (!fc_acquire_avg_spectrum(&sess, ws, 1U)) {
+            fc_write_str("FGSDR ERR acquire\n");
+            ok = false;
+            break;
+        }
+        for (uint32_t j = 0; j < s_sdr_fft_bins; j++) {
+            uint8_t code = fc_power_to_code(ws->pwr[j]);
+            sum += code;
+            count++;
+            if (code > peak) {
+                peak = code;
+            }
+        }
+        if (fc_poll_stop()) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    } while (ms == 0U || (esp_timer_get_time() - start_us) < (int64_t)ms * 1000LL);
+
+    (void)sdr_rx_session_close(&sess, ok, ok ? "fgsdr_power" : "fgsdr_power_err", NULL);
+    free(ws);
+
+    if (ok) {
+        uint32_t mean = (count > 0U) ? (uint32_t)((sum + count / 2U) / count) : 0U;
+        fc_replyf("FGSDR POWER MEAN:%" PRIu32 " PEAK:%" PRIu32 " UNIT:CODE\n", mean, peak);
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+    }
+}
+
+typedef struct {
+    int8_t *iq8;
+    uint32_t count;
+    uint32_t crc32;
+    int64_t cap_us;
+} fc_snap_ctx_t;
+
+static int8_t fc_clamp_i8(int32_t v)
+{
+    if (v > 127) return 127;
+    if (v < -128) return -128;
+    return (int8_t)v;
+}
+
+static void fc_snap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap_us, void *ctx)
+{
+    fc_snap_ctx_t *sc = (fc_snap_ctx_t *)ctx;
+    sc->count = count;
+    sc->cap_us = cap_us;
+    for (uint32_t k = 0; k < count; k++) {
+        int32_t iv = ((int32_t)sdr_rx_unpack_i(words[k])) >> 2;
+        /* ESP-SDR wire convention: Q is negated on the wire. */
+        int32_t qv = -(((int32_t)sdr_rx_unpack_q(words[k])) >> 2);
+        sc->iq8[2U * k] = fc_clamp_i8(iv);
+        sc->iq8[2U * k + 1U] = fc_clamp_i8(qv);
+    }
+    sc->crc32 = esp_rom_crc32_le(0U, (const uint8_t *)sc->iq8, count * 2U);
+}
+
+static void fc_handle_fgsdr_snapshot(uint32_t samples)
+{
+    if (samples < FC_SNAP_MIN || samples > FC_SNAP_MAX) {
+        fc_write_str("FGSDR ERR samples\n");
+        return;
+    }
+    int8_t *buf = (int8_t *)malloc((size_t)samples * 2U);
+    if (buf == NULL) {
+        fc_write_str("FGSDR ERR oom\n");
+        return;
+    }
+    fc_snap_ctx_t sc = {.iq8 = buf};
+    sdr_rx_result_t res;
+    s_mode = FC_MODE_SDR;
+    esp_err_t err = sdr_rx_capture_cb(s_sdr_freq_mhz, samples, s_sdr_rate_msps,
+                                      s_sdr_gain, fc_snap_burst_cb, &sc, &res);
+    if (err != ESP_OK) {
+        free(buf);
+        fc_write_str("FGSDR ERR capture\n");
+        return;
+    }
+
+    fc_replyf("FGSDR SNAPSHOT SAMPLES:%" PRIu32 " RATE:%" PRIu32 " FREQ:%" PRIu32 "\n",
+              samples, s_sdr_rate_msps, s_sdr_freq_mhz);
+    fc_replyf("DATA %" PRIu32 " %08" PRIx32 " %" PRId64 "\n",
+              sc.count, sc.crc32, sc.cap_us);
+
+    size_t total = (size_t)sc.count * 2U;
+    for (size_t off = 0; off < total; off += 256U) {
+        size_t chunk = (total - off > 256U) ? 256U : (total - off);
+        fc_write_bytes((const uint8_t *)buf + off, chunk);
+    }
+    free(buf);
+    fc_write_str("FGRADIO DONE STATUS:OK\n");
+}
+
+/* ---------- Passive Wi-Fi Marauder-compatible handlers ---------- */
+
+typedef struct {
+    int8_t rssi;
+    uint8_t ch;
+    uint8_t bssid[6];
+    char ssid[33];
+} fc_beacon_item_t;
+
+typedef struct {
+    portMUX_TYPE mux;
+    fc_beacon_item_t ring[FC_BEACON_RING];
+    uint8_t head;
+    uint8_t tail;
+} fc_beacon_state_t;
+
+static fc_beacon_state_t s_bcn = {.mux = portMUX_INITIALIZER_UNLOCKED};
+
+static void fc_sanitize_ssid(const uint8_t *src, uint8_t len, char *out, size_t cap)
+{
+    if (len >= cap) len = (uint8_t)(cap - 1U);
+    size_t o = 0;
+    for (uint8_t i = 0; i < len; i++) {
+        uint8_t c = src[i];
+        out[o++] = (c >= 32U && c <= 126U) ? (char)c : '?';
+    }
+    out[o] = '\0';
+}
+
+static void fc_beacon_pkt_cb(const void *buf, int pkt_type, void *ctx)
+{
+    (void)ctx;
+    if (pkt_type != (int)WIFI_PKT_MGMT || buf == NULL) {
+        return;
+    }
+    const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+    const uint8_t *p = pkt->payload;
+    uint32_t len = pkt->rx_ctrl.sig_len;
+    if (len < 38U) {
+        return;
+    }
+    /* Beacon frame: type=0 (mgmt), subtype=8 (0x80) */
+    if ((p[0] & 0xfcU) != 0x80U) {
+        return;
+    }
+    fc_beacon_item_t item;
+    memset(&item, 0, sizeof(item));
+    item.rssi = (int8_t)pkt->rx_ctrl.rssi;
+    item.ch = pkt->rx_ctrl.channel;
+    memcpy(item.bssid, p + 16, 6);
+
+    /* Walk tagged parameters starting at offset 36 (24 hdr + 12 fixed fields). */
+    size_t off = 36U;
+    bool got_ssid = false;
+    while (off + 2U <= len) {
+        uint8_t tag = p[off];
+        uint8_t tlen = p[off + 1U];
+        if (off + 2U + tlen > len) {
+            break;
+        }
+        if (tag == 0U) {
+            fc_sanitize_ssid(p + off + 2U, tlen, item.ssid, sizeof(item.ssid));
+            got_ssid = true;
+            break;
+        }
+        off += 2U + tlen;
+    }
+    if (!got_ssid) {
+        item.ssid[0] = '\0';
+    }
+
+    portENTER_CRITICAL(&s_bcn.mux);
+    uint8_t next = (uint8_t)((s_bcn.head + 1U) % FC_BEACON_RING);
+    if (next != s_bcn.tail) {
+        s_bcn.ring[s_bcn.head] = item;
+        s_bcn.head = next;
+    }
+    portEXIT_CRITICAL(&s_bcn.mux);
+}
+
+static bool fc_beacon_pop(fc_beacon_item_t *out)
+{
+    bool got = false;
+    portENTER_CRITICAL(&s_bcn.mux);
+    if (s_bcn.tail != s_bcn.head) {
+        *out = s_bcn.ring[s_bcn.tail];
+        s_bcn.tail = (uint8_t)((s_bcn.tail + 1U) % FC_BEACON_RING);
+        got = true;
+    }
+    portEXIT_CRITICAL(&s_bcn.mux);
+    return got;
+}
+
+typedef struct {
+    uint8_t bssid[6];
+    uint8_t ch;
+    int64_t last_ms;
+    bool used;
+} fc_dedup_entry_t;
+
+static bool fc_should_emit_beacon(fc_dedup_entry_t *tbl, const fc_beacon_item_t *it, int64_t now_ms, int64_t min_interval_ms)
+{
+    int free_idx = -1;
+    int oldest_idx = 0;
+    for (int i = 0; i < (int)FC_DEDUP_SLOTS; i++) {
+        if (!tbl[i].used) {
+            if (free_idx < 0) free_idx = i;
+            continue;
+        }
+        if (tbl[i].ch == it->ch && memcmp(tbl[i].bssid, it->bssid, 6) == 0) {
+            if (now_ms - tbl[i].last_ms < min_interval_ms) {
+                return false;
+            }
+            tbl[i].last_ms = now_ms;
+            return true;
+        }
+        if (tbl[i].last_ms < tbl[oldest_idx].last_ms) {
+            oldest_idx = i;
+        }
+    }
+    int slot = (free_idx >= 0) ? free_idx : oldest_idx;
+    tbl[slot].used = true;
+    tbl[slot].ch = it->ch;
+    memcpy(tbl[slot].bssid, it->bssid, 6);
+    tbl[slot].last_ms = now_ms;
+    return true;
+}
+
+static void fc_drain_beacons(fc_dedup_entry_t *tbl, bool emit_list_ap, int64_t min_interval_ms)
+{
+    fc_beacon_item_t it;
+    while (fc_beacon_pop(&it)) {
+        int64_t now_ms = esp_timer_get_time() / 1000LL;
+        if (!fc_should_emit_beacon(tbl, &it, now_ms, min_interval_ms)) {
+            continue;
+        }
+        const char *ssid = (it.ssid[0] != '\0') ? it.ssid : "<hidden>";
+        fc_replyf("%d Ch: %u %02x:%02x:%02x:%02x:%02x:%02x ESSID: %s\n",
+                  (int)it.rssi, (unsigned)it.ch,
+                  it.bssid[0], it.bssid[1], it.bssid[2],
+                  it.bssid[3], it.bssid[4], it.bssid[5], ssid);
+        if (emit_list_ap) {
+            fc_replyf("[CH:%u] %s %d\n", (unsigned)it.ch, ssid, (int)it.rssi);
+        }
+    }
+}
+
+static void fc_handle_wifi_beacons(bool hop_all)
+{
+    portENTER_CRITICAL(&s_bcn.mux);
+    s_bcn.head = 0U;
+    s_bcn.tail = 0U;
+    portEXIT_CRITICAL(&s_bcn.mux);
+
+    fc_dedup_entry_t *tbl = (fc_dedup_entry_t *)calloc(FC_DEDUP_SLOTS, sizeof(fc_dedup_entry_t));
+    if (tbl == NULL) {
+        fc_write_str("FGRADIO ERR oom\n");
+        return;
+    }
+
+    uint8_t cur_ch = hop_all ? 1U : s_wifi_channel;
+    if (wifi_rx_session_start(cur_ch, fc_beacon_pkt_cb, NULL, NULL) != ESP_OK) {
+        free(tbl);
+        fc_write_str("FGRADIO ERR wifi_busy\n");
+        return;
+    }
+    s_mode = FC_MODE_WIFI;
+
+    int64_t last_hop_ms = esp_timer_get_time() / 1000LL;
+    for (;;) {
+        if (fc_poll_stop()) {
+            break;
+        }
+        fc_drain_beacons(tbl, hop_all, hop_all ? 2000LL : 500LL);
+        if (hop_all) {
+            int64_t now_ms = esp_timer_get_time() / 1000LL;
+            if (now_ms - last_hop_ms >= 250LL) {
+                cur_ch = (uint8_t)((cur_ch % 14U) + 1U);
+                (void)wifi_rx_session_set_channel(cur_ch);
+                last_hop_ms = now_ms;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    (void)wifi_rx_session_stop(true, hop_all ? "scanall_stop" : "sniffbeacon_stop", NULL);
+    free(tbl);
+    fc_write_str("FGRADIO DONE STATUS:OK\n");
+}
+
+typedef struct {
+    portMUX_TYPE mux;
+    uint32_t mgmt;
+    uint32_t ctrl;
+    uint32_t data;
+    uint32_t eapol;
+    int32_t rssi_min;
+    int32_t rssi_max;
+    int64_t rssi_sum;
+    uint32_t rssi_count;
+    uint32_t tx_hashes[FC_MAC_SLOTS];
+    uint32_t rx_hashes[FC_MAC_SLOTS];
+    uint32_t tx_uniq;
+    uint32_t rx_uniq;
+} fc_pkt_stats_t;
+
+static fc_pkt_stats_t s_pkt = {.mux = portMUX_INITIALIZER_UNLOCKED};
+
+static uint32_t fc_mac_hash(const uint8_t *m)
+{
+    uint32_t h = 2166136261U;
+    for (int i = 0; i < 6; i++) {
+        h ^= m[i];
+        h *= 16777619U;
+    }
+    return (h == 0U) ? 1U : h;
+}
+
+static void fc_track_mac(uint32_t *slots, uint32_t *count, const uint8_t *mac)
+{
+    uint32_t h = fc_mac_hash(mac);
+    for (uint32_t i = 0; i < FC_MAC_SLOTS; i++) {
+        if (slots[i] == h) return;
+        if (slots[i] == 0U) {
+            slots[i] = h;
+            (*count)++;
+            return;
+        }
+    }
+}
+
+static void fc_pkt_reset(void)
+{
+    portENTER_CRITICAL(&s_pkt.mux);
+    s_pkt.mgmt = 0U;
+    s_pkt.ctrl = 0U;
+    s_pkt.data = 0U;
+    s_pkt.eapol = 0U;
+    s_pkt.rssi_min = 127;
+    s_pkt.rssi_max = -128;
+    s_pkt.rssi_sum = 0;
+    s_pkt.rssi_count = 0U;
+    memset(s_pkt.tx_hashes, 0, sizeof(s_pkt.tx_hashes));
+    memset(s_pkt.rx_hashes, 0, sizeof(s_pkt.rx_hashes));
+    s_pkt.tx_uniq = 0U;
+    s_pkt.rx_uniq = 0U;
+    portEXIT_CRITICAL(&s_pkt.mux);
+}
+
+static bool fc_is_eapol(const uint8_t *p, uint32_t len)
+{
+    if (len < 34U) return false;
+    uint32_t hdr = ((p[0] & 0x80U) != 0U) ? 26U : 24U;
+    if (len < hdr + 8U) return false;
+    /* LLC/SNAP header: AA AA 03 00 00 00 88 8E */
+    return p[hdr] == 0xaaU && p[hdr + 1U] == 0xaaU && p[hdr + 2U] == 0x03U &&
+           p[hdr + 6U] == 0x88U && p[hdr + 7U] == 0x8eU;
+}
+
+static void fc_raw_pkt_cb(const void *buf, int pkt_type, void *ctx)
+{
+    (void)ctx;
+    if (buf == NULL) return;
+    const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+    const uint8_t *p = pkt->payload;
+    uint32_t len = pkt->rx_ctrl.sig_len;
+    int32_t rssi = pkt->rx_ctrl.rssi;
+
+    portENTER_CRITICAL(&s_pkt.mux);
+    if (pkt_type == (int)WIFI_PKT_MGMT) {
+        s_pkt.mgmt++;
+    } else if (pkt_type == (int)WIFI_PKT_CTRL) {
+        s_pkt.ctrl++;
+    } else if (pkt_type == (int)WIFI_PKT_DATA) {
+        s_pkt.data++;
+        if (fc_is_eapol(p, len)) {
+            s_pkt.eapol++;
+        }
+    }
+    if (len >= 16U) {
+        fc_track_mac(s_pkt.rx_hashes, &s_pkt.rx_uniq, p + 4);
+        fc_track_mac(s_pkt.tx_hashes, &s_pkt.tx_uniq, p + 10);
+    }
+    if (rssi < s_pkt.rssi_min) s_pkt.rssi_min = rssi;
+    if (rssi > s_pkt.rssi_max) s_pkt.rssi_max = rssi;
+    s_pkt.rssi_sum += rssi;
+    s_pkt.rssi_count++;
+    portEXIT_CRITICAL(&s_pkt.mux);
+}
+
+static void fc_handle_sniffraw(void)
+{
+    fc_pkt_reset();
+    if (wifi_rx_session_start(s_wifi_channel, fc_raw_pkt_cb, NULL, NULL) != ESP_OK) {
+        fc_write_str("FGRADIO ERR wifi_busy\n");
+        return;
+    }
+    s_mode = FC_MODE_WIFI;
+
+    int64_t last_emit_ms = esp_timer_get_time() / 1000LL;
+    for (;;) {
+        if (fc_poll_stop()) {
+            break;
+        }
+        int64_t now_ms = esp_timer_get_time() / 1000LL;
+        if (now_ms - last_emit_ms >= 1000LL) {
+            last_emit_ms = now_ms;
+            portENTER_CRITICAL(&s_pkt.mux);
+            fc_pkt_stats_t snap = s_pkt;
+            portEXIT_CRITICAL(&s_pkt.mux);
+
+            int32_t rmin = (snap.rssi_count > 0U) ? snap.rssi_min : 0;
+            int32_t rmax = (snap.rssi_count > 0U) ? snap.rssi_max : 0;
+            int32_t rmean = (snap.rssi_count > 0U)
+                                ? (int32_t)(snap.rssi_sum / (int64_t)snap.rssi_count)
+                                : 0;
+            fc_replyf("FGPKT_SUM CH:%u MGMT:%" PRIu32 " CTRL:%" PRIu32 " DATA:%" PRIu32
+                      " EAPOL:%" PRIu32 " FCS_FAIL:0 UNIQUE_TX:%" PRIu32 " UNIQUE_RX:%" PRIu32
+                      " RSSI_MIN:%" PRId32 " RSSI_MAX:%" PRId32 " RSSI_MEAN:%" PRId32 "\n",
+                      (unsigned)s_wifi_channel, snap.mgmt, snap.ctrl, snap.data,
+                      snap.eapol, snap.tx_uniq, snap.rx_uniq, rmin, rmax, rmean);
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    (void)wifi_rx_session_stop(true, "sniffraw_stop", NULL);
+    fc_write_str("FGRADIO DONE STATUS:OK\n");
+}
+
+/* ---------- Top-level Flipper command dispatcher ---------- */
+
+bool flipper_compat_handle_line(char *line)
+{
+    if (line == NULL || line[0] == '\0') {
+        return false;
+    }
+
+    if (strcmp(line, "fgcap") == 0) {
+        fc_write_str("FGCAP API:2 CHIP:ESP32S3 SDR:1 LTE_RX:0 FLAGS:CSI,SDR\n");
+        return true;
+    }
+
+    if (strcmp(line, "stopscan") == 0) {
+        /* Idempotent when idle; active scans catch stopscan inside poll_stop(). */
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+        return true;
+    }
+
+    if (strcmp(line, "fgradio status") == 0) {
+        fc_replyf("FGRADIO MODE:%s STATE:READY\n", flipper_compat_mode_name());
+        return true;
+    }
+    if (strcmp(line, "fgradio mode sdr") == 0) {
+        s_mode = FC_MODE_SDR;
+        fc_write_str("FGRADIO MODE:SDR STATE:READY\n");
+        return true;
+    }
+    if (strcmp(line, "fgradio mode wifi") == 0) {
+        s_mode = FC_MODE_WIFI;
+        fc_write_str("FGRADIO MODE:WIFI STATE:READY\n");
+        return true;
+    }
+    if (strcmp(line, "fgradio mode lte_rx") == 0) {
+        fc_write_str("FGRADIO ERR MODE_UNSUPPORTED\n");
+        return true;
+    }
+    if (strcmp(line, "fgradio stop") == 0 || strcmp(line, "fgradio reset") == 0) {
+        if (strcmp(line, "fgradio reset") == 0) {
+            s_mode = FC_MODE_IDLE;
+        }
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+        return true;
+    }
+    if (strcmp(line, "fgradio selftest") == 0) {
+        radio_hal_status_t st;
+        radio_hal_get_status(&st);
+        if (st.owner == RADIO_OWNER_IDLE && st.guard.all_ok) {
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+        } else {
+            fc_write_str("FGRADIO ERR SELFTEST\n");
+        }
+        return true;
+    }
+    if (strncmp(line, "fgradio", 7) == 0 && (line[7] == '\0' || line[7] == ' ')) {
+        fc_write_str("FGRADIO ERR ARG\n");
+        return true;
+    }
+
+    if (strncmp(line, "fgsdr config", 12) == 0 && (line[12] == '\0' || line[12] == ' ')) {
+        fc_handle_fgsdr_config(line + 12);
+        return true;
+    }
+    if (strncmp(line, "fgsdr spectrum", 14) == 0 && (line[14] == '\0' || line[14] == ' ')) {
+        uint32_t ms = 0U;
+        if (line[14] == ' ') {
+            ms = (uint32_t)strtoul(line + 15, NULL, 10);
+        }
+        fc_handle_fgsdr_spectrum(ms);
+        return true;
+    }
+    if (strncmp(line, "fgsdr power", 11) == 0 && (line[11] == '\0' || line[11] == ' ')) {
+        uint32_t ms = 0U;
+        if (line[11] == ' ') {
+            ms = (uint32_t)strtoul(line + 12, NULL, 10);
+        }
+        fc_handle_fgsdr_power(ms);
+        return true;
+    }
+    if (strncmp(line, "fgsdr snapshot", 14) == 0 && (line[14] == '\0' || line[14] == ' ')) {
+        uint32_t samples = FC_SNAP_DEFAULT;
+        if (line[14] == ' ') {
+            samples = (uint32_t)strtoul(line + 15, NULL, 10);
+        }
+        fc_handle_fgsdr_snapshot(samples);
+        return true;
+    }
+    if (strncmp(line, "fgsdr", 5) == 0 && (line[5] == '\0' || line[5] == ' ')) {
+        fc_write_str("FGSDR ERR ARG\n");
+        return true;
+    }
+
+    if (strncmp(line, "channel -s ", 11) == 0) {
+        char *end = NULL;
+        unsigned long ch = strtoul(line + 11, &end, 10);
+        if (end == line + 11 || *end != '\0' || ch < 1UL || ch > 14UL) {
+            fc_write_str("FGRADIO ERR CHANNEL\n");
+            return true;
+        }
+        s_wifi_channel = (uint8_t)ch;
+        fc_replyf("Channel set to %u\n", (unsigned)s_wifi_channel);
+        return true;
+    }
+    if (strcmp(line, "sniffbeacon") == 0) {
+        fc_handle_wifi_beacons(false);
+        return true;
+    }
+    if (strcmp(line, "scanall") == 0) {
+        fc_handle_wifi_beacons(true);
+        return true;
+    }
+    if (strcmp(line, "sniffraw -serial") == 0 || strcmp(line, "sniffraw") == 0) {
+        fc_handle_sniffraw();
+        return true;
+    }
+
+    return false;
+}

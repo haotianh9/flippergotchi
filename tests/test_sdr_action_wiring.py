@@ -93,6 +93,35 @@ class SdrActionWiringTest(unittest.TestCase):
         self.assertIn("SDR (receive-only)", app)
         self.assertIn("IQ Snapshot: 2048 samples, CRC-checked", app)
 
+    def test_unified_fgcap_parses_both_sdr_and_telemetry_without_clobber(self) -> None:
+        app = _read("flippergotchi.c")
+        cap = _read("services/capability_state.c")
+        parser = _read("services/telemetry_parser.c")
+        sdr = _read("services/sdr_session.c")
+
+        # 1. process_line_locked updates SDR capability and falls straight through
+        #    to telemetry parsing with no early return in the FGCAP branch.
+        branch_start = app.index("if(sdr_session_parse_fgcap(line, &sdr_cap))")
+        telemetry_call = app.index("flippergotchi_telemetry_parse_line(line, &telemetry)", branch_start)
+        branch = app[branch_start:telemetry_call]
+        self.assertIn("flippergotchi_capability_state_update_sdr(&app->capabilities, sdr_cap.sdr);", branch)
+        self.assertNotIn("return;", branch)
+
+        # 2. telemetry capability update must not clobber state->sdr.
+        fn_start = cap.index("void flippergotchi_capability_state_update_from_telemetry")
+        fn_end = cap.index("bool flippergotchi_capability_state_supports", fn_start)
+        self.assertNotIn("state->sdr", cap[fn_start:fn_end])
+
+        # 3. Both parsers accept a prefixed unified line:
+        #    "FGCAP API:2 CHIP:ESP32S3 SDR:1 LTE_RX:0 FLAGS:CSI,SDR"
+        self.assertIn('flippergotchi_find_record_start(line, "FGCAP API:")', parser)
+        self.assertIn('sscanf(line, "FGCAP API:%d", &api_version)', parser)
+        self.assertIn('strstr(line, "CSI")', parser)
+        self.assertIn("find_record(", sdr)
+        self.assertIn('find_record(line, "FGCAP")', sdr)
+        self.assertIn('find_record(line, "FGSDR CONFIG")', sdr)
+        self.assertIn('read_u32(rec, "SDR:", &sdr)', sdr)
+
 
 if __name__ == "__main__":
     unittest.main()

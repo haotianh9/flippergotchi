@@ -31,6 +31,7 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+#include "flipper_compat.h"
 #include "radio_hal.h"
 #include "sdr_rx.h"
 #include "wifi_rx.h"
@@ -40,6 +41,51 @@
 #define LINE_MAX_LEN 256U
 
 static uint32_t s_boot_id;
+static char s_poll_line[LINE_MAX_LEN];
+static size_t s_poll_pos;
+
+static void uart_write_all(const void *data, size_t len, void *ctx)
+{
+    (void)ctx;
+    if (len == 0U) {
+        return;
+    }
+    (void)uart_write_bytes(CONSOLE_UART, data, len);
+    (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(500));
+}
+
+static void uart_write_str(const char *s, void *ctx)
+{
+    if (s != NULL) {
+        uart_write_all(s, strlen(s), ctx);
+    }
+}
+
+static bool uart_poll_stop(void *ctx)
+{
+    (void)ctx;
+    uint8_t ch = 0;
+    while (uart_read_bytes(CONSOLE_UART, &ch, 1, 0) > 0) {
+        if (ch == '\r') {
+            continue;
+        }
+        if (ch == '\n') {
+            s_poll_line[s_poll_pos] = '\0';
+            s_poll_pos = 0U;
+            if (strcmp(s_poll_line, "stopscan") == 0 ||
+                strcmp(s_poll_line, "fgradio stop") == 0) {
+                return true;
+            }
+            continue;
+        }
+        if (s_poll_pos + 1U < sizeof(s_poll_line)) {
+            s_poll_line[s_poll_pos++] = (char)ch;
+        } else {
+            s_poll_pos = 0U;
+        }
+    }
+    return false;
+}
 
 static void replyf(const char *fmt, ...)
 {
@@ -412,6 +458,10 @@ static void handle_line(char *line)
         return;
     }
 
+    if (flipper_compat_handle_line(line)) {
+        return;
+    }
+
     char *sp = strpbrk(line, " \t");
     char *args = NULL;
     if (sp != NULL) {
@@ -474,6 +524,14 @@ void app_main(void)
     s_boot_id = esp_random();
     ESP_ERROR_CHECK(radio_hal_init());
     ESP_ERROR_CHECK(wifi_rx_init());
+
+    flipper_compat_io_t fc_io = {
+        .write_bytes = uart_write_all,
+        .write_str = uart_write_str,
+        .poll_stop = uart_poll_stop,
+        .ctx = NULL,
+    };
+    flipper_compat_init(&fc_io);
 
     cmd_uinfo();
 
