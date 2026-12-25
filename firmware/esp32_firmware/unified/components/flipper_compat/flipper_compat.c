@@ -975,6 +975,42 @@ bool flipper_compat_handle_line(char *line)
         return true;
     }
 
+    if (strncmp(line, "ble -start", 10) == 0 && (line[10] == '\0' || line[10] == ' ')) {
+        uint32_t ms = 3000U;
+        if (line[10] == ' ') {
+            const char *p = line + 11;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p != '\0') {
+                char *end = NULL;
+                unsigned long v = strtoul(p, &end, 10);
+                if (end == p || (*end != '\0' && *end != ' ' && *end != '\t') ||
+                    v < 500UL || v > 15000UL) {
+                    fc_write_str("FGRADIO ERR ARG\n");
+                    return true;
+                }
+                ms = (uint32_t)v;
+            }
+        }
+        if (!ble_rx_is_enabled()) {
+            fc_write_str("FGRADIO ERR BLE_DISABLED\n");
+            return true;
+        }
+        ble_rx_result_t br;
+        esp_err_t err = ble_rx_run(ms, &br);
+        if (err != ESP_OK || !br.ok) {
+            fc_write_str("FGRADIO ERR BLE_BUSY\n");
+            return true;
+        }
+        int32_t rmean = (br.rssi_count > 0U)
+                            ? (int32_t)(br.rssi_sum / (int64_t)br.rssi_count)
+                            : 0;
+        fc_replyf("BLE_SUM ADV:%" PRIu32 " UNIQ:%" PRIu32
+                  " RSSI_MIN:%" PRId32 " RSSI_MAX:%" PRId32 " RSSI_MEAN:%" PRId32 "\n",
+                  br.adv_count, br.unique_addr_count, br.rssi_min, br.rssi_max, rmean);
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+        return true;
+    }
+
     if (strcmp(line, "fgradio status") == 0) {
         fc_replyf("FGRADIO MODE:%s STATE:READY\n", flipper_compat_mode_name());
         return true;

@@ -40,6 +40,7 @@ R7_PREFIXES = (
     "CSI_SUM",
     "ULTE_PSS_SELFTEST",
     "ULTE_CELL_SELFTEST",
+    "ULTE_MIB_SELFTEST",
     "UNR_SYNC_SELFTEST",
     "ULTE_SCAN",
     "UNR_SCAN",
@@ -49,6 +50,8 @@ R7_PREFIXES = (
     "UOBS",
     "UOBS_SELFTEST",
     "UCYCLE",
+    "UCYCLE3",
+    "UBLE",
     "USDR",
     "UWIFI",
     "UERR",
@@ -115,6 +118,7 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
     mems = [f for cmd, f in records if cmd == "UMEM"]
     pss_st = [f for cmd, f in records if cmd == "ULTE_PSS_SELFTEST"]
     cell_st = [f for cmd, f in records if cmd == "ULTE_CELL_SELFTEST"]
+    mib_st = [f for cmd, f in records if cmd == "ULTE_MIB_SELFTEST"]
     nr_st = [f for cmd, f in records if cmd == "UNR_SYNC_SELFTEST"]
     lte_scans = [f for cmd, f in records if cmd == "ULTE_SCAN"]
     nr_scans = [f for cmd, f in records if cmd == "UNR_SCAN"]
@@ -123,6 +127,8 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
     ucsis = [f for cmd, f in records if cmd == "UCSI"]
     csi_sums = [f for cmd, f in records if cmd == "CSI_SUM"]
     cycles = [f for cmd, f in records if cmd == "UCYCLE"]
+    cycles3 = [f for cmd, f in records if cmd == "UCYCLE3"]
+    ubles = [f for cmd, f in records if cmd == "UBLE"]
 
     boot_ids = sorted({str(f.get("boot_id", "")) for f in infos if f.get("boot_id")})
     checks["no_unplanned_reboot"] = len(boot_ids) == 1
@@ -196,6 +202,8 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
     for f in csi_sums:
         if is_ramp_signature(f.get("AMP_MEAN_X100"), f.get("AMP_STD_X100")):
             ramp_hits += 1
+    for f in cycles3:
+        ramp_hits += int(f.get("ramp_hits", 0))
 
     checks["csi_present"] = bool(ucsis) or bool(csi_sums)
     if not checks["csi_present"]:
@@ -213,6 +221,37 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
     if not checks["cycles_ok"]:
         failures.append("UCYCLE missing, failed, guard_ok != 1, or heap_int_delta != 0")
 
+    # Optional R8+ extensions (backward-compatible: only added when present).
+    if mib_st:
+        checks["lte_mib_selftest_ok"] = all(
+            f.get("ok") == 1
+            and int(f.get("neg_pci_ok", 1)) == 1
+            and int(f.get("neg_crc_ok", 1)) == 1
+            for f in mib_st
+        )
+        if not checks["lte_mib_selftest_ok"]:
+            failures.append("ULTE_MIB_SELFTEST failed")
+
+    if cycles3:
+        checks["ucycle3_ok"] = all(
+            f.get("ok") == 1
+            and f.get("guard_ok") == 1
+            and int(f.get("heap_int_delta", -1)) == 0
+            and int(f.get("ramp_hits", 0)) == 0
+            for f in cycles3
+        )
+        if not checks["ucycle3_ok"]:
+            failures.append("UCYCLE3 failed, guard_ok != 1, heap_int_delta != 0, or ramp_hits != 0")
+
+    ble_enabled = any(f.get("ble") == 1 for f in infos)
+    if ble_enabled and ubles:
+        checks["ble_ok"] = all(
+            f.get("ok") == 1 and int(f.get("guard_ok", 1)) == 1
+            for f in ubles
+        )
+        if not checks["ble_ok"]:
+            failures.append("UBLE failed or guard_ok != 1 on BLE-enabled image")
+
     return R7Evaluation(
         passed=all(checks.values()),
         checks=checks,
@@ -224,6 +263,7 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
             "umem_count": len(mems),
             "lte_pss_selftest_count": len(pss_st),
             "lte_cell_selftest_count": len(cell_st),
+            "lte_mib_selftest_count": len(mib_st),
             "nr_sync_selftest_count": len(nr_st),
             "lte_scan_count": len(lte_scans),
             "nr_scan_count": len(nr_scans),
@@ -232,6 +272,8 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
             "ucsi_count": len(ucsis),
             "csi_sum_count": len(csi_sums),
             "ucycle_count": len(cycles),
+            "ucycle3_count": len(cycles3),
+            "uble_count": len(ubles),
         },
     )
 

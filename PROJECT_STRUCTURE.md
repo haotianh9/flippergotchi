@@ -14,7 +14,7 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified) | ESP-IDF 6.1.1 S3 Unified Radio OS (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`, `ble_rx`, `cell_abi`, `cell_pss`, `nr_sync`, `sdkconfig.defaults.ble`) — 4-service `unified-r8-0` (`BLE:1`, `7e2b837b...`, `813,264 B`) **live 12/12 PASS** on `COM9`, synced to local bundle & Flipper SD 4/4 |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified) | ESP-IDF 6.1.1 S3 Unified Radio OS (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`, `ble_rx`, `cell_abi`, `cell_pss`, `nr_sync`, `sdkconfig.defaults.ble`) — `unified-r8-0` (`BLE:1`, `7e2b837b...`) **live PASS on `COM9` + Flipper `COM5` (43/43, 0 ramp hits)**; offline `unified-r8-1` (`ade2b4b0...`, `fg_lte_mib.c` + `ble -start`) awaits next `COM9` flash |
 
 Start with the [ESP32 firmware index](firmware/esp32_firmware/README.md) and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP
@@ -47,7 +47,7 @@ Pure processing of retained or synthetic data; no radio control.
 | Wi-Fi measurement and authorized offline evidence review | Wireshark/export/inspection and bounded own-network analysis tools |
 | Scheduler and statistics | `belief_model.py`, `calibrate_scheduler.py`, `replay_scheduler.py`, `analyze_ab_trials.py`, `shadow_stop_eval.py`, `radio_os_scheduler.py` (simulated R9) |
 | Walk / UART health | `analyze_walk_survey.py`, UART audit and verification helpers |
-| RF reference comparison | `analyze_rf_benchmark.py`, `compare_rf_boards.py`, `plot_rf_benchmark.py`, `esp_sdr_noise.py`, `esp_sdr_iq.py`, `lte_pss_vectors.py`, `cell_nr_vectors.py`, `lte_mib_vectors.py`, `make_s2_first_round_report.py`, `make_paired_s2_s3_report.py` |
+| RF reference comparison | `analyze_rf_benchmark.py`, `compare_rf_boards.py`, `plot_rf_benchmark.py`, `esp_sdr_noise.py`, `esp_sdr_iq.py`, `lte_pss_vectors.py`, `cell_nr_vectors.py`, `lte_mib_vectors.py`, `nr_mib_vectors.py`, `make_s2_first_round_report.py`, `make_paired_s2_s3_report.py` |
 
 Prefer shared utilities for parsing/metadata over duplicate implementations. Tool-specific
 procedures and metric definitions belong with their [experiment designs](experiments/README.md).

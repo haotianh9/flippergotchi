@@ -5,14 +5,15 @@ S3 CH343-UART bring-up (E01–E04), paired S2/S3 runs (E05/E07, E10 passive CSI,
 E13 rate, E15 gain, E16/E17, CAP16 E11/E14, >=60 s E21 stability; 9 paired SVG figures),
 live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`78/78` `r2` + `36/36` `r6`,
 `SEQ:0..739`, 3×60 s `720`-frame `SDRSpec` @ `4.00 FPS`, `0` drops, `0` parser errors), and
-**live S3 `COM9` 4-service `unified-r8-0` (`BLE:1`, `7e2b837b...`, `813,264 B`: 12/12
-`test_unified_r7.py` PASS, `UBLE ms=2000` `adv=126`/`unique_addr=27`, 5/5 `UTASK submit`,
-2× `UCYCLE3 count=5` `0 B` drift/`ramp_hits=0`, multi-burst `ULTE_SCAN`/`UNR_SCAN` honest
-`status=-5`, plus Phase A 202-transition stress & live `UBOOTLOADER confirm=1` proof on `r7-3`)**
-are recorded under [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
-Golden vectors pass (`cell_nr_vectors.py --selftest` 10/10, `lte_mib_vectors.py --selftest`
-10/10). All measurements are **uncalibrated**; Flipper `COM5` `CSIPSum`/`BLE:1` re-check on
-`r8_ble`, outdoor/high-gain OTA LTE/NR sync & PBCH/MIB, S3 native-USB ring `SPEC`, 60-min R8
+**live S3 `COM9` + Flipper `COM5` 4-service `unified-r8-0` (`BLE:1`, `7e2b837b...`, `813,264 B`:
+14/14 `test_unified_r7.py` PASS, `UBLE adv=126`, 5/5 `UTASK`, 2× `UCYCLE3` `0 B` drift,
+**43/43 Flipper sessions `session_439..481`**, **`115/115` `CSI_SUM` ramp-free**,
+`6/6` IQ CRC32 OK, **`1,200`-frame 5×60 s `SDRSpec` @ `4.00 FPS`**, 3-min Walk `50` BSSIDs,
+`0` drops/reboots)**, plus offline `unified-r8-1` (`fg_lte_mib.c` + `ble -start`) are recorded
+under [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
+Golden vectors pass (`cell_nr_vectors.py` 10/10, `lte_mib_vectors.py` 10/10,
+`nr_mib_vectors.py` 7/7). All measurements are **uncalibrated**; flashing `unified-r8-1` over
+`COM9`, outdoor/high-gain OTA LTE/NR sync & PBCH/MIB, S3 native-USB ring `SPEC`, 60-min R8
 soak, distance/orientation sweeps (E08/E09), and calibrated RF (E25) remain open.
 Canonical detailed execution plan for roadmap §8.12 of
 [`sdr_lte_integration_plan.md`](sdr_lte_integration_plan.md). The roadmap owns stage gates;

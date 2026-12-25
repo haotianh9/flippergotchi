@@ -116,6 +116,53 @@ class UnifiedR7DriverTest(unittest.TestCase):
             self.assertEqual(proc2.returncode, 1)
             self.assertFalse(json.loads(proc2.stdout)["passed"])
 
+    def test_optional_r8_extensions_pass_and_fail(self) -> None:
+        r8_lines = [
+            line.replace("ble=0", "ble=1") if line.startswith("UINFO ") else line
+            for line in GOOD_TRANSCRIPT
+        ] + [
+            "ULTE_MIB_SELFTEST ok=1 mib0_ok=1 mib1_ok=1 mib2_ok=1 neg_pci_ok=1 neg_crc_ok=1 scratch_bytes=12288 elapsed_us=18000",
+            "UBLE ok=1 lease_id=1 ms=2000 adv=126 unique_addr=27 guard_ok=1 err=0",
+            "UCYCLE3 ok=1 count=5 wifi_ok=5 sdr_ok=5 ble_ok=5 csi_ok=5 ramp_hits=0 cd0c_last=0x00000007 heap_int_delta=0 guard_ok=1",
+        ]
+        ev = r7.evaluate_r7_session(r7.parse_transcript_lines(r8_lines))
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertTrue(ev.checks["lte_mib_selftest_ok"])
+        self.assertTrue(ev.checks["ucycle3_ok"])
+        self.assertTrue(ev.checks["ble_ok"])
+        self.assertEqual(ev.summary["lte_mib_selftest_count"], 1)
+        self.assertEqual(ev.summary["ucycle3_count"], 1)
+        self.assertEqual(ev.summary["uble_count"], 1)
+
+        # Negative: ramp_hits inside UCYCLE3 must fail both ucycle3_ok and csi_no_ramp_bug.
+        bad_c3 = [
+            line.replace("ramp_hits=0", "ramp_hits=2") if line.startswith("UCYCLE3 ") else line
+            for line in r8_lines
+        ]
+        ev_c3 = r7.evaluate_r7_session(r7.parse_transcript_lines(bad_c3))
+        self.assertFalse(ev_c3.passed)
+        self.assertFalse(ev_c3.checks["ucycle3_ok"])
+        self.assertFalse(ev_c3.checks["csi_no_ramp_bug"])
+        self.assertEqual(ev_c3.ramp_hits, 2)
+
+        # Negative: failed ULTE_MIB_SELFTEST neg_crc_ok=0.
+        bad_mib = [
+            line.replace("neg_crc_ok=1", "neg_crc_ok=0") if line.startswith("ULTE_MIB_SELFTEST ") else line
+            for line in r8_lines
+        ]
+        ev_mib = r7.evaluate_r7_session(r7.parse_transcript_lines(bad_mib))
+        self.assertFalse(ev_mib.passed)
+        self.assertFalse(ev_mib.checks["lte_mib_selftest_ok"])
+
+        # Negative: failed UBLE when ble=1.
+        bad_ble = [
+            line.replace("ok=1 lease_id=1", "ok=0 lease_id=1") if line.startswith("UBLE ") else line
+            for line in r8_lines
+        ]
+        ev_ble = r7.evaluate_r7_session(r7.parse_transcript_lines(bad_ble))
+        self.assertFalse(ev_ble.passed)
+        self.assertFalse(ev_ble.checks["ble_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

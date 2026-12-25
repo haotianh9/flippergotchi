@@ -101,6 +101,61 @@ bool fg_lte_pss_selftest(fg_lte_pss_selftest_t *out);
 /* Deterministic PSS+SSS selftest (3 PCIs across nid2=0,1,2, sf=0/5 + noise control). */
 bool fg_lte_cell_selftest(fg_lte_cell_selftest_t *out);
 
+/* ---------- Clean-room 3GPP TS 36.212 §5.3.1 / TS 36.211 §6.6 LTE PBCH/MIB ---------- */
+#define FG_LTE_MIB_BITS            24U
+#define FG_LTE_MIB_CRC_BITS        16U
+#define FG_LTE_MIB_INFO_BITS       40U
+#define FG_LTE_MIB_CODED_BITS      120U
+#define FG_LTE_PBCH_NORMAL_CP_BITS 1920U
+#define FG_LTE_PBCH_FRAME_BITS     480U
+#define FG_LTE_PBCH_FRAME_SYMS     240U
+#define FG_LTE_PBCH_BURST_SYMS     960U
+
+typedef struct {
+    bool decoded;
+    uint16_t dl_bw_x10_mhz;  /* {14, 30, 50, 100, 150, 200} */
+    uint8_t dl_bw_code;      /* 0..5 */
+    uint8_t phich_duration;  /* 0=normal, 1=extended */
+    uint8_t phich_resource;  /* 0..3 */
+    uint8_t sfn_msb8;        /* 0..255 */
+    uint8_t tti_phase;       /* 0..3 */
+    uint16_t sfn;            /* 0..1023 = (sfn_msb8 << 2) | tti_phase */
+    uint8_t num_tx_ports;    /* 1, 2, or 4 */
+    uint8_t passes_used;     /* 1..3 WAVA passes */
+    uint16_t spare;          /* 10-bit spare */
+} fg_lte_mib_result_t;
+
+typedef struct {
+    bool ok;
+    bool mib0_ok;
+    bool mib1_ok;
+    bool mib2_ok;
+    bool neg_pci_ok;
+    bool neg_crc_ok;
+    size_t scratch_bytes;
+    int64_t elapsed_us;
+} fg_lte_mib_selftest_t;
+
+size_t fg_lte_mib_scratch_bytes(void);
+
+bool fg_lte_mib_pack(uint16_t dl_bw_x10_mhz, uint8_t phich_duration,
+                     uint8_t phich_resource, uint8_t sfn_msb8, uint16_t spare,
+                     uint8_t out_bits[FG_LTE_MIB_BITS]);
+
+bool fg_lte_mib_unpack(const uint8_t bits[FG_LTE_MIB_BITS], uint8_t tti_phase,
+                       fg_lte_mib_result_t *out);
+
+void fg_lte_pbch_encode(const uint8_t mib_bits[FG_LTE_MIB_BITS],
+                        uint8_t num_tx_ports, uint16_t pci,
+                        float out_re[FG_LTE_PBCH_BURST_SYMS],
+                        float out_im[FG_LTE_PBCH_BURST_SYMS]);
+
+bool fg_lte_pbch_decode(const float *syms_re, const float *syms_im, size_t n_syms,
+                        uint16_t pci, float noise_var, int8_t fixed_tti_phase,
+                        fg_phy_scratch_t *scratch, fg_lte_mib_result_t *out);
+
+bool fg_lte_mib_selftest(fg_lte_mib_selftest_t *out);
+
 #ifdef __cplusplus
 }
 #endif
