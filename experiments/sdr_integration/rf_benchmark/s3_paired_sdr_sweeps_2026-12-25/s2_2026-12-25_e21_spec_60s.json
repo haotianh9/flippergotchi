@@ -1,0 +1,55 @@
+{
+  "board": "S2",
+  "chip": "ESP32-S2",
+  "conditions": {
+    "center_mhz": 2437,
+    "detector": 0,
+    "duration_ms": 60000,
+    "fft_bins": 256,
+    "format": "spec",
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "rate_code": 6,
+    "sample_rate_hz": 16000000,
+    "transport_baud": 115200
+  },
+  "experiment_id": "E21",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "d402bb745df377da24d7db7eba0989857977693e1f1cdc6027a3e5f84fde1565",
+    "info": "S2SDR 6 burst 12284",
+    "name": "esp-sdr-standalone-s2",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "abandoned": 0,
+    "coverage_pct": 0.7569,
+    "drops": 0,
+    "elapsed_us": 60000637,
+    "ffts": 28383,
+    "frames": 28383,
+    "frames_per_s": 473.04,
+    "frames_received": 28383,
+    "late_max": 0,
+    "passband_mean_code": 12.2699,
+    "stopped_by_host": 0,
+    "work_max_cycles": 0
+  },
+  "notes": "60 s native-USB continuous SPEC stability check at 16 MS/s, 256 bins, manual gain 40; all SPC1 frames CRC32-verified; relative uncalibrated codes.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s2_2026-12-25_e21_spec_60s",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-25",
+    "transport_port": "COM11"
+  },
+  "transport": "usb"
+}

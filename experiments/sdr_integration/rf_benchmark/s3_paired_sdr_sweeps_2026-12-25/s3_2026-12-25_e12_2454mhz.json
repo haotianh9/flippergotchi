@@ -1,0 +1,55 @@
+{
+  "board": "S3",
+  "chip": "ESP32-S3",
+  "conditions": {
+    "bursts": 3,
+    "center_mhz": 2454,
+    "fft_bins": 4096,
+    "format": "cap16",
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "rate_code": 0,
+    "sample_rate_hz": 80000000,
+    "samples": 4096,
+    "transport_baud": 1000000
+  },
+  "experiment_id": "E12",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "d0b40288c049f69ae9c121b3aaea02a1507d4f7b89431a095c3ad484d29f9a49",
+    "info": "S3SDR 6 burst 16380",
+    "name": "esp-sdr-standalone-s3",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "clipped_pct": 0.0163,
+    "contrast_mad_db": 0.8211,
+    "crc_retries": 0,
+    "frames": 3,
+    "mean_power_db": 28.3456,
+    "passband_mean_db": 44.6181,
+    "peak_abs_code": 127,
+    "rms_code": 26.1383,
+    "snr_contrast_db": 14.0718,
+    "snr_ratio": 3694.1335,
+    "stopband_bin_mad_db": 1.8731,
+    "stopband_mean_db": 30.5463
+  },
+  "notes": "CAP16 frequency sweep at manual gain 40, 80 MS/s, 3 bursts x 4096 samples. Relative uncalibrated log-magnitude codes (NOT dBm or SPEC power codes); ambient APs not excluded.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s3_2026-12-25_e12_2454mhz",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-25",
+    "transport_port": "COM9"
+  },
+  "transport": "usb"
+}

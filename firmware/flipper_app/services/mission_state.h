@@ -72,8 +72,6 @@ void flippergotchi_mission_reset(FlipperGotchiMissionState* state, FlipperGotchi
 /** Record the best value the selector saw this cycle. */
 void flippergotchi_mission_note_value(FlipperGotchiMissionState* state, int32_t best_value_x100);
 
-void flippergotchi_mission_request_stop(FlipperGotchiMissionState* state);
-
 uint32_t flippergotchi_mission_elapsed_ms(const FlipperGotchiMissionState* state, uint32_t now_tick);
 
 /**
@@ -83,9 +81,3 @@ uint32_t flippergotchi_mission_elapsed_ms(const FlipperGotchiMissionState* state
  */
 FlipperGotchiStopReason
     flippergotchi_mission_should_stop(const FlipperGotchiMissionState* state, uint32_t now_tick);
-
-/**
- * Budget as a fraction of 100, for a progress readout. Returns 0 when there is no
- * budget to divide by, because "unknown progress" must not render as "all done".
- */
-uint32_t flippergotchi_mission_progress_pct(const FlipperGotchiMissionState* state, uint32_t now_tick);

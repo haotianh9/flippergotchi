@@ -1,0 +1,504 @@
+/*
+ * FlipperGotchi Radio OS — R2 minimal unified coexistence proof (ESP32-S3).
+ *
+ * Strictly receive-only UART0 line-protocol server (115200 8N1, CH343 bridge):
+ *   UINFO
+ *   USTATUS
+ *   UMEM
+ *   UWIFI channel=<1-14> ms=<100-30000>
+ *   USDR freq=<1842-2700> samples=<256-16380> [rate=<80|40|16>] [gain=<auto|0-82>]
+ *   UCYCLE count=<1-50> [channel=6] [ms=1000] [freq=2437] [samples=4096]
+ *          [rate=80] [gain=auto] [order=wifi_first|sdr_first]
+ *   ULEASE_TEST
+ *   URESET
+ *
+ * SPDX-License-Identifier: LicenseRef-MITNC-1.0
+ */
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "driver/uart.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+
+#include "radio_hal.h"
+#include "sdr_rx.h"
+#include "wifi_rx.h"
+
+#define CONSOLE_UART UART_NUM_0
+#define CONSOLE_BAUD 115200
+#define LINE_MAX_LEN 256U
+
+static uint32_t s_boot_id;
+
+static void replyf(const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) {
+        return;
+    }
+    size_t len = (size_t)n < sizeof(buf) ? (size_t)n : (sizeof(buf) - 1U);
+    (void)uart_write_bytes(CONSOLE_UART, buf, len);
+    (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(200));
+}
+
+static const char *reset_reason_str(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:   return "POWERON";
+    case ESP_RST_SW:        return "SW";
+    case ESP_RST_PANIC:     return "PANIC";
+    case ESP_RST_INT_WDT:   return "INT_WDT";
+    case ESP_RST_TASK_WDT:  return "TASK_WDT";
+    case ESP_RST_WDT:       return "WDT";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT";
+    case ESP_RST_USB:       return "USB";
+    case ESP_RST_EXT:       return "EXT";
+    default:                return "OTHER";
+    }
+}
+
+static bool parse_u32_kv(const char *tok, const char *key, uint32_t *out)
+{
+    size_t klen = strlen(key);
+    if (strncmp(tok, key, klen) != 0 || tok[klen] != '=') {
+        return false;
+    }
+    const char *val = tok + klen + 1;
+    if (*val == '\0') {
+        return false;
+    }
+    char *end = NULL;
+    unsigned long v = strtoul(val, &end, 10);
+    if (end == val || *end != '\0') {
+        return false;
+    }
+    *out = (uint32_t)v;
+    return true;
+}
+
+static bool parse_gain_kv(const char *tok, int32_t *out)
+{
+    if (strncmp(tok, "gain=", 5) != 0) {
+        return false;
+    }
+    const char *val = tok + 5;
+    if (strcmp(val, "auto") == 0) {
+        *out = SDR_RX_GAIN_AUTO;
+        return true;
+    }
+    char *end = NULL;
+    long v = strtol(val, &end, 10);
+    if (end == val || *end != '\0' || v < SDR_RX_GAIN_AUTO || v > SDR_RX_GAIN_MAX) {
+        return false;
+    }
+    *out = (int32_t)v;
+    return true;
+}
+
+static bool parse_str_kv(const char *tok, const char *key, const char **out)
+{
+    size_t klen = strlen(key);
+    if (strncmp(tok, key, klen) != 0 || tok[klen] != '=') {
+        return false;
+    }
+    *out = tok + klen + 1;
+    return (**out != '\0');
+}
+
+static void print_wifi_result(const wifi_rx_result_t *r)
+{
+    replyf("UWIFI ok=%d lease_id=%" PRIu32 " channel=%u ms=%" PRIu32
+           " frames=%" PRIu32 " mgmt=%" PRIu32 " data=%" PRIu32 " ctrl=%" PRIu32
+           " rx_err=%" PRIu32 " rssi_min=%" PRId32 " rssi_max=%" PRId32
+           " rssi_sum=%" PRId64 " rssi_count=%" PRIu32
+           " acquire_us=%" PRId64 " capture_us=%" PRId64 " release_us=%" PRId64
+           " guard_ok=%d step=%s err=%d\n",
+           r->ok ? 1 : 0, r->lease_id, (unsigned)r->channel, r->duration_ms,
+           r->frames, r->mgmt_frames, r->data_frames, r->ctrl_frames,
+           r->rx_err_frames, r->rssi_min, r->rssi_max,
+           r->rssi_sum, r->rssi_count,
+           r->acquire_us, r->capture_us, r->release_us,
+           r->guard.all_ok ? 1 : 0, r->step ? r->step : "?", (int)r->err);
+}
+
+static void print_sdr_result(const sdr_rx_result_t *r)
+{
+    replyf("USDR ok=%d lease_id=%" PRIu32 " freq=%" PRIu32 " samples=%" PRIu32
+           " rate=%" PRIu32 " gain_mode=%s gain_code=%" PRId32
+           " pll_in_window=%d crc32=%08" PRIx32
+           " power_mean=%.2f i_mean=%.2f q_mean=%.2f i_var=%.2f q_var=%.2f"
+           " i_min=%d i_max=%d q_min=%d q_max=%d"
+           " clipped=%" PRIu32 " sentinel_hits=%" PRIu32
+           " acquire_us=%" PRId64 " capture_us=%" PRId64 " release_us=%" PRId64
+           " guard_ok=%d step=%s err=%d\n",
+           r->ok ? 1 : 0, r->lease_id, r->freq_mhz, r->samples,
+           r->rate_msps, r->gain_manual ? "manual" : "auto", r->gain_code,
+           r->pll_in_window ? 1 : 0, r->crc32,
+           r->power_mean, r->i_mean, r->q_mean, r->i_var, r->q_var,
+           (int)r->i_min, (int)r->i_max, (int)r->q_min, (int)r->q_max,
+           r->clipped, r->sentinel_hits,
+           r->acquire_us, r->capture_us, r->release_us,
+           r->guard.all_ok ? 1 : 0, r->step ? r->step : "?", (int)r->err);
+}
+
+static void cmd_uinfo(void)
+{
+    replyf("UINFO fw=unified-r2-1 target=esp32s3 idf=%s rx_only=1"
+           " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
+           " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
+           esp_get_idf_version(), (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
+           reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000);
+}
+
+static void cmd_ustatus(void)
+{
+    radio_hal_status_t st;
+    radio_hal_get_status(&st);
+    replyf("USTATUS owner=%s lease_id=%" PRIu32 " total_leases=%" PRIu32
+           " wifi_leases=%" PRIu32 " sdr_leases=%" PRIu32
+           " overlap_rejects=%" PRIu32 " fault_count=%" PRIu32 " cleanup_count=%" PRIu32
+           " last_release_ms=%" PRId64
+           " guard_ok=%d guard_b0=%d guard_b1=%d guard_b2=%d uptime_ms=%" PRId64 "\n",
+           radio_hal_owner_name(st.owner), st.lease_id, st.total_leases,
+           st.wifi_leases, st.sdr_leases,
+           st.overlap_rejects, st.fault_count, st.cleanup_count,
+           st.last_release_ms,
+           st.guard.all_ok ? 1 : 0, st.guard.bank0_ok ? 1 : 0,
+           st.guard.bank1_ok ? 1 : 0, st.guard.bank2_ok ? 1 : 0,
+           st.uptime_ms);
+}
+
+static void cmd_umem(void)
+{
+    radio_hal_mem_t m;
+    radio_hal_get_mem(&m);
+    replyf("UMEM iram_end=0x%08" PRIxPTR " iram_limit=0x%08x iram_margin=%" PRId64
+           " data_end=0x%08" PRIxPTR " data_limit=0x%08x data_margin=%" PRId64
+           " bss_end=0x%08" PRIxPTR " bss_limit=0x%08x bss_margin=%" PRId64
+           " heap_int_free=%" PRIu32 " heap_int_min=%" PRIu32 " heap_int_largest=%" PRIu32
+           " heap_free=%" PRIu32 " heap_min=%" PRIu32 " psram_free=%" PRIu32
+           " stack_hwm=%" PRIu32 " guard_ok=%d guard_b0=%d guard_b1=%d guard_b2=%d\n",
+           m.iram_end, RADIO_HAL_IRAM_GUARD_ADDR, m.iram_margin,
+           m.data_end, RADIO_HAL_DRAM_GUARD_ADDR, m.data_margin,
+           m.bss_end, RADIO_HAL_DRAM_GUARD_ADDR, m.bss_margin,
+           m.heap_int_free, m.heap_int_min, m.heap_int_largest,
+           m.heap_free, m.heap_min, m.psram_free,
+           m.stack_hwm_bytes,
+           m.guard.all_ok ? 1 : 0, m.guard.bank0_ok ? 1 : 0,
+           m.guard.bank1_ok ? 1 : 0, m.guard.bank2_ok ? 1 : 0);
+}
+
+static void cmd_uwifi(char *args)
+{
+    uint32_t channel = 0;
+    uint32_t ms = 0;
+    char *tok = NULL;
+    char *save = NULL;
+    for (tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (!parse_u32_kv(tok, "channel", &channel) && !parse_u32_kv(tok, "ms", &ms)) {
+            replyf("UERR code=EINVAL msg=bad_uwifi_arg:%s\n", tok);
+            return;
+        }
+    }
+    if (channel < 1U || channel > 14U || ms < 100U || ms > 30000U) {
+        replyf("UERR code=EINVAL msg=uwifi_range\n");
+        return;
+    }
+    wifi_rx_result_t res;
+    (void)wifi_rx_run((uint8_t)channel, ms, &res);
+    print_wifi_result(&res);
+}
+
+static void cmd_usdr(char *args)
+{
+    uint32_t freq = 0;
+    uint32_t samples = 0;
+    uint32_t rate = 80U;
+    int32_t gain = SDR_RX_GAIN_AUTO;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "freq", &freq)) continue;
+        if (parse_u32_kv(tok, "samples", &samples)) continue;
+        if (parse_u32_kv(tok, "rate", &rate)) continue;
+        if (parse_gain_kv(tok, &gain)) continue;
+        replyf("UERR code=EINVAL msg=bad_usdr_arg:%s\n", tok);
+        return;
+    }
+    if (freq < SDR_RX_FREQ_MIN_MHZ || freq > SDR_RX_FREQ_MAX_MHZ ||
+        samples < SDR_RX_SAMPLES_MIN || samples > SDR_RX_SAMPLES_MAX ||
+        (rate != 80U && rate != 40U && rate != 16U)) {
+        replyf("UERR code=EINVAL msg=usdr_range\n");
+        return;
+    }
+    sdr_rx_result_t res;
+    (void)sdr_rx_run(freq, samples, rate, gain, &res);
+    print_sdr_result(&res);
+}
+
+static void cmd_ucycle(char *args)
+{
+    uint32_t count = 0;
+    uint32_t channel = 6U;
+    uint32_t ms = 1000U;
+    uint32_t freq = 2437U;
+    uint32_t samples = 4096U;
+    uint32_t rate = 80U;
+    int32_t gain = SDR_RX_GAIN_AUTO;
+    const char *order = "wifi_first";
+
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "count", &count)) continue;
+        if (parse_u32_kv(tok, "channel", &channel)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        if (parse_u32_kv(tok, "freq", &freq)) continue;
+        if (parse_u32_kv(tok, "samples", &samples)) continue;
+        if (parse_u32_kv(tok, "rate", &rate)) continue;
+        if (parse_gain_kv(tok, &gain)) continue;
+        if (parse_str_kv(tok, "order", &order)) continue;
+        replyf("UERR code=EINVAL msg=bad_ucycle_arg:%s\n", tok);
+        return;
+    }
+
+    bool sdr_first = false;
+    if (strcmp(order, "wifi_first") == 0) {
+        sdr_first = false;
+    } else if (strcmp(order, "sdr_first") == 0) {
+        sdr_first = true;
+    } else {
+        replyf("UERR code=EINVAL msg=bad_order\n");
+        return;
+    }
+
+    if (count < 1U || count > 50U || channel < 1U || channel > 14U ||
+        ms < 100U || ms > 5000U ||
+        freq < SDR_RX_FREQ_MIN_MHZ || freq > SDR_RX_FREQ_MAX_MHZ ||
+        samples < SDR_RX_SAMPLES_MIN || samples > SDR_RX_SAMPLES_MAX ||
+        (rate != 80U && rate != 40U && rate != 16U)) {
+        replyf("UERR code=EINVAL msg=ucycle_range\n");
+        return;
+    }
+
+    radio_hal_mem_t mem_start;
+    radio_hal_get_mem(&mem_start);
+    uint32_t wifi_runs = 0, wifi_ok = 0, sdr_runs = 0, sdr_ok = 0;
+    bool guard_all_ok = mem_start.guard.all_ok;
+
+    for (uint32_t i = 1; i <= count; i++) {
+        if (!sdr_first) {
+            wifi_rx_result_t wr;
+            replyf("UEVT cycle=%" PRIu32 " phase=wifi_rx\n", i);
+            (void)wifi_rx_run((uint8_t)channel, ms, &wr);
+            print_wifi_result(&wr);
+            wifi_runs++;
+            if (wr.ok) wifi_ok++;
+            if (!wr.guard.all_ok) guard_all_ok = false;
+
+            sdr_rx_result_t sr;
+            replyf("UEVT cycle=%" PRIu32 " phase=sdr_rx\n", i);
+            (void)sdr_rx_run(freq, samples, rate, gain, &sr);
+            print_sdr_result(&sr);
+            sdr_runs++;
+            if (sr.ok) sdr_ok++;
+            if (!sr.guard.all_ok) guard_all_ok = false;
+        } else {
+            sdr_rx_result_t sr;
+            replyf("UEVT cycle=%" PRIu32 " phase=sdr_rx\n", i);
+            (void)sdr_rx_run(freq, samples, rate, gain, &sr);
+            print_sdr_result(&sr);
+            sdr_runs++;
+            if (sr.ok) sdr_ok++;
+            if (!sr.guard.all_ok) guard_all_ok = false;
+
+            wifi_rx_result_t wr;
+            replyf("UEVT cycle=%" PRIu32 " phase=wifi_rx\n", i);
+            (void)wifi_rx_run((uint8_t)channel, ms, &wr);
+            print_wifi_result(&wr);
+            wifi_runs++;
+            if (wr.ok) wifi_ok++;
+            if (!wr.guard.all_ok) guard_all_ok = false;
+        }
+    }
+
+    /* Trailing leg closes the A->B->A sandwich without reboot. */
+    if (!sdr_first) {
+        wifi_rx_result_t wr;
+        replyf("UEVT cycle=tail phase=wifi_rx\n");
+        (void)wifi_rx_run((uint8_t)channel, ms, &wr);
+        print_wifi_result(&wr);
+        wifi_runs++;
+        if (wr.ok) wifi_ok++;
+        if (!wr.guard.all_ok) guard_all_ok = false;
+    } else {
+        sdr_rx_result_t sr;
+        replyf("UEVT cycle=tail phase=sdr_rx\n");
+        (void)sdr_rx_run(freq, samples, rate, gain, &sr);
+        print_sdr_result(&sr);
+        sdr_runs++;
+        if (sr.ok) sdr_ok++;
+        if (!sr.guard.all_ok) guard_all_ok = false;
+    }
+
+    radio_hal_mem_t mem_end;
+    radio_hal_get_mem(&mem_end);
+    radio_hal_status_t st;
+    radio_hal_get_status(&st);
+    if (!mem_end.guard.all_ok) guard_all_ok = false;
+
+    int64_t heap_delta = (int64_t)mem_end.heap_int_free - (int64_t)mem_start.heap_int_free;
+    bool ok = (wifi_ok == wifi_runs) && (sdr_ok == sdr_runs) && guard_all_ok && (st.owner == RADIO_OWNER_IDLE);
+
+    replyf("UCYCLE ok=%d count=%" PRIu32 " order=%s"
+           " wifi_runs=%" PRIu32 " wifi_ok=%" PRIu32
+           " sdr_runs=%" PRIu32 " sdr_ok=%" PRIu32
+           " overlap_rejects=%" PRIu32 " fault_count=%" PRIu32 " cleanup_count=%" PRIu32
+           " heap_int_start=%" PRIu32 " heap_int_end=%" PRIu32
+           " heap_int_delta=%" PRId64 " heap_int_min=%" PRIu32
+           " guard_ok=%d\n",
+           ok ? 1 : 0, count, order,
+           wifi_runs, wifi_ok, sdr_runs, sdr_ok,
+           st.overlap_rejects, st.fault_count, st.cleanup_count,
+           mem_start.heap_int_free, mem_end.heap_int_free,
+           heap_delta, mem_end.heap_int_min,
+           guard_all_ok ? 1 : 0);
+}
+
+static void cmd_ulease_test(void)
+{
+    uint32_t lid = 0;
+    esp_err_t e1 = radio_hal_acquire(RADIO_OWNER_WIFI_RX, &lid, "test_hold");
+    esp_err_t e2 = radio_hal_acquire(RADIO_OWNER_SDR_RX, NULL, "test_overlap");
+    esp_err_t e3 = radio_hal_release(RADIO_OWNER_SDR_RX, true, "test_wrong_owner");
+    esp_err_t e4 = radio_hal_release(RADIO_OWNER_WIFI_RX, true, "test_clean");
+
+    radio_hal_status_t st;
+    radio_hal_get_status(&st);
+
+    bool sdr_blocked = (e2 == ESP_ERR_INVALID_STATE);
+    bool wrong_rel_blocked = (e3 == ESP_ERR_INVALID_STATE);
+    bool ok = (e1 == ESP_OK) && sdr_blocked && wrong_rel_blocked && (e4 == ESP_OK) &&
+              (st.owner == RADIO_OWNER_IDLE);
+
+    replyf("ULEASE_TEST ok=%d sdr_blocked=%d wrong_rel_blocked=%d overlap_rejects=%" PRIu32 " owner=%s\n",
+           ok ? 1 : 0, sdr_blocked ? 1 : 0, wrong_rel_blocked ? 1 : 0,
+           st.overlap_rejects, radio_hal_owner_name(st.owner));
+}
+
+static void handle_line(char *line)
+{
+    while (*line == ' ' || *line == '\t') {
+        line++;
+    }
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t')) {
+        line[--len] = '\0';
+    }
+    if (len == 0) {
+        return;
+    }
+
+    char *sp = strpbrk(line, " \t");
+    char *args = NULL;
+    if (sp != NULL) {
+        *sp = '\0';
+        args = sp + 1;
+    } else {
+        args = line + len;
+    }
+
+    if (strcmp(line, "UINFO") == 0) {
+        cmd_uinfo();
+    } else if (strcmp(line, "USTATUS") == 0) {
+        cmd_ustatus();
+    } else if (strcmp(line, "UMEM") == 0) {
+        cmd_umem();
+    } else if (strcmp(line, "UWIFI") == 0) {
+        cmd_uwifi(args);
+    } else if (strcmp(line, "USDR") == 0) {
+        cmd_usdr(args);
+    } else if (strcmp(line, "UCYCLE") == 0) {
+        cmd_ucycle(args);
+    } else if (strcmp(line, "ULEASE_TEST") == 0) {
+        cmd_ulease_test();
+    } else if (strcmp(line, "URESET") == 0) {
+        replyf("URESET ok=1\n");
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_restart();
+    } else {
+        replyf("UERR code=EUNKNOWN msg=%s\n", line);
+    }
+}
+
+void app_main(void)
+{
+    esp_log_level_set("*", ESP_LOG_NONE);
+
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+    err = esp_timer_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_ERROR_CHECK(err);
+    }
+
+    uart_config_t ucfg = {
+        .baud_rate = CONSOLE_BAUD,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    ESP_ERROR_CHECK(uart_driver_install(CONSOLE_UART, 1024, 1024, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_param_config(CONSOLE_UART, &ucfg));
+
+    s_boot_id = esp_random();
+    ESP_ERROR_CHECK(radio_hal_init());
+    ESP_ERROR_CHECK(wifi_rx_init());
+
+    cmd_uinfo();
+
+    char line[LINE_MAX_LEN];
+    size_t pos = 0;
+    uint8_t ch = 0;
+    for (;;) {
+        int r = uart_read_bytes(CONSOLE_UART, &ch, 1, pdMS_TO_TICKS(50));
+        if (r <= 0) {
+            continue;
+        }
+        if (ch == '\r') {
+            continue;
+        }
+        if (ch == '\n') {
+            line[pos] = '\0';
+            handle_line(line);
+            pos = 0;
+            continue;
+        }
+        if (pos + 1U < sizeof(line)) {
+            line[pos++] = (char)ch;
+        } else {
+            pos = 0;
+            replyf("UERR code=EOVERFLOW msg=line_too_long\n");
+        }
+    }
+}

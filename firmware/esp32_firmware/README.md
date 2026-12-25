@@ -8,16 +8,16 @@ not a launcher that switches firmware or requires routine reboot.
 | --- | --- | --- |
 | S2 Marauder-compatible Wi-Fi | ignored owned fork `ESP32Marauder/` | [Dependency pin](DEPENDENCIES.md), [current hardware guide](../../docs/current_hardware_development_guide.md) |
 | S2 ESP-SDR reference and Flipper bridge | `vendor/esp-sdr` + [sdr_bridge/](sdr_bridge) | Separate pinned SDK builds; [Phase 1/2 evidence](../../experiments/sdr_integration/README.md) |
-| S3 standalone ESP-SDR | same upstream, independent S3 build | [Offline build result](../../experiments/sdr_integration/build_s3_2026-12-20.md); S3 on-device acceptance open |
-| S2/S3 passive RF benchmark | [rf_benchmark/](rf_benchmark) | [Build result](../../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md); measurement campaign open |
+| S3 standalone ESP-SDR | same upstream, independent S3 build | [Build result](../../experiments/sdr_integration/build_s3_2026-12-20.md), [CH343 UART bring-up](../../experiments/sdr_integration/s3_solo_paired_2026-12-25.md) (`S3SDR 6 burst 16380`); native-USB ring `SPEC` and Flipper acceptance open |
+| S2/S3 passive RF benchmark | [rf_benchmark/](rf_benchmark) (`s2`, `s3`, `s3_uart`) | [Build result](../../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md), [S2 E05](../../experiments/sdr_integration/s2_e05_2026-12-24.md), [paired E05/E07](../../experiments/sdr_integration/s3_solo_paired_2026-12-25.md), [paired E10 passive CSI](../../experiments/sdr_integration/s2_s3_extended_2026-12-25.md) (`CSI:1`/`RBCSI`); distance/orientation matrix and Flipper path open |
 | UART stress | [uart_stress/](uart_stress) | Transport diagnostic; consult [evidence](../../experiments/README.md) |
 | NoModem LTE | pinned `vendor/NoModem` | Standalone reference build measured; no integrated hardware acceptance |
-| Unified S3 Radio OS | planned `unified/`, not created yet | [R0–R10 roadmap](../../docs/sdr_lte_integration_plan.md); R2 minimal Wi-Fi/RX-SDR is the stop/go gate |
+| Unified S3 Radio OS (R2 proof) | [unified/](unified) | Minimal ESP-IDF 6.1.1 Wi-Fi/RX-SDR coexistence image (`radio_hal`, `wifi_rx`, `sdr_rx`); **hardware pass** (43/43 leases, 0 resets, 0 B drift; [R2 report](../../experiments/sdr_integration/r2_unified_2026-12-25.md)); §8.13 license gate & R3–R10 open |
 
 [DEPENDENCIES.md](DEPENDENCIES.md) owns exact pins and SDK provenance;
-[UPSTREAM.md](UPSTREAM.md) owns the Marauder fork workflow. The proposed common
-runtime is ESP-IDF 6.1.1 + FreeRTOS with public-IDF Wi-Fi migration, but no common image
-has been built or accepted. Do not replace historical SDKs for the standalone baselines.
+[UPSTREAM.md](UPSTREAM.md) owns the Marauder fork workflow. The common runtime is ESP-IDF 6.1.1 + FreeRTOS with public-IDF Wi-Fi migration; the minimal
+R2 Wi-Fi/RX-SDR coexistence proof (`unified/`) passed on S3 hardware, while full R3–R10
+integration and license review remain open. Do not replace historical SDKs for the standalone baselines.
 
 Use the [hardware guide](../../docs/current_hardware_development_guide.md) and
 [AGENTS.md](../../AGENTS.md) for approved deployment and recovery. Building or staging

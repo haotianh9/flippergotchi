@@ -4,23 +4,39 @@ This is an evidence index, **not a second roadmap**. The
 [Radio OS roadmap](../../docs/sdr_lte_integration_plan.md) owns R0–R10 and the
 [RF characterization campaign](../../docs/rf_characterization_campaign.md) owns E01–E25.
 
+## Phase 0–2 — S2 baseline and Flipper bridge
+
 | Record | Evidence tier / scope |
 | --- | --- |
 | [Initial baseline](baseline.md), [build notes](build_notes.md) | Restore provenance, standalone toolchain |
 | [Phase 1 S2 validation](phase1_validation_2026-12-19.md) | Local direct-USB RX hardware evidence |
-| [S2 ESP-SDR E11–E19/E21 baseline](s2_esp_sdr_baseline_2026-12-24.md) | Read-only S2 measurements: sampling/capture timing, max snapshot, coverage, FFT rate, 10 s stability, 5-repeat fixed-gain channel-6 occupancy, frequency sweep, rate comparison, gain sweep; uncalibrated, no S3/Flipper |
-| [S2 E05 common-source Wi-Fi RSSI](s2_e05_2026-12-24.md) | First real `rf_benchmark` run: 5×30 s at channel 6, desk position; firmware flashed with approval and ESP-SDR restored; uncalibrated, one condition |
-| [S2 E14 relative noise/SNR](s2_e14_2026-12-24.md) | Read-only 5×2 s per center (2437/2400/2472 MHz), fixed manual gain 40, 80 MS/s; relative stopband noise floor and SNR contrast; uncalibrated, no S3/Flipper |
-| [First-round S2 figures](reports/s2_first_round_2026-12-24/README.md) | 9 dependency-free SVG figures + JSON sidecars from E05/E11–E19/E21/E14 manifests; reproducible via `analysis/make_s2_first_round_report.py` |
-| [S3 solo + paired S2/S3](s3_solo_paired_2026-12-25.md) | S3 ESP-SDR bring-up via CH343 UART bridge, paired E16/E17 snapshot capability, CAP16 IQ-burst E11/E14, concurrent paired E05/E07 Wi-Fi RSSI; both boards restored to ESP-SDR; no calibrated RF or S3 native-USB ring SPEC |
 | [Phase 2 bridge validation](phase2_validation_2026-12-19_141506/report.md) | Bridge and protocol checks |
 | [Phase 2 short-run UART acceptance](phase2_uart_acceptance_final_20261219_234724/report.md) | Local Flipper-path hardware pass: 30 repeated actions; not a 30-minute continuous soak |
 | [Phase 2 tool-mechanics dry run](phase2_soak_dryrun_2026-12-19_153347/soak.json) | Tool validation only, not the acceptance gate |
+
+## R0 — offline feasibility and reference builds
+
+| Record | Evidence tier / scope |
+| --- | --- |
 | [S3 reference build](build_s3_2026-12-20.md) | Build-only, no S3 measurement |
 | [S2/S3 RF benchmark builds](build_rf_benchmark_2026-12-20.md) | Build-only, synthetic tool checks; no RF measurement |
 | [Common SDK feasibility](r0_common_sdk_feasibility_2026-12-20.md) | Offline version-constraint evidence; no merged image |
 | [S3 memory baseline](r0_s3_memory_baseline_2026-12-20.md) | Standalone linker/size results; no merged memory proof |
-| [RF benchmark manifest format](rf_benchmark/README.md) | Measurement campaign receipts; no inferred calibration |
+
+## RF characterization — S2/S3 runs and figure reports
+
+| Record | Evidence tier / scope |
+| --- | --- |
+| [S2 ESP-SDR E11–E19/E21 baseline](s2_esp_sdr_baseline_2026-12-24.md) | Read-only S2 measurements: sampling/capture timing, max snapshot, coverage, FFT rate, 10 s stability, 5-repeat fixed-gain channel-6 occupancy, frequency sweep, rate comparison, gain sweep; uncalibrated, no S3/Flipper |
+| [S2 E05 common-source Wi-Fi RSSI](s2_e05_2026-12-24.md) | First real `rf_benchmark` run: 5×30 s at channel 6, desk position; firmware flashed with approval and ESP-SDR restored; uncalibrated, one condition |
+| [S2 E14 relative noise/SNR](s2_e14_2026-12-24.md) | Read-only 5×2 s per center (2437/2400/2472 MHz), fixed manual gain 40, 80 MS/s; relative stopband noise floor and SNR contrast; uncalibrated, no S3/Flipper |
+| [S3 solo + paired S2/S3](s3_solo_paired_2026-12-25.md) | S3 ESP-SDR bring-up via CH343 UART bridge, paired E16/E17 snapshot capability, CAP16 IQ-burst E11/E14, concurrent paired E05/E07 Wi-Fi RSSI; both boards restored to ESP-SDR; no calibrated RF or S3 native-USB ring SPEC |
+| [Extended paired sweeps + E10 CSI](s2_s3_extended_2026-12-25.md) | Paired E15 gain, E12 freq, E13 rate (resolves S3 CAP16 detection), >=60 s E21 stability (100% CRC32; S2 `SPEC` 0 drops), and passive E10 CSI (`CSI:1`/`RBCSI`, 22 manifests); both boards restored to ESP-SDR; uncalibrated |
+| [R2 unified S3 coexistence proof](r2_unified_2026-12-25.md) | Minimal ESP-IDF 6.1.1 single image (`unified_r2.bin`, `8fe2b59a...`): 43/43 non-overlapping Wi-Fi/RX-SDR leases, 0 resets, 0 B drift after init, guard margins verified; S3 restored to ESP-SDR; §8.13 license gate open |
+| [Reports index](reports/README.md) | Entry point for reproducible SVG figure bundles |
+| [First-round S2 figures](reports/s2_first_round_2026-12-24/README.md) | 9 dependency-free SVG figures + JSON sidecars from E05/E11–E19/E21/E14 manifests; reproducible via `analysis/make_s2_first_round_report.py` |
+| [Paired S2/S3 figures](reports/paired_s2_s3_2026-12-25/README.md) | 9 paired SVG figures + comparison JSONs (E05/E07 CH 1/6/11, E10 CSI, E12/E13/E15, E16, CAP16 E11); reproducible via `analysis/make_paired_s2_s3_report.py` |
+| [RF benchmark manifest format](rf_benchmark/README.md) | Manifest schema and index of committed measurement folders |
 
 Current acceptance is summarized by the [validation matrix](../../docs/flippergotchi_validation_matrix.md).
 New run results belong alongside these evidence files, with exact firmware/SDK/hash,

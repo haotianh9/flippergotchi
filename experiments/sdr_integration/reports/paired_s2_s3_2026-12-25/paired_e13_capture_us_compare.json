@@ -1,0 +1,122 @@
+{
+  "condition_fields": [
+    "sample_rate_hz"
+  ],
+  "experiment_id": "E13",
+  "metric": "capture_us_median",
+  "paired_conditions": [
+    {
+      "conditions": "sample_rate_hz=16000000",
+      "delta_s3_minus_s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": -7.0,
+        "mean": -7.0,
+        "median": -7.0,
+        "min": -7.0
+      },
+      "experiment_id": "E13",
+      "metric": "capture_us_median",
+      "run_ids": {
+        "S2": [
+          "s2_2026-12-25_e13_rate6"
+        ],
+        "S3": [
+          "s3_2026-12-25_e13_rate6"
+        ]
+      },
+      "s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 269.0,
+        "mean": 269.0,
+        "median": 269.0,
+        "min": 269.0
+      },
+      "s3": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 262.0,
+        "mean": 262.0,
+        "median": 262.0,
+        "min": 262.0
+      }
+    },
+    {
+      "conditions": "sample_rate_hz=40000000",
+      "delta_s3_minus_s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": -7.0,
+        "mean": -7.0,
+        "median": -7.0,
+        "min": -7.0
+      },
+      "experiment_id": "E13",
+      "metric": "capture_us_median",
+      "run_ids": {
+        "S2": [
+          "s2_2026-12-25_e13_rate1"
+        ],
+        "S3": [
+          "s3_2026-12-25_e13_rate1"
+        ]
+      },
+      "s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 115.0,
+        "mean": 115.0,
+        "median": 115.0,
+        "min": 115.0
+      },
+      "s3": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 108.0,
+        "mean": 108.0,
+        "median": 108.0,
+        "min": 108.0
+      }
+    },
+    {
+      "conditions": "sample_rate_hz=80000000",
+      "delta_s3_minus_s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": -8.0,
+        "mean": -8.0,
+        "median": -8.0,
+        "min": -8.0
+      },
+      "experiment_id": "E13",
+      "metric": "capture_us_median",
+      "run_ids": {
+        "S2": [
+          "s2_2026-12-25_e13_rate0"
+        ],
+        "S3": [
+          "s3_2026-12-25_e13_rate0"
+        ]
+      },
+      "s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 64.0,
+        "mean": 64.0,
+        "median": 64.0,
+        "min": 64.0
+      },
+      "s3": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 56.0,
+        "mean": 56.0,
+        "median": 56.0,
+        "min": 56.0
+      }
+    }
+  ],
+  "schema": "rf-bench-compare-v1",
+  "unpaired_conditions": []
+}

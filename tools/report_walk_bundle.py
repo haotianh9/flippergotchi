@@ -42,18 +42,8 @@ REPORT_VERSION = "walk-bundle-report-v1"
 SCORE_BRANCH_REASONS = {"score-coverage", "coverage-rotation"}
 
 
-def repo_display(path: Path) -> str:
-    try:
-        return path.resolve().relative_to(ROOT.resolve()).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def _as_int(value: Any) -> int:
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0
+repo_display = fgutil.repo_display
+_as_int = fgutil.as_int
 
 
 def _is_bundle(path: Path) -> bool:

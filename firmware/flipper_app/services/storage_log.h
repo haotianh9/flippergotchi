@@ -21,12 +21,6 @@ void flippergotchi_storage_log_free(FlipperGotchiStorageLog* log);
 
 bool flippergotchi_storage_log_ensure_dirs(FlipperGotchiStorageLog* log);
 
-bool flippergotchi_storage_log_open_unique_ext(
-    FlipperGotchiStorageLog* log,
-    const char* folder,
-    const char* prefix,
-    const char* extension);
-
 /** Session-index hint helpers. A tiny persisted counter removes the per-folder
     existence-scan from every action start; the caller still checks the hint
     against all session artifacts before overwriting anything. */

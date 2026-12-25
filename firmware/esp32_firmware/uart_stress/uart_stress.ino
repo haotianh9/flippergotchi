@@ -10,7 +10,7 @@
  * Footer: FGSTRESS_END,<sent>,<elapsed_us>\n
  *
  * Payload byte i of frame n is 'a' + ((i + n) % 26); checksum is the sum of
- * payload bytes modulo 65521. tools/verify_uart_stress.py can reconcile sent
+ * payload bytes modulo 65521. analysis/verify_uart_stress.py can reconcile sent
  * and received sequences from an exported raw UART log.
  *
  * Build/flash for the Flipper dev board (native USB for flashing, GPIO UART for

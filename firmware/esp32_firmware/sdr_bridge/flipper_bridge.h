@@ -36,7 +36,6 @@
 #include <string.h>
 
 #include "dsps_fft2r.h"
-#include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"

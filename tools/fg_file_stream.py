@@ -24,7 +24,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, r"C:/Users/<user>/.ufbt/current/scripts")
+
+import fgflipper  # noqa: E402
+
+fgflipper.ensure_ufbt_scripts()
 
 import serial  # noqa: E402
 

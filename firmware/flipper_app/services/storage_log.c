@@ -105,32 +105,6 @@ static uint32_t storage_log_find_free_index(
     return FLIPPERGOTCHI_MAX_LOG_INDEX;
 }
 
-bool flippergotchi_storage_log_open_unique_ext(
-    FlipperGotchiStorageLog* log,
-    const char* folder,
-    const char* prefix,
-    const char* extension) {
-    if(!log || !folder || !prefix || !extension) return false;
-
-    flippergotchi_storage_log_close(log);
-
-    uint32_t index =
-        storage_log_find_free_index(log, folder, prefix, extension);
-    if(index >= FLIPPERGOTCHI_MAX_LOG_INDEX ||
-       !storage_log_set_path(log, folder, prefix, extension, index)) {
-        log->path[0] = '\0';
-        return false;
-    }
-
-    bool opened = storage_file_open(log->file, log->path, FSAM_WRITE, FSOM_CREATE_ALWAYS);
-    if(opened) {
-        log->bytes_written = 0;
-    } else {
-        log->path[0] = '\0';
-    }
-    return opened;
-}
-
 uint32_t flippergotchi_storage_log_next_session_index(FlipperGotchiStorageLog* log) {
     if(!log) return FLIPPERGOTCHI_MAX_LOG_INDEX;
 

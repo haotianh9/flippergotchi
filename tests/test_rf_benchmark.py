@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "analysis"))
 
 import analyze_rf_benchmark as analyzer  # noqa: E402
 import compare_rf_boards as comparator  # noqa: E402
+import make_paired_s2_s3_report as paired_report  # noqa: E402
 import make_s2_first_round_report as report  # noqa: E402
 import plot_rf_benchmark as plotter  # noqa: E402
 import rf_benchmark_manifest as schema  # noqa: E402
@@ -179,6 +180,40 @@ class FigureTest(unittest.TestCase):
             )
             self.assertEqual(warnings, [], f"{stem}: {warnings}")
             self.assertGreater(len(points), 0, f"{stem}: no points")
+
+    def test_paired_report_definitions_resolve_to_real_data(self) -> None:
+        sources = paired_report.load_sources()
+        for (
+            svg_stem,
+            _json_name,
+            source_key,
+            experiment_id,
+            metric,
+            condition_fields,
+            _title,
+            _desc,
+        ) in paired_report.COMPARISONS:
+            filtered = [m for m in sources[source_key] if m["experiment_id"] == experiment_id]
+            rows, unpaired = comparator.paired_rows(filtered, metric, condition_fields)
+            self.assertGreater(len(rows), 0, f"{svg_stem}: no paired rows")
+            self.assertEqual(unpaired, [], f"{svg_stem}: unexpected unpaired {unpaired}")
+
+    def test_report_readmes_use_valid_image_markdown(self) -> None:
+        for report_dir in (report.OUT_DIR, paired_report.OUT_DIR):
+            readme = report_dir / "README.md"
+            text = readme.read_text(encoding="utf-8")
+            for line_no, line in enumerate(text.splitlines(), 1):
+                self.assertFalse(
+                    line.startswith("!") and not line.startswith("!["),
+                    f"{readme}:{line_no}: malformed image syntax",
+                )
+            for svg in sorted(report_dir.glob("*.svg")):
+                self.assertIn(
+                    f"]({svg.name})",
+                    text,
+                    f"{readme}: missing embed for {svg.name}",
+                )
+                self.assertIn("![", text, f"{readme}: missing image embeds")
 
 
 if __name__ == "__main__":

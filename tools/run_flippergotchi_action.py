@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import threading
 import time
@@ -36,17 +35,17 @@ except ImportError as exc:  # pragma: no cover - dependency guard
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-UFBT_SCRIPTS = Path.home() / ".ufbt" / "current" / "scripts"
-if not UFBT_SCRIPTS.exists():
-    raise SystemExit(f"UFBT scripts not found at {UFBT_SCRIPTS}")
-sys.path.insert(0, str(UFBT_SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fgflipper  # noqa: E402
+
+fgflipper.ensure_ufbt_scripts()
 
 from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
 
 
 APP_PATH = "/ext/apps/GPIO/flippergotchi.fap"
 APP_DATA_ROOT = "/ext/apps_data/flippergotchi"
-FILE_INDEX_RE = re.compile(r"(\d+)")
+FILE_INDEX_RE = fgflipper.FILE_INDEX_RE
 SERIAL_BAUD = 115200
 
 
@@ -60,9 +59,7 @@ class RunArtifacts:
     start_debug: str | None
 
 
-def filename_index(name: str) -> int:
-    matches = FILE_INDEX_RE.findall(name)
-    return int(matches[-1]) if matches else -1
+filename_index = fgflipper.filename_index
 
 
 def detect_flipper_ports() -> tuple[str | None, str | None]:
@@ -114,16 +111,7 @@ def refresh_control_port(current_port: str) -> str:
 
 
 def open_storage_with_retry(port: str, retries: int = 12, delay_s: float = 0.5) -> FlipperStorage:
-    last_error: Exception | None = None
-    for _ in range(retries):
-        try:
-            storage = FlipperStorage(port)
-            storage.start()
-            return storage
-        except Exception as exc:  # pragma: no cover - serial availability depends on host state
-            last_error = exc
-            time.sleep(delay_s)
-    raise RuntimeError(f"Unable to open Flipper storage on {port}: {last_error}")
+    return fgflipper.open_storage(port, attempts=retries, delay_s=delay_s)
 
 
 def walk_files(storage: FlipperStorage, subdir: str) -> list[str]:
@@ -132,13 +120,6 @@ def walk_files(storage: FlipperStorage, subdir: str) -> list[str]:
         if path == remote_dir:
             return sorted(files, key=filename_index)
     return []
-
-
-def latest_named_file(files: Iterable[str], prefix: str) -> str | None:
-    candidates = [name for name in files if name.startswith(prefix)]
-    if not candidates:
-        return None
-    return sorted(candidates, key=filename_index)[-1]
 
 
 def latest_newer_file(files: Iterable[str], prefix: str, min_index: int) -> str | None:

@@ -1,0 +1,58 @@
+{
+  "board": "S2",
+  "chip": "ESP32-S2",
+  "conditions": {
+    "center_mhz": 2437,
+    "format": "cap16",
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "rate_code": 0,
+    "sample_rate_hz": 80000000,
+    "samples": 4096,
+    "serial_read_timeout_s": 0.05,
+    "target_duration_s": 65.0,
+    "transport_baud": 115200
+  },
+  "experiment_id": "E21",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "d402bb745df377da24d7db7eba0989857977693e1f1cdc6027a3e5f84fde1565",
+    "info": "S2SDR 6 burst 12284",
+    "name": "esp-sdr-standalone-s2",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "attempts": 523,
+    "bursts_per_s": 8.04,
+    "capture_us_mad": 0.0,
+    "capture_us_max": 346.0,
+    "capture_us_median": 62.0,
+    "capture_us_min": 62.0,
+    "crc_fail": 0,
+    "crc_ok": 523,
+    "crc_ok_pct": 100.0,
+    "elapsed_s": 65.048,
+    "other_fail": 0,
+    "roundtrip_ms_mad": 0.84,
+    "roundtrip_ms_max": 128.07,
+    "roundtrip_ms_median": 124.38,
+    "roundtrip_ms_min": 118.59
+  },
+  "notes": "Repeated CAP16 stability test over 65.0 s (4096 samples, 80 MS/s, gain 40, 0.05 s read timeout); checks CRC32 integrity and capture/roundtrip timing jitter.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s2_2026-12-25_e21_cap16_60s",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-25",
+    "transport_port": "COM11"
+  },
+  "transport": "usb"
+}

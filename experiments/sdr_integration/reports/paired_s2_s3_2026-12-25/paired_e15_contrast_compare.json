@@ -1,0 +1,196 @@
+{
+  "condition_fields": [
+    "gain_index"
+  ],
+  "experiment_id": "E15",
+  "metric": "snr_contrast_db",
+  "paired_conditions": [
+    {
+      "conditions": "gain_index=0",
+      "delta_s3_minus_s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 1.7903000000000002,
+        "mean": 1.7903000000000002,
+        "median": 1.7903000000000002,
+        "min": 1.7903000000000002
+      },
+      "experiment_id": "E15",
+      "metric": "snr_contrast_db",
+      "run_ids": {
+        "S2": [
+          "s2_2026-12-25_e15_gain0"
+        ],
+        "S3": [
+          "s3_2026-12-25_e15_gain0"
+        ]
+      },
+      "s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 2.3517,
+        "mean": 2.3517,
+        "median": 2.3517,
+        "min": 2.3517
+      },
+      "s3": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 4.142,
+        "mean": 4.142,
+        "median": 4.142,
+        "min": 4.142
+      }
+    },
+    {
+      "conditions": "gain_index=20",
+      "delta_s3_minus_s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": -0.19850000000000012,
+        "mean": -0.19850000000000012,
+        "median": -0.19850000000000012,
+        "min": -0.19850000000000012
+      },
+      "experiment_id": "E15",
+      "metric": "snr_contrast_db",
+      "run_ids": {
+        "S2": [
+          "s2_2026-12-25_e15_gain20"
+        ],
+        "S3": [
+          "s3_2026-12-25_e15_gain20"
+        ]
+      },
+      "s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 6.2806,
+        "mean": 6.2806,
+        "median": 6.2806,
+        "min": 6.2806
+      },
+      "s3": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 6.0821,
+        "mean": 6.0821,
+        "median": 6.0821,
+        "min": 6.0821
+      }
+    },
+    {
+      "conditions": "gain_index=40",
+      "delta_s3_minus_s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": -24.236,
+        "mean": -24.236,
+        "median": -24.236,
+        "min": -24.236
+      },
+      "experiment_id": "E15",
+      "metric": "snr_contrast_db",
+      "run_ids": {
+        "S2": [
+          "s2_2026-12-25_e15_gain40"
+        ],
+        "S3": [
+          "s3_2026-12-25_e15_gain40"
+        ]
+      },
+      "s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 34.1124,
+        "mean": 34.1124,
+        "median": 34.1124,
+        "min": 34.1124
+      },
+      "s3": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 9.8764,
+        "mean": 9.8764,
+        "median": 9.8764,
+        "min": 9.8764
+      }
+    },
+    {
+      "conditions": "gain_index=60",
+      "delta_s3_minus_s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": -2.921599999999998,
+        "mean": -2.921599999999998,
+        "median": -2.921599999999998,
+        "min": -2.921599999999998
+      },
+      "experiment_id": "E15",
+      "metric": "snr_contrast_db",
+      "run_ids": {
+        "S2": [
+          "s2_2026-12-25_e15_gain60"
+        ],
+        "S3": [
+          "s3_2026-12-25_e15_gain60"
+        ]
+      },
+      "s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 18.4975,
+        "mean": 18.4975,
+        "median": 18.4975,
+        "min": 18.4975
+      },
+      "s3": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 15.5759,
+        "mean": 15.5759,
+        "median": 15.5759,
+        "min": 15.5759
+      }
+    },
+    {
+      "conditions": "gain_index=82",
+      "delta_s3_minus_s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 0.48559999999999803,
+        "mean": 0.48559999999999803,
+        "median": 0.48559999999999803,
+        "min": 0.48559999999999803
+      },
+      "experiment_id": "E15",
+      "metric": "snr_contrast_db",
+      "run_ids": {
+        "S2": [
+          "s2_2026-12-25_e15_gain82"
+        ],
+        "S3": [
+          "s3_2026-12-25_e15_gain82"
+        ]
+      },
+      "s2": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 33.6708,
+        "mean": 33.6708,
+        "median": 33.6708,
+        "min": 33.6708
+      },
+      "s3": {
+        "count": 1,
+        "mad": 0.0,
+        "max": 34.1564,
+        "mean": 34.1564,
+        "median": 34.1564,
+        "min": 34.1564
+      }
+    }
+  ],
+  "schema": "rf-bench-compare-v1",
+  "unpaired_conditions": []
+}

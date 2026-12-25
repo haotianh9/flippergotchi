@@ -718,16 +718,8 @@ uint32_t flippergotchi_action_dwell_ms(FlipperGotchiActionKind kind) {
     return flippergotchi_action_descriptor(kind)->dwell_ms;
 }
 
-bool flippergotchi_action_is_runnable(FlipperGotchiActionKind kind) {
-    return flippergotchi_action_descriptor(kind)->runnable;
-}
-
 bool flippergotchi_action_requires_allowlist(FlipperGotchiActionKind kind) {
     return flippergotchi_action_descriptor(kind)->requires_allowlist;
-}
-
-bool flippergotchi_action_auto_eligible(FlipperGotchiActionKind kind) {
-    return flippergotchi_action_descriptor(kind)->auto_eligible;
 }
 
 bool flippergotchi_action_writes_windows(FlipperGotchiActionKind kind) {

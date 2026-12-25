@@ -9,7 +9,7 @@ gitignored. This file records the exact dependency so a release is reproducible.
 | Backend | Source and current SDK | Status |
 | --- | --- | --- |
 | Marauder | Owned working fork below; Arduino core 2.0.11 / IDF 4.4.5 in the recorded R0 environment | Validated Wi-Fi release |
-| ESP-SDR | `vendor/esp-sdr` at `3ab3b65bb62f2d9427ee33c2c3b627427e729294`; IDF 6.2.0, pinned `25fe69f946` | Separate S2 standalone/bridge images |
+| ESP-SDR | `vendor/esp-sdr` at `3ab3b65bb62f2d9427ee33c2c3b627427e729294`; IDF 6.2.0, pinned `25fe69f946` | Separate S2 standalone/bridge images; S3 standalone verified on CH343 UART (native-USB ring `SPEC` open) |
 | NoModem | `vendor/NoModem` at `c47d28d62d4e1b0a96826e987c8fd857d81acecb`; IDF 6.1.1 | Reference only; integrated build not validated |
 
 The [R0 evidence index](../../experiments/sdr_integration/README.md) links the measured SDK and memory reports. The initial common-runtime direction is ESP-IDF 6.1.1 + FreeRTOS, with public-IDF Wi-Fi migration; the combined build and memory budget are unverified. Separate standalone SDK pins remain unchanged. The [Radio OS roadmap](../../docs/sdr_lte_integration_plan.md) owns the decision and acceptance gates. The SDR overlay and its separate build helpers are documented in [SDR build notes](../../experiments/sdr_integration/build_notes.md).

@@ -39,18 +39,8 @@ import dependency_policy  # noqa: E402
 import fgutil  # noqa: E402
 
 
-def repo_display(path: Path) -> str:
-    try:
-        return path.resolve().relative_to(ROOT.resolve()).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def _as_int(value: Any) -> int:
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0
+repo_display = fgutil.repo_display
+_as_int = fgutil.as_int
 
 
 def load_records(bundle: Path) -> dict[str, list[dict[str, Any]]]:

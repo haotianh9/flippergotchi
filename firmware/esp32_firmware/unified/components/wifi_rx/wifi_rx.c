@@ -1,0 +1,266 @@
+/*
+ * FlipperGotchi Radio OS — R2 public ESP-IDF Wi-Fi promiscuous RX adapter.
+ * Strictly receive-only: counts frame categories and RSSI aggregates only;
+ * never logs or stores SSIDs, MAC addresses, or frame payloads.
+ * SPDX-License-Identifier: LicenseRef-MITNC-1.0
+ */
+#include "wifi_rx.h"
+
+#include <string.h>
+#include "esp_event.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+typedef struct {
+    uint32_t frames;
+    uint32_t mgmt_frames;
+    uint32_t data_frames;
+    uint32_t ctrl_frames;
+    uint32_t rx_err_frames;
+    int32_t rssi_min;
+    int32_t rssi_max;
+    int64_t rssi_sum;
+    uint32_t rssi_count;
+} wifi_rx_accum_t;
+
+static portMUX_TYPE s_stats_mux = portMUX_INITIALIZER_UNLOCKED;
+static wifi_rx_accum_t s_accum;
+static bool s_event_loop_ready;
+
+static void reset_accum(void)
+{
+    portENTER_CRITICAL(&s_stats_mux);
+    memset(&s_accum, 0, sizeof(s_accum));
+    s_accum.rssi_min = 127;
+    s_accum.rssi_max = -128;
+    portEXIT_CRITICAL(&s_stats_mux);
+}
+
+static void IRAM_ATTR promisc_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
+{
+    if (buf == NULL) {
+        return;
+    }
+    const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+    const int32_t rssi = pkt->rx_ctrl.rssi;
+    const bool rx_err = (pkt->rx_ctrl.rx_state != 0U);
+
+    portENTER_CRITICAL(&s_stats_mux);
+    s_accum.frames++;
+    if (type == WIFI_PKT_MGMT) {
+        s_accum.mgmt_frames++;
+    } else if (type == WIFI_PKT_DATA) {
+        s_accum.data_frames++;
+    } else if (type == WIFI_PKT_CTRL) {
+        s_accum.ctrl_frames++;
+    }
+    if (rx_err) {
+        s_accum.rx_err_frames++;
+    }
+    if (rssi < s_accum.rssi_min) {
+        s_accum.rssi_min = rssi;
+    }
+    if (rssi > s_accum.rssi_max) {
+        s_accum.rssi_max = rssi;
+    }
+    s_accum.rssi_sum += rssi;
+    s_accum.rssi_count++;
+    portEXIT_CRITICAL(&s_stats_mux);
+}
+
+esp_err_t wifi_rx_init(void)
+{
+    if (s_event_loop_ready) {
+        return ESP_OK;
+    }
+    esp_err_t err = esp_event_loop_create_default();
+    if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+        s_event_loop_ready = true;
+        return ESP_OK;
+    }
+    return err;
+}
+
+esp_err_t wifi_rx_run(uint8_t channel, uint32_t duration_ms, wifi_rx_result_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    out->channel = channel;
+    out->duration_ms = duration_ms;
+    out->step = "validate";
+
+    if (channel < 1U || channel > 14U || duration_ms < 100U || duration_ms > 30000U) {
+        out->err = ESP_ERR_INVALID_ARG;
+        return out->err;
+    }
+
+    esp_err_t err = wifi_rx_init();
+    if (err != ESP_OK) {
+        out->step = "event_loop";
+        out->err = err;
+        return err;
+    }
+
+    uint32_t lease_id = 0;
+    err = radio_hal_acquire(RADIO_OWNER_WIFI_RX, &lease_id, "UWIFI");
+    if (err != ESP_OK) {
+        out->step = "hal_acquire";
+        out->err = err;
+        return err;
+    }
+    out->lease_id = lease_id;
+
+    bool wifi_inited = false;
+    bool wifi_started = false;
+    bool promisc_on = false;
+    esp_err_t first_err = ESP_OK;
+    const char *first_step = "ok";
+
+    reset_accum();
+    int64_t t_acq_start = esp_timer_get_time();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    err = esp_wifi_init(&cfg);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "esp_wifi_init";
+        goto cleanup;
+    }
+    wifi_inited = true;
+
+    err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "set_storage";
+        goto cleanup;
+    }
+
+    err = esp_wifi_set_mode(WIFI_MODE_NULL);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "set_mode_null";
+        goto cleanup;
+    }
+
+    err = esp_wifi_start();
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "esp_wifi_start";
+        goto cleanup;
+    }
+    wifi_started = true;
+
+    err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "set_ps_none";
+        goto cleanup;
+    }
+
+    wifi_promiscuous_filter_t filter = {
+        .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT |
+                       WIFI_PROMIS_FILTER_MASK_DATA |
+                       WIFI_PROMIS_FILTER_MASK_CTRL,
+    };
+    err = esp_wifi_set_promiscuous_filter(&filter);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "set_promisc_filter";
+        goto cleanup;
+    }
+
+    err = esp_wifi_set_promiscuous_rx_cb(promisc_rx_cb);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "set_promisc_cb";
+        goto cleanup;
+    }
+
+    err = esp_wifi_set_promiscuous(true);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "set_promisc_on";
+        goto cleanup;
+    }
+    promisc_on = true;
+
+    err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "set_channel";
+        goto cleanup;
+    }
+
+    int64_t t_cap_start = esp_timer_get_time();
+    out->acquire_us = t_cap_start - t_acq_start;
+
+    uint32_t remaining = duration_ms;
+    while (remaining > 0U) {
+        uint32_t step = (remaining > 20U) ? 20U : remaining;
+        vTaskDelay(pdMS_TO_TICKS(step));
+        remaining -= step;
+    }
+
+    out->capture_us = esp_timer_get_time() - t_cap_start;
+
+cleanup:;
+    int64_t t_rel_start = esp_timer_get_time();
+    if (promisc_on) {
+        esp_err_t ce = esp_wifi_set_promiscuous(false);
+        if (ce != ESP_OK && first_err == ESP_OK) {
+            first_err = ce;
+            first_step = "set_promisc_off";
+        }
+    }
+    if (wifi_inited) {
+        (void)esp_wifi_set_promiscuous_rx_cb(NULL);
+    }
+    if (wifi_started) {
+        esp_err_t ce = esp_wifi_stop();
+        if (ce != ESP_OK && first_err == ESP_OK) {
+            first_err = ce;
+            first_step = "esp_wifi_stop";
+        }
+    }
+    if (wifi_inited) {
+        esp_err_t ce = esp_wifi_deinit();
+        if (ce != ESP_OK && first_err == ESP_OK) {
+            first_err = ce;
+            first_step = "esp_wifi_deinit";
+        }
+    }
+    out->release_us = esp_timer_get_time() - t_rel_start;
+
+    portENTER_CRITICAL(&s_stats_mux);
+    wifi_rx_accum_t snap = s_accum;
+    portEXIT_CRITICAL(&s_stats_mux);
+
+    out->frames = snap.frames;
+    out->mgmt_frames = snap.mgmt_frames;
+    out->data_frames = snap.data_frames;
+    out->ctrl_frames = snap.ctrl_frames;
+    out->rx_err_frames = snap.rx_err_frames;
+    if (snap.rssi_count > 0U) {
+        out->rssi_min = snap.rssi_min;
+        out->rssi_max = snap.rssi_max;
+        out->rssi_sum = snap.rssi_sum;
+        out->rssi_count = snap.rssi_count;
+    } else {
+        out->rssi_min = 0;
+        out->rssi_max = 0;
+        out->rssi_sum = 0;
+        out->rssi_count = 0;
+    }
+
+    out->guard = radio_hal_check_guard(true);
+    out->err = first_err;
+    out->step = first_step;
+    out->ok = (first_err == ESP_OK);
+
+    (void)radio_hal_release(RADIO_OWNER_WIFI_RX, out->ok, first_step);
+    return first_err;
+}

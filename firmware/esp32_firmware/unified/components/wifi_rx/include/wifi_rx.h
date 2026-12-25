@@ -1,0 +1,50 @@
+/*
+ * FlipperGotchi Radio OS — R2 public ESP-IDF Wi-Fi promiscuous RX adapter.
+ * Strictly receive-only: no Wi-Fi TX, no association, no raw payload retention.
+ * SPDX-License-Identifier: LicenseRef-MITNC-1.0
+ */
+#ifndef FG_UNIFIED_WIFI_RX_H_
+#define FG_UNIFIED_WIFI_RX_H_
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "radio_hal.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    bool ok;
+    uint32_t lease_id;
+    uint8_t channel;
+    uint32_t duration_ms;
+    uint32_t frames;
+    uint32_t mgmt_frames;
+    uint32_t data_frames;
+    uint32_t ctrl_frames;
+    uint32_t rx_err_frames;
+    int32_t rssi_min;
+    int32_t rssi_max;
+    int64_t rssi_sum;
+    uint32_t rssi_count;
+    int64_t acquire_us;
+    int64_t capture_us;
+    int64_t release_us;
+    radio_guard_status_t guard;
+    const char *step;
+    esp_err_t err;
+} wifi_rx_result_t;
+
+/* Initialize event loop once (does not initialize or start esp_wifi yet). */
+esp_err_t wifi_rx_init(void);
+
+/* Acquire WIFI_RX lease, capture aggregate promiscuous stats, stop & deinit Wi-Fi. */
+esp_err_t wifi_rx_run(uint8_t channel, uint32_t duration_ms, wifi_rx_result_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* FG_UNIFIED_WIFI_RX_H_ */

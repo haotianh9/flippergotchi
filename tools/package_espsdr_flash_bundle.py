@@ -13,31 +13,16 @@ ESP-IDF flash layout is read from the build's flash_args so offsets stay correct
 from __future__ import annotations
 
 import argparse
-import hashlib
 import shutil
-import subprocess
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fgflipper  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def git_revision(repo: Path) -> str:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=False,
-        )
-    except OSError:
-        return "unavailable"
-    return result.stdout.strip() if result.returncode == 0 else "unavailable"
+sha256 = fgflipper.sha256_file
+git_revision = fgflipper.git_revision
 
 
 def parse_flash_args(build_dir: Path) -> tuple[list[str], list[tuple[str, Path]]]:

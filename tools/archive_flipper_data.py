@@ -17,7 +17,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, r"C:/Users/<user>/.ufbt/current/scripts")
+
+import fgflipper  # noqa: E402
+
+fgflipper.ensure_ufbt_scripts()
 
 from flipper.storage import FlipperStorage  # noqa: E402
 from archive_safety import deletion_candidates, md5_file, verify_local_copy  # noqa: E402

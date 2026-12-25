@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420">
+<rect width="100%" height="100%" fill="white"/>
+<text x="70" y="26" font-family="sans-serif" font-size="16" fill="#111">S2 vs S3 — snr_contrast_db (paired medians)</text>
+<line x1="70" y1="330.0" x2="870" y2="330.0" stroke="#ddd" stroke-width="1"/><text x="62" y="334.0" text-anchor="end" font-family="sans-serif" font-size="11" fill="#333">2.35</text>
+<line x1="70" y1="260.0" x2="870" y2="260.0" stroke="#ddd" stroke-width="1"/><text x="62" y="264.0" text-anchor="end" font-family="sans-serif" font-size="11" fill="#333">10.3</text>
+<line x1="70" y1="190.0" x2="870" y2="190.0" stroke="#ddd" stroke-width="1"/><text x="62" y="194.0" text-anchor="end" font-family="sans-serif" font-size="11" fill="#333">18.3</text>
+<line x1="70" y1="120.0" x2="870" y2="120.0" stroke="#ddd" stroke-width="1"/><text x="62" y="124.0" text-anchor="end" font-family="sans-serif" font-size="11" fill="#333">26.2</text>
+<line x1="70" y1="50.0" x2="870" y2="50.0" stroke="#ddd" stroke-width="1"/><text x="62" y="54.0" text-anchor="end" font-family="sans-serif" font-size="11" fill="#333">34.2</text>
+<text x="150.0" y="346" text-anchor="end" transform="rotate(-35 150.0 346)" font-family="sans-serif" font-size="10" fill="#333">gain_index=0</text>
+<text x="310.0" y="346" text-anchor="end" transform="rotate(-35 310.0 346)" font-family="sans-serif" font-size="10" fill="#333">gain_index=20</text>
+<text x="470.0" y="346" text-anchor="end" transform="rotate(-35 470.0 346)" font-family="sans-serif" font-size="10" fill="#333">gain_index=40</text>
+<text x="630.0" y="346" text-anchor="end" transform="rotate(-35 630.0 346)" font-family="sans-serif" font-size="10" fill="#333">gain_index=60</text>
+<text x="790.0" y="346" text-anchor="end" transform="rotate(-35 790.0 346)" font-family="sans-serif" font-size="10" fill="#333">gain_index=82</text>
+<polyline points="150.0,330.0 310.0,295.4 470.0,50.4 630.0,187.9 790.0,54.3" fill="none" stroke="#1f77b4" stroke-width="2"/>
+<circle cx="150.0" cy="330.0" r="3" fill="#1f77b4"/>
+<circle cx="310.0" cy="295.4" r="3" fill="#1f77b4"/>
+<circle cx="470.0" cy="50.4" r="3" fill="#1f77b4"/>
+<circle cx="630.0" cy="187.9" r="3" fill="#1f77b4"/>
+<circle cx="790.0" cy="54.3" r="3" fill="#1f77b4"/>
+<polyline points="150.0,314.2 310.0,297.2 470.0,263.8 630.0,213.6 790.0,50.0" fill="none" stroke="#d62728" stroke-width="2"/>
+<circle cx="150.0" cy="314.2" r="3" fill="#d62728"/>
+<circle cx="310.0" cy="297.2" r="3" fill="#d62728"/>
+<circle cx="470.0" cy="263.8" r="3" fill="#d62728"/>
+<circle cx="630.0" cy="213.6" r="3" fill="#d62728"/>
+<circle cx="790.0" cy="50.0" r="3" fill="#d62728"/>
+<rect x="70" y="380" width="14" height="14" fill="#1f77b4"/>
+<text x="90" y="392" font-family="sans-serif" font-size="12" fill="#111">S2</text>
+<rect x="140" y="380" width="14" height="14" fill="#d62728"/>
+<text x="160" y="392" font-family="sans-serif" font-size="12" fill="#111">S3</text>
+</svg>

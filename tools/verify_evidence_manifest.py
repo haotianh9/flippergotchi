@@ -17,17 +17,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fgflipper  # noqa: E402
+
 FIXTURE = ROOT / "tests" / "fixtures" / "minimal_run" / "run_info.json"
 SEARCH_SUBDIRS = ("", "flippergotchi", "modules", "telemetry", "windows", "raw_frames", "logs")
-TEXT_SUFFIXES = {".json", ".jsonl", ".log", ".txt", ".csv", ".md"}
-
-
-def canonical_bytes(path: Path) -> bytes:
-    """Hash text artifacts with LF endings so Windows and Linux checkouts agree."""
-    data = path.read_bytes()
-    if path.suffix.lower() in TEXT_SUFFIXES:
-        data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    return data
+canonical_bytes = fgflipper.canonical_bytes
 
 
 def find_artifact(run_dir: Path, name: str) -> Path | None:

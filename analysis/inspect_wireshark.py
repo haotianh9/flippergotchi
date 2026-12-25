@@ -106,25 +106,6 @@ def find_tshark(explicit_path: str | None = None) -> str | None:
     return None
 
 
-def tshark_version(tshark_path: str) -> str | None:
-    try:
-        result = subprocess.run(
-            [tshark_path, "-v"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-
-    output = (result.stdout or result.stderr).strip().splitlines()
-    if result.returncode != 0 or not output:
-        return None
-
-    return output[0]
-
-
 def discover_pcaps(paths: list[Path]) -> list[Path]:
     pcaps: set[Path] = set()
     for path in paths:

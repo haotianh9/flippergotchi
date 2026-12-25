@@ -48,7 +48,7 @@ summaries, not editable sources of current implementation truth.
 ## Historical and learning references
 
 - [November 20 experiment design](next_experiments_2026-11-20.md): dated Wi-Fi/UART campaign; use current evidence and Walk Survey for status.
-- [Historical simulation note](../flipper_test_simulation.md): superseded planning artifact; not an operating guide.
+- [Historical simulation note](archive/flipper_test_simulation.md): superseded pre-hardware planning artifact; see [docs/archive/](archive/README.md) (not an operating guide).
 - [Learning track](../learning/README.md): current curriculum, distinct from future radio research.
 - [Authorized assessment research index](../pentest/README.md).
 

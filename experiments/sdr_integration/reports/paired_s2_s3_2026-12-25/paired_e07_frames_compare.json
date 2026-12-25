@@ -4,6 +4,7 @@
     "distance_m",
     "antenna"
   ],
+  "experiment_id": "E05",
   "metric": "frame_count",
   "paired_conditions": [
     {

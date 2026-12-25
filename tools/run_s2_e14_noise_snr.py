@@ -18,9 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
-import statistics
 import sys
 from pathlib import Path
 from typing import Any

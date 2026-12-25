@@ -26,13 +26,11 @@ import sys
 import time
 from pathlib import Path
 
-UFBT_SCRIPTS = Path.home() / ".ufbt" / "current" / "scripts"
-if not UFBT_SCRIPTS.exists():
-    raise SystemExit(f"UFBT scripts not found at {UFBT_SCRIPTS}")
-sys.path.insert(0, str(UFBT_SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fgflipper  # noqa: E402
+
+fgflipper.ensure_ufbt_scripts()
 
 from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
 
@@ -90,8 +88,7 @@ def main() -> int:
     if not port:
         raise SystemExit("Unable to detect Flipper control port")
 
-    storage = FlipperStorage(port)
-    storage.start()
+    storage = fgflipper.open_storage(port)
     try:
         send_cli(storage, "loader close", 0.4)
         send_cli(storage, f'loader open "{APP_PATH}"', args.open_wait)

@@ -15,17 +15,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import belief_model as bm  # noqa: E402
+import fgflipper  # noqa: E402
+
 OUT = ROOT / "tests" / "fixtures" / "minimal_run"
-TEXT_SUFFIXES = {".json", ".jsonl", ".log", ".txt", ".csv", ".md"}
-
-
-def canonical_bytes(path: Path) -> bytes:
-    """Hash text artifacts with LF endings so Windows and Linux agree."""
-    data = path.read_bytes()
-    if path.suffix.lower() in TEXT_SUFFIXES:
-        data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    return data
+canonical_bytes = fgflipper.canonical_bytes
 
 
 def write_jsonl(name: str, rows: list[dict]) -> None:

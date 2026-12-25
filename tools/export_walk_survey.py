@@ -21,12 +21,9 @@ Raw captures are git-ignored; the manifest and derived reports are retained.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import re
 import sys
 import tempfile
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -34,12 +31,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
 
-FILE_INDEX_RE = re.compile(r"(\d+)")
+import fgflipper  # noqa: E402
 
-
-def filename_index(name: str) -> int:
-    matches = FILE_INDEX_RE.findall(name)
-    return int(matches[-1]) if matches else -1
+FILE_INDEX_RE = fgflipper.FILE_INDEX_RE
+filename_index = fgflipper.filename_index
 
 
 # Hardware transport is imported lazily in main() so the pure selection helper
@@ -122,12 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+sha256_file = fgflipper.sha256_file
 
 
 def find_session_index(storage, module_names: list[str], session_id: str) -> int | None:

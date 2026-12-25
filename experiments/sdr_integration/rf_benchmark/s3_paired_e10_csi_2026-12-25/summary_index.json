@@ -1,0 +1,177 @@
+{
+  "schema": "e10-csi-summary-index-v1",
+  "runs": [
+    {
+      "board": "S2",
+      "channel": 6,
+      "duration_s": 30,
+      "repeats": 5,
+      "frames": [
+        2225,
+        2179,
+        2091,
+        1911,
+        1856
+      ],
+      "csi_frames": [
+        440,
+        366,
+        413,
+        372,
+        616
+      ],
+      "csi_amp_mean": [
+        7.55,
+        7.25,
+        7.5,
+        7.22,
+        7.48
+      ],
+      "rssi_median": [
+        -73.0,
+        -74.0,
+        -65.0,
+        -64.0,
+        -50.0
+      ]
+    },
+    {
+      "board": "S3",
+      "channel": 6,
+      "duration_s": 30,
+      "repeats": 5,
+      "frames": [
+        1860,
+        1778,
+        1692,
+        1551,
+        1644
+      ],
+      "csi_frames": [
+        457,
+        382,
+        426,
+        380,
+        619
+      ],
+      "csi_amp_mean": [
+        11.06,
+        10.47,
+        10.75,
+        10.2,
+        10.31
+      ],
+      "rssi_median": [
+        -66.0,
+        -67.0,
+        -67.0,
+        -50.0,
+        -55.0
+      ]
+    },
+    {
+      "board": "S2",
+      "channel": 1,
+      "duration_s": 15,
+      "repeats": 3,
+      "frames": [
+        1073,
+        824,
+        1062
+      ],
+      "csi_frames": [
+        48,
+        44,
+        34
+      ],
+      "csi_amp_mean": [
+        6.7,
+        6.79,
+        6.77
+      ],
+      "rssi_median": [
+        -82.0,
+        -82.0,
+        -81.0
+      ]
+    },
+    {
+      "board": "S3",
+      "channel": 1,
+      "duration_s": 15,
+      "repeats": 3,
+      "frames": [
+        934,
+        838,
+        989
+      ],
+      "csi_frames": [
+        33,
+        21,
+        41
+      ],
+      "csi_amp_mean": [
+        9.17,
+        8.35,
+        8.8
+      ],
+      "rssi_median": [
+        -84.0,
+        -82.0,
+        -83.0
+      ]
+    },
+    {
+      "board": "S2",
+      "channel": 11,
+      "duration_s": 15,
+      "repeats": 3,
+      "frames": [
+        598,
+        804,
+        599
+      ],
+      "csi_frames": [
+        0,
+        3,
+        9
+      ],
+      "csi_amp_mean": [
+        0.0,
+        6.48,
+        7.58
+      ],
+      "rssi_median": [
+        -71.0,
+        -74.0,
+        -73.0
+      ]
+    },
+    {
+      "board": "S3",
+      "channel": 11,
+      "duration_s": 15,
+      "repeats": 3,
+      "frames": [
+        488,
+        627,
+        486
+      ],
+      "csi_frames": [
+        0,
+        3,
+        10
+      ],
+      "csi_amp_mean": [
+        0.0,
+        9.65,
+        10.19
+      ],
+      "rssi_median": [
+        -83.0,
+        -83.0,
+        -83.0
+      ]
+    }
+  ]
+}

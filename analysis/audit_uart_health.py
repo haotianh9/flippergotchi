@@ -62,11 +62,7 @@ def evidence_gaps(diagnostics: dict[str, bool]) -> list[str]:
     return gaps
 
 
-def repo_display(path: Path) -> str:
-    try:
-        return path.resolve().relative_to(ROOT.resolve()).as_posix()
-    except ValueError:
-        return str(path)
+repo_display = fgutil.repo_display
 
 
 def load_records(run_dir: Path) -> list[dict[str, Any]]:

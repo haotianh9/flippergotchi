@@ -46,6 +46,41 @@ class ParserTest(unittest.TestCase):
         stats = runner.stats_from_hist([0] * 101)
         self.assertEqual(stats["count"], 0)
 
+    def test_parse_csi(self) -> None:
+        csi = runner.parse_csi(
+            "RBCSI STATE:DONE CHANNEL:6 CSI_OK:1 CSI_ERR:0 CSI_FRAMES:42 "
+            "CSI_LEN_LAST:128 SUBC_SUM:2688 AMP_MEAN:14.25 AMP_MIN:8.50 "
+            "AMP_MAX:25.75 AMP_SUM:598.50 RSSI_MIN:-72 RSSI_MAX:-48 RSSI_SUM:-2520"
+        )
+        self.assertEqual(csi["state"], "DONE")
+        self.assertEqual(csi["csi_ok"], 1)
+        self.assertEqual(csi["csi_frames"], 42)
+        self.assertEqual(csi["csi_len_last"], 128)
+        self.assertEqual(csi["subc_sum"], 2688)
+        self.assertAlmostEqual(csi["amp_mean"], 14.25)
+        self.assertAlmostEqual(csi["amp_max"], 25.75)
+        self.assertEqual(csi["rssi_sum"], -2520)
+
+    def test_build_metrics_with_and_without_csi(self) -> None:
+        stat = runner.parse_stat(
+            "RBSTAT STATE:DONE CHANNEL:6 ELAPSED_MS:1000 DURATION_MS:1000 "
+            "FRAMES:10 MGMT:8 RSSI_MIN:-60 RSSI_MAX:-50 RSSI_SUM:-550 CSI_FRAMES:4"
+        )
+        bins = [0] * 101
+        bins[45] = 10
+        base = runner.build_metrics(stat, bins)
+        self.assertEqual(base["csi_frames"], 4)
+        self.assertNotIn("csi_amp_mean", base)
+        csi = runner.parse_csi(
+            "RBCSI STATE:DONE CHANNEL:6 CSI_OK:1 CSI_ERR:0 CSI_FRAMES:4 "
+            "CSI_LEN_LAST:128 SUBC_SUM:256 AMP_MEAN:12.50 AMP_MIN:10.00 "
+            "AMP_MAX:15.00 AMP_SUM:50.00 RSSI_MIN:-58 RSSI_MAX:-52 RSSI_SUM:-220"
+        )
+        ext = runner.build_metrics(stat, bins, csi=csi)
+        self.assertEqual(ext["csi_ok"], 1)
+        self.assertAlmostEqual(ext["csi_amp_mean"], 12.5)
+        self.assertAlmostEqual(ext["csi_rssi_mean"], -55.0)
+
 
 class ClientTest(unittest.TestCase):
     def test_command_round_trip(self) -> None:
@@ -53,6 +88,7 @@ class ClientTest(unittest.TestCase):
         client = runner.RfBenchmarkClient(port, timeout=1.0)
         self.assertEqual(client.info()["CHIP"], "ESP32S3")
         self.assertEqual(client.caps()["PROMISC"], "1")
+        self.assertEqual(client.caps()["CSI"], "1")
         self.assertEqual(client.reset(), "RBRESET OK")
         self.assertTrue(client.start(6, 1000).startswith("RBSTARTED"))
         first = client.stat()
@@ -60,6 +96,10 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(first["state"], "RUNNING")
         self.assertEqual(second["state"], "DONE")
         self.assertEqual(len(client.hist()), 101)
+        csi = client.csi()
+        self.assertEqual(csi["csi_ok"], 1)
+        self.assertGreater(csi["csi_frames"], 0)
+        self.assertGreater(csi["amp_mean"], 0.0)
         self.assertEqual(client.stop()["state"], "DONE")
 
 
@@ -82,6 +122,8 @@ class RunnerTest(unittest.TestCase):
                 self.assertEqual(manifest["conditions"]["channel"], 6)
                 self.assertGreater(manifest["metrics"]["frame_count"], 0)
                 self.assertIn("rssi_median", manifest["metrics"])
+                self.assertEqual(manifest["metrics"]["csi_ok"], 1)
+                self.assertIn("csi_amp_mean", manifest["metrics"])
             # Output is re-loadable JSON with the expected schema.
             raw = json.loads((Path(tmp) / "simtest_r1.json").read_text(encoding="utf-8"))
             self.assertEqual(raw["schema"], schema.SCHEMA_VERSION)

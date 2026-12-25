@@ -6,8 +6,8 @@ Reproducible and dependency-free. Reads the committed S2 rf-bench-v1 manifests
 experiments/sdr_integration/reports/s2_first_round_2026-12-24/, and writes a
 Markdown index describing each figure, its source runs and its caveats.
 
-Only S2 data is available so far; S3 figures and paired S2/S3 deltas are added
-once S3 enumerates and the same figure definitions are run on S3 manifests.
+Only S2 data is included in this bundle; S3 solo and paired S2/S3 figures live in
+experiments/sdr_integration/reports/paired_s2_s3_2026-12-25/.
 """
 
 from __future__ import annotations
@@ -149,14 +149,15 @@ def main() -> int:
         "",
         "All values are **uncalibrated, descriptive only**. Every figure carries a JSON "
         "sidecar with the exact points, run IDs and warnings. No raw IQ, log or PCAP "
-        "payload is committed. S3 figures and paired S2/S3 deltas are pending S3 bring-up.",
+        "payload is committed. For S3 solo and paired S2/S3 comparisons, see "
+        "[Paired S2/S3 figures (2026-12-25)](../paired_s2_s3_2026-12-25/README.md).",
         "",
     ]
     for entry in entries:
         lines += [
             f"## {entry['title']}",
             "",
-            f"!{entry['title']}({entry['stem']}.svg)",
+            f"![{entry['title']}]({entry['stem']}.svg)",
             "",
             entry["description"],
             "",
@@ -167,9 +168,8 @@ def main() -> int:
     lines += [
         "## Open items",
         "",
-        "- S3 standalone ESP-SDR / `rf_benchmark` measurements (blocked on S3 USB enumeration).",
-        "- Paired S2/S3 comparison figure (`analysis/compare_rf_boards.py`) once S3 manifests exist.",
-        "- E14 noise/SNR, E10 CSI, E20/E22 Flipper transport, E25 calibrated RF.",
+        "- S3 native USB Serial/JTAG ring-capture `SPEC` (USB-only) and continuous IQ streaming.",
+        "- E06 reciprocal link, E08/E09 distance/antenna matrix, E10 CSI, E20–E22 Flipper transport, E25 calibrated RF.",
         "",
     ]
     (OUT_DIR / "README.md").write_text("\n".join(lines), encoding="utf-8")

@@ -20,6 +20,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LINK_RE = re.compile(r"\]\(([^)#]+?)(?:#[^)]*)?\)")
+MALFORMED_IMAGE_RE = re.compile(
+    r"^![^\[\s].*\([^)]+\.(?:svg|png|jpe?g|gif|webp)\)\s*$", re.IGNORECASE
+)
 SKIP_DIRS = {"vendor", ".tooling", ".git", "node_modules", "__pycache__", ".workbuddy-ai"}
 OPTIONAL_DEPENDENCY_ROOTS = ("ESP32Marauder", "vendor/ESP32Marauder")
 
@@ -61,6 +64,16 @@ def main() -> int:
             if path.relative_to(ROOT).as_posix() in allowed:
                 continue
             problems.append(f"{path.relative_to(ROOT)}: stale literal {rel!r}")
+        in_fence = False
+        for line_no, line in enumerate(text.splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                in_fence = not in_fence
+                continue
+            if not in_fence and MALFORMED_IMAGE_RE.match(line):
+                problems.append(
+                    f"{path.relative_to(ROOT)}:{line_no}: malformed image syntax (missing [...])"
+                )
         for match in LINK_RE.finditer(text):
             target = match.group(1).strip()
             if target.startswith(("http://", "https://", "mailto:", "#")):

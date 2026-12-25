@@ -50,10 +50,6 @@ def valid_channel(channel: int) -> bool:
     return 0 < channel < 15
 
 
-def count_of(n: int) -> int:
-    return n
-
-
 @dataclass
 class ScoreBreakdown:
     """C lines 28-37: FlipperGotchiScoreBreakdown."""

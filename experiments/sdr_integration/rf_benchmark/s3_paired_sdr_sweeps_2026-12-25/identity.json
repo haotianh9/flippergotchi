@@ -1,0 +1,23 @@
+{
+  "captured_at": "2026-12-25 09:35:40",
+  "boards": [
+    {
+      "board": "S2",
+      "port": "COM11",
+      "baud": 115200,
+      "info": "S2SDR 6 burst 12284",
+      "caps": "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS SERIALLEASE DUALSERIAL TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8",
+      "limits": "LIMITS {\"gain\":[0,82,1],\"bandwidth\":[15,60,1,0],\"rates\":[80000000,40000000,16000000],\"bits\":[8,10]}",
+      "transport": "TRANSPORT USB 0"
+    },
+    {
+      "board": "S3",
+      "port": "COM9",
+      "baud": 1000000,
+      "info": "S3SDR 6 burst 16380",
+      "caps": "CAPS VERSION GPIO UARTBAUD RXLIMITS SERIALLEASE DUALSERIAL TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8 RING SPEC SPECN SPECCAPS SPECSTAT DCT",
+      "limits": "LIMITS {\"gain\":[0,82,1],\"bandwidth\":[13,69,1,0],\"rates\":[80000000,40000000,16000000],\"bits\":[8,10]}",
+      "transport": "TRANSPORT UART 1000000"
+    }
+  ]
+}

@@ -50,11 +50,7 @@ DIAGNOSTIC_FIELDS = (
 CONSERVATION_TOLERANCE = RX_BUFFER_BYTES
 
 
-def repo_display(path: Path) -> str:
-    try:
-        return path.resolve().relative_to(ROOT.resolve()).as_posix()
-    except ValueError:
-        return str(path)
+repo_display = fgutil.repo_display
 
 
 def load_final_health(run_dir: Path) -> dict[str, int] | None:

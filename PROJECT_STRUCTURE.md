@@ -14,7 +14,7 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| `firmware/esp32_firmware/unified/` | **Planned, not present.** Future single ESP-IDF runtime; create incrementally only when R2 work starts |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified) | Minimal ESP-IDF 6.1.1 S3 R2 coexistence runtime (`radio_hal`, `wifi_rx`, `sdr_rx`) — hardware pass for non-overlapping Wi-Fi/RX-SDR leases |
 
 Start with the [ESP32 firmware index](firmware/esp32_firmware/README.md) and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP
@@ -28,9 +28,9 @@ stable for existing scripts, CI and reproducible experiments; new tools should r
 
 | Purpose | Existing entry points |
 | --- | --- |
-| Build and package reference images | `build_v08_release.ps1`, `build_espsdr_s2.ps1`, `build_espsdr_s3.ps1`, `build_espsdr_flipper.ps1`, `build_rf_benchmark.ps1`, packaging helpers |
+| Build and package reference images | `build_v08_release.ps1`, `build_espsdr_s2.ps1`, `build_espsdr_s3.ps1`, `build_espsdr_flipper.ps1`, `build_rf_benchmark.ps1`, `build_unified_s3.ps1`, packaging helpers |
 | Device lifecycle and retrieval | `run_flippergotchi_action.py`, `pull_flippergotchi_logs.ps1`, `listen_flippergotchi_stream.py`, archive/export helpers |
-| SDR and RF reference measurements | `espsdr_probe.py`, `flipper_sdr_bridge.py`, `flipper_sdr_uart_soak.py`, `rf_benchmark_runner.py`, `rf_benchmark_manifest.py` |
+| SDR and RF reference measurements | `espsdr_probe.py`, `flipper_sdr_bridge.py`, `flipper_sdr_uart_soak.py`, `rf_benchmark_runner.py`, `rf_benchmark_manifest.py`, `run_s2_e14_noise_snr.py`, `run_paired_cap16_benchmark.py`, `run_paired_e05.py`, `run_paired_sdr_sweeps.py`, `run_paired_e10_csi.py`, `test_unified_r2.py` |
 | Reproducibility and experiments | `run_ab_trials.py`, `run_packet_repeatability.py`, `export_walk_survey.py`, `report_walk_bundle.py` |
 | Integrity | `check_doc_links.py`, `check_reward_parity.py`, `check_no_secrets.py`, manifest verification helpers |
 
@@ -47,7 +47,7 @@ Pure processing of retained or synthetic data; no radio control.
 | Wi-Fi measurement and authorized offline evidence review | Wireshark/export/inspection and bounded own-network analysis tools |
 | Scheduler and statistics | `belief_model.py`, `calibrate_scheduler.py`, `replay_scheduler.py`, `analyze_ab_trials.py`, `shadow_stop_eval.py` |
 | Walk / UART health | `analyze_walk_survey.py`, UART audit and verification helpers |
-| RF reference comparison | `analyze_rf_benchmark.py`, `compare_rf_boards.py` |
+| RF reference comparison | `analyze_rf_benchmark.py`, `compare_rf_boards.py`, `plot_rf_benchmark.py`, `esp_sdr_noise.py`, `esp_sdr_iq.py`, `make_s2_first_round_report.py`, `make_paired_s2_s3_report.py` |
 
 Prefer shared utilities for parsing/metadata over duplicate implementations. Tool-specific
 procedures and metric definitions belong with their [experiment designs](experiments/README.md).
@@ -71,7 +71,7 @@ and evidence, not duplicated firmware trees.
 
 ## Shared (root level)
 
-- [docs/](docs/README.md): canonical documentation, report source and generated fragments.
+- [docs/](docs/README.md): canonical documentation, report source, generated fragments, and retired historical notes in [docs/archive/](docs/archive/README.md).
 - [vendor/](vendor): pinned read-only upstream references. The owned Marauder fork is a
   separate dependency; no new reference project becomes a submodule merely because it
   appears in the roadmap.

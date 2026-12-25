@@ -107,8 +107,11 @@ the frame-count difference is channel-dependent and not attributed to a single c
 Paired RSSI medians agree within 0–3 dB on all three channels, with no calibrated
 sensitivity claim.
 
-Figures: [`fig10_paired_e05_e07_rssi.svg`](reports/s2_first_round_2026-12-24/fig10_paired_e05_e07_rssi.svg)
-and [`fig03_paired_e07_frames.svg`](reports/s2_first_round_2026-12-24/fig03_paired_e07_frames.svg).
+Figures: [`fig10_paired_e05_e07_rssi.svg`](reports/paired_s2_s3_2026-12-25/fig10_paired_e05_e07_rssi.svg),
+[`fig03_paired_e07_frames.svg`](reports/paired_s2_s3_2026-12-25/fig03_paired_e07_frames.svg),
+[`fig06b_paired_e16_capture_us.svg`](reports/paired_s2_s3_2026-12-25/fig06b_paired_e16_capture_us.svg),
+and [`fig04c_paired_cap16_contrast.svg`](reports/paired_s2_s3_2026-12-25/fig04c_paired_cap16_contrast.svg)
+(report index: [`reports/paired_s2_s3_2026-12-25/README.md`](reports/paired_s2_s3_2026-12-25/README.md)).
 Sanitized manifests: [`rf_benchmark/s3_paired_2026-12-25/`](rf_benchmark/s3_paired_2026-12-25/)
 (CAP16/E11/E14) and [`rf_benchmark/s3_paired_e05_2026-12-25/`](rf_benchmark/s3_paired_e05_2026-12-25/)
 (E05/E07, 22 manifests).

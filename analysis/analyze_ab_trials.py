@@ -37,12 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ARMS = ("adaptive", "baseline")
 
 
-def repo_display(path: Path) -> str:
-    """Prefer a repo-relative path so committed summaries are relocatable."""
-    try:
-        return path.resolve().relative_to(ROOT.resolve()).as_posix()
-    except ValueError:
-        return str(path)
+repo_display = fgutil.repo_display
 
 
 def load_outcomes(run_dir: Path) -> list[dict[str, Any]]:

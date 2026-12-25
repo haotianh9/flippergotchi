@@ -1,0 +1,140 @@
+{
+  "condition_fields": [
+    "channel",
+    "distance_m",
+    "antenna"
+  ],
+  "experiment_id": "E10",
+  "metric": "csi_amp_mean",
+  "paired_conditions": [
+    {
+      "conditions": "channel=11|distance_m=0.0|antenna=board",
+      "delta_s3_minus_s2": {
+        "count": 4,
+        "mad": 0.5499999999999998,
+        "max": 3.709999999999999,
+        "mean": 2.8899999999999997,
+        "median": 2.8899999999999997,
+        "min": 2.0700000000000003
+      },
+      "experiment_id": "E10",
+      "metric": "csi_amp_mean",
+      "run_ids": {
+        "S2": [
+          "s2_paired_2026-12-25_e10_ch11_r1",
+          "s2_paired_2026-12-25_e10_ch11_r2",
+          "s2_paired_2026-12-25_e10_ch11_r3"
+        ],
+        "S3": [
+          "s3_paired_2026-12-25_e10_ch11_r1",
+          "s3_paired_2026-12-25_e10_ch11_r2",
+          "s3_paired_2026-12-25_e10_ch11_r3"
+        ]
+      },
+      "s2": {
+        "count": 2,
+        "mad": 0.5499999999999998,
+        "max": 7.58,
+        "mean": 7.03,
+        "median": 7.03,
+        "min": 6.48
+      },
+      "s3": {
+        "count": 2,
+        "mad": 0.2699999999999996,
+        "max": 10.19,
+        "mean": 9.92,
+        "median": 9.92,
+        "min": 9.65
+      }
+    },
+    {
+      "conditions": "channel=1|distance_m=0.0|antenna=board",
+      "delta_s3_minus_s2": {
+        "count": 9,
+        "mad": 0.3699999999999992,
+        "max": 2.4699999999999998,
+        "mean": 2.02,
+        "median": 2.030000000000001,
+        "min": 1.5599999999999996
+      },
+      "experiment_id": "E10",
+      "metric": "csi_amp_mean",
+      "run_ids": {
+        "S2": [
+          "s2_paired_2026-12-25_e10_ch1_r1",
+          "s2_paired_2026-12-25_e10_ch1_r2",
+          "s2_paired_2026-12-25_e10_ch1_r3"
+        ],
+        "S3": [
+          "s3_paired_2026-12-25_e10_ch1_r1",
+          "s3_paired_2026-12-25_e10_ch1_r2",
+          "s3_paired_2026-12-25_e10_ch1_r3"
+        ]
+      },
+      "s2": {
+        "count": 3,
+        "mad": 0.020000000000000462,
+        "max": 6.79,
+        "mean": 6.753333333333333,
+        "median": 6.77,
+        "min": 6.7
+      },
+      "s3": {
+        "count": 3,
+        "mad": 0.3699999999999992,
+        "max": 9.17,
+        "mean": 8.773333333333333,
+        "median": 8.8,
+        "min": 8.35
+      }
+    },
+    {
+      "conditions": "channel=6|distance_m=0.0|antenna=board",
+      "delta_s3_minus_s2": {
+        "count": 25,
+        "mad": 0.2600000000000007,
+        "max": 3.8400000000000007,
+        "mean": 3.158,
+        "median": 3.0900000000000007,
+        "min": 2.6499999999999995
+      },
+      "experiment_id": "E10",
+      "metric": "csi_amp_mean",
+      "run_ids": {
+        "S2": [
+          "s2_paired_2026-12-25_e10_ch6_r1",
+          "s2_paired_2026-12-25_e10_ch6_r2",
+          "s2_paired_2026-12-25_e10_ch6_r3",
+          "s2_paired_2026-12-25_e10_ch6_r4",
+          "s2_paired_2026-12-25_e10_ch6_r5"
+        ],
+        "S3": [
+          "s3_paired_2026-12-25_e10_ch6_r1",
+          "s3_paired_2026-12-25_e10_ch6_r2",
+          "s3_paired_2026-12-25_e10_ch6_r3",
+          "s3_paired_2026-12-25_e10_ch6_r4",
+          "s3_paired_2026-12-25_e10_ch6_r5"
+        ]
+      },
+      "s2": {
+        "count": 5,
+        "mad": 0.0699999999999994,
+        "max": 7.55,
+        "mean": 7.4,
+        "median": 7.48,
+        "min": 7.22
+      },
+      "s3": {
+        "count": 5,
+        "mad": 0.27000000000000135,
+        "max": 11.06,
+        "mean": 10.558,
+        "median": 10.47,
+        "min": 10.2
+      }
+    }
+  ],
+  "schema": "rf-bench-compare-v1",
+  "unpaired_conditions": []
+}

@@ -1,12 +1,13 @@
 # FlipperGotchi Radio OS — unified Wi-Fi, SDR, LTE and 5G roadmap
 
-Status: **Phase 1 PASSED on hardware; Phase 2 PASSED on hardware**
-(bridge surface + Flipper UI/actions + 30-run 115200-baud UART acceptance; started 2026-12-19).
-This was repeated start/stop acceptance, not a continuous 30-minute soak.
-Next milestone: **independent S2/S3 RF characterization and S3 bring-up**, followed by
-S3-first single-image Radio OS feasibility (§8.10–8.12). Both boards are available and the
-operator reports that S3 can be connected to Flipper. S3 electrical/transport bring-up and
-calibrated RF characterization are not yet verified. The initial SDK direction is pure ESP-IDF; a common-image build, memory budget and coexistence remain open. The 2026-12-23 revision in §8 is the canonical forward plan.
+Status: **Phase 1 PASSED, Phase 2 PASSED, R2 minimal S3 coexistence PASSED on hardware**
+(updated 2026-12-25). As of 2026-12-25: S3 is brought up over its CH343 UART bridge (`COM9`),
+paired S2/S3 sweeps (E05/E07, E10 passive CSI, E12/E13/E15, E16/E17, CAP16 E11/E14, >=60 s E21
+stability) are recorded, and the minimal single-image ESP-IDF 6.1.1 S3 **R2 coexistence proof**
+(`firmware/esp32_firmware/unified/`) passed **43/43 non-overlapping Wi-Fi/RX-SDR leases with 0
+unplanned resets and 0 B heap drift after init** ([R2 report](../experiments/sdr_integration/r2_unified_2026-12-25.md)).
+S3 native-USB ring `SPEC`, Flipper GPIO/UART transport (E03/E20/E22), calibrated RF (E25),
+§8.13 license review and R3–R10 remain open. The 2026-12-23 revision in §8 is the canonical forward plan.
 Development branch: `master` (feature history merged in `41b7ec0`).
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
@@ -268,7 +269,7 @@ The lab variant uses the same service interfaces and unified runtime as the fiel
 | Capability | S2 reference | S3 integration target |
 | --- | --- | --- |
 | Standard Wi-Fi | Existing reference, authorized operation | Public-IDF migration and regression |
-| ESP-SDR I/Q and spectrum | RX-only bridge validated; calibrated performance open | Upstream RX support; local bring-up open |
+| ESP-SDR I/Q and spectrum | RX-only bridge validated; calibrated performance open | CH343 UART bring-up + E16/E17 done; native-USB ring `SPEC` & Flipper bridge open |
 | SDR lab TX | Not validated | NoModem provides a chip-specific experimental TX implementation; independent validation required |
 | LTE / NR broadcast RX | S2 decoder not validated | NoModem / nrwave upstream prototypes; local integration open |
 | LTE / NR lab UE | Not validated / not a target | Upstream prototypes with limited supported configurations; gated local acceptance pending |
@@ -431,11 +432,11 @@ UI: keep the existing action catalog and familiar navigation, but submit tasks r
 
 Revised numbering keeps R0–R6 and original evidence references; R7 becomes the new NR service, the original R7 transition/acceptance gate moves into R8, and original R8 autonomous research moves to R9. R10 is optional extended laboratory research. E01–E25 remain unchanged. No completed gate is relabeled as accepted without evidence.
 
-| Stage | Work / deliverable | Acceptance gate and dependency | Status 2026-12-23 |
+| Stage | Work / deliverable | Acceptance gate and dependency | Status 2026-12-25 |
 | --- | --- | --- | --- |
-| R0 | Independent S2/S3 RF baselines; dependency, SDK, license and memory inventory | Reproducible standalone build and controlled reference results; common SDK candidate and memory plan | Partial: S2 E05/E11–E19/E21 direct-USB baseline measured (uncalibrated, single E05 condition); S3 RF measurement and common-image build open |
-| R1 | S3 identification, electrical/USB/UART/Flipper bring-up; restore image | Stable command/response and transport identity; supply/reset and recovery verified | Unaccepted: USB enumeration failure recorded on Dec 20 |
-| R2 | Minimal single-image Wi-Fi/RX-SDR HAL proof; no full protocol stacks | Both directions of resource lifecycle, known observations, guard integrity and no routine reboot; R0/R1 physical prerequisites | Not implemented/accepted |
+| R0 | Independent S2/S3 RF baselines; dependency, SDK, license and memory inventory | Reproducible standalone build and controlled reference results; common SDK candidate and memory plan | Partial: S2 baseline and paired S2/S3 sweeps (E05/E07, E10 CSI, E12/E13/E15, E16/E17, CAP16 E11/E14, >=60 s E21) measured (uncalibrated); S3 native-USB ring `SPEC`, E08/E09 and E25 open |
+| R1 | S3 identification, electrical/USB/UART/Flipper bring-up; restore image | Stable command/response and transport identity; supply/reset and recovery verified | Partial: CH343 UART0 (`COM9`) verified on 2026-12-25 (ESP32-S3 QFN56, 16 MB flash, 8 MB PSRAM, ESP-SDR, `rf_benchmark` `s3_uart`, unified R2, backup in ignored `tmp/`); native USB Serial/JTAG and Flipper GPIO/UART (E03/E20/E22) open |
+| R2 | Minimal single-image Wi-Fi/RX-SDR HAL proof; no full protocol stacks | Both directions of resource lifecycle, known observations, guard integrity and no routine reboot; R0/R1 physical prerequisites | **Hardware pass (minimal proof, 2026-12-25):** ESP-IDF 6.1.1 `unified_r2.bin` (`8fe2b59a...`), 43/43 leases, 0 resets, 0 B drift after init, guard margins verified ([R2 report](../experiments/sdr_integration/r2_unified_2026-12-25.md)); §8.13 license gate & Flipper transport remain open |
 | R3 | Resource kernel, task IDs, queues, admission, bounded buffers, cancel/recovery | Host invariants and on-device contention/timeout/cleanup tests; R2 | Open |
 | R4 | Shared DSP and observation pipeline; test vectors and offline fake/file source | Numerical agreement, metadata/coverage correctness, measured resource/time costs; R2/R3 interface | Open |
 | R5 | Public-IDF Wi-Fi/BLE and SDR services; Flipper task UI and backward compatibility | Standalone-vs-unified matched regressions; no disturbance of current Walk Survey, approved lab qualification separately | Open |
@@ -560,6 +561,11 @@ stacks inside that margin or relocate them. Full per-image figures and hashes ar
   need to be recorded. The board attached on 2026-12-20 failed USB enumeration
   (`VID_0000:PID_0003`, configuration descriptor failure), so S3 UART, power, reset and capability
   query remain unverified. The tested pinned NoModem console uses USB-Serial-JTAG, not the CH343 UART0 bridge. The newer upstream console alternative mentioned in §8.10 is not a locally verified remedy.
+  **2026-12-25 update:** S3 was brought up via its CH343 UART0 bridge (`COM9`, `1A86:55D3`),
+  identifying ESP32-S3 QFN56 rev v0.2, 16 MB flash, 8 MB PSRAM, dual-core 240 MHz, MAC
+  `<redacted-mac>` and running standalone ESP-SDR (`S3SDR 6 burst 16380` at 1 Mbaud UART) plus
+  `rf_benchmark` (`s3_uart`). Native USB Serial/JTAG (ring `SPEC`) and Flipper GPIO/UART
+  acceptance remain unverified.
 
 ### 8.12 Independent RF characterization campaign (RF0–RF6)
 

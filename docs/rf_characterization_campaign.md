@@ -1,6 +1,12 @@
 # ESP32-S2 / S3 RF Characterization Campaign
 
-Status: **plan only** — no flashing, no on-device measurement, no results.
+Status: **in progress (updated 2026-12-25)** — S2 direct-USB baseline (E05, E11–E19, E21, E14),
+S3 CH343-UART bring-up (E01–E04), and paired S2/S3 runs (E05/E07, E10 passive CSI, E12 freq,
+E13 rate, E15 gain, E16/E17, CAP16 E11/E14, and >=60 s E21 stability; 9 paired SVG figures)
+are recorded under [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
+E13 resolved the prior S3 CAP16 detection question (28.4 dB(code) @ 40 MS/s, 30.4 dB(code) @
+80 MS/s). All measurements are **uncalibrated**; Flipper Zero E03/E20/E22, S3 native-USB ring
+`SPEC`, full distance/orientation sweeps (E08/E09) and calibrated RF (E25) remain open.
 Canonical detailed execution plan for roadmap §8.12 of
 [`sdr_lte_integration_plan.md`](sdr_lte_integration_plan.md). The roadmap owns stage gates;
 this document owns experiment IDs, matrices, tooling layout and reporting requirements.
@@ -168,7 +174,8 @@ Implemented so far: `tools/build_espsdr_s3.ps1`, `firmware/esp32_firmware/rf_ben
 `tools/rf_benchmark_manifest.py`, `analysis/analyze_rf_benchmark.py`,
 `analysis/compare_rf_boards.py`, `analysis/plot_rf_benchmark.py`,
 `analysis/esp_sdr_noise.py`, `analysis/esp_sdr_iq.py`,
-`analysis/make_s2_first_round_report.py`, `tests/test_rf_benchmark.py`,
+`analysis/make_s2_first_round_report.py`, `analysis/make_paired_s2_s3_report.py`,
+`tests/test_rf_benchmark.py`,
 `tests/test_rf_benchmark_runner.py`, `tests/test_esp_sdr_noise.py` and `tests/test_esp_sdr_iq.py`.
 On-device S2 execution (E05, E11–E19, E21, E14) and S3 solo + paired S2/S3 execution
 (E01–E04, E05/E07, E11/E14 CAP16, E16/E17) are done; CSI capture (E10), S3 native-USB
@@ -209,9 +216,10 @@ sweeps, reciprocal tests, sampling performance and Flipper transport.
       8 MB PSRAM, dual-core 240 MHz, MAC `<redacted-mac>`. Native USB Serial/JTAG not attached.
 - [x] Complete the S3 standalone ESP-SDR build (offline build PASS: `esp_sdr.bin` 675,056 B,
       SHA-256 `d0b40288…`; see [`build_s3_2026-12-20.md`](../experiments/sdr_integration/build_s3_2026-12-20.md)).
-      S2 image and restore images are retained; vendor upstreams were not modified. Flashing and
-      on-device `INFO` stay pending.
-- [ ] Verify `INFO` / `CAPS` / `LIMITS` on both boards to establish real firmware capability.
+      Flashed and verified on 2026-12-25 over CH343 UART (`COM9`): `S3SDR 6 burst 16380`; see
+      [`s3_solo_paired_2026-12-25.md`](../experiments/sdr_integration/s3_solo_paired_2026-12-25.md).
+      S2 image and restore images are retained; vendor upstreams were not modified.
+- [x] Verify `INFO` / `CAPS` / `LIMITS` on both boards to establish real firmware capability.
       S2 done on 2026-12-24 (`S2SDR 6 burst 12284`); S3 done on 2026-12-25
       (`S3SDR 6 burst 16380`, `TRANSPORT UART 1000000` after `BAUD 1000000`).
 - [x] Run the common-source Wi-Fi reception test: fixed channel, distance and orientation, five paired repetitions.
@@ -221,14 +229,15 @@ sweeps, reciprocal tests, sampling performance and Flipper transport.
       [`s3_solo_paired_2026-12-25.md`](../experiments/sdr_integration/s3_solo_paired_2026-12-25.md).
 - [ ] Run the common-source SDR spectrum test: confirm the reference Wi-Fi signal is visible on both boards.
       S2 fixed-gain channel-6 occupancy (5 repeats), E12 sweep, E13 rate comparison and E15
-      gain sweep measured 2026-12-24 (uncalibrated); S3 pending.
-- [ ] Establish unified data recording and automatic analysis; generate the first S2/S3 comparison figure.
-      Schema, analyzer, comparator and dependency-free SVG figure generator are implemented and
-      unit-tested; 9 first-round S2 figures and a Markdown index were generated from the committed
-      E05/E11–E19/E21/E14 manifests under
-      [`reports/s2_first_round_2026-12-24/`](../experiments/sdr_integration/reports/s2_first_round_2026-12-24/).
-      Paired S2/S3 figures generated 2026-12-25 (`fig10_paired_e05_e07_rssi.svg`,
-      `fig03_paired_e07_frames.svg`).
+      gain sweep measured 2026-12-24 (uncalibrated). S3 CAP16 IQ-burst E11/E14 ran 2026-12-25
+      (not like-for-like with S2 `SPEC`); S3 native-USB ring `SPEC` remains pending.
+- [x] Establish unified data recording and automatic analysis; generate the first S2/S3 comparison figure.
+      Schema, analyzer, comparator and dependency-free SVG figure generators are implemented and
+      unit-tested; see [`reports/README.md`](../experiments/sdr_integration/reports/README.md):
+      9 standalone S2 figures under
+      [`reports/s2_first_round_2026-12-24/`](../experiments/sdr_integration/reports/s2_first_round_2026-12-24/)
+      and 4 paired S2/S3 figures + 22-manifest summary under
+      [`reports/paired_s2_s3_2026-12-25/`](../experiments/sdr_integration/reports/paired_s2_s3_2026-12-25/).
 - [ ] Verify S3–Flipper communication: safe wiring and supply first, then repeat the independent tests.
 
 Existing capability query commands (implemented in `tools/espsdr_probe.py`):
@@ -252,7 +261,7 @@ Regression Benchmark            quantify integration cost
 Autonomous Radio Agent          optimal information gathering under resource constraints
 ```
 
-## 7. Current status and blockers (updated 2026-12-24)
+## 7. Current status and blockers (updated 2026-12-25)
 
 - Remote roadmap is synced to a single `master` branch.
 - **S2 baseline measured (2026-12-24):** COM11 native USB, standalone ESP-SDR `S2SDR 6 burst 12284`.
@@ -302,8 +311,8 @@ Autonomous Radio Agent          optimal information gathering under resource con
   780 µs), paired CAP16 IQ-burst E11/E14, and concurrent paired E05/E07 (CH 6 5×30 s,
   CH 1/11 3×15 s; RSSI medians within 0–3 dB). Both boards restored to standalone ESP-SDR.
   Details: [`s3_solo_paired_2026-12-25.md`](../experiments/sdr_integration/s3_solo_paired_2026-12-25.md);
-  first paired figures in
-  [`reports/s2_first_round_2026-12-24/`](../experiments/sdr_integration/reports/s2_first_round_2026-12-24/).
+  paired S2/S3 figures and 22-manifest summary in
+  [`reports/paired_s2_s3_2026-12-25/`](../experiments/sdr_integration/reports/paired_s2_s3_2026-12-25/).
   Limitation: S3 native USB Serial/JTAG not attached, so S3 ring-capture `SPEC` (USB-only)
   and continuous IQ streaming remain untested; S3 CAP16 IQ spectra are not like-for-like
   with S2 SPEC spectra.

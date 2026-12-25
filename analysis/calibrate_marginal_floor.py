@@ -36,11 +36,7 @@ MIN_RETAINED_COVERAGE = 0.90
 MIN_MEDIAN_TIME_SAVED_PCT = 10.0
 
 
-def repo_display(path: Path) -> str:
-    try:
-        return path.resolve().relative_to(ROOT.resolve()).as_posix()
-    except ValueError:
-        return str(path)
+repo_display = fgutil.repo_display
 
 
 def discovery_curve(outcomes: list[dict[str, Any]]) -> dict[str, Any]:

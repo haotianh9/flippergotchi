@@ -8,13 +8,11 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-UFBT_SCRIPTS = Path.home() / ".ufbt" / "current" / "scripts"
-if not UFBT_SCRIPTS.exists():
-    raise SystemExit(f"UFBT scripts not found at {UFBT_SCRIPTS}")
-sys.path.insert(0, str(UFBT_SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fgflipper  # noqa: E402
+
+fgflipper.ensure_ufbt_scripts()
 
 DEFAULT_LOCAL_FILE = REPO_ROOT / "firmware" / "flipper_app" / "dist" / "flippergotchi.fap"
 REMOTE_DIR = "/ext/apps/GPIO"

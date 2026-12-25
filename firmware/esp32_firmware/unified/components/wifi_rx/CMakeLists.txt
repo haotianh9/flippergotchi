@@ -1,0 +1,3 @@
+idf_component_register(SRCS "wifi_rx.c"
+                       INCLUDE_DIRS "include"
+                       REQUIRES radio_hal esp_wifi esp_event esp_timer freertos)

@@ -45,10 +45,6 @@ ETHERTYPE_EAPOL = b"\x88\x8e"
 PMKID_OUI = bytes.fromhex("000fac") + b"\x04"  # OUI 00:0f:ac, data type 4
 
 
-def mac_hex(b: bytes) -> str:
-    return b.hex()
-
-
 def read_pcap(path: Path) -> tuple[int | None, list[bytes]]:
     """Return (linktype, [frame_bytes]) or (None, []) for an unreadable file.
 

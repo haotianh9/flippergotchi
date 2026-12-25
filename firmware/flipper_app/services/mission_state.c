@@ -56,11 +56,6 @@ void flippergotchi_mission_note_value(FlipperGotchiMissionState* state, int32_t 
     }
 }
 
-void flippergotchi_mission_request_stop(FlipperGotchiMissionState* state) {
-    if(!state) return;
-    state->stop_requested = true;
-}
-
 uint32_t flippergotchi_mission_elapsed_ms(
     const FlipperGotchiMissionState* state,
     uint32_t now_tick) {
@@ -85,14 +80,4 @@ FlipperGotchiStopReason flippergotchi_mission_should_stop(
         return FlipperGotchiStopLowValue;
     }
     return FlipperGotchiStopNone;
-}
-
-uint32_t flippergotchi_mission_progress_pct(
-    const FlipperGotchiMissionState* state,
-    uint32_t now_tick) {
-    if(!state || state->budget_ms == 0) return 0;
-
-    uint32_t elapsed = flippergotchi_mission_elapsed_ms(state, now_tick);
-    if(elapsed >= state->budget_ms) return 100u;
-    return (uint32_t)(((uint64_t)elapsed * 100u) / state->budget_ms);
 }

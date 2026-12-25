@@ -1,0 +1,58 @@
+{
+  "board": "S3",
+  "chip": "ESP32-S3",
+  "conditions": {
+    "antenna": "board",
+    "channel": 6,
+    "distance_m": 0.0,
+    "duration_ms": 30000,
+    "mode": "passive_rx"
+  },
+  "experiment_id": "E10",
+  "failures": [],
+  "firmware": {
+    "csi_enabled": true,
+    "image_sha256": "2a6888db024e15c71b44929412c64c2e4a8861019ea056ddac3f2729f021dfe1",
+    "name": "rf-benchmark-1",
+    "sdk": "arduino-esp32-2.0.11",
+    "source_commit": "local-csi-2026-12-25"
+  },
+  "metrics": {
+    "csi_amp_max": 28.46,
+    "csi_amp_mean": 10.75,
+    "csi_amp_min": 6.66,
+    "csi_amp_sum": 4578.14,
+    "csi_err": 0,
+    "csi_frames": 426,
+    "csi_len_last": 128,
+    "csi_ok": 1,
+    "csi_rssi_max": -27,
+    "csi_rssi_mean": -45.4037558685446,
+    "csi_rssi_min": -54,
+    "csi_subc_sum": 28096,
+    "elapsed_ms": 30000,
+    "frame_count": 1692,
+    "mgmt_frame_count": 1442,
+    "rssi_mad": 21.0,
+    "rssi_max": -25,
+    "rssi_mean": -64.09456264775413,
+    "rssi_median": -67.0,
+    "rssi_min": -94
+  },
+  "notes": "Paired passive E10 CSI + E05/E07 RSSI: S2 and S3 observed channel 6 concurrently (5x30 s) in the same desk position/time window; distance_m=0 sentinel (distance not measured); uncalibrated driver RSSI and subcarrier amplitude; no TX/association; no raw CSI buffers stored.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s3_paired_2026-12-25_e10_ch6_r3",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "duration_ms": 30000,
+    "repeat": 3
+  },
+  "transport": "usb"
+}

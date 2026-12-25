@@ -7,13 +7,11 @@ import argparse
 import sys
 from pathlib import Path
 
-UFBT_SCRIPTS = Path.home() / ".ufbt" / "current" / "scripts"
-if not UFBT_SCRIPTS.exists():
-    raise SystemExit(f"UFBT scripts not found at {UFBT_SCRIPTS}")
-sys.path.insert(0, str(UFBT_SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fgflipper  # noqa: E402
+
+fgflipper.ensure_ufbt_scripts()
 
 from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
 

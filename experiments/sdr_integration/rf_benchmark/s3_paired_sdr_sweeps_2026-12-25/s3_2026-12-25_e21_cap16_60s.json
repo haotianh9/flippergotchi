@@ -1,0 +1,57 @@
+{
+  "board": "S3",
+  "chip": "ESP32-S3",
+  "conditions": {
+    "center_mhz": 2437,
+    "format": "cap16",
+    "gain_index": 40,
+    "gain_mode": "manual",
+    "rate_code": 0,
+    "sample_rate_hz": 80000000,
+    "samples": 4096,
+    "target_duration_s": 65.0,
+    "transport_baud": 1000000
+  },
+  "experiment_id": "E21",
+  "failures": [],
+  "firmware": {
+    "image_sha256": "d0b40288c049f69ae9c121b3aaea02a1507d4f7b89431a095c3ad484d29f9a49",
+    "info": "S3SDR 6 burst 16380",
+    "name": "esp-sdr-standalone-s3",
+    "sdk": "esp-idf-6.2.0-pin-25fe69f946",
+    "source_commit": "3ab3b65bb62f2d9427ee33c2c3b627427e729294"
+  },
+  "metrics": {
+    "attempts": 465,
+    "bursts_per_s": 7.147,
+    "capture_us_mad": 1.0,
+    "capture_us_max": 59.0,
+    "capture_us_median": 57.0,
+    "capture_us_min": 55.0,
+    "crc_fail": 0,
+    "crc_ok": 465,
+    "crc_ok_pct": 100.0,
+    "elapsed_s": 65.063,
+    "other_fail": 0,
+    "roundtrip_ms_mad": 0.81,
+    "roundtrip_ms_max": 144.67,
+    "roundtrip_ms_median": 139.92,
+    "roundtrip_ms_min": 135.97
+  },
+  "notes": "Repeated CAP16 stability test over 65.1 s (4096 samples, 80 MS/s, gain 40); checks CRC32 integrity and capture/roundtrip timing jitter.",
+  "raw_evidence": {
+    "available": false,
+    "location": null
+  },
+  "run_id": "s3_2026-12-25_e21_cap16_60s",
+  "schema": "rf-bench-v1",
+  "source": {
+    "calibration_status": "uncalibrated",
+    "type": "owned_ap"
+  },
+  "timestamps": {
+    "date": "2026-12-25",
+    "transport_port": "COM9"
+  },
+  "transport": "usb"
+}

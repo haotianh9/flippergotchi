@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import rf_benchmark_manifest as schema  # noqa: E402
 
 REPLY_MARKERS = (
-    "RBINFO", "RBCAPS", "RBSTARTED", "RBSTAT", "RBHIST",
+    "RBINFO", "RBCAPS", "RBSTARTED", "RBSTAT", "RBHIST", "RBCSI",
     "RBRESET", "RBDONE", "RBERR", "RBBOOT", "RBHELP",
 )
 LOG_PREFIXES = ("I (", "E (", "W (", "D (", "V (")
@@ -75,6 +75,29 @@ def parse_stat(line: str) -> dict[str, Any]:
         "rssi_max": int(kv.get("RSSI_MAX", 0)),
         "rssi_sum": int(kv.get("RSSI_SUM", 0)),
         "csi_frames": int(kv.get("CSI_FRAMES", 0)),
+    }
+
+
+def parse_csi(line: str) -> dict[str, Any]:
+    """Parse an RBCSI line into typed fields."""
+    if not line.startswith("RBCSI"):
+        raise ValueError(f"not an RBCSI line: {line!r}")
+    kv = parse_kv(line)
+    return {
+        "state": kv.get("STATE", "UNKNOWN"),
+        "channel": int(kv.get("CHANNEL", 0)),
+        "csi_ok": int(kv.get("CSI_OK", 0)),
+        "csi_err": int(kv.get("CSI_ERR", 0)),
+        "csi_frames": int(kv.get("CSI_FRAMES", 0)),
+        "csi_len_last": int(kv.get("CSI_LEN_LAST", 0)),
+        "subc_sum": int(kv.get("SUBC_SUM", 0)),
+        "amp_mean": float(kv.get("AMP_MEAN", 0.0)),
+        "amp_min": float(kv.get("AMP_MIN", 0.0)),
+        "amp_max": float(kv.get("AMP_MAX", 0.0)),
+        "amp_sum": float(kv.get("AMP_SUM", 0.0)),
+        "rssi_min": int(kv.get("RSSI_MIN", 0)),
+        "rssi_max": int(kv.get("RSSI_MAX", 0)),
+        "rssi_sum": int(kv.get("RSSI_SUM", 0)),
     }
 
 
@@ -180,6 +203,9 @@ class RfBenchmarkClient:
     def hist(self) -> list[int]:
         return parse_hist(self.command("RBHIST", "RBHIST"))
 
+    def csi(self) -> dict[str, Any]:
+        return parse_csi(self.command("RBCSI", "RBCSI"))
+
     def stop(self) -> dict[str, Any]:
         return parse_stat(self.command("RBSTOP", "RBSTAT"))
 
@@ -213,7 +239,7 @@ class FakeRfBenchmarkSerial:
         if cmd == "RBINFO":
             self._emit(f"RBINFO CHIP:{self.chip} FW:rf-benchmark-1 PROTO:1 MODE:rx")
         elif cmd == "RBCAPS":
-            self._emit(f"RBCAPS CHIP:{self.chip} WIFI:1 PROMISC:1 CSI:0 CHANNELS:1-14")
+            self._emit(f"RBCAPS CHIP:{self.chip} WIFI:1 PROMISC:1 CSI:1 CHANNELS:1-14")
         elif cmd.startswith("RBSTART "):
             assignments = dict(
                 part.split("=", 1) for part in cmd.split()[1:] if "=" in part
@@ -231,6 +257,8 @@ class FakeRfBenchmarkSerial:
                 self.done = True
         elif cmd == "RBHIST":
             self._emit(self._hist_line())
+        elif cmd == "RBCSI":
+            self._emit(self._csi_line())
         elif cmd == "RBSTOP":
             self.running = False
             self.done = True
@@ -252,13 +280,33 @@ class FakeRfBenchmarkSerial:
     def _stat_line(self) -> str:
         state = "RUNNING" if self.running else ("DONE" if self.done else "IDLE")
         frames = self._frames() if state != "IDLE" else 0
+        csi_frames = max(1, frames // 2) if frames else 0
         center = -55 - (self.channel % 3)
         rssi_sum = center * frames
         return (
             f"RBSTAT STATE:{state} CHANNEL:{self.channel} ELAPSED_MS:{self.duration_ms} "
             f"DURATION_MS:{self.duration_ms} FRAMES:{frames} MGMT:{frames} "
             f"RSSI_MIN:{center - 6 if frames else 0} RSSI_MAX:{center + 4 if frames else 0} "
-            f"RSSI_SUM:{rssi_sum} CSI_FRAMES:0"
+            f"RSSI_SUM:{rssi_sum} CSI_FRAMES:{csi_frames}"
+        )
+
+    def _csi_line(self) -> str:
+        state = "RUNNING" if self.running else ("DONE" if self.done else "IDLE")
+        frames = self._frames() if state != "IDLE" else 0
+        csi_frames = max(1, frames // 2) if frames else 0
+        center = -55 - (self.channel % 3)
+        amp_mean = 14.5 if csi_frames else 0.0
+        amp_sum = amp_mean * csi_frames
+        return (
+            f"RBCSI STATE:{state} CHANNEL:{self.channel} CSI_OK:1 CSI_ERR:0 "
+            f"CSI_FRAMES:{csi_frames} CSI_LEN_LAST:{128 if csi_frames else 0} "
+            f"SUBC_SUM:{64 * csi_frames} AMP_MEAN:{amp_mean:.2f} "
+            f"AMP_MIN:{9.25 if csi_frames else 0.0:.2f} "
+            f"AMP_MAX:{22.75 if csi_frames else 0.0:.2f} "
+            f"AMP_SUM:{amp_sum:.2f} "
+            f"RSSI_MIN:{center - 5 if csi_frames else 0} "
+            f"RSSI_MAX:{center + 3 if csi_frames else 0} "
+            f"RSSI_SUM:{center * csi_frames}"
         )
 
     def _hist_line(self) -> str:
@@ -279,12 +327,16 @@ class FakeRfBenchmarkSerial:
         pass
 
 
-def build_metrics(stat: dict[str, Any], bins: list[int]) -> dict[str, float | int]:
+def build_metrics(
+    stat: dict[str, Any],
+    bins: list[int],
+    csi: dict[str, Any] | None = None,
+) -> dict[str, float | int]:
     metrics: dict[str, float | int] = {
         "frame_count": stat["frames"],
         "mgmt_frame_count": stat["mgmt"],
         "elapsed_ms": stat["elapsed_ms"],
-        "csi_frames": stat["csi_frames"],
+        "csi_frames": csi["csi_frames"] if csi is not None else stat["csi_frames"],
     }
     if stat["frames"] > 0:
         metrics["rssi_min"] = stat["rssi_min"]
@@ -293,6 +345,19 @@ def build_metrics(stat: dict[str, Any], bins: list[int]) -> dict[str, float | in
         hist_stats = stats_from_hist(bins)
         metrics["rssi_median"] = hist_stats["median"]
         metrics["rssi_mad"] = hist_stats["mad"]
+    if csi is not None:
+        metrics["csi_ok"] = csi["csi_ok"]
+        metrics["csi_err"] = csi["csi_err"]
+        metrics["csi_len_last"] = csi["csi_len_last"]
+        metrics["csi_subc_sum"] = csi["subc_sum"]
+        if csi["csi_frames"] > 0:
+            metrics["csi_amp_mean"] = csi["amp_mean"]
+            metrics["csi_amp_min"] = csi["amp_min"]
+            metrics["csi_amp_max"] = csi["amp_max"]
+            metrics["csi_amp_sum"] = csi["amp_sum"]
+            metrics["csi_rssi_min"] = csi["rssi_min"]
+            metrics["csi_rssi_max"] = csi["rssi_max"]
+            metrics["csi_rssi_mean"] = csi["rssi_sum"] / csi["csi_frames"]
     return metrics
 
 
@@ -317,7 +382,8 @@ def run_repeats(
     simulate: bool = False,
 ) -> list[dict[str, Any]]:
     client.info()
-    client.caps()
+    caps = client.caps()
+    has_csi = caps.get("CSI") == "1"
     output_dir.mkdir(parents=True, exist_ok=True)
     written: list[dict[str, Any]] = []
     for index in range(1, repeats + 1):
@@ -327,8 +393,9 @@ def run_repeats(
             raise RuntimeError(f"RBSTART failed: {reply}")
         stat = client.wait_done(duration_ms)
         bins = client.hist()
+        csi = client.csi() if has_csi else None
         client.stop()
-        metrics = build_metrics(stat, bins)
+        metrics = build_metrics(stat, bins, csi=csi)
         run_id = f"{run_id_prefix}_r{index}"
         manifest = schema.new_manifest(
             run_id=run_id,

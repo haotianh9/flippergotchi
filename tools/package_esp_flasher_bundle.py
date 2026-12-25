@@ -4,34 +4,17 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import shutil
-import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fgflipper  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PINNED_ESP32_COMMIT = "fe356c4c6115899ed87237344189cdb742188dbc"
-
-
-def git_revision(repo: Path) -> str:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return "unavailable"
-    return result.stdout.strip() if result.returncode == 0 else "unavailable"
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+git_revision = fgflipper.git_revision
+sha256 = fgflipper.sha256_file
 
 
 def find_one(build_dir: Path, suffix: str) -> Path:

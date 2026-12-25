@@ -35,6 +35,23 @@ DLT_IEEE802_11 = 105
 DLT_IEEE802_11_RADIO = 127
 
 PCAP_MAGIC_LE = 0xA1B2C3D4
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def repo_display(path: Path) -> str:
+    """Prefer a repo-relative POSIX path so committed summaries are relocatable."""
+    try:
+        return path.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def as_int(value: Any) -> int:
+    """Best-effort integer coercion returning 0 for missing or non-numeric values."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def read_pcap(path: Path) -> tuple[int, list[bytes]]:
