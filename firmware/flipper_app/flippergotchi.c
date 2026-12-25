@@ -10,6 +10,7 @@
 #include <gui/modules/submenu.h>
 #include <gui/modules/text_box.h>
 #include <gui/modules/text_input.h>
+#include <gui/modules/widget.h>
 #include <gui/view.h>
 #include <gui/view_dispatcher.h>
 #include <storage/storage.h>
@@ -38,6 +39,7 @@
 #include "services/sdr_session.h"
 #include "services/storage_log.h"
 #include "services/telemetry_parser.h"
+#include "services/uart_bridge.h"
 #include "services/uart_link.h"
 #include "services/walk_session.h"
 #include "services/wifi_profiles.h"
@@ -152,6 +154,9 @@ typedef struct {
     bool has_stream;
     char stream_path[160];
     uint32_t stream_offset;
+    bool has_bridge;
+    uint32_t bridge_baud;
+    bool keep_otg_on_exit;
 } FlipperGotchiLaunchConfig;
 
 typedef struct {
@@ -273,6 +278,7 @@ typedef struct {
     bool has_completed_window;
     volatile bool stop_requested;
     bool running;
+    bool keep_otg_on_exit;
     uint32_t run_start_tick;
     /** Shared index for every artifact of the current run. */
     uint32_t log_session_index;
@@ -444,7 +450,9 @@ static const char* flippergotchi_help_text =
     "\n"
     "Utility\n"
     "- WiFi Profiles: saved SSIDs\n"
-    "- Logs/Session: log path hint\n";
+    "- Logs/Session: log path hint\n"
+    "- ESPBoot: enter DL mode (keeps 5V)\n"
+    "- ESPPwr: cycle 5V OTG rail\n";
 
 static const char* flippergotchi_yes_no(bool value) {
     return value ? "Y" : "N";
@@ -514,6 +522,8 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_active_actions[] =
 };
 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_utility_actions[] = {
+    FlipperGotchiActionKindEspBootloader,
+    FlipperGotchiActionKindEspPowerCycle,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
     FlipperGotchiActionKindHelp,
@@ -818,6 +828,9 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
         .dwell_ms = 0,
         .has_stream = false,
         .stream_offset = 0,
+        .has_bridge = false,
+        .bridge_baud = FLIPPERGOTCHI_UART_BAUD,
+        .keep_otg_on_exit = false,
     };
 
     if(!args || args[0] == '\0') {
@@ -891,6 +904,17 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
                 flippergotchi_equals_case_insensitive(key, "stream_offset") ||
                 flippergotchi_equals_case_insensitive(key, "offset")) {
                 config.stream_offset = flippergotchi_parse_u32_token(value, 0);
+            } else if(flippergotchi_equals_case_insensitive(key, "bridge")) {
+                config.has_bridge = flippergotchi_parse_bool_token(value);
+            } else if(
+                flippergotchi_equals_case_insensitive(key, "baud") ||
+                flippergotchi_equals_case_insensitive(key, "bridge_baud")) {
+                uint32_t baud = flippergotchi_parse_u32_token(value, FLIPPERGOTCHI_UART_BAUD);
+                if(baud >= 9600U && baud <= 921600U) {
+                    config.bridge_baud = baud;
+                }
+            } else if(flippergotchi_equals_case_insensitive(key, "keep_otg")) {
+                config.keep_otg_on_exit = flippergotchi_parse_bool_token(value);
             } else if(
                 flippergotchi_equals_case_insensitive(key, "mark") ||
                 flippergotchi_equals_case_insensitive(key, "mark_ms")) {
@@ -908,6 +932,14 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
            flippergotchi_equals_case_insensitive(token, "run") ||
            flippergotchi_equals_case_insensitive(token, "autostart")) {
             config.autostart = true;
+            continue;
+        }
+        if(flippergotchi_equals_case_insensitive(token, "bridge")) {
+            config.has_bridge = true;
+            continue;
+        }
+        if(flippergotchi_equals_case_insensitive(token, "keep_otg")) {
+            config.keep_otg_on_exit = true;
             continue;
         }
 
@@ -5305,6 +5337,40 @@ static int32_t flippergotchi_cell_scan_worker(void* context) {
     return 0;
 }
 
+static int32_t flippergotchi_esp_bootloader_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    flippergotchi_set_stage(
+        app, "esp-boot", 0, FLIPPERGOTCHI_ESP_BOOTLOADER_DWELL_MS, app->cycle_count,
+        FLIPPERGOTCHI_ESP_BOOTLOADER_COMMAND);
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    app->keep_otg_on_exit = true;
+    furi_mutex_release(app->io_mutex);
+    flippergotchi_tx_line(app, FLIPPERGOTCHI_ESP_BOOTLOADER_COMMAND);
+    flippergotchi_wait_or_stop(app, 1500U);
+    flippergotchi_model_set_status(
+        app, FlipperGotchiRunStateRunning, "ESP32 DL mode; open Flasher");
+    return 0;
+}
+
+static int32_t flippergotchi_esp_power_cycle_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    flippergotchi_set_stage(
+        app, "esp-pwr", 0, FLIPPERGOTCHI_ESP_POWER_CYCLE_DWELL_MS, app->cycle_count,
+        "5V OTG cycle");
+    if(furi_hal_power_is_otg_enabled()) {
+        furi_hal_power_disable_otg();
+    }
+    furi_delay_ms(600);
+    uint8_t attempts = 0;
+    while(!furi_hal_power_is_otg_enabled() && attempts++ < 5) {
+        furi_hal_power_enable_otg();
+        furi_delay_ms(10);
+    }
+    furi_delay_ms(500);
+    flippergotchi_model_set_status(app, FlipperGotchiRunStateRunning, "ESP32 5V cycled");
+    return 0;
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
@@ -5360,6 +5426,14 @@ static int32_t flippergotchi_automation_worker(void* context) {
     if(selected_action == FlipperGotchiActionKindLteScan ||
        selected_action == FlipperGotchiActionKindNrScan) {
         return flippergotchi_cell_scan_worker(context);
+    }
+
+    if(selected_action == FlipperGotchiActionKindEspBootloader) {
+        return flippergotchi_esp_bootloader_worker(context);
+    }
+
+    if(selected_action == FlipperGotchiActionKindEspPowerCycle) {
+        return flippergotchi_esp_power_cycle_worker(context);
     }
 
     if(selected_action != FlipperGotchiActionKindAutoAgent &&
@@ -5932,7 +6006,8 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
     bool router_teardown_by_worker =
         flippergotchi_action_descriptor(app->running_action)->transport_kind ==
         FlipperGotchiActionTransportRouter;
-    bool stop_command_sent = !router_teardown_by_worker;
+    bool skip_stop_for_dl = app->keep_otg_on_exit;
+    bool stop_command_sent = !router_teardown_by_worker && !skip_stop_for_dl;
     const char* disconnect_command =
         router_teardown_by_worker && !app->router_legacy_fallback_active ?
             flippergotchi_router_session_disconnect_command(&app->capabilities) :
@@ -6977,6 +7052,62 @@ static void flippergotchi_app_free(FlipperGotchiApp* app) {
     free(app);
 }
 
+typedef struct {
+    ViewDispatcher* vd;
+    Widget* widget;
+    FlipperGotchiUartBridge* bridge;
+} FlipperGotchiBridgeUi;
+
+static uint32_t flippergotchi_bridge_exit_cb(void* context) {
+    UNUSED(context);
+    return VIEW_NONE;
+}
+
+static void flippergotchi_bridge_tick_cb(void* context) {
+    FlipperGotchiBridgeUi* ui = context;
+    if(!ui || !ui->widget || !ui->bridge) return;
+    FlipperGotchiUartBridgeStats st;
+    flippergotchi_uart_bridge_get_stats(ui->bridge, &st);
+    char text[128];
+    snprintf(
+        text,
+        sizeof(text),
+        "Baud: %lu (%s)\nTX: %lu B\nRX: %lu B\nBack / loader close",
+        (unsigned long)st.baud,
+        st.connected ? "open" : "idle",
+        (unsigned long)st.tx_bytes,
+        (unsigned long)st.rx_bytes);
+    widget_reset(ui->widget);
+    widget_add_string_element(
+        ui->widget, 64, 4, AlignCenter, AlignTop, FontPrimary, "UART Bridge (CDC1)");
+    widget_add_string_multiline_element(
+        ui->widget, 4, 20, AlignLeft, AlignTop, FontSecondary, text);
+}
+
+static void flippergotchi_run_uart_bridge(uint32_t baud) {
+    Gui* gui = furi_record_open(RECORD_GUI);
+    FlipperGotchiBridgeUi ui;
+    memset(&ui, 0, sizeof(ui));
+    ui.vd = view_dispatcher_alloc();
+    ui.widget = widget_alloc();
+    ui.bridge = flippergotchi_uart_bridge_alloc(baud);
+
+    view_set_previous_callback(widget_get_view(ui.widget), flippergotchi_bridge_exit_cb);
+    view_dispatcher_add_view(ui.vd, 0, widget_get_view(ui.widget));
+    view_dispatcher_attach_to_gui(ui.vd, gui, ViewDispatcherTypeFullscreen);
+    view_dispatcher_set_tick_event_callback(ui.vd, flippergotchi_bridge_tick_cb, 250);
+    view_dispatcher_set_event_callback_context(ui.vd, &ui);
+    flippergotchi_bridge_tick_cb(&ui);
+    view_dispatcher_switch_to_view(ui.vd, 0);
+    view_dispatcher_run(ui.vd);
+
+    flippergotchi_uart_bridge_free(ui.bridge);
+    view_dispatcher_remove_view(ui.vd, 0);
+    widget_free(ui.widget);
+    view_dispatcher_free(ui.vd);
+    furi_record_close(RECORD_GUI);
+}
+
 int32_t flippergotchi_app(void* p) {
     const char* launch_args = p;
     FlipperGotchiLaunchConfig launch_config = flippergotchi_parse_launch_config(launch_args);
@@ -6992,71 +7123,80 @@ int32_t flippergotchi_app(void* p) {
     }
     furi_delay_ms(200);
 
-    FlipperGotchiApp* app = flippergotchi_app_alloc();
-    if(app) {
-        /* A previous session may have ended without app_free (crash, reboot,
-         * power cut). Put the ESP32 radio back to a known idle state before
-         * any new action is allowed to drive it. */
-        if(!launch_config.has_stream && app->uart) {
-            flippergotchi_write_start_debug(app, "startup: radio recovery stopscan\n");
-            flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
-            app->startup_recovery_sent = true;
-            furi_delay_ms(300);
-        }
-
-        if(launch_config.has_stream) {
-            /* Let the host open the second CDC interface before the first
-             * protocol frame; otherwise HELLO/BEGIN can be lost while COM6 is
-             * still being enumerated. */
-            if(launch_config.startup_delay_ms > 0) {
-                furi_delay_ms(launch_config.startup_delay_ms);
-            }
-            flippergotchi_file_stream_send(
-                app->storage,
-                app->host_stream,
-                launch_config.stream_path,
-                launch_config.stream_offset);
-        } else {
-            app->scripted_mark_count = launch_config.scripted_mark_count;
-            memcpy(
-                app->scripted_marks_ms,
-                launch_config.scripted_marks_ms,
-                sizeof(app->scripted_marks_ms));
-
-            if(launch_config.has_action) {
-                flippergotchi_select_action(app, launch_config.action);
-                app->outer_menu_visible = false;
-                flippergotchi_refresh_selection_model(app, FlipperGotchiRunStateIdle, NULL);
-            }
-
-            if(launch_config.has_channel) {
-                app->passive_csi_channel = launch_config.channel;
-                app->active_channel = launch_config.channel;
-                if(launch_config.has_action &&
-                   flippergotchi_action_supports_channel_param(launch_config.action)) {
-                    app->channel_override_by_action[launch_config.action] = launch_config.channel;
-                }
-                flippergotchi_channel_scheduler_init(&app->scheduler);
-                flippergotchi_channel_scheduler_add_candidate(&app->scheduler, launch_config.channel);
-            }
-
-            if(launch_config.has_dwell && launch_config.has_action) {
-                app->dwell_override_ms[launch_config.action] = launch_config.dwell_ms;
-            }
-
-            if(launch_config.autostart) {
-                furi_delay_ms(launch_config.startup_delay_ms);
-                flippergotchi_start_selected_action(app);
-            }
-
-            view_dispatcher_run(app->view_dispatcher);
-        }
-        flippergotchi_app_free(app);
+    bool keep_otg = launch_config.keep_otg_on_exit;
+    if(launch_config.has_bridge) {
+        /* Bridge mode: skip app_alloc() and startup stopscan so CDC1 is a clean
+           transparent UART0 pipe suitable for UBOOTLOADER + esptool. */
+        flippergotchi_run_uart_bridge(launch_config.bridge_baud);
     } else {
-        FURI_LOG_E(TAG, "Failed to allocate app");
+        FlipperGotchiApp* app = flippergotchi_app_alloc();
+        if(app) {
+            /* A previous session may have ended without app_free (crash, reboot,
+             * power cut). Put the ESP32 radio back to a known idle state before
+             * any new action is allowed to drive it. */
+            if(!launch_config.has_stream && app->uart) {
+                flippergotchi_write_start_debug(app, "startup: radio recovery stopscan\n");
+                flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+                app->startup_recovery_sent = true;
+                furi_delay_ms(300);
+            }
+
+            if(launch_config.has_stream) {
+                /* Let the host open the second CDC interface before the first
+                 * protocol frame; otherwise HELLO/BEGIN can be lost while COM6 is
+                 * still being enumerated. */
+                if(launch_config.startup_delay_ms > 0) {
+                    furi_delay_ms(launch_config.startup_delay_ms);
+                }
+                flippergotchi_file_stream_send(
+                    app->storage,
+                    app->host_stream,
+                    launch_config.stream_path,
+                    launch_config.stream_offset);
+            } else {
+                app->scripted_mark_count = launch_config.scripted_mark_count;
+                memcpy(
+                    app->scripted_marks_ms,
+                    launch_config.scripted_marks_ms,
+                    sizeof(app->scripted_marks_ms));
+
+                if(launch_config.has_action) {
+                    flippergotchi_select_action(app, launch_config.action);
+                    app->outer_menu_visible = false;
+                    flippergotchi_refresh_selection_model(app, FlipperGotchiRunStateIdle, NULL);
+                }
+
+                if(launch_config.has_channel) {
+                    app->passive_csi_channel = launch_config.channel;
+                    app->active_channel = launch_config.channel;
+                    if(launch_config.has_action &&
+                       flippergotchi_action_supports_channel_param(launch_config.action)) {
+                        app->channel_override_by_action[launch_config.action] = launch_config.channel;
+                    }
+                    flippergotchi_channel_scheduler_init(&app->scheduler);
+                    flippergotchi_channel_scheduler_add_candidate(&app->scheduler, launch_config.channel);
+                }
+
+                if(launch_config.has_dwell && launch_config.has_action) {
+                    app->dwell_override_ms[launch_config.action] = launch_config.dwell_ms;
+                }
+
+                if(launch_config.autostart) {
+                    furi_delay_ms(launch_config.startup_delay_ms);
+                    flippergotchi_start_selected_action(app);
+                }
+
+                view_dispatcher_run(app->view_dispatcher);
+            }
+            /* Capture keep_otg BEFORE freeing app to avoid use-after-free. */
+            keep_otg = app->keep_otg_on_exit || launch_config.keep_otg_on_exit;
+            flippergotchi_app_free(app);
+        } else {
+            FURI_LOG_E(TAG, "Failed to allocate app");
+        }
     }
 
-    if(furi_hal_power_is_otg_enabled() && !otg_was_enabled) {
+    if(furi_hal_power_is_otg_enabled() && !otg_was_enabled && !keep_otg) {
         furi_hal_power_disable_otg();
     }
 

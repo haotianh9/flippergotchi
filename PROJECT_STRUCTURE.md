@@ -14,7 +14,7 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified) | ESP-IDF 6.1.1 S3 Unified Radio OS (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`, `ble_rx`, `cell_abi`, `cell_pss`, `nr_sync`, `sdkconfig.defaults.ble`) — **`unified-r8-2` (`786bec72...`) live on `COM9` + Flipper `COM5` (`43/43` w/ `9/9` `BLEObs`)**; offline `unified-r8-3` (`532da4e0...`, `fgcell lte\|nr\|selftest`) awaits next `COM9` flash |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified) | ESP-IDF 6.1.1 S3 Unified Radio OS (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`, `ble_rx`, `cell_abi`, `cell_pss`, `nr_sync`, `sdkconfig.defaults.ble`) — **`unified-r8-3` (`532da4e0...`, `822,016 B`, `fgcell lte\|nr\|selftest`) live 19/19 PASS on `COM9`**, synced 5/5 MD5 to Flipper SD w/ bridge FAP (`403C63EF...`) |
 
 Start with the [ESP32 firmware index](firmware/esp32_firmware/README.md) and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP
@@ -28,7 +28,7 @@ stable for existing scripts, CI and reproducible experiments; new tools should r
 
 | Purpose | Existing entry points |
 | --- | --- |
-| Build and package reference images | `build_v08_release.ps1`, `build_espsdr_s2.ps1`, `build_espsdr_s3.ps1`, `build_espsdr_flipper.ps1`, `build_rf_benchmark.ps1`, `build_unified_s3.ps1`, `package_unified_s3_flash_bundle.py`, packaging helpers |
+| Build and package reference images | `build_v08_release.ps1`, `build_espsdr_s2.ps1`, `build_espsdr_s3.ps1`, `build_espsdr_flipper.ps1`, `build_rf_benchmark.ps1`, `build_unified_s3.ps1`, `package_unified_s3_flash_bundle.py`, `push_unified_s3_to_flipper.py`, `flash_s3_via_flipper.py`, packaging helpers |
 | Device lifecycle and retrieval | `run_flippergotchi_action.py`, `pull_flippergotchi_logs.ps1`, `listen_flippergotchi_stream.py`, archive/export helpers |
 | SDR and RF reference measurements | `espsdr_probe.py`, `flipper_sdr_bridge.py`, `flipper_sdr_uart_soak.py`, `rf_benchmark_runner.py`, `rf_benchmark_manifest.py`, `run_s2_e14_noise_snr.py`, `run_paired_cap16_benchmark.py`, `run_paired_e05.py`, `run_paired_sdr_sweeps.py`, `run_paired_e10_csi.py`, `test_unified_r2.py`, `test_unified_r7.py` |
 | Reproducibility and experiments | `run_ab_trials.py`, `run_packet_repeatability.py`, `export_walk_survey.py`, `report_walk_bundle.py` |
@@ -45,7 +45,7 @@ Pure processing of retained or synthetic data; no radio control.
 | --- | --- |
 | Common logs, evidence and reports | `analyze_flippergotchi.py`, `write_flippergotchi_latex_report.py`, `fgutil.py` |
 | Wi-Fi measurement and authorized offline evidence review | Wireshark/export/inspection and bounded own-network analysis tools |
-| Scheduler and statistics | `belief_model.py`, `calibrate_scheduler.py`, `replay_scheduler.py`, `analyze_ab_trials.py`, `shadow_stop_eval.py`, `radio_os_scheduler.py` (simulated R9) |
+| Scheduler and statistics | `belief_model.py`, `calibrate_scheduler.py`, `replay_scheduler.py`, `analyze_ab_trials.py`, `shadow_stop_eval.py`, `radio_os_scheduler.py` (simulated R9), `r9_hardware_replay.py` (simulated R9 replay from measured S3 timings) |
 | Walk / UART health | `analyze_walk_survey.py`, UART audit and verification helpers |
 | RF reference comparison | `analyze_rf_benchmark.py`, `compare_rf_boards.py`, `plot_rf_benchmark.py`, `esp_sdr_noise.py`, `esp_sdr_iq.py`, `lte_pss_vectors.py`, `cell_nr_vectors.py`, `lte_mib_vectors.py`, `nr_mib_vectors.py`, `make_s2_first_round_report.py`, `make_paired_s2_s3_report.py` |
 

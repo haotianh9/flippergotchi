@@ -64,6 +64,8 @@ ACTION_CLASS = {
     "BLEObs": APSCAN,  # manual passive BLE observer: neutral belief class
     "LTEScan": APSCAN,  # manual passive LTE cell scan: neutral belief class
     "NRScan": APSCAN,  # manual passive 5G NR cell scan: neutral belief class
+    "ESPBoot": APSCAN,  # utility: enter ESP32 ROM download mode
+    "ESPPwr": APSCAN,  # utility: cycle ESP32 5V OTG rail
     "APScan": APSCAN,
     "Beacon": BEACON,
     "Packet": PACKET,

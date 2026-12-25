@@ -33,7 +33,7 @@ out of scope for the current-hardware completion line and belongs in `learning/s
 | --- | --- | --- |
 | S2 Marauder | Validated Wi-Fi baseline | Existing release workflow below; [dependency pin](../firmware/esp32_firmware/DEPENDENCIES.md) |
 | S2 ESP-SDR | Direct USB Phase 1 and Flipper UART Phase 2 passed | `tools/build_espsdr_s2.ps1`, `tools/build_espsdr_flipper.ps1`; [build notes](../experiments/sdr_integration/build_notes.md) |
-| S3 / Unified Radio OS | **4-service `unified-r8-2` (`786bec72...`) + `BLEObs` `.fap` (`80456D1E...`) held on S3/bundle/SD — LIVE `COM5` `BLEObs` + 4-radio loop 43/43 PASS (`9/9` `BLE_SUM`, `57/57` `CSI_SUM` ramp-free, `820/820` `SDRSpec` `SEQ:0..819`)**; offline `unified-r8-3` (`532da4e0...`, `fgcell lte\|nr\|selftest`) + local `LTEScan`/`NRScan` FAP (`134,260 B`, `BBD49FEA...`) await next `COM9` flash; outdoor OTA LTE/NR, native-USB ring `SPEC`, & 60-min soak open | `tools/build_unified_s3.ps1`, `tools/test_unified_r7.py`, [Flipper `BLEObs` live](../experiments/sdr_integration/flipper_s3_r8_2_bleobs_2026-12-25.md), [R8-3 `fgcell` FW](../experiments/sdr_integration/r8_3_fgcell_fw_2026-12-25.md), [R8-2 HW](../experiments/sdr_integration/r8_2_s3_hw_validation_2026-12-25.md) |
+| S3 / Unified Radio OS | **4-service `unified-r8-3` (`532da4e0...`, `822,016 B`) LIVE 19/19 PASS on `COM9` (`--cell`) + Flipper `COM5` 5/5 MD5 SD sync & live `COM6` dual-CDC bridge (`115200`/`230400`) w/ FAP `403C63EF...` (`139,936 B`)**; unplug `COM9` to run Flipper `LTEScan`/`NRScan` + `flash_s3_via_flipper.py` end-to-end | `tools/build_unified_s3.ps1`, `tools/push_unified_s3_to_flipper.py`, `tools/flash_s3_via_flipper.py`, `tools/test_unified_r7.py`, [R8-3 HW](../experiments/sdr_integration/r8_3_s3_hw_validation_2026-12-25.md) |
 
 Before unified firmware acceptance, independently characterize both boards with direct USB and
 Flipper paths; see [RF0–RF6](sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6).
@@ -337,6 +337,40 @@ Direct `computer USB -> ESP32` flashing is still useful when:
 - you need to inspect the direct USB runtime before packaging a field bundle
 
 It should not replace the normal field workflow in the documentation or lesson path.
+
+## Flipper-Mediated ESP32-S3 Unified Update Guide (`unified-r8-3+`)
+
+Unplug the S3 PC USB cable (`COM9`, CH343 `1A86:55D3`) before any Flipper-mediated flash —
+CH343 contends with Flipper on `GPIO43/44` UART0 (`tools/flash_s3_via_flipper.py` refuses
+automatically unless `--allow-ch343` or `--dry-run` is passed).
+
+1. **Stage FAP + bundle on Flipper SD (MD5-verified):**
+   ```powershell
+   python -B tools/push_unified_s3_to_flipper.py --port COM5 --clean-legacy-s2-root
+   ```
+   Verifies `/ext/apps/GPIO/flippergotchi.fap` and all 4 files under
+   `/ext/apps_data/esp_flasher/flippergotchi_s3_unified/`; removes only the 3 stale S2 root
+   copies (`00/01/02_flippergotchi_*.bin`).
+2. **PC-via-Flipper transparent dual-CDC bridge (`--method bridge`, default):**
+   ```powershell
+   python -B tools/flash_s3_via_flipper.py --dry-run
+   python -B tools/flash_s3_via_flipper.py --port COM5 --mode app-only
+   ```
+   Opens `flippergotchi.fap` with `bridge=1,baud=115200` (enumerates `COM6` `MI_02`), sends
+   `stopscan` + `UBOOTLOADER confirm=1`, flashes via `esptool --chip esp32s3 --before no-reset
+   --after no-reset` (`0x10000 Firmware.bin` for `app-only`, or `0x0`/`0x8000`/`0x10000` for
+   `full`), closes/reopens `COM5` across Windows single↔dual CDC re-enumeration, power-cycles
+   5V OTG (`power 5v 0` 0.8 s → `power 5v 1` 1.8 s) to clear sticky `FORCE_DOWNLOAD_BOOT`, and
+   verifies `UINFO` + `fgcap`.
+3. **Untethered Flipper (`ESPBoot` → `ESP Flasher` → `ESPPwr`):**
+   - Utility → **`ESPBoot`**: sends `UBOOTLOADER confirm=1` and keeps 5V OTG enabled on exit
+     (`keep_otg_on_exit` captured before `flippergotchi_app_free()`).
+   - Open `ESP Flasher` (`esp_flasher.fap` 0xchocolate): toggle `[ ] Select for S3, C3 or C6`
+     (Browse `0`, switches Bootloader `0x1000 → 0x0`), pick `Bootloader` (`2`), `Part Table`
+     (`3`, no No/Yes dialog), `FirmwareA` (`6`) from `flippergotchi_s3_unified/`, then
+     `FLASH - slow` (`9`).
+   - Utility → **`ESPPwr`**: cycles 5V OTG (600 ms off, 500 ms settle) to reboot into normal
+     app mode.
 
 ## ESP-SDR deployment boundary
 

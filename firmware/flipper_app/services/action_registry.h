@@ -73,6 +73,9 @@ typedef enum {
     FlipperGotchiActionKindOwnedLinkAgent,
     /** Phase 5: autonomous Protocol-Lab mission launcher (passive capture only). */
     FlipperGotchiActionKindProtocolLabAgent,
+    /** Utility actions to enter ESP32 ROM download mode and cycle 5V OTG. */
+    FlipperGotchiActionKindEspBootloader,
+    FlipperGotchiActionKindEspPowerCycle,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
     FlipperGotchiActionKindHelp,

@@ -225,6 +225,60 @@ class UnifiedR7DriverTest(unittest.TestCase):
         self.assertFalse(ev_cs.passed)
         self.assertFalse(ev_cs.checks["cell_sum_ok"])
 
+    def test_require_cell_flag_enforces_fgcell_records(self) -> None:
+        # Missing CELL_* fails when require_cell=True (and CLI --cell returns 1).
+        ev_missing = r7.evaluate_r7_session(
+            r7.parse_transcript_lines(GOOD_TRANSCRIPT), require_cell=True
+        )
+        self.assertFalse(ev_missing.passed)
+        self.assertFalse(ev_missing.checks["cell_sum_ok"])
+        self.assertFalse(ev_missing.checks["cell_selftest_ok"])
+
+        full_cell = list(GOOD_TRANSCRIPT) + [
+            "CELL_SELFTEST LTE_PSS:1 LTE_CELL:1 LTE_MIB:1 NR_SYNC:1 NR_MIB:1 OK:1",
+            "CELL_SUM RAT:LTE FREQ:2140 DET:0 PCI:0 SF:-1 PAPR_X10:169 CORR_X1000:150 BURSTS:12",
+            "CELL_SUM RAT:NR FREQ:2140 DET:0 PCI:0 SF:-1 PAPR_X10:172 CORR_X1000:180 BURSTS:8",
+        ]
+        ev_ok = r7.evaluate_r7_session(
+            r7.parse_transcript_lines(full_cell), require_cell=True
+        )
+        self.assertTrue(ev_ok.passed, ev_ok.failures)
+        self.assertTrue(ev_ok.checks["cell_sum_ok"])
+        self.assertTrue(ev_ok.checks["cell_selftest_ok"])
+
+        # Wrong burst count fails require_cell=True.
+        bad_bursts = [
+            line.replace("BURSTS:12", "BURSTS:4") if "RAT:LTE" in line else line
+            for line in full_cell
+        ]
+        ev_bb = r7.evaluate_r7_session(
+            r7.parse_transcript_lines(bad_bursts), require_cell=True
+        )
+        self.assertFalse(ev_bb.passed)
+        self.assertFalse(ev_bb.checks["cell_sum_ok"])
+
+        # CLI --cell pass and fail against transcript files.
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_log = Path(tmp) / "cell_ok.log"
+            ok_log.write_text("\n".join(full_cell) + "\n", encoding="utf-8")
+            proc_ok = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "tools" / "test_unified_r7.py"),
+                 "--log", str(ok_log), "--cell"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            self.assertTrue(json.loads(proc_ok.stdout)["passed"])
+
+            miss_log = Path(tmp) / "cell_miss.log"
+            miss_log.write_text("\n".join(GOOD_TRANSCRIPT) + "\n", encoding="utf-8")
+            proc_miss = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "tools" / "test_unified_r7.py"),
+                 "--log", str(miss_log), "--cell"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_miss.returncode, 1)
+            self.assertFalse(json.loads(proc_miss.stdout)["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

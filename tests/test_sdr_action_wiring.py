@@ -262,6 +262,49 @@ class SdrActionWiringTest(unittest.TestCase):
         self.assertIn('fgcell %s %lu %lu', app)
         self.assertIn("case FlipperGotchiTelemetryKindCellSummary:", app)
 
+    def test_esp_boot_pwr_and_uart_bridge_wiring(self) -> None:
+        hdr = _read("services/action_registry.h")
+        reg = _read("services/action_registry.c")
+        app = _read("flippergotchi.c")
+        ub_h = _read("services/uart_bridge.h")
+        ub_c = _read("services/uart_bridge.c")
+
+        for kind, short in (
+            ("FlipperGotchiActionKindEspBootloader", "ESPBoot"),
+            ("FlipperGotchiActionKindEspPowerCycle", "ESPPwr"),
+        ):
+            self.assertIn(kind, hdr)
+            self.assertLess(hdr.index(kind), hdr.index("FlipperGotchiActionKindCount"))
+            start = reg.index(f".kind = {kind},")
+            block = reg[start : start + 700]
+            self.assertIn(f'.short_name = "{short}"', block)
+            self.assertIn("FlipperGotchiActionTransportUtility", block)
+            self.assertIn(".runnable = true", block)
+            self.assertIn(".manual_allowed = true", block)
+            self.assertIn(".auto_eligible = false", block)
+
+        self.assertIn("FlipperGotchiActionKindEspBootloader", app)
+        self.assertIn("FlipperGotchiActionKindEspPowerCycle", app)
+        self.assertIn("bool keep_otg_on_exit;", app)
+        self.assertIn("launch_config.has_bridge", app)
+        self.assertIn("flippergotchi_run_uart_bridge", app)
+        self.assertIn("bridge", app)
+        # Critical UAF ordering: keep_otg MUST be read BEFORE flippergotchi_app_free(app).
+        cap_idx = app.index("keep_otg = app->keep_otg_on_exit || launch_config.keep_otg_on_exit;")
+        free_idx = app.index("flippergotchi_app_free(app);", cap_idx)
+        self.assertLess(cap_idx, free_idx)
+        self.assertIn("&& !keep_otg", app)
+
+        # Dual-CDC bridge contract checks.
+        self.assertIn("flippergotchi_uart_bridge_alloc", ub_h)
+        self.assertIn("flippergotchi_uart_bridge_free", ub_h)
+        self.assertIn("flippergotchi_uart_bridge_get_stats", ub_h)
+        self.assertIn("usb_cdc_dual", ub_c)
+        self.assertIn("CDC_DATA_SZ - 1U", ub_c)
+        self.assertIn("FgBridgeCdcRx", ub_c)
+        self.assertIn("FgBridgeUartRx", ub_c)
+        self.assertIn("furi_semaphore_alloc(1, 1)", ub_c)
+
 
 if __name__ == "__main__":
     unittest.main()

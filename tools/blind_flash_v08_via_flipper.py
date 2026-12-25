@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Best-effort blind ESP32 flashing via Flipper ESP Flasher.
 
+NOTE: This helper targets legacy ESP32-S2 Marauder v0.8 only. For ESP32-S3
+Unified Radio OS flashing via Flipper Zero, use ``tools/flash_s3_via_flipper.py``.
+
 This script assumes:
 1. Flipper is on the control port.
 2. ESP Flasher is installed on Flipper.

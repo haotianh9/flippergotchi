@@ -113,7 +113,11 @@ class R7Evaluation:
     summary: dict[str, Any] = field(default_factory=dict)
 
 
-def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluation:
+def evaluate_r7_session(
+    records: list[tuple[str, dict[str, Any]]],
+    *,
+    require_cell: bool = False,
+) -> R7Evaluation:
     """Grade collected R7 protocol responses against acceptance checks."""
     checks: dict[str, bool] = {}
     failures: list[str] = []
@@ -262,19 +266,39 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
         if not checks["ble_sum_ok"]:
             failures.append("BLE_SUM missing required fields or invalid values")
 
-    if cell_sums:
+    if cell_sums or require_cell:
         req_cell_keys = ("RAT", "FREQ", "DET", "PCI", "SF", "PAPR_X10", "CORR_X1000", "BURSTS")
-        checks["cell_sum_ok"] = all(
+        cell_fields_ok = bool(cell_sums) and all(
             all(k in f for k in req_cell_keys)
             and str(f["RAT"]) in ("LTE", "NR")
             and int(f["BURSTS"]) >= 1
             for f in cell_sums
         )
-        if not checks["cell_sum_ok"]:
-            failures.append("CELL_SUM missing required fields or invalid values")
+        if require_cell:
+            has_lte = any(
+                str(f.get("RAT")) == "LTE"
+                and f.get("FREQ") == 2140
+                and f.get("BURSTS") == 12
+                for f in cell_sums
+            )
+            has_nr = any(
+                str(f.get("RAT")) == "NR"
+                and f.get("FREQ") == 2140
+                and f.get("BURSTS") == 8
+                for f in cell_sums
+            )
+            checks["cell_sum_ok"] = cell_fields_ok and has_lte and has_nr
+            if not checks["cell_sum_ok"]:
+                failures.append(
+                    "CELL_SUM missing required LTE(2140,12)/NR(2140,8) rows or invalid values"
+                )
+        else:
+            checks["cell_sum_ok"] = cell_fields_ok
+            if not checks["cell_sum_ok"]:
+                failures.append("CELL_SUM missing required fields or invalid values")
 
-    if cell_sts:
-        checks["cell_selftest_ok"] = all(
+    if cell_sts or require_cell:
+        checks["cell_selftest_ok"] = bool(cell_sts) and all(
             f.get("OK") == 1
             and f.get("LTE_PSS") == 1
             and f.get("LTE_CELL") == 1
@@ -284,7 +308,7 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
             for f in cell_sts
         )
         if not checks["cell_selftest_ok"]:
-            failures.append("CELL_SELFTEST failed")
+            failures.append("CELL_SELFTEST missing or failed")
 
     if cycles3:
         checks["ucycle3_ok"] = all(
@@ -354,7 +378,7 @@ def _send_and_collect(ser: Any, cmd: str, wait_s: float = 2.0) -> list[str]:
     return lines
 
 
-def run_live(port: str, baud: int) -> list[str]:
+def run_live(port: str, baud: int, *, run_cell: bool = False) -> list[str]:
     import serial  # type: ignore  # lazy import so offline --log stays stdlib-only
 
     commands = [
@@ -371,9 +395,17 @@ def run_live(port: str, baud: int) -> list[str]:
         ("USDR freq=2437 samples=4096 rate=80 gain=auto", 2.0),
         ("UCSI channel=6 ms=3000", 4.5),
         ("UCYCLE count=5 wifi_first", 8.0),
+    ]
+    if run_cell:
+        commands.extend([
+            ("fgcell selftest", 4.0),
+            ("fgcell lte 2140 12", 8.0),
+            ("fgcell nr 2140 8", 8.0),
+        ])
+    commands.extend([
         ("UINFO", 1.0),
         ("UMEM", 1.0),
-    ]
+    ])
     transcript: list[str] = []
     with serial.Serial(port, baudrate=baud, timeout=0.1) as ser:
         time.sleep(0.2)
@@ -389,16 +421,21 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--log", type=Path, help="Offline UART transcript file to grade")
     group.add_argument("--port", help="Live ESP32-S3 serial port (e.g. COM9)")
     parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate for --port")
+    parser.add_argument(
+        "--cell",
+        action="store_true",
+        help="Run/require fgcell selftest, fgcell lte 2140 12, and fgcell nr 2140 8",
+    )
     parser.add_argument("--out", type=Path, help="Optional JSON report output path")
     args = parser.parse_args(argv)
 
     if args.log is not None:
         lines = args.log.read_text(encoding="utf-8", errors="replace").splitlines()
     else:
-        lines = run_live(args.port, args.baud)
+        lines = run_live(args.port, args.baud, run_cell=args.cell)
 
     records = parse_transcript_lines(lines)
-    ev = evaluate_r7_session(records)
+    ev = evaluate_r7_session(records, require_cell=args.cell)
     text = json.dumps(asdict(ev), indent=2)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
