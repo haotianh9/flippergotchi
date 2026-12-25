@@ -22,8 +22,9 @@ new transmission research requires approved, contained laboratory conditions.
 | SDR Phase 1 | S2 direct USB receive-only hardware pass |
 | SDR Phase 2 | 30 repeated Flipper UART actions passed, no UART drops; continuous soak and calibrated RF checks remain open |
 | R0 / R1 | **CH343 + Flipper Zero live pass** — S2 baseline (E05, E11–E19, E21, E14), S3 CH343 UART (`COM9`), paired S2/S3 sweeps (E16/E17, CAP16 E11/E14, E12/E13/E15, E21 >=60 s, E05/E07, E10 CSI, 9 SVGs), and live Flipper `COM5` <-> S3 E03/E20/E22 (`23/23` runs, `0` UART drops, `0` parser errors, max queue `325 B`) done; S3 native USB Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09) and calibrated RF (E25) remain open |
-| R2 | **Hardware pass — live Flipper Zero <-> S3 Unified (`23/23` runs, 0 drops, 0 parser errors, 0 reboots)** — ESP-IDF 6.1.1 `unified_r2.bin` (`337f06f3...`, `components/flipper_compat/`, `no_tx.cmake` PASS): direct `COM9` (`43/43` + `19/19` leases, `0 B` drift; [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md), [compat report](experiments/sdr_integration/r2_unified_flipper_2026-12-25.md)) AND live Flipper `COM5` <-> `GPIO43/44` <-> S3 (`session_325..347`, `60,475 B`, `SDRSpec` `SEQ:0..19`, `SDRIQ` 4/4 CRC32 OK `134 us`, `Beacon`/`APScan`/`Packet`, 7-step cross-service no-reboot sequence; [bring-up report](experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)); §8.13 license gate open |
-| R3–R10 | Not implemented/accepted (no integrated S3 LTE/NR service or autonomous cross-protocol scheduler) |
+| R2 | **Hardware pass + endurance verified (`45/45` Flipper `COM5` runs, `SEQ:0..155`, 0 drops, 0 parser errors, 0 reboots)** — `unified_r2.bin` (`337f06f3...`): direct `COM9` (`43/43` + `19/19` leases, `0 B` drift; [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md), [compat report](experiments/sdr_integration/r2_unified_flipper_2026-12-25.md)), live Flipper `COM5` `session_325..347` (`23/23`; [bring-up](experiments/sdr_integration/flipper_s3_bringup_2026-12-25.md)), plus `session_348..369` (**22/22**: 180 s Walk Survey `37` BSSIDs + framed v2 export OK, real 30 s `SDRSpec` `120` frames `4.00 FPS` `SEQ:20..139`, 20-run cross-service loop `SEQ:140..155`, `4/4` IQ CRC32 OK; [endurance report](experiments/sdr_integration/flipper_s3_endurance_2026-12-25.md)); §8.13 license gate open |
+| R3–R4 | **Offline build, tests & Flipper SD staging pass (not yet flashed on S3)** — `unified-r4-1` (`660,400 B`, `f8ef672d...`, `components/radio_kernel/`, `components/dsp/`, `components/observation/`, `_bss_end` `81,488 B` margin, `no_tx.cmake` PASS, `test_unified_*.py` 20/20; [R3+R4 report](experiments/sdr_integration/r3_r4_unified_2026-12-25.md)) |
+| R5–R10 / WP4 | Not accepted; offline LTE/NR feasibility, C-ABI & §8.13 license matrix completed ([WP4 report](experiments/sdr_integration/wp4_lte_nr_feasibility_2026-12-25.md)) |
 
 The [validation matrix](docs/flippergotchi_validation_matrix.md) owns acceptance status;
 the [Radio OS roadmap](docs/sdr_lte_integration_plan.md) owns forward milestones. Do not
@@ -169,12 +170,12 @@ R0/R1: S3 direct CH343 UART bring-up, paired S2/S3 sweeps (E05/E07, E10 CSI, E12
 E16/E17, CAP16 E11/E14, and >=60 s E21 stability) are complete. R2: minimal single-image S3
 Wi-Fi/RX-SDR coexistence **passed on hardware** (43/43 leases, 0 unplanned resets, 0 B heap
 drift after init; see [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md)).
-Next physical step: close §8.13 license review and begin R3 resource-kernel / task-ID
-work (plus continuous multi-shot `SDRSpec` soak on `sdr_worker`), alongside S3 native USB
-Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09), and calibrated RF (E25).
-Live Flipper `COM5` <-> S3 Unified E03/E20/E22 and cross-service no-reboot switching are
-now **passed on hardware (`23/23` runs, `0` drops, `0` parser errors, `SEQ:0..19`)**.
-Offline 4G/5G library research may proceed in parallel. Follow
+Next physical step: flash the staged R3+R4 `flippergotchi_s3_unified` bundle (`f8ef672d...`)
+to S3 and run on-device `UTASK_SELFTEST` / `UDSP_SELFTEST` / `UOBS_SELFTEST` + Flipper
+regression; resolve the §8.13 license choice (`MITNC-1.0` vs `GPL-3.0`/`AGPL-3.0`; see
+[WP4 feasibility](experiments/sdr_integration/wp4_lte_nr_feasibility_2026-12-25.md)) before
+linking LTE/NR code; and complete S3 native USB Serial/JTAG (ring `SPEC`),
+distance/orientation (E08/E09), and calibrated RF (E25). Follow
 [the canonical R0–R10 roadmap](docs/sdr_lte_integration_plan.md#87-radio-os-roadmap-r0r10)
 rather than maintaining a second implementation order.
 

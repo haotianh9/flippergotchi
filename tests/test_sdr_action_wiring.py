@@ -122,6 +122,19 @@ class SdrActionWiringTest(unittest.TestCase):
         self.assertIn('find_record(line, "FGSDR CONFIG")', sdr)
         self.assertIn('read_u32(rec, "SDR:", &sdr)', sdr)
 
+    def test_launch_dwell_override_wires_into_sdr_duration_and_runner(self) -> None:
+        app = _read("flippergotchi.c")
+        runner = (ROOT / "tools" / "run_flippergotchi_action.py").read_text(encoding="utf-8")
+
+        self.assertIn("bool has_dwell;", app)
+        self.assertIn('flippergotchi_equals_case_insensitive(key, "dwell_ms")', app)
+        self.assertIn("app->dwell_override_ms[launch_config.action] = launch_config.dwell_ms;", app)
+        self.assertIn("sdr_session_cmd_spectrum(command, sizeof(command), dwell_ms)", app)
+        self.assertIn("sdr_session_cmd_power(command, sizeof(command), dwell_ms)", app)
+        self.assertIn("flippergotchi_wait_or_stop(app, dwell_ms)", app)
+        self.assertIn('parser.add_argument(\n        "--dwell-ms",', runner)
+        self.assertIn('launch_args += f",dwell={dwell_ms}"', runner)
+
 
 if __name__ == "__main__":
     unittest.main()

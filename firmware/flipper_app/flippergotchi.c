@@ -145,6 +145,8 @@ typedef struct {
     uint32_t startup_delay_ms;
     bool has_channel;
     uint8_t channel;
+    bool has_dwell;
+    uint32_t dwell_ms;
     uint32_t scripted_marks_ms[FLIPPERGOTCHI_WALK_MAX_SCRIPTED_MARKS];
     uint8_t scripted_mark_count;
     bool has_stream;
@@ -809,6 +811,8 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
         .startup_delay_ms = 2000,
         .has_channel = false,
         .channel = 0,
+        .has_dwell = false,
+        .dwell_ms = 0,
         .has_stream = false,
         .stream_offset = 0,
     };
@@ -859,6 +863,14 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
                 if(channel >= 1 && channel <= 14) {
                     config.has_channel = true;
                     config.channel = (uint8_t)channel;
+                }
+            } else if(
+                flippergotchi_equals_case_insensitive(key, "dwell") ||
+                flippergotchi_equals_case_insensitive(key, "dwell_ms")) {
+                uint32_t dwell_ms = flippergotchi_parse_u32_token(value, 0);
+                if(dwell_ms >= 100U && dwell_ms <= 60000U) {
+                    config.has_dwell = true;
+                    config.dwell_ms = dwell_ms;
                 }
             } else if(
                 flippergotchi_equals_case_insensitive(key, "start") ||
@@ -6883,6 +6895,10 @@ int32_t flippergotchi_app(void* p) {
                 }
                 flippergotchi_channel_scheduler_init(&app->scheduler);
                 flippergotchi_channel_scheduler_add_candidate(&app->scheduler, launch_config.channel);
+            }
+
+            if(launch_config.has_dwell && launch_config.has_action) {
+                app->dwell_override_ms[launch_config.action] = launch_config.dwell_ms;
             }
 
             if(launch_config.autostart) {

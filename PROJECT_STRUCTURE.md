@@ -14,7 +14,7 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified) | Minimal ESP-IDF 6.1.1 S3 R2 coexistence runtime (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`) — hardware pass for non-overlapping Wi-Fi/RX-SDR leases; Flipper compatibility image staged on Flipper SD |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified) | ESP-IDF 6.1.1 S3 Unified Radio OS (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`) — R2 hardware pass; R3+R4 offline build staged on Flipper SD |
 
 Start with the [ESP32 firmware index](firmware/esp32_firmware/README.md) and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP

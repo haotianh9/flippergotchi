@@ -31,8 +31,11 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+#include "fg_dsp.h"
 #include "flipper_compat.h"
+#include "obs.h"
 #include "radio_hal.h"
+#include "radio_kernel.h"
 #include "sdr_rx.h"
 #include "wifi_rx.h"
 
@@ -204,7 +207,7 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 
 static void cmd_uinfo(void)
 {
-    replyf("UINFO fw=unified-r2-1 target=esp32s3 idf=%s rx_only=1"
+    replyf("UINFO fw=unified-r4-1 target=esp32s3 idf=%s rx_only=1"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
@@ -445,6 +448,262 @@ static void cmd_ulease_test(void)
            st.overlap_rejects, radio_hal_owner_name(st.owner));
 }
 
+static uint32_t channel_to_mhz(uint32_t ch)
+{
+    if (ch == 14U) return 2484U;
+    if (ch >= 1U && ch <= 13U) return 2407U + ch * 5U;
+    return 0U;
+}
+
+static esp_err_t rk_backend_exec(const rk_task_record_t *task, uint32_t *obs_id_out, void *ctx)
+{
+    (void)ctx;
+    obs_v1_t obs;
+    memset(&obs, 0, sizeof(obs));
+    obs.boot_id = task->boot_id;
+    obs.task_id = task->task_id;
+    snprintf(obs.calibration, sizeof(obs.calibration), "%s", "uncalibrated");
+
+    if (task->type == RK_TASK_WIFI_RX) {
+        wifi_rx_result_t wr;
+        esp_err_t err = wifi_rx_run((uint8_t)task->spec.channel, task->spec.duration_ms, &wr);
+        obs.source_kind = OBS_SRC_WIFI_RX;
+        obs.freq_mhz = channel_to_mhz(task->spec.channel);
+        obs.bw_khz = 20000U;
+        snprintf(obs.gain_mode, sizeof(obs.gain_mode), "%s", "auto");
+        snprintf(obs.power_unit, sizeof(obs.power_unit), "%s", "rssi_dbm");
+        obs.power_val = (wr.rssi_count > 0U) ? ((float)wr.rssi_sum / (float)wr.rssi_count) : 0.0f;
+        obs.capture_us = wr.capture_us;
+        obs.requested_us = (int64_t)task->spec.duration_ms * 1000LL;
+        obs.valid = wr.ok;
+        (void)obs_record(&obs, obs_id_out);
+        return err;
+    }
+
+    if (task->type == RK_TASK_SDR_RX || task->type == RK_TASK_SDR_SPEC || task->type == RK_TASK_SDR_POWER) {
+        uint32_t samples = (task->spec.samples >= 256U) ? task->spec.samples : 1024U;
+        sdr_rx_result_t sr;
+        esp_err_t err = sdr_rx_run(task->spec.freq_mhz, samples, task->spec.rate_msps,
+                                   task->spec.gain_code, &sr);
+        obs.source_kind = OBS_SRC_SDR_RX;
+        obs.freq_mhz = sr.freq_mhz;
+        obs.bw_khz = sr.rate_msps * 1000U;
+        obs.sample_rate_hz = sr.rate_msps * 1000000U;
+        snprintf(obs.gain_mode, sizeof(obs.gain_mode), "%s", sr.gain_manual ? "manual" : "auto");
+        obs.gain_code = sr.gain_code;
+        obs.power_val = (float)sr.power_mean;
+        snprintf(obs.power_unit, sizeof(obs.power_unit), "%s", "code2");
+        obs.clipping_pct = (samples > 0U) ? (100.0f * (float)sr.clipped / (float)samples) : 0.0f;
+        obs.capture_us = sr.capture_us;
+        obs.requested_us = (sr.rate_msps > 0U) ? ((int64_t)samples / (int64_t)sr.rate_msps) : 0;
+        obs.valid = sr.ok;
+        obs.crc32 = sr.crc32;
+        (void)obs_record(&obs, obs_id_out);
+        return err;
+    }
+
+    if (task->type == RK_TASK_FAKE_VEC) {
+        obs.source_kind = OBS_SRC_FAKE_VEC;
+        obs.freq_mhz = 2437U;
+        obs.bw_khz = 20000U;
+        obs.sample_rate_hz = 16000000U;
+        snprintf(obs.gain_mode, sizeof(obs.gain_mode), "%s", "na");
+        snprintf(obs.power_unit, sizeof(obs.power_unit), "%s", "db_rel");
+        obs.power_val = 42.0f;
+        obs.capture_us = 256;
+        obs.requested_us = 256;
+        obs.valid = true;
+        (void)obs_record(&obs, obs_id_out);
+        return ESP_OK;
+    }
+
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+static void print_task_kv(const rk_task_record_t *t)
+{
+    replyf("UTASK task_id=%" PRIu32 " session_id=%" PRIu32 " boot_id=%08" PRIx32
+           " seq=%" PRIu32 " type=%s state=%s obs_id=%" PRIu32 " err=%" PRId32
+           " deadline_ms=%" PRIu32 " deadline_missed=%d\n",
+           t->task_id, t->session_id, t->boot_id, t->seq,
+           rk_type_name(t->type), rk_state_name(t->state),
+           t->obs_id, t->err, t->deadline_ms, t->deadline_missed ? 1 : 0);
+}
+
+static void cmd_utask(char *args)
+{
+    char *save = NULL;
+    char *sub = strtok_r(args, " \t", &save);
+    if (sub == NULL) {
+        replyf("UERR code=EINVAL msg=utask_subcmd\n");
+        return;
+    }
+    if (strcmp(sub, "stats") == 0) {
+        rk_stats_t st;
+        rk_get_stats(&st);
+        replyf("UTASK stats admitted=%" PRIu32 " rejected=%" PRIu32
+               " completed=%" PRIu32 " failed=%" PRIu32 " canceled=%" PRIu32
+               " deadline_misses=%" PRIu32 " restoration_failures=%" PRIu32
+               " queue_depth=%" PRIu32 " queue_peak=%" PRIu32 "\n",
+               st.admitted, st.rejected, st.completed, st.failed, st.canceled,
+               st.deadline_misses, st.restoration_failures, st.queue_depth, st.queue_peak);
+        return;
+    }
+    if (strcmp(sub, "list") == 0) {
+        rk_task_record_t items[RK_MAX_TASKS];
+        size_t n = rk_list_tasks(items, RK_MAX_TASKS);
+        for (size_t i = 0U; i < n; i++) {
+            print_task_kv(&items[i]);
+        }
+        replyf("UTASK list_done count=%u\n", (unsigned)n);
+        return;
+    }
+    if (strcmp(sub, "status") == 0) {
+        uint32_t id = 0U;
+        char *tok = strtok_r(NULL, " \t", &save);
+        if (tok == NULL || !parse_u32_kv(tok, "id", &id)) {
+            replyf("UERR code=EINVAL msg=utask_id\n");
+            return;
+        }
+        rk_task_record_t rec;
+        if (!rk_get_task(id, &rec)) {
+            replyf("UERR code=ENOENT msg=task_not_found\n");
+            return;
+        }
+        print_task_kv(&rec);
+        return;
+    }
+    if (strcmp(sub, "cancel") == 0) {
+        uint32_t id = 0U;
+        char *tok = strtok_r(NULL, " \t", &save);
+        if (tok == NULL || !parse_u32_kv(tok, "id", &id)) {
+            replyf("UERR code=EINVAL msg=utask_id\n");
+            return;
+        }
+        esp_err_t err = rk_cancel(id);
+        replyf("UTASK cancel id=%" PRIu32 " ok=%d err=%d\n", id, (err == ESP_OK) ? 1 : 0, (int)err);
+        return;
+    }
+    if (strcmp(sub, "submit") == 0) {
+        rk_task_spec_t spec;
+        memset(&spec, 0, sizeof(spec));
+        spec.channel = 6U;
+        spec.duration_ms = 500U;
+        spec.freq_mhz = 2437U;
+        spec.samples = 1024U;
+        spec.rate_msps = 80U;
+        spec.gain_code = SDR_RX_GAIN_AUTO;
+        uint32_t run_now = 1U;
+        const char *type_str = NULL;
+
+        for (char *tok = strtok_r(NULL, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+            if (parse_str_kv(tok, "type", &type_str)) continue;
+            if (parse_u32_kv(tok, "channel", &spec.channel)) continue;
+            if (parse_u32_kv(tok, "ms", &spec.duration_ms)) continue;
+            if (parse_u32_kv(tok, "freq", &spec.freq_mhz)) continue;
+            if (parse_u32_kv(tok, "samples", &spec.samples)) continue;
+            if (parse_u32_kv(tok, "rate", &spec.rate_msps)) continue;
+            if (parse_gain_kv(tok, &spec.gain_code)) continue;
+            if (parse_u32_kv(tok, "deadline_ms", &spec.deadline_ms)) continue;
+            if (parse_u32_kv(tok, "session", &spec.session_id)) continue;
+            if (parse_u32_kv(tok, "seq", &spec.seq)) continue;
+            if (parse_u32_kv(tok, "run", &run_now)) continue;
+            replyf("UERR code=EINVAL msg=bad_utask_arg:%s\n", tok);
+            return;
+        }
+        if (type_str == NULL || !rk_parse_type(type_str, &spec.type)) {
+            replyf("UERR code=EINVAL msg=bad_task_type\n");
+            return;
+        }
+        uint32_t tid = 0U;
+        esp_err_t err = rk_submit(&spec, &tid);
+        if (err != ESP_OK) {
+            replyf("UTASK submit ok=0 err=%d\n", (int)err);
+            return;
+        }
+        if (run_now != 0U) {
+            rk_task_record_t rec;
+            (void)rk_run_next(&rec);
+            print_task_kv(&rec);
+        } else {
+            rk_task_record_t rec;
+            if (rk_get_task(tid, &rec)) {
+                print_task_kv(&rec);
+            }
+        }
+        return;
+    }
+    replyf("UERR code=EINVAL msg=utask_subcmd\n");
+}
+
+static void cmd_uobs(char *args)
+{
+    char *save = NULL;
+    char *sub = strtok_r(args, " \t", &save);
+    if (sub == NULL || strcmp(sub, "list") == 0) {
+        obs_v1_t items[OBS_RING_CAP];
+        size_t n = obs_list(items, OBS_RING_CAP);
+        char line[384];
+        for (size_t i = 0U; i < n; i++) {
+            (void)obs_format_kv(&items[i], line, sizeof(line));
+            replyf("%s\n", line);
+        }
+        replyf("UOBS list_done count=%u\n", (unsigned)n);
+        return;
+    }
+    if (strcmp(sub, "get") == 0) {
+        uint32_t id = 0U;
+        char *tok = strtok_r(NULL, " \t", &save);
+        if (tok == NULL || !parse_u32_kv(tok, "id", &id)) {
+            replyf("UERR code=EINVAL msg=uobs_id\n");
+            return;
+        }
+        obs_v1_t rec;
+        if (!obs_get(id, &rec)) {
+            replyf("UERR code=ENOENT msg=obs_not_found\n");
+            return;
+        }
+        char line[384];
+        (void)obs_format_kv(&rec, line, sizeof(line));
+        replyf("%s\n", line);
+        return;
+    }
+    replyf("UERR code=EINVAL msg=uobs_subcmd\n");
+}
+
+static void cmd_utask_selftest(void)
+{
+    rk_selftest_t st;
+    (void)rk_selftest(&st);
+    replyf("UTASK_SELFTEST ok=%d complete_ok=%d dup_rejected=%d invalid_rejected=%d"
+           " cancel_ok=%d deadline_miss_ok=%d busy_rejected=%d\n",
+           st.ok ? 1 : 0, st.complete_ok ? 1 : 0, st.dup_rejected ? 1 : 0,
+           st.invalid_rejected ? 1 : 0, st.cancel_ok ? 1 : 0,
+           st.deadline_miss_ok ? 1 : 0, st.busy_rejected ? 1 : 0);
+}
+
+static void cmd_udsp_selftest(void)
+{
+    fg_dsp_selftest_t st;
+    (void)fg_dsp_selftest(&st);
+    replyf("UDSP_SELFTEST ok=%d peak_bin=%" PRIu32 " expected_bin=%" PRIu32
+           " freq_err_hz=%" PRId32 " snr_contrast_db=%.2f"
+           " hann_sym_ok=%d iq8_roundtrip_ok=%d clip_detect_ok=%d\n",
+           st.ok ? 1 : 0, st.peak_bin, st.expected_bin, st.freq_err_hz,
+           st.snr_contrast_db, st.hann_sym_ok ? 1 : 0,
+           st.iq8_roundtrip_ok ? 1 : 0, st.clip_detect_ok ? 1 : 0);
+}
+
+static void cmd_uobs_selftest(void)
+{
+    obs_selftest_t st;
+    (void)obs_selftest(&st);
+    replyf("UOBS_SELFTEST ok=%d recorded=%" PRIu32 " wrapped=%" PRIu32
+           " lookup_ok=%d immutable_crc_ok=%d coverage_ok=%d\n",
+           st.ok ? 1 : 0, st.recorded, st.wrapped_count,
+           st.lookup_ok ? 1 : 0, st.immutable_crc_ok ? 1 : 0, st.coverage_ok ? 1 : 0);
+}
+
 static void handle_line(char *line)
 {
     while (*line == ' ' || *line == '\t') {
@@ -485,6 +744,16 @@ static void handle_line(char *line)
         cmd_ucycle(args);
     } else if (strcmp(line, "ULEASE_TEST") == 0) {
         cmd_ulease_test();
+    } else if (strcmp(line, "UTASK") == 0) {
+        cmd_utask(args);
+    } else if (strcmp(line, "UTASK_SELFTEST") == 0) {
+        cmd_utask_selftest();
+    } else if (strcmp(line, "UDSP_SELFTEST") == 0) {
+        cmd_udsp_selftest();
+    } else if (strcmp(line, "UOBS") == 0) {
+        cmd_uobs(args);
+    } else if (strcmp(line, "UOBS_SELFTEST") == 0) {
+        cmd_uobs_selftest();
     } else if (strcmp(line, "URESET") == 0) {
         replyf("URESET ok=1\n");
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -523,6 +792,8 @@ void app_main(void)
 
     s_boot_id = esp_random();
     ESP_ERROR_CHECK(radio_hal_init());
+    obs_init(s_boot_id);
+    rk_init(s_boot_id, rk_backend_exec, NULL);
     ESP_ERROR_CHECK(wifi_rx_init());
 
     flipper_compat_io_t fc_io = {

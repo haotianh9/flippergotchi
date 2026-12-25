@@ -36,6 +36,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "fg_dsp.h"
 #include "radio_hal.h"
 #include "sdr_rx.h"
 #include "wifi_rx.h"
@@ -149,63 +150,12 @@ typedef struct {
 static void fc_init_hann(fc_fft_ws_t *ws, uint32_t bins)
 {
     ws->bins = bins;
-    for (uint32_t i = 0; i < bins; i++) {
-        ws->win[i] = 0.5f * (1.0f - cosf((2.0f * (float)M_PI * (float)i) / (float)bins));
-    }
+    fg_dsp_init_hann(ws->win, bins);
 }
 
-static void fc_radix2_fft(float *re, float *im, uint32_t n)
-{
-    /* Bit-reversal permutation */
-    for (uint32_t i = 1U, j = 0U; i < n; i++) {
-        uint32_t bit = n >> 1U;
-        for (; (j & bit) != 0U; bit >>= 1U) {
-            j ^= bit;
-        }
-        j ^= bit;
-        if (i < j) {
-            float tr = re[i]; re[i] = re[j]; re[j] = tr;
-            float ti = im[i]; im[i] = im[j]; im[j] = ti;
-        }
-    }
-
-    for (uint32_t len = 2U; len <= n; len <<= 1U) {
-        float ang = -2.0f * (float)M_PI / (float)len;
-        float wlen_r = cosf(ang);
-        float wlen_i = sinf(ang);
-        for (uint32_t i = 0U; i < n; i += len) {
-            float wr = 1.0f;
-            float wi = 0.0f;
-            uint32_t half = len >> 1U;
-            for (uint32_t k = 0U; k < half; k++) {
-                uint32_t u = i + k;
-                uint32_t v = u + half;
-                float vr = re[v] * wr - im[v] * wi;
-                float vi = re[v] * wi + im[v] * wr;
-                re[v] = re[u] - vr;
-                im[v] = im[u] - vi;
-                re[u] += vr;
-                im[u] += vi;
-                float nwr = wr * wlen_r - wi * wlen_i;
-                wi = wr * wlen_i + wi * wlen_r;
-                wr = nwr;
-            }
-        }
-    }
-}
-
-/* Map relative linear FFT power (uncalibrated) to 8-bit code [0..255]. */
 static uint8_t fc_power_to_code(float p)
 {
-    if (p <= 1e-6f) {
-        return 0U;
-    }
-    /* Scaled log10 magnitude roughly matching ESP-SDR's 0..255 relative code span. */
-    float db = 10.0f * log10f(p);
-    float code = (db + 10.0f) * 3.0f;
-    if (code <= 0.0f) return 0U;
-    if (code >= 255.0f) return 255U;
-    return (uint8_t)lroundf(code);
+    return fg_dsp_power_to_code(p);
 }
 
 static void fc_fft_burst_cb(const uint32_t *words, uint32_t count, int64_t cap_us, void *ctx)
@@ -220,19 +170,22 @@ static void fc_fft_burst_cb(const uint32_t *words, uint32_t count, int64_t cap_u
     float mean_i = 0.0f;
     float mean_q = 0.0f;
     for (uint32_t j = 0; j < n; j++) {
-        mean_i += (float)sdr_rx_unpack_i(words[j]);
-        mean_q += (float)sdr_rx_unpack_q(words[j]);
+        mean_i += (float)fg_dsp_unpack_i(words[j]);
+        mean_q += (float)fg_dsp_unpack_q(words[j]);
     }
     mean_i /= (float)n;
     mean_q /= (float)n;
 
     for (uint32_t j = 0; j < n; j++) {
-        float iv = ((float)sdr_rx_unpack_i(words[j]) - mean_i) * ws->win[j];
-        float qv = ((float)sdr_rx_unpack_q(words[j]) - mean_q) * ws->win[j];
+        float iv = ((float)fg_dsp_unpack_i(words[j]) - mean_i) * ws->win[j];
+        float qv = ((float)fg_dsp_unpack_q(words[j]) - mean_q) * ws->win[j];
         ws->re[j] = iv;
         ws->im[j] = qv;
     }
-    fc_radix2_fft(ws->re, ws->im, n);
+    if (!fg_dsp_radix2_fft(ws->re, ws->im, n)) {
+        ws->ok = false;
+        return;
+    }
 
     float inv_n2 = 1.0f / ((float)n * (float)n);
     uint32_t half = n >> 1U;
@@ -468,26 +421,12 @@ typedef struct {
     int64_t cap_us;
 } fc_snap_ctx_t;
 
-static int8_t fc_clamp_i8(int32_t v)
-{
-    if (v > 127) return 127;
-    if (v < -128) return -128;
-    return (int8_t)v;
-}
-
 static void fc_snap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap_us, void *ctx)
 {
     fc_snap_ctx_t *sc = (fc_snap_ctx_t *)ctx;
     sc->count = count;
     sc->cap_us = cap_us;
-    for (uint32_t k = 0; k < count; k++) {
-        int32_t iv = ((int32_t)sdr_rx_unpack_i(words[k])) >> 2;
-        /* ESP-SDR wire convention: Q is negated on the wire. */
-        int32_t qv = -(((int32_t)sdr_rx_unpack_q(words[k])) >> 2);
-        sc->iq8[2U * k] = fc_clamp_i8(iv);
-        sc->iq8[2U * k + 1U] = fc_clamp_i8(qv);
-    }
-    sc->crc32 = esp_rom_crc32_le(0U, (const uint8_t *)sc->iq8, count * 2U);
+    sc->crc32 = fg_dsp_pack_iq8(words, count, sc->iq8);
 }
 
 static void fc_handle_fgsdr_snapshot(uint32_t samples)

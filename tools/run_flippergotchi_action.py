@@ -192,6 +192,7 @@ def launch_action(
     clear_start_debug: bool,
     channel: int | None,
     mark_ms: list[int],
+    dwell_ms: int | None = None,
 ) -> dict[str, str]:
     storage = open_storage_with_retry(port)
     try:
@@ -217,6 +218,8 @@ def launch_action(
                 launch_args = f'action={action},start=1,delay={delay_ms}'
                 if channel is not None:
                     launch_args += f",channel={channel}"
+                if dwell_ms is not None:
+                    launch_args += f",dwell={dwell_ms}"
                 for mark in mark_ms:
                     launch_args += f" mark={mark}"
                 storage.send_and_wait_prompt(
@@ -439,6 +442,11 @@ def main() -> int:
         help="Optional fixed channel override passed to the Flipper app launch config",
     )
     parser.add_argument(
+        "--dwell-ms",
+        type=int,
+        help="Optional dwell/duration override in ms (100..60000) passed to loader open (e.g. SDRSpec 30000)",
+    )
+    parser.add_argument(
         "--mark-ms",
         type=int,
         action="append",
@@ -473,6 +481,8 @@ def main() -> int:
         parser.error("--mark-ms supports at most 16 marks per run")
     if any(mark <= 0 for mark in args.mark_ms):
         parser.error("--mark-ms values must be positive")
+    if args.dwell_ms is not None and not (100 <= args.dwell_ms <= 60000):
+        parser.error("--dwell-ms must be between 100 and 60000")
 
     control_port = args.control_port
     stream_port = args.stream_port
@@ -496,6 +506,7 @@ def main() -> int:
         clear_start_debug=not args.keep_start_debug,
         channel=args.channel,
         mark_ms=args.mark_ms,
+        dwell_ms=args.dwell_ms,
     )
 
     capture = None

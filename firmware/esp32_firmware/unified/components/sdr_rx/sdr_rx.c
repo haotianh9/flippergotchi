@@ -19,6 +19,7 @@
 #include "esp_rom_crc.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
+#include "fg_dsp.h"
 #include "freertos/FreeRTOS.h"
 #include "heap_memory_layout.h"
 #include "soc/sensitive_reg.h"
@@ -115,12 +116,12 @@ static bool rfpll_in_window(void)
 
 static int16_t unpack_rx_i(uint32_t word)
 {
-    return (int16_t)((int32_t)(word << 12) >> 22);
+    return fg_dsp_unpack_i(word);
 }
 
 static int16_t unpack_rx_q(uint32_t word)
 {
-    return (int16_t)((int32_t)(word << 22) >> 22);
+    return fg_dsp_unpack_q(word);
 }
 
 static void tune_lo_mhz(uint32_t freq_mhz)
@@ -374,46 +375,19 @@ static void stats_burst_cb(const uint32_t *ro, uint32_t samples, int64_t cap_us,
 {
     (void)cap_us;
     sdr_rx_result_t *out = (sdr_rx_result_t *)ctx;
-    out->crc32 = esp_rom_crc32_le(0U, (const uint8_t *)ro, samples * sizeof(uint32_t));
-
-    double sum_i = 0.0;
-    double sum_q = 0.0;
-    double sum_i2 = 0.0;
-    double sum_q2 = 0.0;
-    int16_t i_min = 512;
-    int16_t i_max = -512;
-    int16_t q_min = 512;
-    int16_t q_max = -512;
-    uint32_t clipped = 0U;
-
-    for (uint32_t k = 0; k < samples; k++) {
-        int16_t iv = unpack_rx_i(ro[k]);
-        int16_t qv = unpack_rx_q(ro[k]);
-        sum_i += (double)iv;
-        sum_q += (double)qv;
-        sum_i2 += (double)iv * (double)iv;
-        sum_q2 += (double)qv * (double)qv;
-        if (iv < i_min) i_min = iv;
-        if (iv > i_max) i_max = iv;
-        if (qv < q_min) q_min = qv;
-        if (qv > q_max) q_max = qv;
-        if (iv <= -511 || iv >= 511 || qv <= -511 || qv >= 511) {
-            clipped++;
-        }
-    }
-    double n = (double)samples;
-    double mi = sum_i / n;
-    double mq = sum_q / n;
-    out->i_mean = mi;
-    out->q_mean = mq;
-    out->i_var = (sum_i2 / n) - (mi * mi);
-    out->q_var = (sum_q2 / n) - (mq * mq);
-    out->power_mean = (sum_i2 + sum_q2) / n;
-    out->i_min = i_min;
-    out->i_max = i_max;
-    out->q_min = q_min;
-    out->q_max = q_max;
-    out->clipped = clipped;
+    fg_dsp_iq_stats_t st;
+    fg_dsp_iq_stats(ro, samples, &st);
+    out->crc32 = st.crc32;
+    out->i_mean = st.i_mean;
+    out->q_mean = st.q_mean;
+    out->i_var = st.i_var;
+    out->q_var = st.q_var;
+    out->power_mean = st.power_mean;
+    out->i_min = st.i_min;
+    out->i_max = st.i_max;
+    out->q_min = st.q_min;
+    out->q_max = st.q_max;
+    out->clipped = st.clipped;
 }
 
 esp_err_t sdr_rx_run(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
