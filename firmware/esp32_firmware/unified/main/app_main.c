@@ -33,6 +33,7 @@
 
 #include "ble_rx.h"
 #include "fg_dsp.h"
+#include "fg_lte_pss.h"
 #include "fg_phy_abi.h"
 #include "flipper_compat.h"
 #include "obs.h"
@@ -744,6 +745,16 @@ static void cmd_uble(char *args)
            br.guard.all_ok ? 1 : 0, br.step ? br.step : "?", (int)br.err);
 }
 
+static void cmd_ulte_pss_selftest(void)
+{
+    fg_lte_pss_selftest_t st;
+    (void)fg_lte_pss_selftest(&st);
+    replyf("ULTE_PSS_SELFTEST ok=%d nid0=%d nid1=%d nid2=%d neg_rejected=%d"
+           " scratch_bytes=%u elapsed_us=%" PRId64 "\n",
+           st.ok ? 1 : 0, st.nid0 ? 1 : 0, st.nid1 ? 1 : 0, st.nid2 ? 1 : 0,
+           st.neg_rejected ? 1 : 0, (unsigned)st.scratch_bytes, st.elapsed_us);
+}
+
 static void cmd_uobs_selftest(void)
 {
     obs_selftest_t st;
@@ -806,6 +817,8 @@ static void handle_line(char *line)
         cmd_uobs_selftest();
     } else if (strcmp(line, "UBLE") == 0) {
         cmd_uble(args);
+    } else if (strcmp(line, "ULTE_PSS_SELFTEST") == 0) {
+        cmd_ulte_pss_selftest();
     } else if (strcmp(line, "URESET") == 0) {
         replyf("URESET ok=1\n");
         vTaskDelay(pdMS_TO_TICKS(50));
