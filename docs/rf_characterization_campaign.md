@@ -5,17 +5,18 @@ S3 CH343-UART bring-up (E01–E04), paired S2/S3 runs (E05/E07, E10 passive CSI,
 E13 rate, E15 gain, E16/E17, CAP16 E11/E14, >=60 s E21 stability; 9 paired SVG figures),
 live Flipper Zero <-> S3 Unified E03/E20/E22 + endurance (`78/78` `r2` + `36/36` `r6`,
 `SEQ:0..739`, 3×60 s `720`-frame `SDRSpec` @ `4.00 FPS`, `0` drops, `0` parser errors), and
-**live S3 `COM9` 4-service `unified-r8-2` (`BLE:1`, `786bec72...`, `821,072 B`: **17/17**
-`test_unified_r7.py` PASS, **8/8 on-silicon selftests `ok=1`** incl. `ULTE_MIB` `82.6 ms` &
-`UNR_MIB` `43.0 ms`, `BLE_SUM ADV:108 UNIQ:21`, 5/5 `UTASK`, 2× `UCYCLE3` `0 B` drift) +
-Flipper `COM5` **43/43 sessions (`session_439..481`)** (`115/115` `CSI_SUM` ramp-free, `6/6`
-IQ CRC32 OK, `1,200`-frame 5×60 s `SDRSpec` @ `4.00 FPS`, 3-min Walk `50` BSSIDs, `0`
-drops/reboots) + deployed `BLEObs` `.fap` (`132,500 B`, `80456D1E...`)** are recorded under
+**live Flipper `COM5` native `BLEObs` + 4-radio regression on `unified-r8-2` (`786bec72...`,
+`BLEObs` FAP `80456D1E...`): 43/43 sessions (`session_482..524`)**, `9/9` `BLEObs`
+(`143..255 adv / 21..30 uniq`), `35/35` 7-action loop, `5/5` IQ CRC32 OK, `57/57` `CSI_SUM`
+ramp-free, **`820/820` unbroken `SDRSpec` `SEQ:0..819` @ `4.00 FPS`**, 3-min Walk `51` BSSIDs,
+`0` drops/reboots, **plus offline `unified-r8-3` (`fgcell lte|nr|selftest`, unflashed) &
+rebuilt local `LTEScan`/`NRScan` FAP (`134,260 B`, `BBD49FEA...`)** are recorded under
 [`experiments/sdr_integration/`](../experiments/sdr_integration/README.md).
 Golden vectors pass (`cell_nr_vectors.py` 10/10, `lte_mib_vectors.py` 10/10,
-`nr_mib_vectors.py` 7/7). All measurements are **uncalibrated**; Flipper `COM5` `BLEObs` live
-check on `r8-2`, outdoor/high-gain OTA LTE/NR sync & PBCH/MIB, S3 native-USB ring `SPEC`,
-60-min R8 soak, distance/orientation sweeps (E08/E09), and calibrated RF (E25) remain open.
+`nr_mib_vectors.py` 7/7). All measurements are **uncalibrated**; flashing `unified-r8-3` +
+`LTEScan`/`NRScan` FAP for live Flipper `fgcell`, outdoor/high-gain OTA LTE/NR sync &
+PBCH/MIB, S3 native-USB ring `SPEC`, 60-min R8 soak, distance/orientation sweeps (E08/E09),
+and calibrated RF (E25) remain open.
 Canonical detailed execution plan for roadmap §8.12 of
 [`sdr_lte_integration_plan.md`](sdr_lte_integration_plan.md). The roadmap owns stage gates;
 this document owns experiment IDs, matrices, tooling layout and reporting requirements.

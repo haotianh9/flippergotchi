@@ -62,6 +62,8 @@ ACTION_CLASS = {
     "SDRPwr": APSCAN,  # manual SDR power: passive, neutral belief class
     "SDRIQ": APSCAN,  # manual SDR IQ snapshot: passive, neutral belief class
     "BLEObs": APSCAN,  # manual passive BLE observer: neutral belief class
+    "LTEScan": APSCAN,  # manual passive LTE cell scan: neutral belief class
+    "NRScan": APSCAN,  # manual passive 5G NR cell scan: neutral belief class
     "APScan": APSCAN,
     "Beacon": BEACON,
     "Packet": PACKET,

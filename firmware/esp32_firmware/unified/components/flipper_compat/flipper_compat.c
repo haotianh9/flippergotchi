@@ -1084,6 +1084,85 @@ bool flipper_compat_handle_line(char *line)
         return true;
     }
 
+    if (strncmp(line, "fgcell", 6) == 0 && (line[6] == '\0' || line[6] == ' ')) {
+        char *save = NULL;
+        char *sub = strtok_r(line + 6, " \t", &save);
+        if (sub == NULL) {
+            fc_write_str("FGRADIO ERR ARG\n");
+            return true;
+        }
+        if (strcmp(sub, "selftest") == 0) {
+            if (strtok_r(NULL, " \t", &save) != NULL || s_io.cell_selftest_fn == NULL) {
+                fc_write_str("FGRADIO ERR ARG\n");
+                return true;
+            }
+            fc_cell_selftest_result_t st = {0};
+            bool all_ok = s_io.cell_selftest_fn(&st, s_io.ctx) &&
+                          st.lte_pss_ok && st.lte_cell_ok && st.lte_mib_ok &&
+                          st.nr_sync_ok && st.nr_mib_ok;
+            fc_replyf("CELL_SELFTEST LTE_PSS:%d LTE_CELL:%d LTE_MIB:%d"
+                      " NR_SYNC:%d NR_MIB:%d OK:%d\n",
+                      st.lte_pss_ok ? 1 : 0, st.lte_cell_ok ? 1 : 0,
+                      st.lte_mib_ok ? 1 : 0, st.nr_sync_ok ? 1 : 0,
+                      st.nr_mib_ok ? 1 : 0, all_ok ? 1 : 0);
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
+        bool is_nr = false;
+        if (strcmp(sub, "lte") == 0) {
+            is_nr = false;
+        } else if (strcmp(sub, "nr") == 0) {
+            is_nr = true;
+        } else {
+            fc_write_str("FGRADIO ERR ARG\n");
+            return true;
+        }
+        uint32_t freq = 2140U;
+        uint32_t bursts = is_nr ? 8U : 12U;
+        char *tok_f = strtok_r(NULL, " \t", &save);
+        if (tok_f != NULL) {
+            char *end = NULL;
+            unsigned long v = strtoul(tok_f, &end, 10);
+            if (end == tok_f || *end != '\0' ||
+                v < (unsigned long)SDR_RX_FREQ_MIN_MHZ ||
+                v > (unsigned long)SDR_RX_FREQ_MAX_MHZ) {
+                fc_write_str("FGRADIO ERR ARG\n");
+                return true;
+            }
+            freq = (uint32_t)v;
+        }
+        char *tok_b = strtok_r(NULL, " \t", &save);
+        if (tok_b != NULL) {
+            char *end = NULL;
+            unsigned long v = strtoul(tok_b, &end, 10);
+            if (end == tok_b || *end != '\0' || v < 1UL || v > 20UL) {
+                fc_write_str("FGRADIO ERR ARG\n");
+                return true;
+            }
+            bursts = (uint32_t)v;
+        }
+        if (strtok_r(NULL, " \t", &save) != NULL || s_io.cell_scan_fn == NULL) {
+            fc_write_str("FGRADIO ERR ARG\n");
+            return true;
+        }
+        fc_cell_scan_result_t cr = {0};
+        if (!s_io.cell_scan_fn(is_nr, freq, bursts, &cr, s_io.ctx)) {
+            fc_write_str("FGRADIO ERR CELL\n");
+            return true;
+        }
+        int32_t sf_out = (!is_nr && cr.detected) ? (int32_t)cr.sf : -1;
+        uint32_t pci_out = cr.detected ? (uint32_t)cr.pci : 0U;
+        int32_t papr_x10 = (int32_t)lroundf(cr.best_papr_db * 10.0f);
+        int32_t corr_x1000 = (int32_t)lroundf(cr.best_corr * 1000.0f);
+        fc_replyf("CELL_SUM RAT:%s FREQ:%" PRIu32 " DET:%d PCI:%" PRIu32
+                  " SF:%" PRId32 " PAPR_X10:%" PRId32 " CORR_X1000:%" PRId32
+                  " BURSTS:%" PRIu32 "\n",
+                  is_nr ? "NR" : "LTE", freq, cr.detected ? 1 : 0, pci_out,
+                  sf_out, papr_x10, corr_x1000, cr.bursts_tried);
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+        return true;
+    }
+
     if (strncmp(line, "channel -s ", 11) == 0) {
         char *end = NULL;
         unsigned long ch = strtoul(line + 11, &end, 10);

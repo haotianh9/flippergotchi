@@ -218,7 +218,7 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 
 static void cmd_uinfo(void)
 {
-    replyf("UINFO fw=unified-r8-2 target=esp32s3 idf=%s rx_only=1 ble=%d"
+    replyf("UINFO fw=unified-r8-3 target=esp32s3 idf=%s rx_only=1 ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), ble_rx_is_enabled() ? 1 : 0,
@@ -1601,6 +1601,46 @@ static void handle_line(char *line)
     }
 }
 
+static bool fc_cell_scan_bridge(bool is_nr, uint32_t freq_mhz, uint32_t bursts,
+                                fc_cell_scan_result_t *out, void *ctx)
+{
+    (void)ctx;
+    cell_multi_result_t r;
+    run_cell_scan_multi(is_nr, freq_mhz, SDR_RX_GAIN_AUTO, bursts, &r);
+    if (out != NULL) {
+        out->detected = r.detected;
+        out->pci = r.pci;
+        out->sf = r.sf;
+        out->best_papr_db = r.best_papr_db;
+        out->best_corr = r.best_corr;
+        out->bursts_tried = r.bursts_tried;
+    }
+    return r.ok;
+}
+
+static bool fc_cell_selftest_bridge(fc_cell_selftest_result_t *out, void *ctx)
+{
+    (void)ctx;
+    fg_lte_pss_selftest_t s1 = {0};
+    fg_lte_cell_selftest_t s2 = {0};
+    fg_lte_mib_selftest_t s3 = {0};
+    fg_nr_sync_selftest_t s4 = {0};
+    fg_nr_mib_selftest_t s5 = {0};
+    (void)fg_lte_pss_selftest(&s1);
+    (void)fg_lte_cell_selftest(&s2);
+    (void)fg_lte_mib_selftest(&s3);
+    (void)fg_nr_sync_selftest(&s4);
+    (void)fg_nr_mib_selftest(&s5);
+    if (out != NULL) {
+        out->lte_pss_ok = s1.ok;
+        out->lte_cell_ok = s2.ok;
+        out->lte_mib_ok = s3.ok;
+        out->nr_sync_ok = s4.ok;
+        out->nr_mib_ok = s5.ok;
+    }
+    return s1.ok && s2.ok && s3.ok && s4.ok && s5.ok;
+}
+
 void app_main(void)
 {
     esp_log_level_set("*", ESP_LOG_NONE);
@@ -1638,6 +1678,8 @@ void app_main(void)
         .write_bytes = uart_write_all,
         .write_str = uart_write_str,
         .poll_stop = uart_poll_stop,
+        .cell_scan_fn = fc_cell_scan_bridge,
+        .cell_selftest_fn = fc_cell_selftest_bridge,
         .ctx = NULL,
     };
     flipper_compat_init(&fc_io);

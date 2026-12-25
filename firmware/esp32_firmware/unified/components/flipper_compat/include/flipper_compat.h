@@ -19,9 +19,29 @@ extern "C" {
 #endif
 
 typedef struct {
+    bool detected;
+    uint16_t pci;
+    uint8_t sf;              /* LTE only: 0 or 5 */
+    float best_papr_db;
+    float best_corr;
+    uint32_t bursts_tried;
+} fc_cell_scan_result_t;
+
+typedef struct {
+    bool lte_pss_ok;
+    bool lte_cell_ok;
+    bool lte_mib_ok;
+    bool nr_sync_ok;
+    bool nr_mib_ok;
+} fc_cell_selftest_result_t;
+
+typedef struct {
     void (*write_bytes)(const void *data, size_t len, void *ctx);
     void (*write_str)(const char *s, void *ctx);
     bool (*poll_stop)(void *ctx); /* returns true if stopscan/fgradio stop arrived */
+    bool (*cell_scan_fn)(bool is_nr, uint32_t freq_mhz, uint32_t bursts,
+                         fc_cell_scan_result_t *out, void *ctx);
+    bool (*cell_selftest_fn)(fc_cell_selftest_result_t *out, void *ctx);
     void *ctx;
 } flipper_compat_io_t;
 

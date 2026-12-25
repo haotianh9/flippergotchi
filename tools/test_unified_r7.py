@@ -39,6 +39,8 @@ R7_PREFIXES = (
     "UCSI",
     "CSI_SUM",
     "BLE_SUM",
+    "CELL_SUM",
+    "CELL_SELFTEST",
     "ULTE_PSS_SELFTEST",
     "ULTE_CELL_SELFTEST",
     "ULTE_MIB_SELFTEST",
@@ -75,7 +77,7 @@ def parse_kv_line(line: str) -> tuple[str, dict[str, Any]] | None:
     if cmd not in R7_PREFIXES:
         return None
     fields: dict[str, Any] = {}
-    sep = ":" if cmd in ("CSI_SUM", "BLE_SUM") else "="
+    sep = ":" if cmd in ("CSI_SUM", "BLE_SUM", "CELL_SUM", "CELL_SELFTEST") else "="
     for tok in parts[1:]:
         if sep in tok:
             k, v = tok.split(sep, 1)
@@ -130,6 +132,8 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
     ucsis = [f for cmd, f in records if cmd == "UCSI"]
     csi_sums = [f for cmd, f in records if cmd == "CSI_SUM"]
     ble_sums = [f for cmd, f in records if cmd == "BLE_SUM"]
+    cell_sums = [f for cmd, f in records if cmd == "CELL_SUM"]
+    cell_sts = [f for cmd, f in records if cmd == "CELL_SELFTEST"]
     cycles = [f for cmd, f in records if cmd == "UCYCLE"]
     cycles3 = [f for cmd, f in records if cmd == "UCYCLE3"]
     ubles = [f for cmd, f in records if cmd == "UBLE"]
@@ -258,6 +262,30 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
         if not checks["ble_sum_ok"]:
             failures.append("BLE_SUM missing required fields or invalid values")
 
+    if cell_sums:
+        req_cell_keys = ("RAT", "FREQ", "DET", "PCI", "SF", "PAPR_X10", "CORR_X1000", "BURSTS")
+        checks["cell_sum_ok"] = all(
+            all(k in f for k in req_cell_keys)
+            and str(f["RAT"]) in ("LTE", "NR")
+            and int(f["BURSTS"]) >= 1
+            for f in cell_sums
+        )
+        if not checks["cell_sum_ok"]:
+            failures.append("CELL_SUM missing required fields or invalid values")
+
+    if cell_sts:
+        checks["cell_selftest_ok"] = all(
+            f.get("OK") == 1
+            and f.get("LTE_PSS") == 1
+            and f.get("LTE_CELL") == 1
+            and f.get("LTE_MIB") == 1
+            and f.get("NR_SYNC") == 1
+            and f.get("NR_MIB") == 1
+            for f in cell_sts
+        )
+        if not checks["cell_selftest_ok"]:
+            failures.append("CELL_SELFTEST failed")
+
     if cycles3:
         checks["ucycle3_ok"] = all(
             f.get("ok") == 1
@@ -299,6 +327,8 @@ def evaluate_r7_session(records: list[tuple[str, dict[str, Any]]]) -> R7Evaluati
             "ucsi_count": len(ucsis),
             "csi_sum_count": len(csi_sums),
             "ble_sum_count": len(ble_sums),
+            "cell_sum_count": len(cell_sums),
+            "cell_selftest_count": len(cell_sts),
             "ucycle_count": len(cycles),
             "ucycle3_count": len(cycles3),
             "uble_count": len(ubles),

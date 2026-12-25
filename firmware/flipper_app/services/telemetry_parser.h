@@ -23,6 +23,7 @@ typedef enum {
     FlipperGotchiTelemetryKindWifiEvent,
     FlipperGotchiTelemetryKindCapabilities,
     FlipperGotchiTelemetryKindBleSummary,
+    FlipperGotchiTelemetryKindCellSummary,
 } FlipperGotchiTelemetryKind;
 
 typedef struct {
@@ -49,6 +50,14 @@ typedef struct {
     int ble_rssi_min;
     int ble_rssi_max;
     int ble_rssi_mean;
+    char cell_rat[8];
+    uint32_t cell_freq_mhz;
+    bool cell_detected;
+    int cell_pci;
+    int cell_subframe;
+    int cell_papr_x10;
+    int cell_corr_x1000;
+    uint32_t cell_bursts;
     bool session_active;
     char status[FLIPPERGOTCHI_TELEMETRY_STATUS_SIZE];
     char detail[FLIPPERGOTCHI_TELEMETRY_DETAIL_SIZE];

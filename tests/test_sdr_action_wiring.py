@@ -210,6 +210,58 @@ class SdrActionWiringTest(unittest.TestCase):
         self.assertIn('ble -start %lu', app)
         self.assertIn("case FlipperGotchiTelemetryKindBleSummary:", app)
 
+    def test_cell_scan_actions_and_cell_sum_telemetry_wiring(self) -> None:
+        hdr = _read("services/action_registry.h")
+        reg = _read("services/action_registry.c")
+        tp_h = _read("services/telemetry_parser.h")
+        tp_c = _read("services/telemetry_parser.c")
+        app = _read("flippergotchi.c")
+        fc = (ROOT / "firmware" / "esp32_firmware" / "unified" / "components" / "flipper_compat" / "flipper_compat.c").read_text(encoding="utf-8")
+
+        for kind, name, short, strat, cmd in (
+            ("FlipperGotchiActionKindLteScan", "LTE Cell Scan", "LTEScan", "lte-passive-scan", "FLIPPERGOTCHI_LTE_SCAN_COMMAND"),
+            ("FlipperGotchiActionKindNrScan", "5G NR Scan", "NRScan", "nr-passive-scan", "FLIPPERGOTCHI_NR_SCAN_COMMAND"),
+        ):
+            self.assertIn(kind, hdr)
+            self.assertLess(hdr.index(kind), hdr.index("FlipperGotchiActionKindCount"))
+            start = reg.index(f".kind = {kind},")
+            block = reg[start : start + 700]
+            self.assertIn(f'.name = "{name}"', block)
+            self.assertIn(f'.short_name = "{short}"', block)
+            self.assertIn(f'.strategy = "{strat}"', block)
+            self.assertIn(cmd, block)
+            self.assertIn("FlipperGotchiActionTransportPassive", block)
+            self.assertIn("FlipperGotchiActionOutputTelemetry", block)
+            self.assertIn("FlipperGotchiActionRiskLow", block)
+            self.assertIn("FlipperGotchiActionCapSdr", block)
+            self.assertIn(".manual_allowed = true", block)
+            self.assertIn(".auto_eligible = false", block)
+
+        self.assertIn("FlipperGotchiTelemetryKindCellSummary", tp_h)
+        for field in (
+            "cell_rat",
+            "cell_freq_mhz",
+            "cell_detected",
+            "cell_pci",
+            "cell_subframe",
+            "cell_papr_x10",
+            "cell_corr_x1000",
+            "cell_bursts",
+        ):
+            self.assertIn(field, tp_h)
+        fmt = "CELL_SUM RAT:%7s FREQ:%lu DET:%d PCI:%d SF:%d PAPR_X10:%d CORR_X1000:%d BURSTS:%lu"
+        self.assertIn(fmt, tp_c)
+        self.assertIn('"CELL_SUM"', tp_c)
+
+        # Verify parity against flipper_compat.c (checked when fgcell is present).
+        if "CELL_SUM RAT:" in fc:
+            for tok in ("CELL_SUM RAT:", "FREQ:", "DET:", "PCI:", "SF:", "PAPR_X10:", "CORR_X1000:", "BURSTS:"):
+                self.assertIn(tok, fc)
+
+        self.assertIn("flippergotchi_cell_scan_worker", app)
+        self.assertIn('fgcell %s %lu %lu', app)
+        self.assertIn("case FlipperGotchiTelemetryKindCellSummary:", app)
+
 
 if __name__ == "__main__":
     unittest.main()

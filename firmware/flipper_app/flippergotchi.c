@@ -481,6 +481,8 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_sdr_actions[] = {
     FlipperGotchiActionKindSdrPower,
     FlipperGotchiActionKindSdrSnapshot,
     FlipperGotchiActionKindBleObserver,
+    FlipperGotchiActionKindLteScan,
+    FlipperGotchiActionKindNrScan,
 };
 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_discovery_actions[] = {
@@ -1914,6 +1916,8 @@ static const char*
         return "fgcap";
     case FlipperGotchiTelemetryKindBleSummary:
         return "ble_summary";
+    case FlipperGotchiTelemetryKindCellSummary:
+        return "cell_summary";
     default:
         return "unknown";
     }
@@ -2698,7 +2702,10 @@ static void flippergotchi_write_telemetry_locked(
         "\"session_active\":%s,\"capability_csi\":%s,\"capability_wifi_session\":%s,"
         "\"capability_link_rssi\":%s,\"capability_raw_csi\":%s,\"capability_ble\":%s,"
         "\"ble_adv_count\":%lu,\"ble_unique_count\":%lu,"
-        "\"ble_rssi_min\":%d,\"ble_rssi_max\":%d,\"ble_rssi_mean\":%d}\n",
+        "\"ble_rssi_min\":%d,\"ble_rssi_max\":%d,\"ble_rssi_mean\":%d,"
+        "\"cell_rat\":\"%s\",\"cell_freq_mhz\":%lu,\"cell_detected\":%s,"
+        "\"cell_pci\":%d,\"cell_subframe\":%d,\"cell_papr_x10\":%d,"
+        "\"cell_corr_x1000\":%d,\"cell_bursts\":%lu}\n",
         flippergotchi_telemetry_kind_name(telemetry->kind),
         flippergotchi_telemetry_kind_name(telemetry->kind),
         flippergotchi_outer_mode_name(
@@ -2766,7 +2773,15 @@ static void flippergotchi_write_telemetry_locked(
         (unsigned long)telemetry->ble_unique_count,
         telemetry->ble_rssi_min,
         telemetry->ble_rssi_max,
-        telemetry->ble_rssi_mean);
+        telemetry->ble_rssi_mean,
+        telemetry->cell_rat,
+        (unsigned long)telemetry->cell_freq_mhz,
+        bool_str(telemetry->cell_detected),
+        telemetry->cell_pci,
+        telemetry->cell_subframe,
+        telemetry->cell_papr_x10,
+        telemetry->cell_corr_x1000,
+        (unsigned long)telemetry->cell_bursts);
 }
 
 static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char* reason) {
@@ -5244,6 +5259,52 @@ static int32_t flippergotchi_ble_observer_worker(void* context) {
     return 0;
 }
 
+static int32_t flippergotchi_cell_scan_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    FlipperGotchiActionKind action = app->running_action;
+    bool is_lte = (action == FlipperGotchiActionKindLteScan);
+    char command[FLIPPERGOTCHI_WIFI_COMMAND_SIZE];
+    uint32_t cycle_count = 0;
+    uint32_t wait_ms = flippergotchi_action_effective_duration_ms(app, action);
+    if(wait_ms < 2000U) wait_ms = 2000U;
+    if(wait_ms > 15000U) wait_ms = 15000U;
+    uint32_t freq_mhz = 2140U;
+    uint32_t bursts = is_lte ? 12U : 8U;
+
+    furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+    app->cycle_count++;
+    cycle_count = app->cycle_count;
+    furi_mutex_release(app->io_mutex);
+
+    flippergotchi_write_start_debug(app, "worker: cell_scan rat=%s enter\n",
+                                    is_lte ? "lte" : "nr");
+    flippergotchi_set_stage(app, "cell-fgcap", 0, wait_ms, cycle_count, "Cell capability probe");
+    flippergotchi_tx_line(app, "fgcap");
+    if(!flippergotchi_wait_for_sdr_capability(app, 3000)) {
+        if(app->stop_requested) return 0;
+        flippergotchi_model_set_status(
+            app, FlipperGotchiRunStateError, "SDR bridge unavailable");
+        return 0;
+    }
+
+    snprintf(
+        command,
+        sizeof(command),
+        "fgcell %s %lu %lu",
+        is_lte ? "lte" : "nr",
+        (unsigned long)freq_mhz,
+        (unsigned long)bursts);
+    flippergotchi_set_stage(
+        app, is_lte ? "cell-lte-scan" : "cell-nr-scan", 0, wait_ms, cycle_count, command);
+    flippergotchi_tx_line(app, command);
+    bool stop_waiting = flippergotchi_wait_or_stop(app, wait_ms);
+    flippergotchi_model_set_status(
+        app,
+        FlipperGotchiRunStateRunning,
+        stop_waiting ? "Cell scan stopped" : "Cell scan done");
+    return 0;
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
@@ -5294,6 +5355,11 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
     if(selected_action == FlipperGotchiActionKindBleObserver) {
         return flippergotchi_ble_observer_worker(context);
+    }
+
+    if(selected_action == FlipperGotchiActionKindLteScan ||
+       selected_action == FlipperGotchiActionKindNrScan) {
+        return flippergotchi_cell_scan_worker(context);
     }
 
     if(selected_action != FlipperGotchiActionKindAutoAgent &&

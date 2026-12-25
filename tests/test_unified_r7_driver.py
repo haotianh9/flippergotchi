@@ -196,6 +196,35 @@ class UnifiedR7DriverTest(unittest.TestCase):
         self.assertFalse(ev_bs.passed)
         self.assertFalse(ev_bs.checks["ble_sum_ok"])
 
+    def test_optional_r8_3_cell_sum_and_selftest_pass_and_fail(self) -> None:
+        r8_3_lines = list(GOOD_TRANSCRIPT) + [
+            "CELL_SUM RAT:LTE FREQ:2140 DET:0 PCI:0 SF:-1 PAPR_X10:169 CORR_X1000:150 BURSTS:12",
+            "CELL_SUM RAT:NR FREQ:2140 DET:1 PCI:502 SF:-1 PAPR_X10:182 CORR_X1000:612 BURSTS:8",
+            "CELL_SELFTEST LTE_PSS:1 LTE_CELL:1 LTE_MIB:1 NR_SYNC:1 NR_MIB:1 OK:1",
+        ]
+        ev = r7.evaluate_r7_session(r7.parse_transcript_lines(r8_3_lines))
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertTrue(ev.checks["cell_sum_ok"])
+        self.assertTrue(ev.checks["cell_selftest_ok"])
+        self.assertEqual(ev.summary["cell_sum_count"], 2)
+        self.assertEqual(ev.summary["cell_selftest_count"], 1)
+
+        bad_cell_st = [
+            line.replace("NR_MIB:1 OK:1", "NR_MIB:0 OK:0") if line.startswith("CELL_SELFTEST ") else line
+            for line in r8_3_lines
+        ]
+        ev_st = r7.evaluate_r7_session(r7.parse_transcript_lines(bad_cell_st))
+        self.assertFalse(ev_st.passed)
+        self.assertFalse(ev_st.checks["cell_selftest_ok"])
+
+        bad_cell_sum = [
+            line.replace("RAT:LTE", "RAT:UMTS") if line.startswith("CELL_SUM RAT:LTE") else line
+            for line in r8_3_lines
+        ]
+        ev_cs = r7.evaluate_r7_session(r7.parse_transcript_lines(bad_cell_sum))
+        self.assertFalse(ev_cs.passed)
+        self.assertFalse(ev_cs.checks["cell_sum_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

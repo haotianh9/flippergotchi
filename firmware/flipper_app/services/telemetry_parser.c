@@ -111,6 +111,14 @@ void flippergotchi_telemetry_reset(FlipperGotchiTelemetry* telemetry) {
     telemetry->ble_rssi_min = 0;
     telemetry->ble_rssi_max = 0;
     telemetry->ble_rssi_mean = 0;
+    telemetry->cell_rat[0] = '\0';
+    telemetry->cell_freq_mhz = 0;
+    telemetry->cell_detected = false;
+    telemetry->cell_pci = 0;
+    telemetry->cell_subframe = -1;
+    telemetry->cell_papr_x10 = 0;
+    telemetry->cell_corr_x1000 = 0;
+    telemetry->cell_bursts = 0;
     telemetry->session_active = false;
     telemetry->status[0] = '\0';
     telemetry->detail[0] = '\0';
@@ -429,6 +437,48 @@ static bool flippergotchi_telemetry_parse_ble_summary(
     return true;
 }
 
+static bool flippergotchi_telemetry_parse_cell_summary(
+    const char* line,
+    FlipperGotchiTelemetry* out) {
+    line = flippergotchi_find_record_start(line, "CELL_SUM");
+    if(!line || strncmp(line, "CELL_SUM", strlen("CELL_SUM")) != 0) return false;
+
+    char rat[8];
+    unsigned long freq = 0;
+    int det = 0;
+    int pci = 0;
+    int sf = -1;
+    int papr_x10 = 0;
+    int corr_x1000 = 0;
+    unsigned long bursts = 0;
+    int matched = sscanf(
+        line,
+        "CELL_SUM RAT:%7s FREQ:%lu DET:%d PCI:%d SF:%d PAPR_X10:%d CORR_X1000:%d BURSTS:%lu",
+        rat,
+        &freq,
+        &det,
+        &pci,
+        &sf,
+        &papr_x10,
+        &corr_x1000,
+        &bursts);
+    if(matched != 8) return false;
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindCellSummary;
+    snprintf(out->cell_rat, sizeof(out->cell_rat), "%s", rat);
+    out->cell_freq_mhz = (uint32_t)freq;
+    out->cell_detected = det != 0;
+    out->cell_pci = pci;
+    out->cell_subframe = sf;
+    out->cell_papr_x10 = papr_x10;
+    out->cell_corr_x1000 = corr_x1000;
+    out->cell_bursts = (uint32_t)bursts;
+    snprintf(out->status, sizeof(out->status), "%s", "cell_summary");
+    return true;
+}
+
 static bool flippergotchi_telemetry_parse_rssi_link(
     const char* line,
     FlipperGotchiTelemetry* out) {
@@ -562,6 +612,7 @@ bool flippergotchi_telemetry_parse_line(const char* line, FlipperGotchiTelemetry
 
     if(flippergotchi_telemetry_parse_fgcap(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_ble_summary(line, telemetry)) return true;
+    if(flippergotchi_telemetry_parse_cell_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_active_scan(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_packet_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_rssi_link(line, telemetry)) return true;
@@ -591,6 +642,7 @@ bool flippergotchi_telemetry_line_is_candidate(const char* line) {
         "FGPKT_SUM",
         "CSI_SUM",
         "BLE_SUM",
+        "CELL_SUM",
         "FGCAP API:",
         "RSSI_LINK",
         "LINK_PING",

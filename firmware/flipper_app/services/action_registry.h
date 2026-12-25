@@ -49,6 +49,9 @@ typedef enum {
     FlipperGotchiActionKindSdrSnapshot,
     /** Unified Radio OS passive BLE 5.0 observer (`ble -start <ms>`). */
     FlipperGotchiActionKindBleObserver,
+    /** Unified Radio OS passive LTE / 5G NR cell sync scans (`fgcell lte|nr`). */
+    FlipperGotchiActionKindLteScan,
+    FlipperGotchiActionKindNrScan,
     FlipperGotchiActionKindApScan,
     FlipperGotchiActionKindBeaconSniffer,
     FlipperGotchiActionKindPacketSniffer,
