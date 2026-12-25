@@ -42,6 +42,7 @@
 #include "fg_lte_pss.h"
 #include "fg_nr_sync.h"
 #include "fg_phy_abi.h"
+#include "fg_tx_gate.h"
 #include "flipper_compat.h"
 #include "obs.h"
 #include "radio_hal.h"
@@ -218,10 +219,12 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 
 static void cmd_uinfo(void)
 {
-    replyf("UINFO fw=unified-r8-3 target=esp32s3 idf=%s rx_only=1 ble=%d"
+    bool lab_tx = fg_tx_gate_is_build_enabled();
+    replyf("UINFO fw=unified-r9-0 target=esp32s3 idf=%s rx_only=%d lab_tx=%d ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
-           esp_get_idf_version(), ble_rx_is_enabled() ? 1 : 0,
+           esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
+           ble_rx_is_enabled() ? 1 : 0,
            (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
            reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000);
 }
@@ -1505,6 +1508,269 @@ static void cmd_ucycle3(char *args)
            heap_delta, guard_all_ok ? 1 : 0);
 }
 
+static void cmd_utx_status(void)
+{
+    fg_tx_gate_status_t st;
+    fg_tx_gate_get_status(&st);
+    replyf("UTX_STATUS build_enabled=%d armed=%d scope=%s scope_mask=0x%02" PRIx32
+           " remaining_ms=%" PRIu32 " arm_count=%" PRIu32 " disarm_count=%" PRIu32
+           " deny_count=%" PRIu32 " expiry_count=%" PRIu32 " reason=%s\n",
+           st.build_enabled ? 1 : 0, st.armed ? 1 : 0,
+           fg_tx_gate_scope_name(st.scope_mask), st.scope_mask,
+           st.remaining_ms, st.arm_count, st.disarm_count,
+           st.deny_count, st.expiry_count, st.last_reason ? st.last_reason : "?");
+}
+
+static void cmd_utx_arm(char *args)
+{
+    uint32_t confirm = 0U;
+    uint32_t ms = 0U;
+    const char *scope_str = NULL;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "confirm", &confirm)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        if (parse_str_kv(tok, "scope", &scope_str)) continue;
+        replyf("UERR code=EINVAL msg=bad_utx_arm_arg:%s\n", tok);
+        return;
+    }
+    if (confirm != 1U || scope_str == NULL) {
+        replyf("UERR code=EINVAL msg=utx_arm_confirm_required\n");
+        return;
+    }
+    uint32_t scope = FG_TX_SCOPE_NONE;
+    if (!fg_tx_gate_parse_scope(scope_str, &scope)) {
+        replyf("UERR code=EINVAL msg=bad_utx_scope\n");
+        return;
+    }
+    esp_err_t err = fg_tx_gate_arm(scope, ms, s_boot_id);
+    replyf("UTX_ARM ok=%d scope=%s ms=%" PRIu32 " err=%d\n",
+           (err == ESP_OK) ? 1 : 0, fg_tx_gate_scope_name(scope), ms, (int)err);
+}
+
+static void cmd_utx_disarm(void)
+{
+    fg_tx_gate_disarm("manual");
+    replyf("UTX_DISARM ok=1\n");
+}
+
+static void cmd_utx_selftest(void)
+{
+    fg_tx_gate_selftest_t st;
+    (void)fg_tx_gate_selftest(&st);
+    replyf("UTX_SELFTEST ok=%d boot_disarmed=%d bad_args=%d wrong_scope=%d"
+           " expiry=%d manual_disarm=%d fault_disarm=%d\n",
+           st.ok ? 1 : 0, st.boot_disarmed_ok ? 1 : 0,
+           st.bad_args_rejected ? 1 : 0, st.wrong_scope_rejected ? 1 : 0,
+           st.expiry_ok ? 1 : 0, st.manual_disarm_ok ? 1 : 0,
+           st.fault_disarm_ok ? 1 : 0);
+}
+
+static void cmd_uwifi_active(char *args)
+{
+    uint32_t channel = 0U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "channel", &channel)) continue;
+        replyf("UERR code=EINVAL msg=bad_uwifi_active_arg:%s\n", tok);
+        return;
+    }
+    if (channel > 14U) {
+        replyf("UERR code=EINVAL msg=uwifi_active_range\n");
+        return;
+    }
+    wifi_lab_scan_result_t r;
+    (void)wifi_lab_active_scan((uint8_t)channel, NULL, 0U, NULL, &r);
+    replyf("UWIFI_ACTIVE ok=%d lease_id=%" PRIu32 " channel=%u ap_count=%" PRIu32
+           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           r.ok ? 1 : 0, r.lease_id, (unsigned)r.channel, r.ap_count,
+           r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+}
+
+static void cmd_uwifi_join(char *args)
+{
+    const char *ssid = NULL;
+    const char *pass = NULL;
+    uint32_t ms = 10000U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_str_kv(tok, "ssid", &ssid)) continue;
+        if (parse_str_kv(tok, "pass", &pass)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        replyf("UERR code=EINVAL msg=bad_uwifi_join_arg\n");
+        return;
+    }
+    if (ssid == NULL || ms < 1000U || ms > 30000U) {
+        replyf("UERR code=EINVAL msg=uwifi_join_range\n");
+        return;
+    }
+    wifi_lab_join_result_t r;
+    (void)wifi_lab_sta_join(ssid, pass, ms, &r);
+    /* Never echo SSID/passphrase in reply log. */
+    replyf("UWIFI_JOIN ok=%d connected=%d lease_id=%" PRIu32 " channel=%u rssi=%d"
+           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           r.ok ? 1 : 0, r.connected ? 1 : 0, r.lease_id, (unsigned)r.channel,
+           (int)r.rssi, r.elapsed_us, r.guard.all_ok ? 1 : 0,
+           r.step ? r.step : "?", (int)r.err);
+}
+
+static void cmd_uble_adv(char *args)
+{
+    uint32_t ms = 0U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        replyf("UERR code=EINVAL msg=bad_uble_adv_arg:%s\n", tok);
+        return;
+    }
+    if (ms < 100U || ms > 5000U) {
+        replyf("UERR code=EINVAL msg=uble_adv_range\n");
+        return;
+    }
+    ble_lab_adv_result_t r;
+    (void)ble_lab_adv_run(ms, &r);
+    replyf("UBLE_ADV ok=%d enabled=%d lease_id=%" PRIu32 " ms=%" PRIu32
+           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           r.ok ? 1 : 0, r.enabled ? 1 : 0, r.lease_id, r.duration_ms,
+           r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+}
+
+static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
+                             rk_sched_step_result_t *step_out, void *ctx)
+{
+    (void)ctx;
+    memset(step_out, 0, sizeof(*step_out));
+    step_out->dwell_ms = dwell_ms;
+    switch (svc_idx) {
+    case 0U: { /* wifi_rx */
+        wifi_rx_result_t wr;
+        (void)wifi_rx_run(6U, dwell_ms, &wr);
+        step_out->executed = true;
+        step_out->ok = wr.ok;
+        step_out->guard_ok = wr.guard.all_ok;
+        step_out->utility_x100 = wr.frames * 100U;
+        return wr.ok;
+    }
+    case 1U: { /* sdr_rx */
+        sdr_rx_result_t sr;
+        (void)sdr_rx_run(2437U, 4096U, 80U, SDR_RX_GAIN_AUTO, &sr);
+        step_out->executed = true;
+        step_out->ok = sr.ok;
+        step_out->guard_ok = sr.guard.all_ok;
+        step_out->utility_x100 = sr.ok ? 120U : 0U;
+        return sr.ok;
+    }
+    case 2U: { /* ble_rx */
+        if (!ble_rx_is_enabled()) {
+            step_out->executed = false;
+            step_out->ok = true;
+            step_out->guard_ok = true;
+            return true;
+        }
+        ble_rx_result_t br;
+        (void)ble_rx_run(dwell_ms, &br);
+        step_out->executed = true;
+        step_out->ok = br.ok;
+        step_out->guard_ok = br.guard.all_ok;
+        step_out->utility_x100 = br.adv_count * 25U;
+        return br.ok;
+    }
+    case 3U: { /* wifi_csi */
+        ucsi_diag_state_t cs;
+        uint32_t cd0c = 0U;
+        radio_guard_status_t cg = {0};
+        esp_err_t ce = run_ucsi_window(6U, dwell_ms, &cs, &cd0c, NULL, NULL, NULL, &cg);
+        step_out->executed = true;
+        step_out->ok = (ce == ESP_OK) && !cs.ramp_detected;
+        step_out->guard_ok = cg.all_ok;
+        step_out->cd0c = cd0c;
+        step_out->ramp_hits = cs.ramp_detected ? 1U : 0U;
+        step_out->utility_x100 = cs.frames * 110U;
+        return step_out->ok;
+    }
+    case 4U: { /* lte_rx */
+        cell_multi_result_t r;
+        run_cell_scan_multi(false, 2140U, SDR_RX_GAIN_AUTO, 12U, &r);
+        step_out->executed = true;
+        step_out->ok = r.ok;
+        step_out->guard_ok = radio_hal_check_guard(true).all_ok;
+        step_out->utility_x100 = r.detected ? 250U : 50U;
+        return r.ok;
+    }
+    case 5U: { /* nr_rx */
+        cell_multi_result_t r;
+        run_cell_scan_multi(true, 2140U, SDR_RX_GAIN_AUTO, 8U, &r);
+        step_out->executed = true;
+        step_out->ok = r.ok;
+        step_out->guard_ok = radio_hal_check_guard(true).all_ok;
+        step_out->utility_x100 = r.detected ? 250U : 50U;
+        return r.ok;
+    }
+    default:
+        return false;
+    }
+}
+
+static void cmd_usched_selftest(void)
+{
+    rk_sched_selftest_t st;
+    (void)rk_sched_selftest(&st);
+    replyf("USCHED_SELFTEST ok=%d parse=%d rr=%d edf=%d ucb=%d deadline=%d\n",
+           st.ok ? 1 : 0, st.parse_ok ? 1 : 0, st.rr_order_ok ? 1 : 0,
+           st.edf_urgency_ok ? 1 : 0, st.ucb_explore_ok ? 1 : 0,
+           st.deadline_track_ok ? 1 : 0);
+}
+
+static void cmd_usched(char *args)
+{
+    const char *policy_str = NULL;
+    const char *profile_str = "4service";
+    uint32_t budget_ms = 0U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_str_kv(tok, "policy", &policy_str)) continue;
+        if (parse_u32_kv(tok, "budget_ms", &budget_ms)) continue;
+        if (parse_str_kv(tok, "profile", &profile_str)) continue;
+        replyf("UERR code=EINVAL msg=bad_usched_arg:%s\n", tok);
+        return;
+    }
+    rk_sched_policy_t pol = RK_POLICY_RR;
+    bool include_cell = false;
+    if (policy_str == NULL || !rk_sched_parse_policy(policy_str, &pol) ||
+        budget_ms < 5000U || budget_ms > 30000U) {
+        replyf("UERR code=EINVAL msg=usched_range\n");
+        return;
+    }
+    if (strcmp(profile_str, "6service") == 0) {
+        include_cell = true;
+    } else if (strcmp(profile_str, "4service") != 0) {
+        replyf("UERR code=EINVAL msg=bad_usched_profile\n");
+        return;
+    }
+    rk_sched_summary_t s;
+    (void)rk_sched_run(pol, budget_ms, include_cell, rk_sched_exec_cb, NULL, &s);
+    uint32_t duty_x10 = (s.elapsed_ms > 0U)
+                            ? (uint32_t)(((uint64_t)s.active_dwell_ms * 1000ULL) / s.elapsed_ms)
+                            : 0U;
+    uint32_t ov_x10 = (s.elapsed_ms > 0U)
+                          ? (uint32_t)(((uint64_t)s.overhead_ms * 1000ULL) / s.elapsed_ms)
+                          : 0U;
+    replyf("USCHED ok=%d policy=%s profile=%s budget_ms=%" PRIu32 " elapsed_ms=%" PRIu32
+           " steps=%" PRIu32 " dwell_ms=%" PRIu32 " overhead_ms=%" PRIu32
+           " duty_pct_x10=%" PRIu32 " ov_pct_x10=%" PRIu32
+           " misses=%" PRIu32 " utility_x100=%" PRIu32 " ramp_hits=%" PRIu32
+           " svc_steps=%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32
+           " heap_start=%" PRIu32 " heap_end=%" PRIu32 " heap_delta=%" PRId32 " guard_ok=%d\n",
+           s.ok ? 1 : 0, rk_sched_policy_name(s.policy),
+           s.include_cell ? "6service" : "4service",
+           s.budget_ms, s.elapsed_ms, s.total_steps,
+           s.active_dwell_ms, s.overhead_ms, duty_x10, ov_x10,
+           s.deadline_misses, s.utility_sum_x100, s.ramp_hits,
+           s.svc_steps[0], s.svc_steps[1], s.svc_steps[2],
+           s.svc_steps[3], s.svc_steps[4], s.svc_steps[5],
+           s.heap_start, s.heap_end, s.heap_delta, s.guard_ok ? 1 : 0);
+}
+
 static void cmd_ubootloader(char *args)
 {
     while (*args == ' ' || *args == '\t') {
@@ -1590,6 +1856,24 @@ static void handle_line(char *line)
         cmd_ucsi(args);
     } else if (strcmp(line, "UCYCLE3") == 0) {
         cmd_ucycle3(args);
+    } else if (strcmp(line, "UTX_STATUS") == 0) {
+        cmd_utx_status();
+    } else if (strcmp(line, "UTX_ARM") == 0) {
+        cmd_utx_arm(args);
+    } else if (strcmp(line, "UTX_DISARM") == 0) {
+        cmd_utx_disarm();
+    } else if (strcmp(line, "UTX_SELFTEST") == 0) {
+        cmd_utx_selftest();
+    } else if (strcmp(line, "UWIFI_ACTIVE") == 0) {
+        cmd_uwifi_active(args);
+    } else if (strcmp(line, "UWIFI_JOIN") == 0) {
+        cmd_uwifi_join(args);
+    } else if (strcmp(line, "UBLE_ADV") == 0) {
+        cmd_uble_adv(args);
+    } else if (strcmp(line, "USCHED_SELFTEST") == 0) {
+        cmd_usched_selftest();
+    } else if (strcmp(line, "USCHED") == 0) {
+        cmd_usched(args);
     } else if (strcmp(line, "UBOOTLOADER") == 0) {
         cmd_ubootloader(args);
     } else if (strcmp(line, "URESET") == 0) {
@@ -1670,6 +1954,7 @@ void app_main(void)
 
     s_boot_id = esp_random();
     ESP_ERROR_CHECK(radio_hal_init());
+    fg_tx_gate_init();
     obs_init(s_boot_id);
     rk_init(s_boot_id, rk_backend_exec, NULL);
     ESP_ERROR_CHECK(wifi_rx_init());

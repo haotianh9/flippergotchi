@@ -36,6 +36,20 @@ typedef struct {
 bool ble_rx_is_enabled(void);
 esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out);
 
+typedef struct {
+    bool ok;
+    bool enabled;
+    uint32_t lease_id;
+    uint32_t duration_ms;
+    int64_t elapsed_us;
+    radio_guard_status_t guard;
+    const char *step;
+    esp_err_t err;
+} ble_lab_adv_result_t;
+
+/* Lab-only non-connectable BLE test beacon (100..5000 ms, gated by fg_tx_gate). */
+esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out);
+
 #ifdef __cplusplus
 }
 #endif

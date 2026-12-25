@@ -1,0 +1,5 @@
+# FlipperGotchi Radio OS — Lab-only TX safety gate overlay (no BLE).
+# Enables ONLY standard public-IDF active Wi-Fi scan and STA join behind
+# runtime fail-closed arming (fg_tx_gate). Raw SDR DAC TX and raw 802.11
+# frame injection remain strictly forbidden.
+CONFIG_FG_LAB_TX_ENABLE=y

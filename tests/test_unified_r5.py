@@ -62,8 +62,12 @@ class TestR5BleObserverGuard(unittest.TestCase):
         self.assertIn("default n", kcfg)
         self.assertIn("params.passive = 1;", ble_c)
         self.assertIn("ble_disabled_mem_guard", ble_c)
-        for tx_api in ("ble_gap_adv_start", "ble_gap_connect", "ble_gattc_", "ble_gatts_"):
+        for tx_api in ("ble_gap_connect", "ble_gap_ext_adv_start", "ble_gattc_", "ble_gatts_"):
             self.assertNotIn(tx_api, ble_c, f"BLE TX/connect API {tx_api} found in ble_rx.c")
+        # Non-connectable test beacon allowed ONLY inside CONFIG_FG_LAB_TX_ENABLE + fg_tx_gate_check.
+        obs_section = ble_c.split("#if defined(CONFIG_FG_LAB_TX_ENABLE)", 1)[0]
+        self.assertNotIn("ble_gap_adv_start", obs_section)
+        self.assertIn("fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV)", ble_c)
 
     def test_ble_wired_into_hal_kernel_obs_and_main(self) -> None:
         hal_h = (UNIFIED / "components" / "radio_hal" / "include" / "radio_hal.h").read_text(encoding="utf-8")

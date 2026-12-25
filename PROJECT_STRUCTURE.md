@@ -14,13 +14,13 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified) | ESP-IDF 6.1.1 S3 Unified Radio OS (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`, `ble_rx`, `cell_abi`, `cell_pss`, `nr_sync`, `sdkconfig.defaults.ble`) — **`unified-r8-3` (`532da4e0...`, `822,016 B`, `fgcell lte\|nr\|selftest`) live 19/19 PASS on `COM9`**, synced 5/5 MD5 to Flipper SD w/ bridge FAP (`403C63EF...`) |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 Unified Radio OS (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`, `ble_rx`, `cell_abi`, `cell_pss`, `nr_sync`, plus `safety/` in M16; Field RX-only & Lab TX-enabled profiles) — **`unified-r8-3` (`532da4e0...`, `822,016 B`) live 19/19 PASS on `COM9`**, zero-touch Flipper `bridge` flash (`59.10 s` @ `230400`), 27/27 9-action loop |
 
 Start with the [ESP32 firmware index](firmware/esp32_firmware/README.md) and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP
 service inventory belongs in [architecture](docs/flippergotchi_architecture.md).
 
-## Host tools — tools
+## Host tools — [tools/](tools/README.md)
 
 Hardware-facing orchestration, build/export, and repository verification. Keep filenames
 stable for existing scripts, CI and reproducible experiments; new tools should reuse
@@ -37,7 +37,7 @@ stable for existing scripts, CI and reproducible experiments; new tools should r
 Full operation and approval boundaries: [AGENTS.md](AGENTS.md), [hardware guide](docs/current_hardware_development_guide.md).
 The tool directory is not an independent analysis framework.
 
-## Offline analysis — analysis
+## Offline analysis — [analysis/](analysis/README.md)
 
 Pure processing of retained or synthetic data; no radio control.
 
@@ -54,7 +54,7 @@ procedures and metric definitions belong with their [experiment designs](experim
 
 ## Tests and evidence
 
-- [tests/](tests) owns offline tests, including SDR bridge, UART soak, RF benchmark and
+- [tests/](tests/README.md) owns offline tests, including SDR bridge, UART soak, RF benchmark and
   analysis regressions; [tests/fixtures/](tests/fixtures) contains tracked synthetic fixtures.
 - [experiments/](experiments/README.md) owns measurement manifests and sanitized reports.
   It is not a second source of implementation plans. The [evidence policy](docs/evidence_policy.md)

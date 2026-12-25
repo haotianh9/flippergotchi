@@ -37,6 +37,7 @@
 #include "freertos/task.h"
 
 #include "ble_rx.h"
+#include "fg_tx_gate.h"
 #include "fg_dsp.h"
 #include "obs.h"
 #include "radio_hal.h"
@@ -966,6 +967,101 @@ bool flipper_compat_handle_line(char *line)
 
     if (strcmp(line, "stopscan") == 0 || strcmp(line, "csi -stop") == 0) {
         /* Idempotent when idle; active scans catch stopscan/csi -stop inside poll_stop(). */
+        fg_tx_gate_disarm("stop");
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+        return true;
+    }
+
+    if (strncmp(line, "fglab", 5) == 0 && (line[5] == '\0' || line[5] == ' ')) {
+        char *save = NULL;
+        char *sub = strtok_r(line + 5, " \t", &save);
+        if (sub == NULL) {
+            fc_write_str("FGLAB ERR ARG\n");
+            return true;
+        }
+        if (strcmp(sub, "disarm") == 0) {
+            fg_tx_gate_disarm("fglab_disarm");
+            fc_write_str("FGLAB DISARMED\n");
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
+        if (strcmp(sub, "arm") == 0) {
+            char *ms_tok = strtok_r(NULL, " \t", &save);
+            if (ms_tok == NULL) {
+                fc_write_str("FGLAB ERR ARG\n");
+                return true;
+            }
+            char *end = NULL;
+            unsigned long ms = strtoul(ms_tok, &end, 10);
+            if (end == ms_tok || *end != '\0') {
+                fc_write_str("FGLAB ERR ARG\n");
+                return true;
+            }
+            uint32_t scope = FG_TX_SCOPE_ALL;
+            char *sc_tok = strtok_r(NULL, " \t", &save);
+            if (sc_tok != NULL && !fg_tx_gate_parse_scope(sc_tok, &scope)) {
+                fc_write_str("FGLAB ERR ARG\n");
+                return true;
+            }
+            esp_err_t aerr = fg_tx_gate_arm(scope, (uint32_t)ms, 1U);
+            if (aerr == ESP_ERR_NOT_SUPPORTED) {
+                fc_write_str("FGLAB ERR TX_DISABLED\n");
+                return true;
+            }
+            if (aerr != ESP_OK) {
+                fc_write_str("FGLAB ERR ARG\n");
+                return true;
+            }
+            fc_replyf("FGLAB ARMED SCOPE:%s MS:%lu\n", fg_tx_gate_scope_name(scope), ms);
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
+        fc_write_str("FGLAB ERR ARG\n");
+        return true;
+    }
+
+    if (strncmp(line, "fgscan", 6) == 0 && (line[6] == '\0' || line[6] == ' ')) {
+        if (strstr(line + 6, "-type active") == NULL) {
+            fc_write_str("FGSCAN ERR ARG\n");
+            return true;
+        }
+        if (!fg_tx_gate_is_build_enabled()) {
+            fc_write_str("FGSCAN ERR TX_DISABLED\n");
+            return true;
+        }
+        if (!fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN)) {
+            fc_write_str("FGSCAN ERR TX_DISARMED\n");
+            return true;
+        }
+        wifi_lab_ap_t *aps = (wifi_lab_ap_t *)calloc(32U, sizeof(wifi_lab_ap_t));
+        if (aps == NULL) {
+            fc_write_str("FGSCAN ERR OOM\n");
+            return true;
+        }
+        uint32_t got = 0U;
+        wifi_lab_scan_result_t sr = {0};
+        esp_err_t serr = wifi_lab_active_scan(0U, aps, 32U, &got, &sr);
+        if (serr == ESP_ERR_NOT_SUPPORTED) {
+            free(aps);
+            fc_write_str("FGSCAN ERR TX_DISABLED\n");
+            return true;
+        }
+        if (serr != ESP_OK || !sr.ok) {
+            free(aps);
+            fc_write_str(strcmp(sr.step ? sr.step : "", "tx_gate") == 0
+                             ? "FGSCAN ERR TX_DISARMED\n"
+                             : "FGSCAN ERR SCAN_FAIL\n");
+            return true;
+        }
+        for (uint32_t i = 0U; i < got; i++) {
+            const char *ssid = (aps[i].ssid[0] != '\0') ? aps[i].ssid : "<hidden>";
+            fc_replyf("FGSCAN RESULT TYPE:ACTIVE SSID:%s BSSID:%02x:%02x:%02x:%02x:%02x:%02x CH:%u RSSI:%d\n",
+                      ssid,
+                      aps[i].bssid[0], aps[i].bssid[1], aps[i].bssid[2],
+                      aps[i].bssid[3], aps[i].bssid[4], aps[i].bssid[5],
+                      (unsigned)aps[i].channel, (int)aps[i].rssi);
+        }
+        free(aps);
         fc_write_str("FGRADIO DONE STATUS:OK\n");
         return true;
     }
@@ -1030,6 +1126,7 @@ bool flipper_compat_handle_line(char *line)
         return true;
     }
     if (strcmp(line, "fgradio stop") == 0 || strcmp(line, "fgradio reset") == 0) {
+        fg_tx_gate_disarm("stop");
         if (strcmp(line, "fgradio reset") == 0) {
             s_mode = FC_MODE_IDLE;
         }

@@ -1,0 +1,17 @@
+# FlipperGotchi Radio OS — Lab-only 4-service BLE + TX safety gate overlay.
+# Enables passive BLE observer + non-connectable BLE test beacon + standard
+# public-IDF Wi-Fi active scan / STA join behind fail-closed fg_tx_gate.
+# Disabling CONFIG_BT_NIMBLE_SECURITY_ENABLE avoids the upstream ESP-IDF 6.1.1
+# ble_hs.c:1189 ble_sm_deinit link error when CENTRAL/PERIPHERAL=n (zero patches).
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=n
+CONFIG_BT_NIMBLE_GATT_CLIENT=n
+CONFIG_BT_NIMBLE_GATT_SERVER=n
+CONFIG_BT_CTRL_BLE_MAX_ACT=1
+CONFIG_FG_ENABLE_BLE_RX=y
+CONFIG_FG_LAB_TX_ENABLE=y

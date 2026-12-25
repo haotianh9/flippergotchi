@@ -1,0 +1,11 @@
+menu "FlipperGotchi Safety"
+    config FG_LAB_TX_ENABLE
+        bool "Enable lab-only fail-closed TX gate (standard public-IDF Wi-Fi/BLE only)"
+        default n
+        help
+            Enables the runtime fail-closed arming gate (fg_tx_gate) and standard
+            public ESP-IDF lab TX services (active Wi-Fi scan, STA join, and
+            non-connectable BLE test beacon). Raw SDR DAC TX and raw 802.11
+            frame injection remain strictly forbidden in all profiles.
+            Leave disabled (n) for standard receive-only field builds.
+endmenu

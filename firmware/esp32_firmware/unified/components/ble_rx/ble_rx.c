@@ -10,6 +10,7 @@
 
 #include <string.h>
 #include "esp_timer.h"
+#include "fg_tx_gate.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -203,6 +204,152 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     return ESP_OK;
 }
 
+#if defined(CONFIG_FG_LAB_TX_ENABLE) && CONFIG_FG_LAB_TX_ENABLE
+
+esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    out->enabled = true;
+    out->duration_ms = duration_ms;
+    out->step = "validate";
+
+    if (duration_ms < 100U || duration_ms > 5000U) {
+        out->err = ESP_ERR_INVALID_ARG;
+        return out->err;
+    }
+    if (!fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV)) {
+        out->step = "tx_gate";
+        out->err = ESP_ERR_INVALID_STATE;
+        out->guard = radio_hal_check_guard(true);
+        return out->err;
+    }
+
+    uint32_t lease_id = 0U;
+    esp_err_t err = radio_hal_acquire(RADIO_OWNER_BLE_RX, &lease_id, "UBLE_ADV");
+    if (err != ESP_OK) {
+        out->step = "hal_acquire";
+        out->err = err;
+        return err;
+    }
+    out->lease_id = lease_id;
+
+    if (s_sync_sem == NULL) {
+        s_sync_sem = xSemaphoreCreateBinaryStatic(&s_sync_buf);
+    }
+    (void)xSemaphoreTake(s_sync_sem, 0);
+
+    esp_err_t res = nimble_port_init();
+    if (res != ESP_OK) {
+        out->step = "nimble_init";
+        out->err = res;
+        fg_tx_gate_disarm("fault");
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return res;
+    }
+
+    ble_hs_cfg.sync_cb = on_sync_cb;
+    nimble_port_freertos_init(nimble_host_task);
+
+    if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
+        (void)nimble_port_stop();
+        vTaskDelay(pdMS_TO_TICKS(10));
+        (void)nimble_port_deinit();
+        out->guard = radio_hal_check_guard(true);
+        out->step = "ble_sync_timeout";
+        out->err = ESP_ERR_TIMEOUT;
+        fg_tx_gate_disarm("fault");
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return out->err;
+    }
+
+    if (!fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV)) {
+        (void)nimble_port_stop();
+        vTaskDelay(pdMS_TO_TICKS(10));
+        (void)nimble_port_deinit();
+        out->guard = radio_hal_check_guard(true);
+        out->step = "tx_gate";
+        out->err = ESP_ERR_INVALID_STATE;
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return out->err;
+    }
+
+    static const char k_name[] = "FG-LAB-TX";
+    struct ble_hs_adv_fields fields;
+    memset(&fields, 0, sizeof(fields));
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.name = (const uint8_t *)k_name;
+    fields.name_len = (uint8_t)(sizeof(k_name) - 1U);
+    fields.name_is_complete = 1;
+
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        (void)nimble_port_stop();
+        vTaskDelay(pdMS_TO_TICKS(10));
+        (void)nimble_port_deinit();
+        out->guard = radio_hal_check_guard(true);
+        out->step = "adv_set_fields";
+        out->err = ESP_FAIL;
+        fg_tx_gate_disarm("fault");
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return out->err;
+    }
+
+    struct ble_gap_adv_params adv_params;
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_NON;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+
+    int64_t t0 = esp_timer_get_time();
+    rc = ble_gap_adv_start(s_own_addr_type, NULL, (int32_t)duration_ms,
+                           &adv_params, NULL, NULL);
+    if (rc != 0) {
+        (void)nimble_port_stop();
+        vTaskDelay(pdMS_TO_TICKS(10));
+        (void)nimble_port_deinit();
+        out->guard = radio_hal_check_guard(true);
+        out->step = "adv_start";
+        out->err = ESP_FAIL;
+        fg_tx_gate_disarm("fault");
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return out->err;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(duration_ms + 50U));
+    (void)ble_gap_adv_stop();
+    out->elapsed_us = esp_timer_get_time() - t0;
+
+    (void)nimble_port_stop();
+    vTaskDelay(pdMS_TO_TICKS(10));
+    (void)nimble_port_deinit();
+
+    out->guard = radio_hal_check_guard(true);
+    out->step = "ok";
+    out->err = ESP_OK;
+    out->ok = true;
+    (void)radio_hal_release(RADIO_OWNER_BLE_RX, true, "ok");
+    return ESP_OK;
+}
+
+#else
+
+esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
+{
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->enabled = true;
+        out->duration_ms = duration_ms;
+        out->step = "tx_disabled";
+        out->err = ESP_ERR_NOT_SUPPORTED;
+        out->guard = radio_hal_check_guard(true);
+    }
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+#endif /* CONFIG_FG_LAB_TX_ENABLE */
+
 #else
 
 bool ble_rx_is_enabled(void)
@@ -211,6 +358,19 @@ bool ble_rx_is_enabled(void)
 }
 
 esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
+{
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->enabled = false;
+        out->duration_ms = duration_ms;
+        out->step = "ble_disabled_mem_guard";
+        out->err = ESP_ERR_NOT_SUPPORTED;
+        out->guard = radio_hal_check_guard(true);
+    }
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
 {
     if (out != NULL) {
         memset(out, 0, sizeof(*out));

@@ -15,7 +15,6 @@ FORBIDDEN_TX_SUBSTRINGS = (
     "esp_wifi_80211_tx",
     "esp_sdr_dac_",
     "esp_sdr_tx_",
-    "esp_wifi_connect",
 )
 STATIC_ARRAY_RE = re.compile(r"static\s+(?:float|double|uint32_t|int32_t|int16_t)\s+\w+\s*\[")
 
@@ -44,9 +43,10 @@ class TestR8BleObserverOverlay(unittest.TestCase):
 
     def test_ble_rx_c_reusable_and_passive_only(self) -> None:
         ble_c = (UNIFIED / "components" / "ble_rx" / "ble_rx.c").read_text(encoding="utf-8")
-        self.assertIn("params.passive = 1", ble_c)
+        obs_section = ble_c.split("#if defined(CONFIG_FG_LAB_TX_ENABLE)", 1)[0]
+        self.assertIn("params.passive = 1", obs_section)
         self.assertNotIn("esp_bt_controller_mem_release", ble_c)
-        self.assertNotIn("ble_gap_adv_start", ble_c)
+        self.assertNotIn("ble_gap_adv_start", obs_section)
         self.assertNotIn("ble_gap_ext_adv_start", ble_c)
         self.assertNotIn("ble_gap_connect", ble_c)
         self.assertIn("nimble_port_stop()", ble_c)
@@ -62,7 +62,7 @@ class TestR8BleObserverOverlay(unittest.TestCase):
 class TestR8MultiBurstScanAndUcycle3(unittest.TestCase):
     def test_app_main_multiburst_and_ucycle3(self) -> None:
         main_c = (UNIFIED / "main" / "app_main.c").read_text(encoding="utf-8")
-        self.assertIn("fw=unified-r8-3", main_c)
+        self.assertIn("fw=unified-r9-0", main_c)
         self.assertIn("run_cell_scan_multi", main_c)
         self.assertIn("sdr_rx_session_open", main_c)
         self.assertIn("sdr_rx_session_close", main_c)

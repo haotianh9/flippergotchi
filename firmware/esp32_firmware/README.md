@@ -1,8 +1,10 @@
 # ESP32 firmware index
 
-Current firmware images are independent baselines. There is **no accepted unified S3
-image yet**. The final target is one runtime with automatic resource arbitration,
-not a launcher that switches firmware or requires routine reboot.
+This repository maintains standalone baseline images alongside the **Unified ESP32-S3
+Radio OS** ([`unified/`](unified/README.md)), a single ESP-IDF 6.1.1 runtime with automatic
+resource arbitration (no launcher or routine firmware-mode switching). See
+[unified/README.md](unified/README.md) for the **Field RX-only** and **Lab TX-enabled**
+(fail-closed, boots `DISARMED`) build profiles.
 
 | Target | Source | Build / evidence |
 | --- | --- | --- |
@@ -12,7 +14,7 @@ not a launcher that switches firmware or requires routine reboot.
 | S2/S3 passive RF benchmark | [rf_benchmark/](rf_benchmark) (`s2`, `s3`, `s3_uart`) | [Build result](../../experiments/sdr_integration/build_rf_benchmark_2026-12-20.md), [S2 E05](../../experiments/sdr_integration/s2_e05_2026-12-24.md), [paired E05/E07](../../experiments/sdr_integration/s3_solo_paired_2026-12-25.md), [paired E10 passive CSI](../../experiments/sdr_integration/s2_s3_extended_2026-12-25.md) (`CSI:1`/`RBCSI`); distance/orientation matrix and Flipper path open |
 | UART stress | [uart_stress/](uart_stress) | Transport diagnostic; consult [evidence](../../experiments/README.md) |
 | NoModem LTE | pinned `vendor/NoModem` | Standalone reference build measured; no integrated hardware acceptance |
-| Unified S3 Radio OS (R2–R8) | [unified/](unified) | ESP-IDF 6.1.1 runtime (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`, `ble_rx`, `cell_abi`, `cell_pss`, `nr_sync`, `sdkconfig.defaults.ble`); **`unified-r8-3` (`532da4e0...`, `822,016 B`) live on `COM9` (19/19 `--cell`) + Flipper `COM5` zero-touch `bridge` flash (`59.10 s` `full` @ `230400`) & 27/27 9-action 4-radio loop** ([M15 self-update & cell](../../experiments/sdr_integration/flipper_s3_self_update_and_cell_2026-12-25.md), [Campaign summary](../../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)) |
+| Unified S3 Radio OS (R2–R9) | [unified/](unified/README.md) | ESP-IDF 6.1.1 runtime (12 components incl. `safety/`): **live** `unified-r8-3` (`532da4e0...`, `822,016 B`, 19/19 `--cell`, zero-touch `bridge` flash `59.10 s` @ `230400`, 27/27 9-action loop; [M15 report](../../experiments/sdr_integration/flipper_s3_self_update_and_cell_2026-12-25.md)); **built & staged** `unified-r9-0` Field RX-only (`93f9aa46...`, `830,384 B`) & Lab TX-gated BLE (`f52412d7...`, `849,712 B`, `no_tx: PASS [LAB]`, `5/5` MD5 on Flipper SD, awaiting `RST` tap) |
 
 [DEPENDENCIES.md](DEPENDENCIES.md) owns exact pins and SDK provenance;
 [UPSTREAM.md](UPSTREAM.md) owns the Marauder fork workflow. The common runtime is ESP-IDF 6.1.1 + FreeRTOS with public-IDF Wi-Fi migration; the minimal

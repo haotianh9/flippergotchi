@@ -199,12 +199,14 @@ class TestR4DspAndObservation(unittest.TestCase):
             "esp_wifi_80211_tx",
             "esp_sdr_dac_",
             "esp_sdr_tx_",
-            "esp_wifi_connect",
         )
         for path in UNIFIED.rglob("*.c"):
             text = path.read_text(encoding="utf-8")
             for sym in forbidden:
                 self.assertNotIn(sym, text, f"forbidden TX symbol {sym} in {path}")
+            if "esp_wifi_connect" in text:
+                self.assertIn("CONFIG_FG_LAB_TX_ENABLE", text)
+                self.assertIn("fg_tx_gate_check(", text)
         ld = (UNIFIED / "components" / "sdr_rx" / "radio_guard.ld").read_text(encoding="utf-8")
         self.assertIn("_iram_end <= 0x403a0000", ld)
         self.assertIn("_data_end <= 0x3fcb0000", ld)

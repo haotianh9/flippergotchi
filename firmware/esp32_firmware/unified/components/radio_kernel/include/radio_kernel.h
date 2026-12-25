@@ -115,6 +115,66 @@ void rk_get_stats(rk_stats_t *out);
 /* Deterministic kernel state-machine, admission, cancel & deadline selftest. */
 bool rk_selftest(rk_selftest_t *out);
 
+/* ---------- R9 On-Device Multi-Service Scheduler (zero-heap) ---------- */
+#define RK_SCHED_MAX_SERVICES 6U
+
+typedef enum {
+    RK_POLICY_RR  = 0,
+    RK_POLICY_EDF = 1,
+    RK_POLICY_UCB = 2,
+} rk_sched_policy_t;
+
+typedef struct {
+    bool ok;
+    bool executed;
+    uint32_t dwell_ms;
+    uint32_t overhead_us;
+    uint32_t utility_x100;
+    uint32_t ramp_hits;
+    uint32_t cd0c;
+    bool guard_ok;
+} rk_sched_step_result_t;
+
+typedef struct {
+    bool ok;
+    rk_sched_policy_t policy;
+    bool include_cell;
+    uint32_t budget_ms;
+    uint32_t elapsed_ms;
+    uint32_t total_steps;
+    uint32_t active_dwell_ms;
+    uint32_t overhead_ms;
+    uint32_t deadline_misses;
+    uint32_t utility_sum_x100;
+    uint32_t ramp_hits;
+    uint32_t svc_steps[RK_SCHED_MAX_SERVICES];
+    uint32_t svc_misses[RK_SCHED_MAX_SERVICES];
+    uint32_t heap_start;
+    uint32_t heap_end;
+    int32_t heap_delta;
+    bool guard_ok;
+} rk_sched_summary_t;
+
+typedef struct {
+    bool ok;
+    bool parse_ok;
+    bool rr_order_ok;
+    bool edf_urgency_ok;
+    bool ucb_explore_ok;
+    bool deadline_track_ok;
+} rk_sched_selftest_t;
+
+/* svc_idx: 0=wifi_rx, 1=sdr_rx, 2=ble_rx, 3=wifi_csi, 4=lte_rx, 5=nr_rx */
+typedef bool (*rk_sched_exec_fn_t)(uint32_t svc_idx, uint32_t dwell_ms,
+                                   rk_sched_step_result_t *step_out, void *ctx);
+
+const char *rk_sched_policy_name(rk_sched_policy_t policy);
+bool rk_sched_parse_policy(const char *name, rk_sched_policy_t *out);
+bool rk_sched_selftest(rk_sched_selftest_t *out);
+esp_err_t rk_sched_run(rk_sched_policy_t policy, uint32_t budget_ms,
+                       bool include_cell, rk_sched_exec_fn_t exec_fn,
+                       void *ctx, rk_sched_summary_t *out);
+
 #ifdef __cplusplus
 }
 #endif

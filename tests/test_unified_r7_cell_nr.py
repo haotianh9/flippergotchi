@@ -17,7 +17,6 @@ FORBIDDEN_TX_SUBSTRINGS = (
     "esp_wifi_80211_tx",
     "esp_sdr_dac_",
     "esp_sdr_tx_",
-    "esp_wifi_connect",
 )
 STATIC_ARRAY_RE = re.compile(r"static\s+(?:float|double|uint32_t|int32_t|int16_t)\s+\w+\s*\[")
 
@@ -99,7 +98,7 @@ class TestR7IntegrationAndSafetyGuards(unittest.TestCase):
         self.assertIn('"lte_rx"', obs_c)
         self.assertIn('"nr_rx"', obs_c)
 
-        self.assertIn("fw=unified-r8-3", main_c)
+        self.assertIn("fw=unified-r9-0", main_c)
         self.assertIn("sdr_rx_capture_cb", main_c)
         self.assertIn("8542U", main_c)
         self.assertIn("4271U", main_c)

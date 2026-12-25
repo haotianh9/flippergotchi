@@ -60,6 +60,45 @@ esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
                             uint32_t *lease_id_out);
 esp_err_t wifi_rx_csi_stop(bool ok, const char *reason, radio_guard_status_t *guard_out);
 
+/* Lab-only public-IDF Wi-Fi TX services (compiled only when CONFIG_FG_LAB_TX_ENABLE=y;
+ * runtime-gated by fg_tx_gate_check). Never logs or retains passphrases. */
+typedef struct {
+    char ssid[33];
+    uint8_t bssid[6];
+    uint8_t channel;
+    int8_t rssi;
+    uint8_t authmode;
+} wifi_lab_ap_t;
+
+typedef struct {
+    bool ok;
+    uint32_t lease_id;
+    uint8_t channel;
+    uint32_t ap_count;
+    int64_t elapsed_us;
+    radio_guard_status_t guard;
+    const char *step;
+    esp_err_t err;
+} wifi_lab_scan_result_t;
+
+typedef struct {
+    bool ok;
+    bool connected;
+    uint32_t lease_id;
+    uint8_t channel;
+    int8_t rssi;
+    int64_t elapsed_us;
+    radio_guard_status_t guard;
+    const char *step;
+    esp_err_t err;
+} wifi_lab_join_result_t;
+
+esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
+                               uint32_t max_results, uint32_t *out_count,
+                               wifi_lab_scan_result_t *out);
+esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
+                            uint32_t timeout_ms, wifi_lab_join_result_t *out);
+
 #ifdef __cplusplus
 }
 #endif

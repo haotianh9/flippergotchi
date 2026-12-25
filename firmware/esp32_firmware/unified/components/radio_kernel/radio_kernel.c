@@ -6,6 +6,7 @@
  */
 #include "radio_kernel.h"
 
+#include <math.h>
 #include <string.h>
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -491,4 +492,260 @@ bool rk_selftest(rk_selftest_t *out)
     s_boot_id = s_bt; s_exec_fn = s_fn; s_exec_ctx = s_ctx;
     xSemaphoreGive(s_rk_lock);
     return out->ok;
+}
+
+/* ---------- R9 On-Device Multi-Service Scheduler (zero-heap) ---------- */
+
+typedef struct {
+    uint32_t dwell_ms;
+    uint32_t deadline_ms;
+} rk_sched_slot_t;
+
+static const rk_sched_slot_t k_sched_slots[RK_SCHED_MAX_SERVICES] = {
+    { 300U,  2500U }, /* 0: wifi_rx */
+    {   1U,  1500U }, /* 1: sdr_rx (4096@80MS/s burst) */
+    { 400U,  4000U }, /* 2: ble_rx */
+    { 500U,  3000U }, /* 3: wifi_csi */
+    { 420U, 10000U }, /* 4: lte_rx */
+    { 125U, 10000U }, /* 5: nr_rx */
+};
+
+const char *rk_sched_policy_name(rk_sched_policy_t policy)
+{
+    switch (policy) {
+    case RK_POLICY_RR:  return "rr";
+    case RK_POLICY_EDF: return "edf";
+    case RK_POLICY_UCB: return "ucb";
+    default:            return "unknown";
+    }
+}
+
+bool rk_sched_parse_policy(const char *name, rk_sched_policy_t *out)
+{
+    if (name == NULL || out == NULL) {
+        return false;
+    }
+    if (strcmp(name, "rr") == 0) {
+        *out = RK_POLICY_RR;
+        return true;
+    }
+    if (strcmp(name, "edf") == 0) {
+        *out = RK_POLICY_EDF;
+        return true;
+    }
+    if (strcmp(name, "ucb") == 0) {
+        *out = RK_POLICY_UCB;
+        return true;
+    }
+    return false;
+}
+
+static uint32_t sched_pick_next(rk_sched_policy_t policy, uint32_t n_svc,
+                                uint32_t rr_cursor, int64_t now_ms,
+                                const uint32_t *visits, const int64_t *last_end_ms,
+                                const float *ema_util_s)
+{
+    if (policy == RK_POLICY_RR) {
+        return rr_cursor % n_svc;
+    }
+
+    /* Explore every slot once before greedy EDF/UCB scoring. */
+    for (uint32_t i = 0U; i < n_svc; i++) {
+        if (visits[i] == 0U) {
+            if (policy == RK_POLICY_EDF) {
+                uint32_t best = i;
+                for (uint32_t j = i + 1U; j < n_svc; j++) {
+                    if (visits[j] == 0U &&
+                        k_sched_slots[j].deadline_ms < k_sched_slots[best].deadline_ms) {
+                        best = j;
+                    }
+                }
+                return best;
+            }
+            return i;
+        }
+    }
+
+    if (policy == RK_POLICY_EDF) {
+        bool any_ready = false;
+        uint32_t best_ready = 0U;
+        int64_t best_slack = 0;
+        for (uint32_t i = 0U; i < n_svc; i++) {
+            int64_t age = now_ms - last_end_ms[i];
+            if (age >= (int64_t)(k_sched_slots[i].deadline_ms / 2U)) {
+                int64_t due = last_end_ms[i] + (int64_t)k_sched_slots[i].deadline_ms;
+                int64_t slack = due - (now_ms + (int64_t)k_sched_slots[i].dwell_ms);
+                if (!any_ready || slack < best_slack) {
+                    any_ready = true;
+                    best_slack = slack;
+                    best_ready = i;
+                }
+            }
+        }
+        if (any_ready) {
+            return best_ready;
+        }
+        /* Wait-free fallback: highest normalized revisit ratio (no 1 ms SDR spin). */
+        uint32_t best = 0U;
+        float best_ratio = -1.0f;
+        for (uint32_t i = 0U; i < n_svc; i++) {
+            float ratio = (float)(now_ms - last_end_ms[i]) / (float)k_sched_slots[i].deadline_ms;
+            if (ratio > best_ratio) {
+                best_ratio = ratio;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /* RK_POLICY_UCB: UCB1 utility-per-second + soft deadline pressure. */
+    uint32_t total_visits = 0U;
+    for (uint32_t i = 0U; i < n_svc; i++) {
+        total_visits += visits[i];
+    }
+    float log_tot = logf((float)(total_visits + 1U));
+    uint32_t best = 0U;
+    float best_score = -1.0f;
+    for (uint32_t i = 0U; i < n_svc; i++) {
+        float age_ratio = (float)(now_ms - last_end_ms[i]) / (float)k_sched_slots[i].deadline_ms;
+        float pressure = (age_ratio > 0.5f) ? (age_ratio - 0.5f) * 4.0f : 0.0f;
+        float ucb = 0.5f * sqrtf(log_tot / (float)visits[i]);
+        float score = ema_util_s[i] + ucb + pressure;
+        if (score > best_score) {
+            best_score = score;
+            best = i;
+        }
+    }
+    return best;
+}
+
+bool rk_sched_selftest(rk_sched_selftest_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+
+    rk_sched_policy_t p = RK_POLICY_RR;
+    out->parse_ok = rk_sched_parse_policy("rr", &p) && (p == RK_POLICY_RR) &&
+                    rk_sched_parse_policy("edf", &p) && (p == RK_POLICY_EDF) &&
+                    rk_sched_parse_policy("ucb", &p) && (p == RK_POLICY_UCB) &&
+                    !rk_sched_parse_policy("bad", &p);
+
+    uint32_t visits[4] = {0};
+    int64_t last_end[4] = {0};
+    float ema[4] = {0};
+
+    out->rr_order_ok = (sched_pick_next(RK_POLICY_RR, 4U, 0U, 0, visits, last_end, ema) == 0U) &&
+                       (sched_pick_next(RK_POLICY_RR, 4U, 1U, 0, visits, last_end, ema) == 1U) &&
+                       (sched_pick_next(RK_POLICY_RR, 4U, 5U, 0, visits, last_end, ema) == 1U);
+
+    /* Unvisited EDF picks shortest deadline (slot 1: sdr_rx 1500 ms). */
+    bool edf0 = (sched_pick_next(RK_POLICY_EDF, 4U, 0U, 0, visits, last_end, ema) == 1U);
+    visits[0] = visits[1] = visits[2] = visits[3] = 1U;
+    last_end[0] = 2000; last_end[1] = 2100; last_end[2] = 0; last_end[3] = 1500;
+    /* At t=3600, slot 2 (ble_rx, dl 4000) has age 3600 >= 2000 and slack 4000-(3600+400)=0. */
+    uint32_t edf_pick = sched_pick_next(RK_POLICY_EDF, 4U, 0U, 3600, visits, last_end, ema);
+    out->edf_urgency_ok = edf0 && (edf_pick == 2U);
+
+    /* UCB visits unvisited slot 3 first, then exploits highest empirical utility. */
+    visits[0] = 1U; visits[1] = 1U; visits[2] = 1U; visits[3] = 0U;
+    bool ucb_exp = (sched_pick_next(RK_POLICY_UCB, 4U, 0U, 100, visits, last_end, ema) == 3U);
+    visits[3] = 10U; visits[0] = 10U; visits[1] = 10U; visits[2] = 10U;
+    last_end[0] = 100; last_end[1] = 100; last_end[2] = 100; last_end[3] = 100;
+    ema[0] = 1.0f; ema[1] = 9.0f; ema[2] = 0.5f; ema[3] = 1.2f;
+    bool ucb_exploit = (sched_pick_next(RK_POLICY_UCB, 4U, 0U, 200, visits, last_end, ema) == 1U);
+    out->ucb_explore_ok = ucb_exp && ucb_exploit;
+
+    /* Deadline miss math: elapsed revisit > slot deadline. */
+    int64_t revisit = 1600;
+    out->deadline_track_ok = (revisit > (int64_t)k_sched_slots[1].deadline_ms);
+
+    out->ok = out->parse_ok && out->rr_order_ok && out->edf_urgency_ok &&
+              out->ucb_explore_ok && out->deadline_track_ok;
+    return out->ok;
+}
+
+esp_err_t rk_sched_run(rk_sched_policy_t policy, uint32_t budget_ms,
+                       bool include_cell, rk_sched_exec_fn_t exec_fn,
+                       void *ctx, rk_sched_summary_t *out)
+{
+    if (out == NULL || exec_fn == NULL || budget_ms < 5000U || budget_ms > 30000U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    out->policy = policy;
+    out->include_cell = include_cell;
+    out->budget_ms = budget_ms;
+
+    const uint32_t n_svc = include_cell ? 6U : 4U;
+    uint32_t visits[RK_SCHED_MAX_SERVICES] = {0};
+    int64_t last_end_ms[RK_SCHED_MAX_SERVICES] = {0};
+    float ema_util_s[RK_SCHED_MAX_SERVICES] = {0};
+
+    radio_hal_mem_t mem_start;
+    radio_hal_get_mem(&mem_start);
+    out->heap_start = mem_start.heap_int_free;
+    bool guard_ok = mem_start.guard.all_ok;
+
+    int64_t t_start_us = esp_timer_get_time();
+    uint32_t rr_cursor = 0U;
+
+    while (true) {
+        int64_t now_ms = (esp_timer_get_time() - t_start_us) / 1000LL;
+        if (now_ms >= (int64_t)budget_ms) {
+            break;
+        }
+        uint32_t idx = sched_pick_next(policy, n_svc, rr_cursor, now_ms,
+                                       visits, last_end_ms, ema_util_s);
+        rr_cursor++;
+
+        uint32_t dwell_ms = k_sched_slots[idx].dwell_ms;
+        int64_t step_t0_us = esp_timer_get_time();
+        rk_sched_step_result_t st = {0};
+        bool step_ok = exec_fn(idx, dwell_ms, &st, ctx);
+        int64_t step_t1_us = esp_timer_get_time();
+
+        int64_t end_ms = (step_t1_us - t_start_us) / 1000LL;
+        int64_t step_wall_ms = (step_t1_us - step_t0_us) / 1000LL;
+        uint32_t actual_dwell = st.executed ? st.dwell_ms : 0U;
+        uint32_t ov_ms = (step_wall_ms > (int64_t)actual_dwell)
+                             ? (uint32_t)(step_wall_ms - (int64_t)actual_dwell)
+                             : 0U;
+
+        out->total_steps++;
+        out->svc_steps[idx]++;
+        out->active_dwell_ms += actual_dwell;
+        out->overhead_ms += ov_ms;
+        out->utility_sum_x100 += st.utility_x100;
+        out->ramp_hits += st.ramp_hits;
+        if (!st.guard_ok || !step_ok) {
+            guard_ok = guard_ok && st.guard_ok;
+        }
+
+        int64_t revisit_ms = end_ms - last_end_ms[idx];
+        if (revisit_ms > (int64_t)k_sched_slots[idx].deadline_ms) {
+            out->deadline_misses++;
+            out->svc_misses[idx]++;
+        }
+
+        float step_s = (step_wall_ms > 0) ? ((float)step_wall_ms / 1000.0f) : 0.001f;
+        float inst_util_s = ((float)st.utility_x100 / 100.0f) / step_s;
+        if (visits[idx] == 0U) {
+            ema_util_s[idx] = inst_util_s;
+        } else {
+            ema_util_s[idx] = 0.7f * ema_util_s[idx] + 0.3f * inst_util_s;
+        }
+        visits[idx]++;
+        last_end_ms[idx] = end_ms;
+    }
+
+    radio_hal_mem_t mem_end;
+    radio_hal_get_mem(&mem_end);
+    out->elapsed_ms = (uint32_t)((esp_timer_get_time() - t_start_us) / 1000LL);
+    out->heap_end = mem_end.heap_int_free;
+    out->heap_delta = (int32_t)((int64_t)mem_end.heap_int_free - (int64_t)mem_start.heap_int_free);
+    out->guard_ok = guard_ok && mem_end.guard.all_ok;
+    out->ok = out->guard_ok && (out->ramp_hits == 0U) && (out->total_steps > 0U);
+    return ESP_OK;
 }

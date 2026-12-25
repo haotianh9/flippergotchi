@@ -15,7 +15,6 @@ FORBIDDEN_TX_SUBSTRINGS = (
     "esp_wifi_80211_tx",
     "esp_sdr_dac_",
     "esp_sdr_tx_",
-    "esp_wifi_connect",
 )
 MUTABLE_STATIC_ARRAY_RE = re.compile(
     r"static\s+(?!const\b)(?:float|double|uint32_t|int32_t|uint16_t|int16_t|uint8_t|int8_t)\s+\w+\s*\["
@@ -44,7 +43,7 @@ class TestR8CellCompatContract(unittest.TestCase):
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:0 LTE_RX:0 FLAGS:CSI,SDR", fc_c)
         self.assertIn("FGRADIO ERR MODE_UNSUPPORTED", fc_c)
 
-        self.assertIn("fw=unified-r8-3", main_c)
+        self.assertIn("fw=unified-r9-0", main_c)
         self.assertIn("fc_cell_scan_bridge", main_c)
         self.assertIn("fc_cell_selftest_bridge", main_c)
 

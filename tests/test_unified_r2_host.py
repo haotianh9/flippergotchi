@@ -153,18 +153,33 @@ class TestUnifiedR2StaticGuards(unittest.TestCase):
 
     def test_no_tx_symbols_in_unified_sources(self) -> None:
         unified = ROOT / "firmware" / "esp32_firmware" / "unified"
-        forbidden = (
+        # Raw SDR DAC TX and raw 802.11 injection remain strictly forbidden everywhere.
+        always_forbidden = (
             "force_tx_gain",
             "rom_pbus_xpd_tx_on",
             "esp_wifi_80211_tx",
             "esp_sdr_dac_",
             "esp_sdr_tx_",
-            "esp_wifi_connect",
         )
+        # Standard public-IDF connect/adv APIs are allowed ONLY under CONFIG_FG_LAB_TX_ENABLE
+        # and gated by fg_tx_gate_check().
+        lab_only = ("esp_wifi_connect", "ble_gap_adv_start")
         for path in unified.rglob("*.c"):
             text = path.read_text(encoding="utf-8")
-            for sym in forbidden:
+            for sym in always_forbidden:
                 self.assertNotIn(sym, text, f"forbidden TX symbol {sym} found in {path}")
+            for sym in lab_only:
+                if sym in text:
+                    self.assertIn(
+                        "CONFIG_FG_LAB_TX_ENABLE",
+                        text,
+                        f"{sym} in {path} must be guarded by CONFIG_FG_LAB_TX_ENABLE",
+                    )
+                    self.assertIn(
+                        "fg_tx_gate_check(",
+                        text,
+                        f"{sym} in {path} must be gated by fg_tx_gate_check()",
+                    )
 
     def test_flipper_compat_protocol_strings(self) -> None:
         fc = (
