@@ -39,12 +39,24 @@ typedef struct {
 } fc_cell_selftest_result_t;
 
 typedef struct {
+    uint32_t steps;
+    uint32_t duty_x10;
+    uint32_t ov_x10;
+    uint32_t misses;
+    uint32_t util;
+    uint32_t ramp;
+    bool guard_ok;
+} fc_sched_result_t;
+
+typedef struct {
     void (*write_bytes)(const void *data, size_t len, void *ctx);
     void (*write_str)(const char *s, void *ctx);
     bool (*poll_stop)(void *ctx); /* returns true if stopscan/fgradio stop arrived */
     bool (*cell_scan_fn)(bool is_nr, uint32_t freq_mhz, uint32_t bursts,
                          fc_cell_scan_result_t *out, void *ctx);
     bool (*cell_selftest_fn)(fc_cell_selftest_result_t *out, void *ctx);
+    bool (*sched_run_fn)(const char *policy, uint32_t budget_ms, const char *profile,
+                         fc_sched_result_t *out, void *ctx);
     void *ctx;
 } flipper_compat_io_t;
 

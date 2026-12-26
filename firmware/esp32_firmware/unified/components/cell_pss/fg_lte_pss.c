@@ -477,18 +477,16 @@ bool fg_lte_e2e_selftest(fg_lte_e2e_selftest_t *out)
     const size_t det_bytes = fg_lte_rx_scratch_bytes();
     const size_t mib_bytes = fg_lte_mib_scratch_bytes();
     uint8_t *det_buf = (uint8_t *)malloc(det_bytes);
-    uint8_t *mib_buf = (uint8_t *)malloc(mib_bytes);
     float *tx_re = (float *)malloc(FG_LTE_PBCH_BURST_SYMS * sizeof(float));
     float *tx_im = (float *)malloc(FG_LTE_PBCH_BURST_SYMS * sizeof(float));
     float *eq_re = (float *)malloc(FG_LTE_PBCH_FRAME_SYMS * sizeof(float));
     float *eq_im = (float *)malloc(FG_LTE_PBCH_FRAME_SYMS * sizeof(float));
-    if (!det_buf || !mib_buf || !tx_re || !tx_im || !eq_re || !eq_im) {
-        free(det_buf); free(mib_buf); free(tx_re); free(tx_im); free(eq_re); free(eq_im);
+    if (!det_buf || !tx_re || !tx_im || !eq_re || !eq_im) {
+        free(det_buf); free(tx_re); free(tx_im); free(eq_re); free(eq_im);
         return false;
     }
 
     fg_phy_scratch_t det_sc = {.ptr = det_buf, .len_bytes = det_bytes, .align_bytes = 4U};
-    fg_phy_scratch_t mib_sc = {.ptr = mib_buf, .len_bytes = mib_bytes, .align_bytes = 4U};
     pss_scratch_layout_t *ws = (pss_scratch_layout_t *)det_buf;
     memset(ws->cap_re, 0, n_sig * sizeof(float));
     memset(ws->cap_im, 0, n_sig * sizeof(float));
@@ -526,7 +524,13 @@ bool fg_lte_e2e_selftest(fg_lte_e2e_selftest_t *out)
             cur_off += cp + FG_LTE_PSS_FFT_LEN;
         }
     }
+    free(tx_re);
+    free(tx_im);
+    tx_re = NULL;
+    tx_im = NULL;
 
+    bool extracted = false;
+    float nvar = 0.05f;
     if (ok_syn) {
         /* Apply flat phase rotation exp(j*0.7) + mild PRNG noise. */
         const float cr = cosf(0.7f), ci = sinf(0.7f);
@@ -550,19 +554,9 @@ bool fg_lte_e2e_selftest(fg_lte_e2e_selftest_t *out)
                     sr.detected && sr.pci == pci && sr.subframe == 0U) {
                     out->sss_ok = true;
                     out->pci = sr.pci;
-                    float nvar = 0.05f;
-                    if (fg_lte_pbch_extract_ofdm(ws->cap_re, ws->cap_im, n_sig,
-                                                 pr.peak_index, sr.pci,
-                                                 eq_re, eq_im, &nvar, &det_sc)) {
-                        fg_lte_mib_result_t mr;
-                        if (fg_lte_pbch_decode(eq_re, eq_im, FG_LTE_PBCH_FRAME_SYMS,
-                                               sr.pci, nvar, -1, &mib_sc, &mr) &&
-                            mr.decoded && mr.sfn == sfn && mr.dl_bw_x10_mhz == bw_x10) {
-                            out->mib_ok = true;
-                            out->sfn = mr.sfn;
-                            out->dl_bw_x10_mhz = mr.dl_bw_x10_mhz;
-                        }
-                    }
+                    extracted = fg_lte_pbch_extract_ofdm(ws->cap_re, ws->cap_im, n_sig,
+                                                         pr.peak_index, sr.pci,
+                                                         eq_re, eq_im, &nvar, &det_sc);
                 }
             }
         }
@@ -577,9 +571,31 @@ bool fg_lte_e2e_selftest(fg_lte_e2e_selftest_t *out)
     fg_lte_pss_result_t npr;
     out->neg_ok = (fg_lte_pss_detect(ws->cap_re, ws->cap_im, n_sig, &det_sc, &npr) == FG_PHY_ERR_NO_SYNC) &&
                   !npr.detected;
+
+    /* Free rx_scratch BEFORE allocating mib_scratch to cut peak internal RAM. */
+    free(det_buf);
+    det_buf = NULL;
+
+    if (extracted) {
+        uint8_t *mib_buf = (uint8_t *)malloc(mib_bytes);
+        if (mib_buf != NULL) {
+            fg_phy_scratch_t mib_sc = {.ptr = mib_buf, .len_bytes = mib_bytes, .align_bytes = 4U};
+            fg_lte_mib_result_t mr;
+            if (fg_lte_pbch_decode(eq_re, eq_im, FG_LTE_PBCH_FRAME_SYMS,
+                                   out->pci, nvar, -1, &mib_sc, &mr) &&
+                mr.decoded && mr.sfn == sfn && mr.dl_bw_x10_mhz == bw_x10) {
+                out->mib_ok = true;
+                out->sfn = mr.sfn;
+                out->dl_bw_x10_mhz = mr.dl_bw_x10_mhz;
+            }
+            free(mib_buf);
+        }
+    }
+
     out->ok = out->pss_ok && out->sss_ok && out->mib_ok && out->neg_ok;
     out->elapsed_us = esp_timer_get_time() - t0;
 
-    free(det_buf); free(mib_buf); free(tx_re); free(tx_im); free(eq_re); free(eq_im);
+    free(eq_re);
+    free(eq_im);
     return out->ok;
 }

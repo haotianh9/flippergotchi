@@ -106,6 +106,21 @@ class TestRunR8Soak(unittest.TestCase):
             summary = json.loads((out_dir / "soak_summary.json").read_text(encoding="utf-8"))
             self.assertTrue(summary["passed"])
 
+    def test_auto_arm_disarm_before_soak_flags(self) -> None:
+        args_def = soak.parse_args([])
+        self.assertTrue(args_def.disarm_before_soak)
+        self.assertFalse(args_def.restore_auto)
+        args_opt = soak.parse_args(["--no-disarm-before-soak", "--restore-auto"])
+        self.assertFalse(args_opt.disarm_before_soak)
+        self.assertTrue(args_opt.restore_auto)
+
+    def test_boot_id_scientific_hex_kept_as_string(self) -> None:
+        rec = soak.parse_soak_line("  < UINFO fw=unified-r9-4 boot_id=82e07587 guard_ok=1")
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec[1]["boot_id"], "82e07587")
+        self.assertIsInstance(rec[1]["boot_id"], str)
+
 
 if __name__ == "__main__":
     unittest.main()

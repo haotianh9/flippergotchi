@@ -8,13 +8,13 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 
 | Location | Responsibility |
 | --- | --- |
-| [firmware/flipper_app/](firmware/flipper_app/README.md) | FAP (`flippergotchi.fap`), operator UI, action catalog (incl. `SDRTx`/`LabArm`/`LabDisarm`/`ESPBoot`/`ESPPwr`), UART/dual-CDC bridge, storage, telemetry and policy |
+| [firmware/flipper_app/](firmware/flipper_app/README.md) | FAP (`flippergotchi.fap`), operator UI, action catalog (incl. `R9Sched`/`SDRTx`/`LabArm`/`LabDisarm`/`ESPBoot`/`ESPPwr`), UART/dual-CDC bridge, storage, telemetry and policy |
 | `firmware/esp32_firmware/ESP32Marauder/` | Ignored working clone of the pinned owned fork; existing Wi-Fi image, not the clean vendor reference |
 | [firmware/esp32_firmware/sdr_bridge/](firmware/esp32_firmware/sdr_bridge) | Owned overlay for the separate RX-only ESP-SDR image |
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 Unified Radio OS (12 components incl. `safety/` + clean-room `sdr_tx.{h,c}`; Field explicit-arm & Lab auto-arm profiles) — **`unified-r9-3` (`6d681bca...`, `864,816 B`) live** (`test_unified_r9` 14/14, `test_unified_r7` 14/14, 5/5 SDR TX waveforms, two-board S3→S2, 5/5 native `SDRTx`) |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 Unified Radio OS (12 components incl. `safety/` + clean-room `sdr_tx.{h,c}` + `lte_cell`/`nr_ssb` + `fgradio sched`; Field explicit-arm & Lab auto-arm profiles) — **`unified-r9-4` (`a675c273...`, `866,272 B`) live** (`heap_int_min=59,960 B`, `AUTO_ARM_PRESERVED: True`, `2472 MHz` S3→S2 `+21/+51/+47` codes, `N=5` A/B 15/15, `r9` 14/14, `r7` 14/14, 6/6 native incl. `R9Sched`/`SDRTx`) |
 
 Start with the [firmware index](firmware/README.md), [ESP32 firmware index](firmware/esp32_firmware/README.md), and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP

@@ -100,7 +100,7 @@ class TestR7IntegrationAndSafetyGuards(unittest.TestCase):
         self.assertIn('"lte_rx"', obs_c)
         self.assertIn('"nr_rx"', obs_c)
 
-        self.assertIn("fw=unified-r9-3", main_c)
+        self.assertIn("fw=unified-r9-4", main_c)
         self.assertIn("sdr_rx_capture_cb", main_c)
         self.assertIn("8542U", main_c)
         self.assertIn("4271U", main_c)

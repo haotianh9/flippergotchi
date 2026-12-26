@@ -30,6 +30,7 @@ from typing import Any
 PROTECTED_PREFIXES = (
     ".git",
     "vendor",
+    "private",
     "tmp/esp_flasher",
     "release/esp_flasher",
     "experiments/device_archive",

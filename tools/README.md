@@ -76,7 +76,7 @@ python tools/run_flippergotchi_action.py --port COM5 --action APScan
 python tools/export_walk_survey.py --port COM5 --session 524
 ```
 
-## SDR, RF Benchmark & Unified S3 Test Drivers (16)
+## SDR, RF Benchmark & Unified S3 Test Drivers (18)
 
 | Script | Role |
 | --- | --- |
@@ -96,6 +96,8 @@ python tools/export_walk_survey.py --port COM5 --session 524
 | `test_unified_r9.py` | Host driver and offline transcript grader for R9 Lab TX safety gate, `USCHED`, and R9-2 cell E2E/sweep/`join -s` (redacts SSID/BSSID) |
 | `run_r8_soak.py` | Reusable R8 multi-service endurance soak runner & offline grader (`--port`, `--direct-port`, `--minutes`, `--log`, `--dry-run`; aggregate `U*` only) |
 | `test_sdr_tx_trial.py` | Host runner, two-board S2 RF verifier, and 11-check grader for fail-closed S3 SDR DAC TX (`2437 MHz gain=0` open-bench safe) |
+| `test_ota_cell_loopback.py` | Two-board 2.4 GHz ISM bench RF loopback decoder for S3 `lte_cell`/`nr_ssb` TX → S2 `CAP16` RX (CFO sweep + clean-room detectors) |
+| `run_r9_ab_stats.py` | Statistical multi-block R9 scheduler A/B runner (bootstrap 95% CI + exact paired permutation tests, sanitized aggregates) |
 
 ```powershell
 # Grade Unified S3 Radio OS live over CH343 or Flipper dual-CDC bridge
@@ -106,19 +108,20 @@ python -B tools/test_unified_r7.py --port COM6 --cell
 
 `preserve_private_evidence.py` backs up local evidence and all reachable Git refs to protected local storage, verifies an independent recovery mirror, and restores only absent ignored raw files, bulk historical private evidence into `private/recovered-history/`, or explicitly selected historical files into `private/recovered/`. It does not push, rewrite history, delete or overwrite files. Follow [the preservation procedure](../docs/publication_privacy.md#local-preservation-before-sync-or-history-rewrite) before syncing cleanup commits. Do not add the backup to Git.
 
-## Verification, Integrity & Fixtures (7)
+## Verification, Integrity & Fixtures (8)
 
 | Script | Role |
 | --- | --- |
+| `audit_public_release.py` | Read-only privacy triage scanner for tracked files and optional history (prints no matched values) |
 | `check_doc_links.py` | Check tracked Markdown inline links and known stale path literals |
 | `check_no_secrets.py` | Scan tracked or staged text files for likely Wi-Fi credentials |
 | `check_reward_parity.py` | Verify `analysis/reward_config.py` matches the shipped C scheduler constants |
-| `clean_workspace.py` | Safe workspace hygiene reporter/cleaner (`--dry-run` default; `--apply` removes `__pycache__/` & empty untracked dirs; protects `vendor/`, `tmp/esp_flasher/`, `release/esp_flasher/`, `experiments/device_archive/`, tracked files) |
+| `clean_workspace.py` | Safe workspace hygiene reporter/cleaner (`--dry-run` default; `--apply` removes `__pycache__/` & empty untracked dirs; protects `vendor/`, `tmp/esp_flasher/`, `release/esp_flasher/`, `experiments/device_archive/`, `private/`, tracked files) |
 | `verify_evidence_manifest.py` | Verify a `run_info.json` manifest and its artifact checksums |
 | `verify_walk_manifest.py` | Verify a portable Walk Survey export bundle |
 | `make_test_fixture.py` | Regenerate the synthetic, credential-free fixture under `tests/fixtures/minimal_run/` |
 
-*(7 integrity/fixture scripts total; 4 + 7 + 8 + 11 + 16 + 7 = 53 scripts.)*
+*(8 integrity/fixture scripts total; 4 + 7 + 8 + 11 + 18 + 8 + 1 preservation = 57 scripts.)*
 
 ```powershell
 python tools/check_doc_links.py

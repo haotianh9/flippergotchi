@@ -223,7 +223,7 @@ static void cmd_uinfo(void)
     bool lab_tx = fg_tx_gate_is_build_enabled();
     bool sdr_tx = fg_tx_gate_is_sdr_tx_enabled();
     bool auto_tx = fg_tx_gate_is_auto_arm_enabled();
-    replyf("UINFO fw=unified-r9-3 target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d ble=%d"
+    replyf("UINFO fw=unified-r9-4 target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
@@ -1118,16 +1118,21 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
                 out->best_corr = pr.corr_mag;
                 out->crc32 = dctx.crc32;
                 out->status = (int)FG_PHY_OK;
-                /* Attempt live OFDM PBCH/MIB decode with transient heap scratch. */
+                /* Extract PBCH OFDM symbols, free rx_scratch/cap buffers BEFORE mib_buf. */
                 float *eq_re = (float *)malloc(FG_LTE_PBCH_FRAME_SYMS * sizeof(float));
                 float *eq_im = (float *)malloc(FG_LTE_PBCH_FRAME_SYMS * sizeof(float));
-                size_t mib_len = fg_lte_mib_scratch_bytes();
-                uint8_t *mib_buf = (uint8_t *)malloc(mib_len);
-                if (eq_re && eq_im && mib_buf) {
-                    float nvar = 0.1f;
-                    if (fg_lte_pbch_extract_ofdm(cap_re, cap_im, dctx.dec_got,
-                                                 pr.peak_index, pci,
-                                                 eq_re, eq_im, &nvar, &scratch)) {
+                float nvar = 0.1f;
+                bool extracted = (eq_re && eq_im) &&
+                                 fg_lte_pbch_extract_ofdm(cap_re, cap_im, dctx.dec_got,
+                                                          pr.peak_index, pci,
+                                                          eq_re, eq_im, &nvar, &scratch);
+                free(sbuf); sbuf = NULL;
+                free(cap_re); cap_re = NULL;
+                free(cap_im); cap_im = NULL;
+                if (extracted) {
+                    size_t mib_len = fg_lte_mib_scratch_bytes();
+                    uint8_t *mib_buf = (uint8_t *)malloc(mib_len);
+                    if (mib_buf != NULL) {
                         fg_phy_scratch_t msc = {.ptr = mib_buf, .len_bytes = mib_len, .align_bytes = 4U};
                         fg_lte_mib_result_t mr;
                         if (fg_lte_pbch_decode(eq_re, eq_im, FG_LTE_PBCH_FRAME_SYMS,
@@ -1136,11 +1141,11 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
                             out->sfn = mr.sfn;
                             out->bw_or_scs = mr.dl_bw_x10_mhz;
                         }
+                        free(mib_buf);
                     }
                 }
                 free(eq_re);
                 free(eq_im);
-                free(mib_buf);
                 break;
             }
         } else {
@@ -1160,16 +1165,21 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
                 out->best_corr = nr.pss_corr;
                 out->crc32 = dctx.crc32;
                 out->status = (int)FG_PHY_OK;
-                /* Attempt live NR OFDM PBCH/MIB Polar decode with transient heap scratch. */
+                /* Extract NR PBCH OFDM symbols, free rx_scratch/cap buffers BEFORE mib_buf. */
                 float *eq_re = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
                 float *eq_im = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
-                size_t mib_len = fg_nr_mib_scratch_bytes();
-                uint8_t *mib_buf = (uint8_t *)malloc(mib_len);
-                if (eq_re && eq_im && mib_buf) {
-                    float nvar = 0.1f;
-                    if (fg_nr_pbch_extract_ofdm(cap_re, cap_im, dctx.dec_got,
-                                                nr.peak_index, nr.pci,
-                                                eq_re, eq_im, &nvar, &scratch)) {
+                float nvar = 0.1f;
+                bool extracted = (eq_re && eq_im) &&
+                                 fg_nr_pbch_extract_ofdm(cap_re, cap_im, dctx.dec_got,
+                                                         nr.peak_index, nr.pci,
+                                                         eq_re, eq_im, &nvar, &scratch);
+                free(sbuf); sbuf = NULL;
+                free(cap_re); cap_re = NULL;
+                free(cap_im); cap_im = NULL;
+                if (extracted) {
+                    size_t mib_len = fg_nr_mib_scratch_bytes();
+                    uint8_t *mib_buf = (uint8_t *)malloc(mib_len);
+                    if (mib_buf != NULL) {
                         fg_phy_scratch_t msc = {.ptr = mib_buf, .len_bytes = mib_len, .align_bytes = 4U};
                         fg_nr_mib_result_t mr;
                         if (fg_nr_pbch_decode(eq_re, eq_im, nr.pci, nvar, &msc, &mr) && mr.decoded) {
@@ -1177,11 +1187,11 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
                             out->sfn = mr.sfn;
                             out->bw_or_scs = mr.scs_common_khz;
                         }
+                        free(mib_buf);
                     }
                 }
                 free(eq_re);
                 free(eq_im);
-                free(mib_buf);
                 break;
             }
         }
@@ -1722,7 +1732,7 @@ static void cmd_usdr_tx_caps(void)
            " ism_min_mhz=%u ism_max_mhz=%u ism_max_gain=%u oob_max_gain=%u"
            " max_samples=%u max_bursts=%u max_total_us=%u"
            " bands_4ghz_5ghz_hw_supported=0 rates=40,80"
-           " waveforms=cw,twotone,bpsk,lte_pss,nr_pss\n",
+           " waveforms=cw,twotone,bpsk,lte_pss,nr_pss,lte_cell,nr_ssb\n",
            fg_tx_gate_is_sdr_tx_enabled() ? 1 : 0,
            (unsigned)SDR_TX_FREQ_MIN_MHZ, (unsigned)SDR_TX_FREQ_MAX_MHZ,
            (unsigned)SDR_TX_ISM_MIN_MHZ, (unsigned)SDR_TX_ISM_MAX_MHZ,
@@ -2019,6 +2029,33 @@ static void cmd_usched(char *args)
            s.heap_start, s.heap_end, s.heap_delta, s.guard_ok ? 1 : 0);
 }
 
+static bool fc_sched_run_bridge(const char *policy, uint32_t budget_ms,
+                                const char *profile, fc_sched_result_t *out, void *ctx)
+{
+    (void)ctx;
+    rk_sched_policy_t pol = RK_POLICY_EDF;
+    if (!rk_sched_parse_policy(policy, &pol)) {
+        return false;
+    }
+    bool include_cell = (strcmp(profile, "6service") == 0);
+    rk_sched_summary_t s;
+    (void)rk_sched_run(pol, budget_ms, include_cell, rk_sched_exec_cb, NULL, &s);
+    if (out != NULL) {
+        out->steps = s.total_steps;
+        out->duty_x10 = (s.elapsed_ms > 0U)
+                            ? (uint32_t)(((uint64_t)s.active_dwell_ms * 1000ULL) / s.elapsed_ms)
+                            : 0U;
+        out->ov_x10 = (s.elapsed_ms > 0U)
+                          ? (uint32_t)(((uint64_t)s.overhead_ms * 1000ULL) / s.elapsed_ms)
+                          : 0U;
+        out->misses = s.deadline_misses;
+        out->util = s.utility_sum_x100;
+        out->ramp = s.ramp_hits;
+        out->guard_ok = s.guard_ok;
+    }
+    return s.ok;
+}
+
 static void cmd_ubootloader(char *args)
 {
     while (*args == ' ' || *args == '\t') {
@@ -2228,6 +2265,7 @@ void app_main(void)
         .poll_stop = uart_poll_stop,
         .cell_scan_fn = fc_cell_scan_bridge,
         .cell_selftest_fn = fc_cell_selftest_bridge,
+        .sched_run_fn = fc_sched_run_bridge,
         .ctx = NULL,
     };
     flipper_compat_init(&fc_io);

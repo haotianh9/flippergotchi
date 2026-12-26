@@ -25,6 +25,7 @@ typedef enum {
     FlipperGotchiTelemetryKindBleSummary,
     FlipperGotchiTelemetryKindCellSummary,
     FlipperGotchiTelemetryKindSdrTxSummary,
+    FlipperGotchiTelemetryKindR9SchedSummary,
 } FlipperGotchiTelemetryKind;
 
 typedef struct {
@@ -65,6 +66,15 @@ typedef struct {
     uint32_t sdr_tx_bursts;
     bool sdr_tx_pll_ok;
     long long sdr_tx_us;
+    char r9_policy[12];
+    char r9_profile[16];
+    uint32_t r9_steps;
+    uint32_t r9_duty_x10;
+    uint32_t r9_ov_x10;
+    uint32_t r9_misses;
+    uint32_t r9_util;
+    uint32_t r9_ramp;
+    bool r9_guard_ok;
     bool session_active;
     char status[FLIPPERGOTCHI_TELEMETRY_STATUS_SIZE];
     char detail[FLIPPERGOTCHI_TELEMETRY_DETAIL_SIZE];

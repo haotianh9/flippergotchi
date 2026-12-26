@@ -32,7 +32,7 @@ ufbt
 Arguments are passed via Flipper CLI `loader open "/ext/apps/GPIO/flippergotchi.fap" "<args>"`:
 
 - `bridge=1,baud=115200` — Dual-CDC transparent UART0 bridge (`CDC1`, skips `app_alloc()` and startup `stopscan`, suitable for `UBOOTLOADER` + `esptool`)
-- `action=<short_name>,autostart=1[,ch=<1..14>][,dwell=<ms>]` — Auto-launch a specific action (e.g., `BLEObs`, `LTEScan`, `NRScan`, `SDRSpec`, `SDRIQ`, `CSIPSum`, `ActScan`, `LabArm`, `LabDisarm`)
+- `action=<short_name>,autostart=1[,ch=<1..14>][,dwell=<ms>]` — Auto-launch a specific action (e.g., `BLEObs`, `LTEScan`, `NRScan`, `R9Sched`, `SDRSpec`, `SDRIQ`, `SDRTx`, `CSIPSum`, `ActScan`, `LabArm`, `LabDisarm`)
 - `stream=<sd_path>[,offset=<bytes>]` — Framed SD file export over host-stream CDC
 
 Utility actions in the `Utility` outer mode:

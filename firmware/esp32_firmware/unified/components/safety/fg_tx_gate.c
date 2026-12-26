@@ -29,18 +29,7 @@
 #define FG_LAB_AUTO_ARM_BUILT 0
 #endif
 
-typedef struct {
-    bool armed;
-    bool auto_arm_active;
-    uint32_t scope_mask;
-    uint32_t session_id;
-    int64_t deadline_us;
-    uint32_t arm_count;
-    uint32_t disarm_count;
-    uint32_t deny_count;
-    uint32_t expiry_count;
-    const char *last_reason;
-} fg_tx_gate_state_t;
+typedef fg_tx_gate_snapshot_t fg_tx_gate_state_t;
 
 static portMUX_TYPE s_gate_mux = portMUX_INITIALIZER_UNLOCKED;
 static fg_tx_gate_state_t s_gate = {
@@ -222,6 +211,26 @@ void fg_tx_gate_get_status(fg_tx_gate_status_t *out)
         out->remaining_ms = (uint32_t)((s_gate.deadline_us - now_us) / 1000LL);
     }
     out->last_reason = s_gate.last_reason ? s_gate.last_reason : "unknown";
+    portEXIT_CRITICAL(&s_gate_mux);
+}
+
+void fg_tx_gate_save(fg_tx_gate_snapshot_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    portENTER_CRITICAL(&s_gate_mux);
+    *out = s_gate;
+    portEXIT_CRITICAL(&s_gate_mux);
+}
+
+void fg_tx_gate_restore(const fg_tx_gate_snapshot_t *snap)
+{
+    if (snap == NULL) {
+        return;
+    }
+    portENTER_CRITICAL(&s_gate_mux);
+    s_gate = *snap;
     portEXIT_CRITICAL(&s_gate_mux);
 }
 

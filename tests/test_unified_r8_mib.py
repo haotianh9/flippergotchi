@@ -85,7 +85,7 @@ class TestR8BleSumAndSafetyGuards(unittest.TestCase):
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE", fc_c)
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:0 LTE_RX:0 FLAGS:CSI,SDR", fc_c)
 
-        self.assertIn("fw=unified-r9-3", main_c)
+        self.assertIn("fw=unified-r9-4", main_c)
         self.assertIn('"ULTE_MIB_SELFTEST"', main_c)
         for field in ("mib0_ok=", "mib1_ok=", "mib2_ok=", "neg_pci_ok=", "neg_crc_ok="):
             self.assertIn(field, main_c)

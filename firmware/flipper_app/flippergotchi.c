@@ -492,6 +492,7 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_sdr_actions[] = {
     FlipperGotchiActionKindBleObserver,
     FlipperGotchiActionKindLteScan,
     FlipperGotchiActionKindNrScan,
+    FlipperGotchiActionKindR9Sched,
 };
 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_discovery_actions[] = {
@@ -1956,6 +1957,8 @@ static const char*
         return "cell_summary";
     case FlipperGotchiTelemetryKindSdrTxSummary:
         return "sdr_tx_summary";
+    case FlipperGotchiTelemetryKindR9SchedSummary:
+        return "r9_sched_summary";
     default:
         return "unknown";
     }

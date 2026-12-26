@@ -319,7 +319,7 @@ class FlashS3ViaFlipperTest(unittest.TestCase):
             manifest_path = out_dir / "manifest.json"
             self.assertTrue(manifest_path.exists())
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            self.assertIn("unified-r9-3", data["firmware_version"])
+            self.assertIn("unified-r9-4", data["firmware_version"])
             self.assertEqual(data["profile"], "ble_lab_tx")
             self.assertIn("git_head", data)
             self.assertIn("esp_sdr_pin", data)

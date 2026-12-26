@@ -140,6 +140,11 @@ bool fg_nr_pbch_extract_ofdm(const float *sig_re, const float *sig_im, size_t n_
                              float out_syms_im[FG_NR_PBCH_QPSK_SYMS],
                              float *noise_var_out, fg_phy_scratch_t *scratch);
 
+/* Synthesize 4-symbol 3.84 MS/s NR SSB frame (PSS + PBCH + SSS/PBCH + PBCH = 1096 samples). */
+bool fg_nr_ssb_gen_frame(uint16_t pci, uint16_t sfn, uint8_t scs_khz,
+                         float *out_re, float *out_im,
+                         float *work_re, float *work_im);
+
 /* Full blind OFDM E2E selftest: synth 3.84 MS/s SSB -> PSS/SSS -> PBCH -> Polar MIB + noise. */
 bool fg_nr_e2e_selftest(fg_nr_e2e_selftest_t *out);
 

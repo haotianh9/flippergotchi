@@ -1,4 +1,4 @@
-"""Offline contract and safety tests for unified-r9-3 (Lab+SDR TX gate + R9 scheduler)."""
+"""Offline contract and safety tests for unified-r9-4 (low-RAM + cell/SSB TX + fgradio sched)."""
 
 from __future__ import annotations
 
@@ -39,6 +39,9 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
             "fg_tx_gate_disarm",
             "fg_tx_gate_is_sdr_tx_enabled",
             "fg_tx_gate_is_auto_arm_enabled",
+            "fg_tx_gate_save",
+            "fg_tx_gate_restore",
+            "fg_tx_gate_snapshot_t",
             "fg_tx_gate_selftest",
             "auto_arm_built",
             "auto_arm_active",
@@ -88,10 +91,18 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
             "SDR_TX_WF_BPSK",
             "SDR_TX_WF_LTE_PSS",
             "SDR_TX_WF_NR_PSS",
+            "SDR_TX_WF_LTE_CELL",
+            "SDR_TX_WF_NR_SSB",
+            "SDR_TX_LTE_CELL_BB_LEN 274U",
+            "SDR_TX_NR_SSB_BB_LEN   1096U",
+            "SDR_TX_WF_COUNT        7",
         ):
             self.assertIn(sym, sdr_tx_h)
         self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE", sdr_tx_c)
         self.assertIn("fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)", sdr_tx_c)
+        self.assertIn("fg_tx_gate_save(&snap)", sdr_tx_c)
+        self.assertIn("fg_tx_gate_restore(&snap)", sdr_tx_c)
+        self.assertIn("fg_nr_ssb_gen_frame(", sdr_tx_c)
         self.assertIn("RADIO_OWNER_SDR_TX", hal_h)
         self.assertIn('"SDR_TX"', hal_c)
         for bad in ("esp_sdr_dac_", "esp_sdr_tx_", "esp_wifi_80211_tx"):
@@ -107,6 +118,22 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         for cfg in (base, ble, lab, ble_lab):
             self.assertIn("CONFIG_FG_LAB_TX_ENABLE=y", cfg)
             self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE=y", cfg)
+        for line in (
+            "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4",
+            "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=6",
+            "CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=6",
+            "CONFIG_ESP_WIFI_RX_MGMT_BUF_NUM_DEF=3",
+        ):
+            self.assertIn(line, base)
+        for cfg in (ble, ble_lab):
+            for line in (
+                "CONFIG_BT_CTRL_BLE_SCAN_DUPL=n",
+                "CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=20",
+                "CONFIG_BT_CTRL_BLE_ADV_REPORT_DISCARD_THRSHOLD=5",
+                "CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=8",
+                "CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=4",
+            ):
+                self.assertIn(line, cfg)
         for cfg in (base, ble):
             self.assertNotIn("CONFIG_FG_LAB_TX_AUTO_ARM=y", cfg)
         for cfg in (lab, ble_lab):
@@ -171,7 +198,12 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         # Keep FGCAP backward-compatible.
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE", fc_c)
 
-        self.assertIn("fw=unified-r9-3", main_c)
+        self.assertIn("fw=unified-r9-4", main_c)
+        self.assertIn("waveforms=cw,twotone,bpsk,lte_pss,nr_pss,lte_cell,nr_ssb", main_c)
+        self.assertIn("fc_sched_run_bridge", main_c)
+        self.assertIn("sched_run_fn", fc_c)
+        self.assertIn('strncmp(line, "fgradio sched", 13)', fc_c)
+        self.assertIn("R9_SCHED POL:%s PROF:%s STEPS:", fc_c)
         self.assertIn("rx_only=%d lab_tx=%d", main_c)
         self.assertIn("sdr_tx=%d auto_tx=%d", main_c)
         self.assertIn("auto_arm=%d", main_c)

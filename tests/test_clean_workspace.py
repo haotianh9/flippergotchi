@@ -29,6 +29,8 @@ def _make_temp_repo(base: Path) -> Path:
     # Protected directories containing empty subdirs and __pycache__.
     for prot in (
         "vendor/sub/empty_dir",
+        "private/local_archive/empty_dir",
+        "private/local_archive/__pycache__",
         "tmp/esp_flasher/empty_dir",
         "release/esp_flasher/empty_dir",
         "experiments/device_archive/empty_dir",
@@ -83,6 +85,8 @@ class TestCleanWorkspace(unittest.TestCase):
             self.assertTrue((repo / "docs" / "__pycache__" / "keep.pyc").exists())
             self.assertTrue((repo / "vendor" / "sub" / "empty_dir").exists())
             self.assertTrue((repo / "vendor" / "sub" / "__pycache__").exists())
+            self.assertTrue((repo / "private" / "local_archive" / "empty_dir").exists())
+            self.assertTrue((repo / "private" / "local_archive" / "__pycache__").exists())
             self.assertTrue((repo / "tmp" / "esp_flasher" / "empty_dir").exists())
             self.assertTrue((repo / "release" / "esp_flasher" / "empty_dir").exists())
             self.assertTrue((repo / "experiments" / "device_archive" / "empty_dir").exists())

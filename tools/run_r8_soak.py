@@ -85,7 +85,8 @@ def parse_soak_line(line: str) -> tuple[str, dict[str, Any]] | None:
     for tok in parts[1:]:
         if "=" in tok:
             k, v = tok.split("=", 1)
-            fields[k] = _coerce_value(v)
+            # Keep hex/ID fields as raw strings so e.g. boot_id=82e07587 does not coerce to float inf.
+            fields[k] = v if k in ("boot_id", "cd0c", "cd0c_last") else _coerce_value(v)
     return cmd, fields
 
 
@@ -354,6 +355,9 @@ def _run_soak_on_serial(
     baud: int,
     minutes: float,
     out_dir: Path,
+    *,
+    disarm_before_soak: bool = True,
+    restore_auto: bool = False,
 ) -> SoakSummary:
     """Execute the timed R8 multi-service soak over an open UART port."""
     import serial  # type: ignore[import-not-found]
@@ -366,6 +370,7 @@ def _run_soak_on_serial(
     target_s = max(0.0, minutes * 60.0)
     t_start = time.monotonic()
     all_lines: list[str] = []
+    disarmed_auto = False
 
     with (
         serial.Serial(serial_port, baud, timeout=0.25) as ser,
@@ -377,7 +382,14 @@ def _run_soak_on_serial(
         time.sleep(0.25)
         ser.reset_input_buffer()
 
-        # Baseline checkpoint.
+        if disarm_before_soak:
+            pre_tx = _send_and_collect(ser, "UTX_STATUS", 1.5, log_fh, expect_prefixes=("UTX_STATUS",))
+            pre_recs = parse_soak_transcript(pre_tx)
+            if any(c == "UTX_STATUS" and f.get("armed") == 1 for c, f in pre_recs):
+                disarmed_auto = True
+                _send_and_collect(ser, "UTX_DISARM", 1.5, log_fh, expect_prefixes=("UTX_DISARM",))
+
+        # Baseline checkpoint (after optional auto-disarm so tx_always_disarmed holds).
         base_lines: list[str] = []
         for cmd, tout in BASELINE_COMMANDS:
             prefix = (cmd.split()[0],)
@@ -413,9 +425,13 @@ def _run_soak_on_serial(
             cp_fh.write(json.dumps(cp) + "\n")
             cp_fh.flush()
 
+        if restore_auto and disarmed_auto:
+            _send_and_collect(ser, "UTX_ARM confirm=1 auto=1", 1.5, log_fh, expect_prefixes=("UTX_ARM",))
+
     summary = evaluate_soak_transcript(all_lines, min_cycles=1)
     summary.metrics["elapsed_s"] = round(time.monotonic() - t_start, 3)
     summary.metrics["target_minutes"] = minutes
+    summary.metrics["disarmed_before_soak"] = disarmed_auto
     summary_path.write_text(json.dumps(asdict(summary), indent=2) + "\n", encoding="utf-8")
     return summary
 
@@ -427,10 +443,19 @@ def run_live_soak(
     baud: int,
     minutes: float,
     out_dir: Path,
+    disarm_before_soak: bool = True,
+    restore_auto: bool = False,
 ) -> SoakSummary:
     """Manage Flipper dual-CDC bridge if needed and run the live soak."""
     if direct_port:
-        return _run_soak_on_serial(direct_port, baud, minutes, out_dir)
+        return _run_soak_on_serial(
+            direct_port,
+            baud,
+            minutes,
+            out_dir,
+            disarm_before_soak=disarm_before_soak,
+            restore_auto=restore_auto,
+        )
 
     import flash_s3_via_flipper as fs3  # noqa: E402
 
@@ -448,7 +473,14 @@ def run_live_soak(
         fs3._safe_stop_storage(st)
         st = None
         cdc1 = fs3.wait_for_cdc1(timeout_s=10.0)
-        return _run_soak_on_serial(cdc1, baud, minutes, out_dir)
+        return _run_soak_on_serial(
+            cdc1,
+            baud,
+            minutes,
+            out_dir,
+            disarm_before_soak=disarm_before_soak,
+            restore_auto=restore_auto,
+        )
     finally:
         if opened_bridge:
             try:
@@ -494,6 +526,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--log", type=Path, help="Offline transcript log to grade instead of running live.")
     ap.add_argument("--min-cycles", type=int, default=1, help="Minimum cycles required when grading.")
     ap.add_argument("--dry-run", action="store_true", help="Print planned workload and exit 0.")
+    ap.add_argument(
+        "--disarm-before-soak",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Auto-issue UTX_DISARM before passive soak if armed=1 (default: true).",
+    )
+    ap.add_argument(
+        "--restore-auto",
+        action="store_true",
+        help="Restore UTX_ARM confirm=1 auto=1 at end if soak disarmed an auto-armed Lab build.",
+    )
     return ap.parse_args(argv)
 
 
@@ -519,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
         baud=args.baud,
         minutes=args.minutes,
         out_dir=args.out_dir,
+        disarm_before_soak=args.disarm_before_soak,
+        restore_auto=args.restore_auto,
     )
     print(json.dumps(asdict(summary), indent=2))
     return 0 if summary.passed else 1

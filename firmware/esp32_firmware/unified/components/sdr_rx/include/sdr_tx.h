@@ -36,6 +36,9 @@ extern "C" {
 #define SDR_TX_MAX_BURSTS     200U
 #define SDR_TX_MAX_TOTAL_US   100000U
 #define SDR_TX_PEAK_AMPLITUDE 360
+#define SDR_TX_LTE_CELL_BB_LEN 274U
+#define SDR_TX_NR_SSB_BB_LEN   1096U
+#define SDR_TX_WF_COUNT        7
 
 typedef enum {
     SDR_TX_WF_CW = 0,
@@ -43,6 +46,8 @@ typedef enum {
     SDR_TX_WF_BPSK = 2,
     SDR_TX_WF_LTE_PSS = 3,
     SDR_TX_WF_NR_PSS = 4,
+    SDR_TX_WF_LTE_CELL = 5,
+    SDR_TX_WF_NR_SSB = 6,
 } sdr_tx_waveform_t;
 
 typedef struct {

@@ -517,6 +517,72 @@ bool fg_nr_pbch_extract_ofdm(const float *sig_re, const float *sig_im, size_t n_
     return (out_pos == FG_NR_PBCH_QPSK_SYMS);
 }
 
+bool fg_nr_ssb_gen_frame(uint16_t pci, uint16_t sfn, uint8_t scs_khz,
+                         float *out_re, float *out_im,
+                         float *work_re, float *work_im)
+{
+    if (!out_re || !out_im || !work_re || !work_im || pci >= 1008U) {
+        return false;
+    }
+    const uint16_t nid1 = pci / 3U;
+    const uint8_t nid2 = (uint8_t)(pci % 3U);
+    const uint32_t stride = FG_NR_FFT_LEN + FG_NR_CP_LEN; /* 274 */
+    float *tx_re = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
+    float *tx_im = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
+    if (!tx_re || !tx_im) {
+        free(tx_re);
+        free(tx_im);
+        return false;
+    }
+
+    int8_t xp[127], x0[127], x1[127];
+    nr_build_mseq(xp, x0, x1);
+
+    uint8_t payload32[FG_NR_PBCH_PAYLOAD_BITS];
+    bool ok = nr_gen_pss(nid2, FG_NR_CP_LEN, false, xp,
+                         out_re, out_im, work_re, work_im) &&
+              fg_nr_mib_pack(sfn, scs_khz, 0U, 2U, 0U, 0U, 0U, 0U, 0U, 0U, payload32);
+
+    if (ok) {
+        fg_nr_pbch_encode(payload32, pci, tx_re, tx_im);
+        uint32_t in_pos = 0U;
+        uint32_t m0 = 15U * ((uint32_t)nid1 / 112U) + 5U * (uint32_t)nid2;
+        uint32_t m1 = (uint32_t)nid1 % 112U;
+        for (uint32_t sym = 1U; sym <= 3U; sym++) {
+            memset(work_re, 0, FG_NR_FFT_LEN * sizeof(float));
+            memset(work_im, 0, FG_NR_FFT_LEN * sizeof(float));
+            if (sym == 2U) {
+                for (uint32_t n = 0U; n < FG_NR_SEQ_LEN; n++) {
+                    int8_t d = (int8_t)(x0[(n + m0) % 127U] * x1[(n + m1) % 127U]);
+                    work_re[nr_subcarrier_bin(n)] = (float)d;
+                }
+            }
+            for (uint32_t k_idx = 0U; k_idx < 240U; k_idx++) {
+                if (sym == 2U && k_idx >= 48U && k_idx < 192U) continue;
+                if ((k_idx % 4U) == (pci % 4U)) continue;
+                uint32_t bin = nr_pbch_k_bin(k_idx);
+                work_re[bin] = tx_re[in_pos];
+                work_im[bin] = tx_im[in_pos];
+                in_pos++;
+            }
+            if (!nr_ifft256(work_re, work_im)) { ok = false; break; }
+            size_t sym_off = (size_t)sym * stride;
+            memcpy(&out_re[sym_off], &work_re[FG_NR_FFT_LEN - FG_NR_CP_LEN],
+                   FG_NR_CP_LEN * sizeof(float));
+            memcpy(&out_im[sym_off], &work_im[FG_NR_FFT_LEN - FG_NR_CP_LEN],
+                   FG_NR_CP_LEN * sizeof(float));
+            memcpy(&out_re[sym_off + FG_NR_CP_LEN], work_re,
+                   FG_NR_FFT_LEN * sizeof(float));
+            memcpy(&out_im[sym_off + FG_NR_CP_LEN], work_im,
+                   FG_NR_FFT_LEN * sizeof(float));
+        }
+    }
+
+    free(tx_re);
+    free(tx_im);
+    return ok;
+}
+
 bool fg_nr_e2e_selftest(fg_nr_e2e_selftest_t *out)
 {
     if (out == NULL) {
@@ -526,77 +592,32 @@ bool fg_nr_e2e_selftest(fg_nr_e2e_selftest_t *out)
     int64_t t0 = esp_timer_get_time();
 
     const uint16_t pci = 507U;
-    const uint16_t nid1 = pci / 3U;
-    const uint8_t nid2 = (uint8_t)(pci % 3U);
     const uint16_t sfn = 612U;
     const uint8_t scs = 15U;
     const size_t n_sig = 1280U;
     const size_t pss_cp_off = 64U;
-    const uint32_t stride = FG_NR_FFT_LEN + FG_NR_CP_LEN; /* 274 */
 
     const size_t det_bytes = fg_nr_rx_scratch_bytes();
     const size_t mib_bytes = fg_nr_mib_scratch_bytes();
     uint8_t *det_buf = (uint8_t *)malloc(det_bytes);
-    uint8_t *mib_buf = (uint8_t *)malloc(mib_bytes);
-    float *tx_re = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
-    float *tx_im = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
     float *eq_re = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
     float *eq_im = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
-    if (!det_buf || !mib_buf || !tx_re || !tx_im || !eq_re || !eq_im) {
-        free(det_buf); free(mib_buf); free(tx_re); free(tx_im); free(eq_re); free(eq_im);
+    if (!det_buf || !eq_re || !eq_im) {
+        free(det_buf); free(eq_re); free(eq_im);
         return false;
     }
 
     fg_phy_scratch_t det_sc = {.ptr = det_buf, .len_bytes = det_bytes, .align_bytes = 4U};
-    fg_phy_scratch_t mib_sc = {.ptr = mib_buf, .len_bytes = mib_bytes, .align_bytes = 4U};
     nr_scratch_layout_t *ws = (nr_scratch_layout_t *)det_buf;
     memset(ws->cap_re, 0, n_sig * sizeof(float));
     memset(ws->cap_im, 0, n_sig * sizeof(float));
 
-    int8_t xp[127], x0[127], x1[127];
-    nr_build_mseq(xp, x0, x1);
+    bool ok_syn = fg_nr_ssb_gen_frame(pci, sfn, scs,
+                                      &ws->cap_re[pss_cp_off], &ws->cap_im[pss_cp_off],
+                                      ws->work_re, ws->work_im);
 
-    uint8_t payload32[FG_NR_PBCH_PAYLOAD_BITS];
-    bool ok_syn = nr_gen_pss(nid2, FG_NR_CP_LEN, false, xp,
-                             &ws->cap_re[pss_cp_off], &ws->cap_im[pss_cp_off],
-                             ws->work_re, ws->work_im) &&
-                  fg_nr_mib_pack(sfn, scs, 0U, 2U, 0U, 0U, 0U, 0U, 0U, 0U, payload32);
-
-    if (ok_syn) {
-        fg_nr_pbch_encode(payload32, pci, tx_re, tx_im);
-        uint32_t in_pos = 0U;
-        uint32_t m0 = 15U * ((uint32_t)nid1 / 112U) + 5U * (uint32_t)nid2;
-        uint32_t m1 = (uint32_t)nid1 % 112U;
-        for (uint32_t sym = 1U; sym <= 3U; sym++) {
-            memset(ws->work_re, 0, FG_NR_FFT_LEN * sizeof(float));
-            memset(ws->work_im, 0, FG_NR_FFT_LEN * sizeof(float));
-            if (sym == 2U) {
-                for (uint32_t n = 0U; n < FG_NR_SEQ_LEN; n++) {
-                    int8_t d = (int8_t)(x0[(n + m0) % 127U] * x1[(n + m1) % 127U]);
-                    ws->work_re[nr_subcarrier_bin(n)] = (float)d;
-                }
-            }
-            for (uint32_t k_idx = 0U; k_idx < 240U; k_idx++) {
-                if (sym == 2U && k_idx >= 48U && k_idx < 192U) continue;
-                if ((k_idx % 4U) == (pci % 4U)) continue;
-                uint32_t bin = nr_pbch_k_bin(k_idx);
-                ws->work_re[bin] = tx_re[in_pos];
-                ws->work_im[bin] = tx_im[in_pos];
-                in_pos++;
-            }
-            if (!nr_ifft256(ws->work_re, ws->work_im)) { ok_syn = false; break; }
-            size_t sym_off = pss_cp_off + (size_t)sym * stride;
-            memcpy(&ws->cap_re[sym_off], &ws->work_re[FG_NR_FFT_LEN - FG_NR_CP_LEN],
-                   FG_NR_CP_LEN * sizeof(float));
-            memcpy(&ws->cap_im[sym_off], &ws->work_im[FG_NR_FFT_LEN - FG_NR_CP_LEN],
-                   FG_NR_CP_LEN * sizeof(float));
-            memcpy(&ws->cap_re[sym_off + FG_NR_CP_LEN], ws->work_re,
-                   FG_NR_FFT_LEN * sizeof(float));
-            memcpy(&ws->cap_im[sym_off + FG_NR_CP_LEN], ws->work_im,
-                   FG_NR_FFT_LEN * sizeof(float));
-        }
-    }
-
+    bool extracted = false;
+    float nvar = 0.05f;
     if (ok_syn) {
         const float cr = cosf(0.7f), ci = sinf(0.7f);
         uint32_t rng = 0x2468ace1U;
@@ -611,18 +632,9 @@ bool fg_nr_e2e_selftest(fg_nr_e2e_selftest_t *out)
             nr.detected && nr.pci == pci) {
             out->sync_ok = true;
             out->pci = nr.pci;
-            float nvar = 0.05f;
-            if (fg_nr_pbch_extract_ofdm(ws->cap_re, ws->cap_im, n_sig,
-                                        nr.peak_index, nr.pci,
-                                        eq_re, eq_im, &nvar, &det_sc)) {
-                fg_nr_mib_result_t mr;
-                if (fg_nr_pbch_decode(eq_re, eq_im, nr.pci, nvar, &mib_sc, &mr) &&
-                    mr.decoded && mr.sfn == sfn && mr.scs_common_khz == scs) {
-                    out->mib_ok = true;
-                    out->sfn = mr.sfn;
-                    out->scs_common_khz = mr.scs_common_khz;
-                }
-            }
+            extracted = fg_nr_pbch_extract_ofdm(ws->cap_re, ws->cap_im, n_sig,
+                                                nr.peak_index, nr.pci,
+                                                eq_re, eq_im, &nvar, &det_sc);
         }
     }
 
@@ -634,9 +646,30 @@ bool fg_nr_e2e_selftest(fg_nr_e2e_selftest_t *out)
     fg_nr_sync_result_t nnr;
     out->neg_ok = (fg_nr_sync_detect(ws->cap_re, ws->cap_im, n_sig, &det_sc, &nnr) == FG_PHY_ERR_NO_SYNC) &&
                   !nnr.detected;
+
+    /* Free rx_scratch BEFORE allocating mib_scratch to cut peak internal RAM. */
+    free(det_buf);
+    det_buf = NULL;
+
+    if (extracted) {
+        uint8_t *mib_buf = (uint8_t *)malloc(mib_bytes);
+        if (mib_buf != NULL) {
+            fg_phy_scratch_t mib_sc = {.ptr = mib_buf, .len_bytes = mib_bytes, .align_bytes = 4U};
+            fg_nr_mib_result_t mr;
+            if (fg_nr_pbch_decode(eq_re, eq_im, out->pci, nvar, &mib_sc, &mr) &&
+                mr.decoded && mr.sfn == sfn && mr.scs_common_khz == scs) {
+                out->mib_ok = true;
+                out->sfn = mr.sfn;
+                out->scs_common_khz = mr.scs_common_khz;
+            }
+            free(mib_buf);
+        }
+    }
+
     out->ok = out->sync_ok && out->mib_ok && out->neg_ok;
     out->elapsed_us = esp_timer_get_time() - t0;
 
-    free(det_buf); free(mib_buf); free(tx_re); free(tx_im); free(eq_re); free(eq_im);
+    free(eq_re);
+    free(eq_im);
     return out->ok;
 }

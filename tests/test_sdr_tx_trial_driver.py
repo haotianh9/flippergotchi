@@ -61,6 +61,14 @@ class TestSdrTxTrial(unittest.TestCase):
         self.assertTrue(ev.passed, ev.failures)
         self.assertTrue(ev.checks["two_board_rf_delta"])
 
+        # Also accepts >= 6 dB FFT delta criterion.
+        lines_db = _passing_1board_lines() + [
+            "  < S2_RF_CHECK base_peak=30.0 tx_peak=38.5 post_peak=30.5 delta_peak_db=8.5 return_to_baseline=1"
+        ]
+        ev_db = tx.evaluate_sdr_tx_transcript(lines_db, require_two_board=True)
+        self.assertTrue(ev_db.passed, ev_db.failures)
+        self.assertTrue(ev_db.checks["two_board_rf_delta"])
+
     def test_disarmed_leak_fails(self) -> None:
         lines = [l for l in _passing_1board_lines() if "TX_DISARMED" not in l]
         ev = tx.evaluate_sdr_tx_transcript(lines)

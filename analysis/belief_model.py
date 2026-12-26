@@ -69,6 +69,7 @@ ACTION_CLASS = {
     "LabArm": APSCAN,  # utility: arm fail-closed Lab TX safety gate (30s)
     "LabDisarm": APSCAN,  # utility: disarm fail-closed Lab TX safety gate
     "SDRTx": APSCAN,  # active contained-lab SDR DAC TX trial
+    "R9Sched": APSCAN,  # on-device R9 cross-radio multi-service scheduler run
     "APScan": APSCAN,
     "Beacon": BEACON,
     "Packet": PACKET,

@@ -81,6 +81,8 @@ typedef enum {
     FlipperGotchiActionKindLabTxDisarm,
     /** Contained-lab SDR DAC TX trial (requires armed fg_tx_gate sdr_tx scope). */
     FlipperGotchiActionKindSdrTxTrial,
+    /** On-device R9 cross-radio multi-service scheduler run. */
+    FlipperGotchiActionKindR9Sched,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
     FlipperGotchiActionKindHelp,

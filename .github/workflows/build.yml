@@ -38,6 +38,13 @@ jobs:
       - name: Run analysis regression self-tests
         if: always()
         run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Dry-run smoke checks for hardware runners
+        if: always()
+        run: |
+          python -B tools/run_r8_soak.py --dry-run --minutes 10
+          python -B tools/test_sdr_tx_trial.py --dry-run
+          python -B tools/run_r9_ab_stats.py --dry-run --blocks 5
+          python -B tools/test_ota_cell_loopback.py --dry-run
 
   ufbt-build:
     runs-on: ubuntu-latest

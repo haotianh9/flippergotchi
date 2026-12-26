@@ -1136,6 +1136,51 @@ bool flipper_compat_handle_line(char *line)
         return true;
     }
 
+    if (strncmp(line, "fgradio sched", 13) == 0 && (line[13] == '\0' || line[13] == ' ')) {
+        char *save = NULL;
+        char *pol = strtok_r(line + 13, " \t", &save);
+        char *ms_tok = strtok_r(NULL, " \t", &save);
+        char *prof = strtok_r(NULL, " \t", &save);
+        if (strtok_r(NULL, " \t", &save) != NULL) {
+            fc_write_str("FGRADIO ERR ARG\n");
+            return true;
+        }
+        const char *policy = (pol != NULL) ? pol : "edf";
+        const char *profile = (prof != NULL) ? prof : "6service";
+        unsigned long budget_ms = 15000UL;
+        if (ms_tok != NULL) {
+            char *end = NULL;
+            budget_ms = strtoul(ms_tok, &end, 10);
+            if (end == ms_tok || *end != '\0') {
+                fc_write_str("FGRADIO ERR ARG\n");
+                return true;
+            }
+        }
+        if ((strcmp(policy, "rr") != 0 && strcmp(policy, "edf") != 0 && strcmp(policy, "ucb") != 0) ||
+            (strcmp(profile, "4service") != 0 && strcmp(profile, "6service") != 0) ||
+            budget_ms < 5000UL || budget_ms > 30000UL) {
+            fc_write_str("FGRADIO ERR ARG\n");
+            return true;
+        }
+        if (s_io.sched_run_fn == NULL) {
+            fc_write_str("FGRADIO ERR UNSUPPORTED\n");
+            return true;
+        }
+        fc_sched_result_t sr;
+        memset(&sr, 0, sizeof(sr));
+        if (!s_io.sched_run_fn(policy, (uint32_t)budget_ms, profile, &sr, s_io.ctx)) {
+            fc_write_str("FGRADIO ERR BUSY\n");
+            return true;
+        }
+        fc_replyf("R9_SCHED POL:%s PROF:%s STEPS:%" PRIu32 " DUTY_X10:%" PRIu32
+                  " OV_X10:%" PRIu32 " MISSES:%" PRIu32 " UTIL:%" PRIu32
+                  " RAMP:%" PRIu32 " GUARD:%d\n",
+                  policy, profile, sr.steps, sr.duty_x10, sr.ov_x10,
+                  sr.misses, sr.util, sr.ramp, sr.guard_ok ? 1 : 0);
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+        return true;
+    }
+
     if (strcmp(line, "fgradio status") == 0) {
         fc_replyf("FGRADIO MODE:%s STATE:READY\n", flipper_compat_mode_name());
         return true;

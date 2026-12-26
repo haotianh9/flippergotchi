@@ -55,6 +55,19 @@ typedef struct {
     bool fault_disarm_ok;
 } fg_tx_gate_selftest_t;
 
+typedef struct {
+    bool armed;
+    bool auto_arm_active;
+    uint32_t scope_mask;
+    uint32_t session_id;
+    int64_t deadline_us;
+    uint32_t arm_count;
+    uint32_t disarm_count;
+    uint32_t deny_count;
+    uint32_t expiry_count;
+    const char *last_reason;
+} fg_tx_gate_snapshot_t;
+
 void fg_tx_gate_init(void);
 bool fg_tx_gate_is_build_enabled(void);
 bool fg_tx_gate_is_sdr_tx_enabled(void);
@@ -65,6 +78,8 @@ esp_err_t fg_tx_gate_set_lab_auto(uint32_t session_id);
 bool fg_tx_gate_check(uint32_t scope_bit);
 void fg_tx_gate_disarm(const char *reason);
 void fg_tx_gate_get_status(fg_tx_gate_status_t *out);
+void fg_tx_gate_save(fg_tx_gate_snapshot_t *out);
+void fg_tx_gate_restore(const fg_tx_gate_snapshot_t *snap);
 
 bool fg_tx_gate_parse_scope(const char *name, uint32_t *out);
 const char *fg_tx_gate_scope_name(uint32_t scope_mask);

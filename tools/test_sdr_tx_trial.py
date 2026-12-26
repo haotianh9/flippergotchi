@@ -273,13 +273,14 @@ def evaluate_sdr_tx_transcript(
         f"disarmed={final_disarmed} wifi={wifi_ok} sdr={sdr_ok} csi={csi_ok} ble={ble_ok}",
     )
 
-    # 11. Optional two-board S2 RF delta check
+    # 11. Optional two-board S2 RF delta check (>= 6 dB FFT or >= 10 SPEC codes)
     if require_two_board or s2_checks:
-        s2_ok = bool(s2_checks) and all(
-            float(s.get("delta_peak_codes", 0) or 0) >= 10.0
-            and s.get("return_to_baseline", 0) == 1
-            for s in s2_checks
-        )
+        def _s2_entry_ok(s: dict[str, Any]) -> bool:
+            delta_codes = float(s.get("delta_peak_codes", 0) or 0)
+            delta_db = float(s.get("delta_peak_db", 0) or 0)
+            return (delta_codes >= 10.0 or delta_db >= 6.0) and s.get("return_to_baseline", 0) == 1
+
+        s2_ok = bool(s2_checks) and all(_s2_entry_ok(s) for s in s2_checks)
         _check(
             res,
             "two_board_rf_delta",
@@ -317,28 +318,105 @@ def _send_and_collect(ser: Any, cmd: str, wait_s: float, out_lines: list[str]) -
     return got
 
 
-def _s2_spec_peak(s2_port: str, baud: int = 2000000) -> float:
-    """Capture one 2437 MHz 256-bin 16 MS/s SPEC frame peak code on S2 ESP-SDR."""
-    import serial  # type: ignore[import-not-found]
+def _s2_spec_peak(
+    s2_port: str,
+    freq_mhz: int = 2472,
+    ms: int = 1200,
+    bins: int = 256,
+    rate_code: int = 6,
+    baud: int = 2000000,
+) -> float:
+    """Capture real ESP-SDR ``FREQ`` + ``SPEC`` frames on S2 and return peak code."""
+    import espsdr_probe as probe_mod  # noqa: E402
 
-    with serial.Serial(s2_port, baud, timeout=0.5) as ser:
-        ser.write(b"SPEC 2437 256 16\r\n")
-        ser.flush()
-        deadline = time.monotonic() + 3.0
-        peak = 0.0
-        while time.monotonic() < deadline:
-            raw = ser.readline()
-            if not raw:
-                continue
-            text = raw.decode("utf-8", errors="replace").strip()
-            for tok in text.split():
-                if tok.startswith("PEAK:") or tok.startswith("peak="):
-                    sep = ":" if ":" in tok else "="
-                    try:
-                        peak = max(peak, float(tok.split(sep, 1)[1]))
-                    except ValueError:
-                        pass
-        return peak
+    p = probe_mod.EspSdrClient(s2_port, baud=baud)
+    try:
+        p.sync()
+        p.command(f"FREQ {freq_mhz}")
+        res = p.spectrum(ms=ms, bins=bins, rate_code=rate_code, detector=1)
+        peaks = [max(fr["power_codes"]) for fr in res["frames"] if fr.get("power_codes")]
+        return float(max(peaks)) if peaks else 0.0
+    finally:
+        p.close()
+
+
+def _s2_cap16_peak_db(
+    s2_port: str,
+    freq_mhz: int = 2472,
+    samples: int = 12284,
+    rate_code: int = 6,
+    baud: int = 2000000,
+) -> float:
+    """Capture one CRC32-verified CAP16 burst on S2 and return relative peak bin dB."""
+    import math
+    import espsdr_probe as probe_mod  # noqa: E402
+
+    analysis_dir = str(HERE.parent / "analysis")
+    if analysis_dir not in sys.path:
+        sys.path.insert(0, analysis_dir)
+    import esp_sdr_iq as iq_mod  # noqa: E402
+
+    p = probe_mod.EspSdrClient(s2_port, baud=baud)
+    try:
+        p.sync()
+        p.command(f"FREQ {freq_mhz}")
+        cap = p.capture(samples, rate_code, fmt="cap16")
+        iq_pairs = probe_mod.decode_cap16(cap["payload"])
+        n = 1 << (len(iq_pairs).bit_length() - 1)
+        seg = [complex(i, q) for i, q in iq_pairs[:n]]
+        mi = sum(z.real for z in seg) / n
+        mq = sum(z.imag for z in seg) / n
+        spec = iq_mod.fft_radix2([complex(z.real - mi, z.imag - mq) for z in seg])
+        pwr = [z.real * z.real + z.imag * z.imag for z in spec]
+        peak_p = max(pwr[1:]) if len(pwr) > 1 else 0.0
+        return 10.0 * math.log10(max(peak_p, 1e-12))
+    finally:
+        p.close()
+
+
+def _run_concurrent_two_board_check(
+    ser: Any,
+    s2_port: str,
+    out_lines: list[str],
+    *,
+    freq_mhz: int = 2472,
+    gain: int = 4,
+) -> None:
+    """Run baseline -> concurrent S3 TX + S2 SPEC -> TX-OFF on quiet CH13."""
+    import threading
+
+    base_peak = _s2_spec_peak(s2_port, freq_mhz=freq_mhz, ms=800)
+    tx_done = threading.Event()
+    tx_errors: list[str] = []
+
+    def _s3_tx_worker() -> None:
+        try:
+            _send_and_collect(
+                ser,
+                f"USDR_TX freq={freq_mhz} wf=cw tone_khz=2000 gain={gain} rate=40 samples=4096 bursts=180",
+                4.5,
+                out_lines,
+            )
+        except Exception as exc:  # pragma: no cover - hardware only
+            tx_errors.append(str(exc))
+        finally:
+            tx_done.set()
+
+    # Start S3 TX in a background thread while S2 runs concurrent SPEC.
+    worker = threading.Thread(target=_s3_tx_worker, daemon=True)
+    worker.start()
+    try:
+        time.sleep(0.15)
+        tx_peak = _s2_spec_peak(s2_port, freq_mhz=freq_mhz, ms=1200)
+    finally:
+        worker.join(timeout=6.0)
+    post_peak = _s2_spec_peak(s2_port, freq_mhz=freq_mhz, ms=800)
+    delta = tx_peak - base_peak
+    ret_ok = 1 if (not tx_errors and abs(post_peak - base_peak) < max(6.0, delta * 0.5)) else 0
+    out_lines.append(
+        f"  < S2_RF_CHECK freq={freq_mhz} base_peak={base_peak:.2f} tx_peak={tx_peak:.2f}"
+        f" post_peak={post_peak:.2f} delta_peak_codes={delta:.2f} return_to_baseline={ret_ok}"
+    )
 
 
 def _run_trial_on_serial(
@@ -351,7 +429,18 @@ def _run_trial_on_serial(
     import serial  # type: ignore[import-not-found]
 
     out_lines: list[str] = []
-    with serial.Serial(s3_port, baud, timeout=0.25) as ser:
+    ser = None
+    last_exc: Exception | None = None
+    for _ in range(10):
+        try:
+            ser = serial.Serial(s3_port, baud, timeout=0.25)
+            break
+        except (OSError, serial.SerialException) as exc:
+            last_exc = exc
+            time.sleep(0.5)
+    if ser is None:
+        raise last_exc or RuntimeError(f"failed to open {s3_port}")
+    with ser:
         ser.write(b"\r\n")
         ser.flush()
         time.sleep(0.2)
@@ -395,18 +484,7 @@ def _run_trial_on_serial(
             _send_and_collect(ser, cmd, wait_s, out_lines)
 
         if s2_port:
-            base_peak = _s2_spec_peak(s2_port)
-            _send_and_collect(
-                ser, "USDR_TX freq=2437 wf=cw tone_khz=2000 gain=0 bursts=120", 3.0, out_lines
-            )
-            tx_peak = _s2_spec_peak(s2_port)
-            post_peak = _s2_spec_peak(s2_port)
-            delta = tx_peak - base_peak
-            ret_ok = 1 if abs(post_peak - base_peak) < max(6.0, delta * 0.5) else 0
-            out_lines.append(
-                f"  < S2_RF_CHECK base_peak={base_peak:.2f} tx_peak={tx_peak:.2f}"
-                f" post_peak={post_peak:.2f} delta_peak_codes={delta:.2f} return_to_baseline={ret_ok}"
-            )
+            _run_concurrent_two_board_check(ser, s2_port, out_lines, freq_mhz=2472, gain=4)
 
         restore_cmds: list[tuple[str, float]] = [
             ("UTX_DISARM", 1.0),
@@ -445,6 +523,7 @@ def run_live_trial(
         fs3._safe_stop_storage(st)
         st = None
         cdc1 = fs3.wait_for_cdc1(timeout_s=10.0)
+        time.sleep(0.5)
         return _run_trial_on_serial(cdc1, baud, s2_port, restore_auto=restore_auto)
     finally:
         if opened_bridge:

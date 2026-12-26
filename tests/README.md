@@ -33,9 +33,9 @@ git diff --check
 - `telemetry/session_901.jsonl`
 - `windows/windows_901.jsonl`
 
-## Test Suites by Area (32 modules)
+## Test Suites by Area (36 modules)
 
-### Analysis, Policy & Flipper Wiring (7)
+### Analysis, Policy & Flipper Wiring (9)
 
 | Test file | Coverage |
 | --- | --- |
@@ -46,6 +46,8 @@ git diff --check
 | `test_r9_hardware_replay.py` | Hardware-grounded R9 replay determinism and schema (`analysis/r9_hardware_replay.py`) |
 | `test_analyze_r9_ondevice_ab.py` | Live `USCHED` transcript parser and sim-vs-silicon comparison (`analysis/analyze_r9_ondevice_ab.py`) |
 | `test_clean_workspace.py` | `tools/clean_workspace.py` `--dry-run`, `--apply`, tracked-file & protected-path safety guards |
+| `test_preserve_private_evidence.py` | Synthetic-repo backup, mirror verification, and restore guards for `tools/preserve_private_evidence.py` |
+| `test_publication_privacy.py` | Path classification and redaction-triage rules for `tools/audit_public_release.py` |
 
 ### ESP-SDR, Bridge & RF Benchmark (7)
 
@@ -70,7 +72,7 @@ git diff --check
 | `test_lte_mib_vectors.py` | TS 36.212 / TS 36.211 LTE PBCH/MIB |
 | `test_nr_mib_vectors.py` | TS 38.212 / TS 38.211 5G NR Polar PBCH/MIB |
 
-### Unified S3 Radio OS Contracts & Parity (14)
+### Unified S3 Radio OS Contracts & Parity (16)
 
 | Test file | Coverage |
 | --- | --- |
@@ -88,7 +90,9 @@ git diff --check
 | `test_unified_r9_driver.py` | `tools/test_unified_r9.py` offline Lab TX gate, `USCHED`, and R9-2 cell E2E/sweep/`join -s` grader (incl. SSID/BSSID redaction & `r9-0`/`r9-1` compat) |
 | `test_run_r8_soak.py` | `tools/run_r8_soak.py` offline parser, multi-cycle soak, reboot/ramp/heap-leak/guard/TX-armed checks, and `--dry-run` |
 | `test_sdr_tx_trial_driver.py` | `tools/test_sdr_tx_trial.py` offline 1-board/2-board, disarmed-leak, 4/5 GHz bypass, ramp/guard, `--dry-run`, and `--log` tests |
+| `test_ota_cell_loopback_driver.py` | `tools/test_ota_cell_loopback.py` offline 16 MS/s IQ loopback decoding with CFO + noise and `--dry-run` |
+| `test_run_r9_ab_stats.py` | `tools/run_r9_ab_stats.py` offline parser, exact paired permutation test, JSON/MD outputs, and `--dry-run` |
 
-*(7 + 7 + 4 + 14 = 32 test modules total.)*
+*(9 + 7 + 4 + 16 = 36 test modules total.)*
 
 See also [tools/README.md](../tools/README.md), [analysis/README.md](../analysis/README.md), and [CI workflow](../.github/workflows/build.yml).

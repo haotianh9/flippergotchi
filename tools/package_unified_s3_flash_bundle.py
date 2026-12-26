@@ -104,7 +104,7 @@ def stage_s3_bundle(
     app_filename: str,
     notes: list[str] | None = None,
     *,
-    firmware_version: str = "unified-r9-3",
+    firmware_version: str = "unified-r9-4",
     profile: str | None = None,
     fap_path: Path | None = None,
 ) -> dict[str, dict[str, object]]:

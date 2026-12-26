@@ -20,6 +20,8 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "fg_dsp.h"
+#include "fg_lte_pss.h"
+#include "fg_nr_sync.h"
 #include "fg_tx_gate.h"
 #include "freertos/FreeRTOS.h"
 #include "soc/sensitive_reg.h"
@@ -94,23 +96,27 @@ static const tx_ladder_entry_t k_tx_ladder[7] = {
 const char *sdr_tx_waveform_name(sdr_tx_waveform_t wf)
 {
     switch (wf) {
-    case SDR_TX_WF_CW:      return "cw";
-    case SDR_TX_WF_TWOTONE: return "twotone";
-    case SDR_TX_WF_BPSK:    return "bpsk";
-    case SDR_TX_WF_LTE_PSS: return "lte_pss";
-    case SDR_TX_WF_NR_PSS:  return "nr_pss";
-    default:                return "unknown";
+    case SDR_TX_WF_CW:       return "cw";
+    case SDR_TX_WF_TWOTONE:  return "twotone";
+    case SDR_TX_WF_BPSK:     return "bpsk";
+    case SDR_TX_WF_LTE_PSS:  return "lte_pss";
+    case SDR_TX_WF_NR_PSS:   return "nr_pss";
+    case SDR_TX_WF_LTE_CELL: return "lte_cell";
+    case SDR_TX_WF_NR_SSB:   return "nr_ssb";
+    default:                 return "unknown";
     }
 }
 
 bool sdr_tx_parse_waveform(const char *name, sdr_tx_waveform_t *out)
 {
     if (name == NULL || out == NULL) return false;
-    if (strcmp(name, "cw") == 0)      { *out = SDR_TX_WF_CW; return true; }
-    if (strcmp(name, "twotone") == 0) { *out = SDR_TX_WF_TWOTONE; return true; }
-    if (strcmp(name, "bpsk") == 0)    { *out = SDR_TX_WF_BPSK; return true; }
-    if (strcmp(name, "lte_pss") == 0) { *out = SDR_TX_WF_LTE_PSS; return true; }
-    if (strcmp(name, "nr_pss") == 0)  { *out = SDR_TX_WF_NR_PSS; return true; }
+    if (strcmp(name, "cw") == 0)       { *out = SDR_TX_WF_CW; return true; }
+    if (strcmp(name, "twotone") == 0)  { *out = SDR_TX_WF_TWOTONE; return true; }
+    if (strcmp(name, "bpsk") == 0)     { *out = SDR_TX_WF_BPSK; return true; }
+    if (strcmp(name, "lte_pss") == 0)  { *out = SDR_TX_WF_LTE_PSS; return true; }
+    if (strcmp(name, "nr_pss") == 0)   { *out = SDR_TX_WF_NR_PSS; return true; }
+    if (strcmp(name, "lte_cell") == 0) { *out = SDR_TX_WF_LTE_CELL; return true; }
+    if (strcmp(name, "nr_ssb") == 0)   { *out = SDR_TX_WF_NR_SSB; return true; }
     return false;
 }
 
@@ -188,6 +194,7 @@ static bool fill_waveform(uint32_t *dst, const sdr_tx_params_t *p, uint32_t *crc
     float *sym_re = NULL;
     float *sym_im = NULL;
     uint32_t sym_n = 0U;
+    float bb_rate_mhz = 0.0f;
     if (p->waveform == SDR_TX_WF_LTE_PSS) {
         sym_n = 128U;
         sym_re = (float *)malloc(sym_n * sizeof(float));
@@ -200,8 +207,57 @@ static bool fill_waveform(uint32_t *dst, const sdr_tx_params_t *p, uint32_t *crc
         sym_im = (float *)malloc(sym_n * sizeof(float));
         if (!sym_re || !sym_im) { free(sym_re); free(sym_im); return false; }
         generate_nr_pss_time(sym_re, sym_im, sym_n);
+    } else if (p->waveform == SDR_TX_WF_LTE_CELL || p->waveform == SDR_TX_WF_NR_SSB) {
+        bool is_nr = (p->waveform == SDR_TX_WF_NR_SSB);
+        sym_n = is_nr ? SDR_TX_NR_SSB_BB_LEN : SDR_TX_LTE_CELL_BB_LEN;
+        bb_rate_mhz = is_nr ? 3.84f : 1.92f;
+        uint32_t work_n = is_nr ? FG_NR_FFT_LEN : FG_LTE_PSS_FFT_LEN;
+        sym_re = (float *)malloc(sym_n * sizeof(float));
+        sym_im = (float *)malloc(sym_n * sizeof(float));
+        float *work_re = (float *)malloc(work_n * sizeof(float));
+        float *work_im = (float *)malloc(work_n * sizeof(float));
+        if (!sym_re || !sym_im || !work_re || !work_im) {
+            free(sym_re); free(sym_im); free(work_re); free(work_im);
+            return false;
+        }
+        bool ok_gen = false;
+        if (!is_nr) {
+            /* LTE PCI=149 (nid1=49, nid2=2), SF=0: SSS sym 5 + PSS sym 6 = 274 samples @ 1.92 Msps. */
+            ok_gen = fg_lte_sss_gen_symbol(49U, 2U, 0U, FG_LTE_PSS_CP_LEN,
+                                           sym_re, sym_im, work_re, work_im) &&
+                     fg_lte_pss_gen_symbol(2U, FG_LTE_PSS_CP_LEN, false,
+                                           &sym_re[FG_LTE_SSS_SYM_STRIDE],
+                                           &sym_im[FG_LTE_SSS_SYM_STRIDE],
+                                           work_re, work_im);
+        } else {
+            /* NR PCI=507, SFN=612, SCS=15: 4-symbol SSB = 1096 samples @ 3.84 Msps. */
+            ok_gen = fg_nr_ssb_gen_frame(507U, 612U, 15U, sym_re, sym_im, work_re, work_im);
+        }
+        free(work_re);
+        free(work_im);
+        if (!ok_gen) {
+            free(sym_re);
+            free(sym_im);
+            return false;
+        }
+        float max_abs = 0.0f;
+        for (uint32_t i = 0U; i < sym_n; i++) {
+            float ai = fabsf(sym_re[i]);
+            float aq = fabsf(sym_im[i]);
+            if (ai > max_abs) max_abs = ai;
+            if (aq > max_abs) max_abs = aq;
+        }
+        float scale = (max_abs > 1e-6f) ? (amp / max_abs) : 0.0f;
+        for (uint32_t i = 0U; i < sym_n; i++) {
+            sym_re[i] *= scale;
+            sym_im[i] *= scale;
+        }
     }
 
+    uint32_t out_period = (bb_rate_mhz > 0.0f)
+                              ? (uint32_t)lroundf((float)sym_n * (float)p->rate_msps / bb_rate_mhz)
+                              : sym_n;
+    if (out_period == 0U) out_period = 1U;
     uint32_t lfsr = 0x55aa1234U;
     for (uint32_t n = 0U; n < p->samples; n++) {
         float fi = 0.0f, fq = 0.0f;
@@ -234,6 +290,19 @@ static bool fill_waveform(uint32_t *dst, const sdr_tx_params_t *p, uint32_t *crc
             uint32_t idx = n % sym_n;
             fi = sym_re[idx];
             fq = sym_im[idx];
+            break;
+        }
+        case SDR_TX_WF_LTE_CELL:
+        case SDR_TX_WF_NR_SSB: {
+            /* Linear interpolation from baseband rate (1.92 / 3.84 Msps) to rate_msps. */
+            uint32_t m = n % out_period;
+            float pos = (float)m * bb_rate_mhz / (float)p->rate_msps;
+            uint32_t i0 = (uint32_t)pos;
+            if (i0 >= sym_n) i0 = sym_n - 1U;
+            uint32_t i1 = (i0 + 1U < sym_n) ? (i0 + 1U) : 0U;
+            float frac = pos - (float)i0;
+            fi = sym_re[i0] + frac * (sym_re[i1] - sym_re[i0]);
+            fq = sym_im[i0] + frac * (sym_im[i1] - sym_im[i0]);
             break;
         }
         default:
@@ -504,27 +573,33 @@ bool sdr_tx_selftest(sdr_tx_selftest_t *out)
     out->pack_ok = (sdr_tx_unpack_i(w1) == 360) && (sdr_tx_unpack_q(w1) == -360) &&
                    (sdr_tx_unpack_i(w2) == -511) && (sdr_tx_unpack_q(w2) == 511);
 
-    /* 2. All 5 waveforms fit within signed 10-bit DAC range (|I|,|Q| <= 511). */
-    const uint32_t n = 256U;
-    uint32_t *buf = (uint32_t *)malloc(n * sizeof(uint32_t));
-    bool wf_ok = (buf != NULL);
-    if (buf != NULL) {
-        for (int wf = 0; wf < 5 && wf_ok; wf++) {
-            sdr_tx_params_t p = {
-                .freq_mhz = 2437U,
-                .waveform = (sdr_tx_waveform_t)wf,
-                .tone_khz = 1000,
-                .gain_step = 0U,
-                .rate_msps = 80U,
-                .samples = n,
-                .bursts = 1U,
-                .shielded = false,
-            };
-            uint32_t crc = 0U;
-            if (!fill_waveform(buf, &p, &crc) || crc == 0U) {
-                wf_ok = false;
-                break;
-            }
+    /* 2. All 7 waveforms fit within signed 10-bit DAC range (|I|,|Q| <= 511) with non-zero energy. */
+    bool wf_ok = true;
+    for (int wf = 0; wf < SDR_TX_WF_COUNT && wf_ok; wf++) {
+        uint32_t n = 256U;
+        uint32_t rate = 80U;
+        if (wf == (int)SDR_TX_WF_LTE_CELL) { n = 5708U; rate = 40U; }
+        else if (wf == (int)SDR_TX_WF_NR_SSB) { n = 11417U; rate = 40U; }
+        uint32_t *buf = (uint32_t *)malloc(n * sizeof(uint32_t));
+        if (buf == NULL) {
+            wf_ok = false;
+            break;
+        }
+        sdr_tx_params_t p = {
+            .freq_mhz = 2437U,
+            .waveform = (sdr_tx_waveform_t)wf,
+            .tone_khz = 1000,
+            .gain_step = 0U,
+            .rate_msps = rate,
+            .samples = n,
+            .bursts = 1U,
+            .shielded = false,
+        };
+        uint32_t crc = 0U;
+        uint64_t energy = 0U;
+        if (!fill_waveform(buf, &p, &crc) || crc == 0U) {
+            wf_ok = false;
+        } else {
             for (uint32_t i = 0U; i < n; i++) {
                 int16_t iv = sdr_tx_unpack_i(buf[i]);
                 int16_t qv = sdr_tx_unpack_q(buf[i]);
@@ -532,6 +607,10 @@ bool sdr_tx_selftest(sdr_tx_selftest_t *out)
                     wf_ok = false;
                     break;
                 }
+                energy += (uint64_t)((int32_t)iv * (int32_t)iv + (int32_t)qv * (int32_t)qv);
+            }
+            if (energy == 0U) {
+                wf_ok = false;
             }
         }
         free(buf);
@@ -564,17 +643,15 @@ bool sdr_tx_selftest(sdr_tx_selftest_t *out)
     out->gain_cap_rejected = !validate_params(&p_gain, &st, &er) &&
                              strcmp(st, "gain_limit") == 0;
 
-    /* Disarmed gate check (save/restore so selftest has zero side effects). */
-    fg_tx_gate_status_t before;
-    fg_tx_gate_get_status(&before);
+    /* Disarmed gate check (exact save/restore preserves armed, auto_arm, scope, reason). */
+    fg_tx_gate_snapshot_t snap;
+    fg_tx_gate_save(&snap);
     fg_tx_gate_disarm("selftest");
     sdr_tx_result_t tr;
     esp_err_t dr = sdr_tx_run(&p_gain, &tr);
     out->disarmed_rejected = (dr != ESP_OK) && !tr.ok &&
                              (strcmp(tr.step, "tx_gate") == 0 || strcmp(tr.step, "build_disabled") == 0);
-    if (before.armed && before.remaining_ms >= FG_TX_ARM_MIN_MS) {
-        (void)fg_tx_gate_arm(before.scope_mask, before.remaining_ms, before.session_id);
-    }
+    fg_tx_gate_restore(&snap);
 
     out->ok = out->pack_ok && out->waveforms_ok && out->disarmed_rejected &&
               out->oob_unshielded_rejected && out->hw_limit_4g_rejected &&

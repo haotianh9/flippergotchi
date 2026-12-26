@@ -526,6 +526,51 @@ static bool flippergotchi_telemetry_parse_sdr_tx(
     return true;
 }
 
+static bool flippergotchi_telemetry_parse_r9_sched(
+    const char* line,
+    FlipperGotchiTelemetry* out) {
+    line = flippergotchi_find_record_start(line, "R9_SCHED");
+    if(!line || strncmp(line, "R9_SCHED", strlen("R9_SCHED")) != 0) return false;
+
+    char pol[12] = "";
+    char prof[16] = "";
+    unsigned long steps = 0;
+    unsigned long duty_x10 = 0;
+    unsigned long ov_x10 = 0;
+    unsigned long misses = 0;
+    unsigned long util = 0;
+    unsigned long ramp = 0;
+    int guard = 0;
+    int matched = sscanf(
+        line,
+        "R9_SCHED POL:%11s PROF:%15s STEPS:%lu DUTY_X10:%lu OV_X10:%lu MISSES:%lu UTIL:%lu RAMP:%lu GUARD:%d",
+        pol,
+        prof,
+        &steps,
+        &duty_x10,
+        &ov_x10,
+        &misses,
+        &util,
+        &ramp,
+        &guard);
+    if(matched < 8) return false;
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindR9SchedSummary;
+    snprintf(out->r9_policy, sizeof(out->r9_policy), "%s", pol);
+    snprintf(out->r9_profile, sizeof(out->r9_profile), "%s", prof);
+    out->r9_steps = (uint32_t)steps;
+    out->r9_duty_x10 = (uint32_t)duty_x10;
+    out->r9_ov_x10 = (uint32_t)ov_x10;
+    out->r9_misses = (uint32_t)misses;
+    out->r9_util = (uint32_t)util;
+    out->r9_ramp = (uint32_t)ramp;
+    out->r9_guard_ok = guard != 0;
+    snprintf(out->status, sizeof(out->status), "%s", "r9_sched_summary");
+    return true;
+}
+
 static bool flippergotchi_telemetry_parse_rssi_link(
     const char* line,
     FlipperGotchiTelemetry* out) {
@@ -661,6 +706,7 @@ bool flippergotchi_telemetry_parse_line(const char* line, FlipperGotchiTelemetry
     if(flippergotchi_telemetry_parse_ble_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_cell_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_sdr_tx(line, telemetry)) return true;
+    if(flippergotchi_telemetry_parse_r9_sched(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_active_scan(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_packet_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_rssi_link(line, telemetry)) return true;
