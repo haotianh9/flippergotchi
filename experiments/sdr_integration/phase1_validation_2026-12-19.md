@@ -11,7 +11,7 @@ native USB. No transmit path exists (ESP-SDR is receive-only).
 
 | Item | Value |
 | --- | --- |
-| Chip | ESP32-S2 (rev v0.0), 4 MB flash, USB-OTG, MAC `<redacted-mac>` |
+| Chip | ESP32-S2 (rev v0.0), 4 MB flash, USB-OTG, MAC `[address-01]` |
 | Firmware | ESP-SDR `esp32s2`, built from `vendor/esp-sdr` @ `3ab3b65` (IDF pin `25fe69f946`) |
 | Flash tool | esptool v5.7.0 over native USB (COM10, then app enumerates on COM11) |
 | Write result | 644,416 B written at `0x10000` (bootloader `0x1000`, partition `0x8000`), **hash verified** |

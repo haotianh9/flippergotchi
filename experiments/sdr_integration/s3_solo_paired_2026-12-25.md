@@ -15,7 +15,7 @@ instrument, no calibrated reference source, no Flipper path.
 | Port | `COM10`, native USB CDC, VID:PID `303A:0002`, 2 Mbaud | `COM9`, CH343 USB-UART bridge, VID:PID `1A86:55D3`, UART0 GPIO43/44 |
 | Chip | ESP32-S2 | ESP32-S3 (QFN56, rev v0.2), dual-core + LP core 240 MHz, **8 MB PSRAM** |
 | Flash | 4 MB | 16 MB (manufacturer 0x68 / device 0x4018, quad eFuse) |
-| MAC | not re-read this session | `<redacted-mac>` |
+| MAC | not re-read this session | `[address-01]` |
 | Pre-session firmware | ESP-SDR `S2SDR 6 burst 12284` | R0 `lte_sockets` (ESP-IDF 6.1.1, project `lte_sockets` app version `c47d28d`) |
 | ESP-SDR identity | `S2SDR 6 burst 12284`, `TRANSPORT USB 0` | `S3SDR 6 burst 16380`, `TRANSPORT UART 2000000` |
 | ESP-SDR CAPS | `... RXLIMITS SERIALLEASE DUALSERIAL TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8` | `... RING SPEC SPECN SPECCAPS SPECSTAT DCT` (adds ring/continuous SPEC) |

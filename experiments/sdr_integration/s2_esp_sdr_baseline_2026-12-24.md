@@ -15,7 +15,7 @@ attempt for E05 is recorded at the end; no flash write occurred.
 | Firmware provenance | `vendor/esp-sdr` @ `3ab3b65`; recorded build SHA-256 `a10c479f…` (not re-read from device) |
 | Capabilities | `CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS SERIALLEASE DUALSERIAL TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8` |
 | Limits | `gain [0,82,1]`, `bandwidth [15,60,1,0]`, `rates [80M,40M,16M]`, `bits [8,10]` |
-| Reference source | owned AP `<redacted-target>`, channel 6 (2437 MHz), laptop link 86% (known normal Wi-Fi, uncalibrated) |
+| Reference source | owned AP `[withheld SSID]`, channel 6 (2437 MHz), laptop link 86% (known normal Wi-Fi, uncalibrated) |
 | Raw evidence | `tmp/s2_rf_2026-12-24/` (ignored, not committed); sanitized manifests in [`rf_benchmark/s2_baseline_2026-12-24/`](rf_benchmark/s2_baseline_2026-12-24/) |
 
 ## E16 — sampling rate / capture duration (4096 CAP16 samples)

@@ -1,5 +1,7 @@
 # AP Discovery — Data Pack
 
+Privacy note: measured network and device identifiers have been replaced with local labels. Numerical observations are retained; labels are not identities or join keys across reports.
+
 This bundle backs the merged Lesson 1 (AP Discovery), which combines the former
 Lessons 1 (AP Inventory), 2 (Beacon And AP Presence), 3 (AP Scan Vs Beacon
 Sniffer), and 15 (Active AP Scan Supplement).
@@ -41,7 +43,7 @@ Open these first:
 Fresh accepted AP-inventory teaching run (`session_2.jsonl`):
 
 - `55` unique AP records
-- strongest AP: `<redacted-target>` / `<redacted-bssid>` / channel `6` / `-25 dBm`
+- strongest AP: `Network-01` / `[address-01]` / channel `6` / `-25 dBm`
 
 Fresh AP inventory by channel:
 

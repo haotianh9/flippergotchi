@@ -80,9 +80,9 @@ The retained closeout set is:
   counts and retained raw `CSI_DATA,...` samples that stay in raw logs only.
 - `Router session and connected sensing`: retained captures include `WIFI_EVENT`,
   `WIFI_STATUS`, `RSSI_LINK`, router `CSI_SUM`, and raw router `CSI_DATA,...` while the ESP32 is
-  connected to `<redacted-target>`.
+  connected to `[withheld SSID]`.
 - `Active owned-network actions`: retained captures show explicit validation metadata for
-  `<redacted-target> / <redacted-bssid>` on channel `1`, plus a bounded deauth trial on the same
+  `[withheld SSID] / [address-01]` on channel `1`, plus a bounded deauth trial on the same
   owned target.
 - `Integrated automation`: the retained `Auto Agent` sample shows the baseline policy loop
   progressing through `fgcap`, `AP Scan`, scheduler-driven `Beacon Sniffer`, and periodic

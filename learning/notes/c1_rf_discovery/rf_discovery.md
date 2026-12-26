@@ -1,5 +1,7 @@
 # RF & Packet Discovery — Learning Cluster
 
+Privacy note: measured network and device identifiers have been replaced with local labels. Numerical observations are retained; labels are not identities or join keys across reports.
+
 This document merges the former RF-side, passive-discovery lessons of FlipperGotchi into one
 logical reference:
 
@@ -165,7 +167,7 @@ flowchart LR
 ### Actual Retained Observations
 
 - The fresh structured AP-inventory run contains **55** unique AP records; the strongest is
-  `<redacted-target>` / `<redacted-bssid>` / ch 6 / `-25 dBm`. The environment concentrates on
+  `Network-01` / `[address-01]` / ch 6 / `-25 dBm`. The environment concentrates on
   channels 1, 6, and 11.
 - The retained `Tracked AP` run contains **47** unique AP records and explicit `ap -> sta` /
   `sta -> ap` relationship lines in the raw log.
@@ -212,11 +214,11 @@ xychart-beta
 
 | SSID | BSSID | Channel | RSSI |
 | --- | --- | ---: | ---: |
-| `<redacted-target>` | `<redacted-bssid>` | 6 | -25 |
-| `NUMERICABLE-81BF` | `<redacted-mac>` | 4 | -35 |
-| `NUMERICABLE-21EE` | `<redacted-mac>` | 11 | -44 |
-| `<redacted-target>` | `<redacted-bssid>` | 1 | -47 |
-| `NUMERICABLE-0627` | `<redacted-mac>` | 11 | -56 |
+| `Network-01` | `[address-01]` | 6 | -25 |
+| `Network-02` | `[address-02]` | 4 | -35 |
+| `Network-03` | `[address-03]` | 11 | -44 |
+| `Network-04` | `[address-04]` | 1 | -47 |
+| `Network-05` | `[address-05]` | 11 | -56 |
 
 **Beacon Yield Comparison**
 
@@ -280,7 +282,7 @@ passive on the air, exactly like `Beacon Sniffer`.
 - The retained run is a distinct owned-target preflight, passive on the air: it did **not** transmit
   probe, deauth, or other active RF packets.
 - `module_80.jsonl` records the phases explicitly: `armed` → `start` → `observed`.
-- Target was SSID `<redacted-target>` / BSSID `<redacted-bssid>` / channel `1`, observed at
+- Target was SSID `Network-04` / BSSID `[address-04]` / channel `1`, observed at
   `observed_rssi = -47`.
 - Practical meaning: tune to one channel, run a passive beacon dwell, confirm the expected AP was
   actually present. This is the current-hardware ground-truth check for verifying a passive assumption
@@ -419,8 +421,8 @@ the beacon/packet windows already listed under topics 2 and 3:
 ### Actual Retained Observations
 
 The fresh AP inventory shows strongest per-channel observed AP RSSI: channel 6 `-25 dBm`
-(`<redacted-target>`), channel 11 `-44 dBm` (`NUMERICABLE-21EE`), channel 1 `-47 dBm`
-(`<redacted-target>`). That might tempt a pure-RSSI ranking with channel 6 on top. But the retained
+(`Network-01`), channel 11 `-44 dBm` (`Network-03`), channel 1 `-47 dBm`
+(`Network-04`). That might tempt a pure-RSSI ranking with channel 6 on top. But the retained
 beacon windows show a more complicated picture: manual ch1 dwell `84` beacons / `rssi_mean = -69` /
 score `24.99`; bench ch1 `423` beacons / score `91.27`; bench ch11 `499` beacons / score `98.25`. So
 channel 11 won one benchmark dwell on beacon yield and score even though its strongest observed AP
@@ -493,7 +495,7 @@ CSI summary still emits structured data on the current path.
 - `session_107.jsonl` proves passive `CSI_SUM`: `5` structured passive records, `SRC: passive`,
   lengths `128`/`256`, RSSI `-32` to `-79 dBm`.
 - `session_108.jsonl` proves router-linked `CSI_SUM`: `4` structured router records, `SRC: router`,
-  all from `BSSID <redacted-bssid>`, stable `csi_len = 384`, repeated `RSSI = -34 dBm`, plus `27`
+  all from `BSSID [address-01]`, stable `csi_len = 384`, repeated `RSSI = -34 dBm`, plus `27`
   auxiliary router lifecycle records.
 - `session_109.log` / `session_117.log` preserve passive / router raw `CSI_DATA,...` records in raw
   logs only (not promoted into the compact schema).
@@ -530,8 +532,8 @@ xychart-beta
 | structured telemetry | `CSI_SUM` rows only | `CSI_SUM` plus router lifecycle records |
 | raw log behavior | `CSI_DATA,...` retained in log only | `CSI_DATA,...` retained in log only |
 
-Raw boundary: a passive raw line begins `CSI_DATA,1,<redacted-mac>,-43,...`; a router raw line
-begins `CSI_DATA,1,<redacted-bssid>,-34,...`. The raw form is intentionally not parsed into the same
+Raw boundary: a passive raw line begins `[private raw record withheld]`; a router raw line
+begins `[private raw record withheld]`. The raw form is intentionally not parsed into the same
 compact UI-facing schema as `CSI_SUM`.
 
 ---
@@ -559,10 +561,10 @@ compact UI-facing schema as `CSI_SUM`.
 
 The retained packet window proves clients can become visible indirectly: `probes = 2`,
 `data_frames = 1`, `eapol = 1`. The `Packet Sniffer` raw log contains two explicit `sta -> ap` lines:
-`sta: <redacted-mac> -> ap: <redacted-mac>` and
-`sta: <redacted-mac> -> ap: <redacted-mac>`. The supporting `TrackAP` run contains four
-relationship lines — three `ap -> sta` tied to `<redacted-mac>` and one `sta -> ap` tied to
-`<redacted-mac>`. Three of those `TrackAP` `sta` addresses use the `01:00:5e:*` multicast pattern,
+`sta: [address-07] -> ap: [address-08]` and
+`sta: [address-09] -> ap: [address-10]`. The supporting `TrackAP` run contains four
+relationship lines — three `ap -> sta` tied to `[address-11]` and one `sta -> ap` tied to
+`[address-12]`. Three of those `TrackAP` `sta` addresses use the `01:00:5e:*` multicast pattern,
 a reminder that not every observed `sta` line is a unique human-operated device. The retained data
 supports the key lesson: passive client evidence is real, sparse, and not a stable full census.
 
@@ -580,9 +582,9 @@ xychart-beta
 
 | Run | Relationship Lines | Example | Why It Matters |
 | --- | ---: | --- | --- |
-| `Packet Sniffer` | 2 | `sta: <redacted-mac> -> ap: <redacted-mac>` | proves direct passive station hints can appear |
-| `TrackAP` | 4 | `sta: <redacted-mac> -> ap: <redacted-mac>` | relationship hints persist in a tracking run |
-| `TrackAP` | 3 multicast-style `ap -> sta` | `ap: <redacted-mac> -> sta: <redacted-mac>` | some station-side addresses are group-like, not unique devices |
+| `Packet Sniffer` | 2 | `sta: [address-07] -> ap: [address-08]` | proves direct passive station hints can appear |
+| `TrackAP` | 4 | `sta: [address-13] -> ap: [address-12]` | relationship hints persist in a tracking run |
+| `TrackAP` | 3 multicast-style `ap -> sta` | `ap: [address-11] -> sta: [address-14]` | some station-side addresses are group-like, not unique devices |
 
 The repeatability experiment (topic 6) extends this into repeated runs.
 
