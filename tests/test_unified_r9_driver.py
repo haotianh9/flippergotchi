@@ -1,0 +1,91 @@
+"""Offline unit tests for tools/test_unified_r9.py (no serial hardware)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "tools"
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import test_unified_r9 as r9  # noqa: E402
+
+SAMPLE_LINES = [
+    "  < UINFO fw=unified-r9-0 target=esp32s3 idf=v6.1.1 rx_only=0 lab_tx=1 ble=1 boot_id=aabbccdd",
+    "  < UTX_SELFTEST ok=1 boot_disarmed=1 bad_args=1 wrong_scope=1 expiry=1 manual_disarm=1 fault_disarm=1",
+    "  < UTX_STATUS build_enabled=1 armed=0 scope=none scope_mask=0x00 remaining_ms=0 arm_count=0 disarm_count=0 deny_count=0 expiry_count=0 reason=boot",
+    "  < FGSCAN ERR TX_DISARMED",
+    "  < UWIFI_ACTIVE ok=0 lease_id=0 channel=0 ap_count=0 elapsed_us=12 guard_ok=1 step=tx_gate err=259",
+    "  < UBLE_ADV ok=0 enabled=1 lease_id=0 ms=1000 elapsed_us=10 guard_ok=1 step=tx_gate err=259",
+    "  < UTX_ARM ok=1 scope=ble_adv ms=10000 err=0",
+    "  < UBLE_ADV ok=1 enabled=1 lease_id=1 ms=1000 elapsed_us=1012000 guard_ok=1 step=ok err=0",
+    "  < UTX_DISARM ok=1",
+    "  < UTX_STATUS build_enabled=1 armed=0 scope=none scope_mask=0x00 remaining_ms=0 arm_count=1 disarm_count=1 deny_count=2 expiry_count=0 reason=manual",
+    "  < UTX_ARM ok=1 scope=wifi_scan ms=15000 err=0",
+    "  < FGSCAN RESULT TYPE:ACTIVE SSID:SYNTH_TEST_AP BSSID:02:00:00:00:00:01 CH:6 RSSI:-50",
+    "  < UWIFI_ACTIVE ok=1 lease_id=2 channel=0 ap_count=1 elapsed_us=1800000 guard_ok=1 step=ok err=0",
+    "  < UTX_STATUS build_enabled=1 armed=0 scope=none scope_mask=0x00 remaining_ms=0 arm_count=2 disarm_count=2 deny_count=2 expiry_count=0 reason=stop",
+    "  < USCHED_SELFTEST ok=1 parse=1 rr=1 edf=1 ucb=1 deadline=1",
+    "  < USCHED ok=1 policy=rr profile=4service budget_ms=15000 elapsed_ms=15020 steps=12 dwell_ms=14100 overhead_ms=920 duty_pct_x10=938 ov_pct_x10=61 misses=0 utility_x100=12345 ramp_hits=0 svc_steps=3,3,3,3,0,0 heap_start=120000 heap_end=120000 heap_delta=0 guard_ok=1",
+    "  < USCHED ok=1 policy=edf profile=4service budget_ms=15000 elapsed_ms=15010 steps=13 dwell_ms=14250 overhead_ms=760 duty_pct_x10=949 ov_pct_x10=50 misses=0 utility_x100=13100 ramp_hits=0 svc_steps=4,3,3,3,0,0 heap_start=120000 heap_end=120000 heap_delta=0 guard_ok=1",
+]
+
+
+class TestUnifiedR9Driver(unittest.TestCase):
+    def test_full_sample_passes_and_redacts_ssid_bssid(self) -> None:
+        records = r9.parse_r9_transcript(SAMPLE_LINES)
+        ev = r9.evaluate_r9_session(records)
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertEqual(ev.summary["fgscan_active_result_count"], 1)
+        self.assertEqual(ev.summary["ramp_hits_total"], 0)
+        blob = json.dumps({"records": records, "summary": ev.summary})
+        self.assertNotIn("SYNTH_TEST_AP", blob)
+        self.assertNotIn("02:00:00:00:00:01", blob)
+
+    def test_missing_disarmed_reject_fails(self) -> None:
+        filtered = [l for l in SAMPLE_LINES if "TX_DISARMED" not in l]
+        ev = r9.evaluate_r9_session(r9.parse_r9_transcript(filtered))
+        self.assertFalse(ev.passed)
+        self.assertFalse(ev.checks["fail_closed_disarmed_reject"])
+
+    def test_nonzero_heap_delta_or_ramp_hit_fails(self) -> None:
+        bad = [
+            l.replace("heap_delta=0", "heap_delta=-128")
+            if "policy=edf" in l
+            else l
+            for l in SAMPLE_LINES
+        ]
+        ev = r9.evaluate_r9_session(r9.parse_r9_transcript(bad))
+        self.assertFalse(ev.passed)
+        self.assertFalse(ev.checks["usched_runs_clean"])
+
+        bad_ramp = [
+            l.replace("ramp_hits=0", "ramp_hits=1")
+            if "policy=rr" in l
+            else l
+            for l in SAMPLE_LINES
+        ]
+        ev2 = r9.evaluate_r9_session(r9.parse_r9_transcript(bad_ramp))
+        self.assertFalse(ev2.passed)
+        self.assertEqual(ev2.summary["ramp_hits_total"], 1)
+
+    def test_field_mode_skips_lab_tx_checks(self) -> None:
+        field_lines = [
+            "UINFO fw=unified-r9-0 target=esp32s3 rx_only=1 lab_tx=0 ble=1",
+            "USCHED_SELFTEST ok=1 parse=1 rr=1 edf=1 ucb=1 deadline=1",
+            "USCHED ok=1 policy=ucb profile=6service budget_ms=15000 elapsed_ms=15005 steps=10 dwell_ms=14000 overhead_ms=1005 duty_pct_x10=933 ov_pct_x10=66 misses=1 utility_x100=9999 ramp_hits=0 heap_delta=0 guard_ok=1",
+        ]
+        ev = r9.evaluate_r9_session(
+            r9.parse_r9_transcript(field_lines),
+            require_lab_tx=False,
+            require_sched=True,
+        )
+        self.assertTrue(ev.passed, ev.failures)
+
+
+if __name__ == "__main__":
+    unittest.main()

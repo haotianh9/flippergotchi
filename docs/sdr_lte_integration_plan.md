@@ -1,6 +1,6 @@
 # FlipperGotchi Radio OS — unified Wi-Fi, SDR, LTE and 5G roadmap
 
-Status: **Unified S3 Radio OS R0–R8 validated on hardware (`unified-r8-3`, `532da4e0...`, `822,016 B`); R9 in progress** (updated 2026-12-25).
+Status: **Unified S3 Radio OS R0–R9 validated on hardware (`unified-r9-0` Lab TX+BLE, `f52412d7...`, `849,712 B`)** (updated 2026-12-26).
 Full evidence-backed closeout, commit history, SHA-256s, and open items live in
 [`unified_radio_os_campaign_summary_2026-12-25.md`](../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 Development branch: `master`.
@@ -12,9 +12,9 @@ Development branch: `master`.
 | R2–R5 | **Pass** — `unified/` coexistence (`session_325..402`, 10-min Walk, `0` drops), `radio_kernel`/`dsp`/`obs_v1`/`CSI_SUM`, `0x6001cd0c` ramp fix ([R5 HW](../experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md), [R7 HW](../experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)) |
 | R6–R7 (LTE/NR) | **Live** — clean-room PSS/SSS/PBCH/MIB (`8/8` on-silicon selftests `ok=1`), `fgcell` + Flipper `LTEScan`/`NRScan` (`6/6` + `6/6` in loop; [R8-3 HW](../experiments/sdr_integration/r8_3_s3_hw_validation_2026-12-25.md)) |
 | R8 (4-radio + self-update) | **Partial** — **`unified-r8-3` 19/19 `--cell`**, 202 transitions, `1,200`- & `820`-frame waterfalls, `9/9` `BLEObs`, **27/27 9-action loop**, **zero-touch `bridge` flash `59.10 s` @ `230400`** ([M15 report](../experiments/sdr_integration/flipper_s3_self_update_and_cell_2026-12-25.md)); Proof 3 (`esp-flasher`) partial; 60-min soak & OTA cell antenna open |
-| R9 (Lab TX + scheduler) | Offline replay (`"simulated": true`, [R9 sim](../experiments/sdr_integration/r9_scheduler_sim_2026-12-25.md)); M16 Lab TX gate + on-device scheduler (`unified-r9-0`) in progress |
+| R9 (Lab TX + scheduler) | **Live hardware PASS** — **`unified-r9-0` (`f52412d7...`)** zero-touch `45.95 s` @ `230400` flash, fail-closed Lab TX gate (`fgscan -type active` `15` APs, `UBLE_ADV ok=1`), **12/12 `USCHED` A/B** (`0` ramp hits, `0 B` drift; `6service` `edf` `-86%` misses), **7/7 native Flipper actions** ([M17 report](../experiments/sdr_integration/r9_lab_tx_and_ondevice_sched_2026-12-26.md), [sim-vs-silicon](../experiments/sdr_integration/r9_sim_vs_silicon_ab_2026-12-26.md)); findings: `USCHED_SELFTEST` `edf=0` fixture bug, `ucb` thrashing on SDR bursts (`~13.1 ms` overhead), `r7` Lab regression `12/14` |
 
-Next physical items: outdoor/high-gain OTA LTE/NR capture with a Band 1/3/7/40 antenna, native-USB ring `SPEC`, 60-min R8 soak, R9 on-device A/B trials, distance/orientation (E08/E09), and calibrated RF (E25). Owner tracks §8.13 licensing separately (`vendor/` read-only; new code clean-room `LicenseRef-MITNC-1.0`).
+Next physical items: fix `USCHED_SELFTEST` `edf=0` fixture & `ucb` dwell/cooldown (`r9-1`), outdoor/high-gain OTA LTE/NR capture with a Band 1/3/7/40 antenna, native-USB ring `SPEC`, 60-min R8 soak, distance/orientation (E08/E09), and calibrated RF (E25). Owner tracks §8.13 licensing separately (`vendor/` read-only; new code clean-room `LicenseRef-MITNC-1.0`).
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
 **physical-layer radio sensing platform**. ESP32-S2 is the validated reference board;

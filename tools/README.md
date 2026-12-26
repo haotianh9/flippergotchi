@@ -76,7 +76,7 @@ python tools/run_flippergotchi_action.py --port COM5 --action APScan
 python tools/export_walk_survey.py --port COM5 --session 524
 ```
 
-## SDR, RF Benchmark & Unified S3 Test Drivers (13)
+## SDR, RF Benchmark & Unified S3 Test Drivers (14)
 
 | Script | Role |
 | --- | --- |
@@ -93,6 +93,7 @@ python tools/export_walk_survey.py --port COM5 --session 524
 | `run_ab_trials.py` | Randomized multi-location A/B harness for the FlipperGotchi survey policy |
 | `test_unified_r2.py` | Host driver and response parser for the Radio OS R2 coexistence proof |
 | `test_unified_r7.py` | Host driver and offline transcript grader for Unified S3 Radio OS (`--cell` for R8-3+) |
+| `test_unified_r9.py` | Host driver and offline transcript grader for R9 Lab TX safety gate and `USCHED` (redacts SSID/BSSID) |
 
 ```powershell
 # Grade Unified S3 Radio OS live over CH343 or Flipper dual-CDC bridge
@@ -110,7 +111,7 @@ python -B tools/test_unified_r7.py --port COM6 --cell
 | `verify_walk_manifest.py` | Verify a portable Walk Survey export bundle |
 | `make_test_fixture.py` | Regenerate the synthetic, credential-free fixture under `tests/fixtures/minimal_run/` |
 
-*(6 integrity/fixture scripts total; 4 + 7 + 8 + 11 + 13 + 6 = 49 scripts.)*
+*(6 integrity/fixture scripts total; 4 + 7 + 8 + 11 + 14 + 6 = 50 scripts.)*
 
 ```powershell
 python tools/check_doc_links.py

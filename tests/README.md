@@ -33,9 +33,9 @@ git diff --check
 - `telemetry/session_901.jsonl`
 - `windows/windows_901.jsonl`
 
-## Test Suites by Area (27 modules)
+## Test Suites by Area (29 modules)
 
-### Analysis, Policy & Flipper Wiring (5)
+### Analysis, Policy & Flipper Wiring (6)
 
 | Test file | Coverage |
 | --- | --- |
@@ -44,6 +44,7 @@ git diff --check
 | `test_flash_s3_via_flipper.py` | `tools/flash_s3_via_flipper.py` and `tools/push_unified_s3_to_flipper.py` (no serial ports) |
 | `test_radio_os_scheduler.py` | Offline R9 passive sensing scheduler simulator (`analysis/radio_os_scheduler.py`) |
 | `test_r9_hardware_replay.py` | Hardware-grounded R9 replay determinism and schema (`analysis/r9_hardware_replay.py`) |
+| `test_analyze_r9_ondevice_ab.py` | Live `USCHED` transcript parser and sim-vs-silicon comparison (`analysis/analyze_r9_ondevice_ab.py`) |
 
 ### ESP-SDR, Bridge & RF Benchmark (7)
 
@@ -68,7 +69,7 @@ git diff --check
 | `test_lte_mib_vectors.py` | TS 36.212 / TS 36.211 LTE PBCH/MIB |
 | `test_nr_mib_vectors.py` | TS 38.212 / TS 38.211 5G NR Polar PBCH/MIB |
 
-### Unified S3 Radio OS Contracts & Parity (11)
+### Unified S3 Radio OS Contracts & Parity (12)
 
 | Test file | Coverage |
 | --- | --- |
@@ -83,7 +84,8 @@ git diff --check
 | `test_unified_r8_nr_mib.py` | Embedded 5G NR Polar PBCH/MIB parity/guards |
 | `test_unified_r8_cell_compat.py` | `fgcell` / `CELL_SUM` / `CELL_SELFTEST` compatibility and guards |
 | `test_unified_r9_lab_sched.py` | M16 `safety/` fail-closed gate, `no_tx.cmake` Field/Lab split, `sdkconfig.defaults.ble.lab`, and `radio_kernel` `USCHED` |
+| `test_unified_r9_driver.py` | `tools/test_unified_r9.py` offline Lab TX gate & `USCHED` grader (incl. SSID/BSSID redaction) |
 
-*(5 + 7 + 4 + 11 = 27 test modules total.)*
+*(6 + 7 + 4 + 12 = 29 test modules total.)*
 
 See also [tools/README.md](../tools/README.md), [analysis/README.md](../analysis/README.md), and [CI workflow](../.github/workflows/build.yml).

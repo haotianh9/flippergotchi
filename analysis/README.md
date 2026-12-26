@@ -26,7 +26,7 @@ Raw captures and credentials stay outside Git per the [evidence policy](../docs/
 python analysis/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir>
 ```
 
-## Scheduler, Belief Model & R9 Simulations (7)
+## Scheduler, Belief Model & R9 Simulations (8)
 
 | Module | Role |
 | --- | --- |
@@ -37,8 +37,9 @@ python analysis/analyze_flippergotchi.py experiments/flipper_sd/<pull_dir>
 | `shadow_stop_eval.py` | Shadow evaluation of the marginal-value stop rule on Walk Survey logs |
 | `radio_os_scheduler.py` | Offline R9 multi-protocol passive sensing scheduler simulator (**`"simulated": true`**) |
 | `r9_hardware_replay.py` | R9 hardware-grounded 4-service replay using measured S3 timings (**`"simulated": true`**, `"parameter_source": "measured_s3_hardware"`) |
+| `analyze_r9_ondevice_ab.py` | Parse live `USCHED` transcripts and compare side-by-side against simulated `r9_hardware_replay.py` predictions |
 
-*(7 modules total; simulated outputs are explicitly tagged and must not be reported as live RF measurements.)*
+*(8 modules total; simulated outputs are explicitly tagged and must not be reported as live RF measurements.)*
 
 ```powershell
 python -B analysis/r9_hardware_replay.py --budget-s 60 --seeds 5 --json-out tmp/r9_replay.json
@@ -95,6 +96,6 @@ python analysis/lte_mib_vectors.py --selftest
 python analysis/nr_mib_vectors.py --selftest
 ```
 
-*(3 + 5 + 7 + 8 + 3 + 7 + 4 = 37 modules total.)*
+*(3 + 5 + 8 + 8 + 3 + 7 + 4 = 38 modules total.)*
 
 See also [tools/README.md](../tools/README.md), [tests/README.md](../tests/README.md), and [experiments/sdr_integration/reports/README.md](../experiments/sdr_integration/reports/README.md).
