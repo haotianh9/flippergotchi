@@ -3,7 +3,7 @@
 Date: 2026-12-19/20
 Transport: Flipper Zero control CDC `COM5`, host-stream CDC `COM6`, Flipper ↔ ESP32 GPIO UART at **115200 baud**
 Frequency: channel 6 → **2437 MHz**
-FAP: `C:/Users/<user>/.ufbt/build/flippergotchi.fap`, SHA-256 `406d2f859e69f3271f689fb6ef881afba9f8d515a245971f98269dedf4cb0d3c`, 130,544 bytes, Target 7 / API 87.1
+FAP: `~/.ufbt/build/flippergotchi.fap`, SHA-256 `406d2f859e69f3271f689fb6ef881afba9f8d515a245971f98269dedf4cb0d3c`, 130,544 bytes, Target 7 / API 87.1
 Runs: 30 (10 × `SDRSpec`, 10 × `SDRPwr`, 10 × `SDRIQ`), 20 s wait per run, host stream captured for every run.
 
 ## Gate result

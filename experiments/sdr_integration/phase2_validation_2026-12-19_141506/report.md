@@ -70,7 +70,7 @@ Offline regression: `tests/test_flipper_sdr_bridge.py` — 13 tests, all passing
 # Build and flash only on explicit hardware-authorized runs.
 powershell -ExecutionPolicy Bypass -File tools/build_espsdr_flipper.ps1
 
-PY="C:/Users/<user>/.ufbt/toolchain/x86_64-windows/python/python.exe"
+PY="~/.ufbt/toolchain/x86_64-windows/python/python.exe"
 OUT=experiments/sdr_integration/phase2_validation_2026-12-19_141506
 "$PY" tools/flipper_sdr_bridge.py --port COM11 --out "$OUT/cap.json" cap
 "$PY" tools/flipper_sdr_bridge.py --port COM11 --out "$OUT/status.json" status

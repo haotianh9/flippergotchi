@@ -5,8 +5,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$ufbtPython = "C:\Users\<user>\.ufbt\toolchain\x86_64-windows\python\python.exe"
-$storageScript = "C:\Users\<user>\.ufbt\current\scripts\storage.py"
+$ufbtPython = Join-Path $HOME ".ufbt\toolchain\x86_64-windows\python\python.exe"
+$storageScript = Join-Path $HOME ".ufbt\current\scripts\storage.py"
 $remotePath = "/ext/apps_data/flippergotchi"
 
 if($ListFirst) {

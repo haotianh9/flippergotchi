@@ -1,6 +1,6 @@
 {
   "type": "uart_stress_verification",
-  "source": "C:\\Users\\<user>\\<redacted-cloud-path>",
+  "source": "experiments/uart_stress/devrun_2026-12-10_232102_StressSink",
   "source_header": null,
   "source_footer": null,
   "offered_bytes_per_s": null,

@@ -70,6 +70,6 @@ unzip -p C:/fg/dl/packages/esp32-core-3.3.9.zip esp32-core-3.3.9/idf_component.y
 # = verbatim copy of the above manifest; source file arduino_stub.c is trivial.
 $env:IDF_TOOLS_PATH='C:\fg\espressif'; $env:IDF_PATH='C:\fg\esp-idf'
 . C:\fg\esp-idf\export.ps1
-$env:IDF_PATH='C:/fg/esp-idf'; $env:HOME='C:/Users/<user>'
+$env:IDF_PATH='C:/fg/esp-idf'; $env:HOME='[local path withheld]'
 idf.py -C C:/fg/r0_arduino_idf_min set-target esp32s3
 ```

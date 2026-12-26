@@ -75,7 +75,7 @@ measured property of these two builds, **not** a proof that a merged image fits.
 ```powershell
 $env:IDF_TOOLS_PATH='C:\fg\espressif'; $env:IDF_PATH='C:\fg\esp-idf'
 . C:\fg\esp-idf\export.ps1
-$env:IDF_PATH='C:/fg/esp-idf'; $env:HOME='C:/Users/<user>'; $env:CCACHE_DISABLE='1'
+$env:IDF_PATH='C:/fg/esp-idf'; $env:HOME='[local path withheld]'; $env:CCACHE_DISABLE='1'
 idf.py -C 'C:/fg/NoModem/apps/cell_scan' -B 'C:/fg/NoModem/apps/cell_scan/build' --no-ccache -DCCACHE_ENABLE=OFF size
 idf.py -C 'C:/fg/NoModem/apps/lte_sockets' -B 'C:/fg/NoModem/apps/lte_sockets/build' --no-ccache -DCCACHE_ENABLE=OFF size
 python C:/fg/esp-idf/components/partition_table/gen_esp32part.py --verify <partition-table.bin>

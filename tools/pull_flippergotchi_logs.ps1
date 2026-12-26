@@ -12,9 +12,8 @@ $timestamp = Get-Date -Format "yyyy-MM-dd_HHmm"
 $pullRoot = Join-Path $DestinationRoot ("pull_" + $timestamp)
 $localAppDir = Join-Path $pullRoot "flippergotchi"
 
-$ufbtPython = "C:\Users\<user>\.ufbt\toolchain\x86_64-windows\python\python.exe"
-$storageScript = "C:\Users\<user>\.ufbt\current\scripts\storage.py"
-
+$ufbtPython = Join-Path $HOME ".ufbt\toolchain\x86_64-windows\python\python.exe"
+$storageScript = Join-Path $HOME ".ufbt\current\scripts\storage.py"
 New-Item -ItemType Directory -Force -Path $pullRoot | Out-Null
 
 & $ufbtPython $storageScript -p $Port receive /ext/apps_data/flippergotchi $localAppDir
