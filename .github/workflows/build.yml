@@ -31,7 +31,7 @@ jobs:
         run: python tools/check_no_secrets.py --staged-only-if-staged
       - name: Public-release privacy inventory (counts only; not a clearance gate)
         if: always()
-        run: python tools/audit_public_release.py --history --current-candidate-indices
+        run: python tools/audit_public_release.py --history --require-clean-current-paths
       - name: Verify evidence manifest and tracked fixture
         if: always()
         run: python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.json

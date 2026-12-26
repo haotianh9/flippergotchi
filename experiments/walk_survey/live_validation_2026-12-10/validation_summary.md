@@ -25,7 +25,7 @@ Run `devrun_2026-12-10_201507_RLink` (session 238, 15 s, `--capture-stream`):
 
 - `FGCAP API:2 FLAGS:CSI,WIFI_SESSION,LINK_RSSI,RAW_CSI` parsed and selected the v2 path.
 - Owned AP accepted the v2 connect: `WIFI_EVENT EVENT:GOT_IP` / `EVENT:CONNECTED` with
-  session IP `192.0.2.1`. This resolves the previous external AP rejection for this session.
+  session IP `[local address withheld]`. This resolves the previous external AP rejection for this session.
 - Raw log shows one `TX wifi -connect` and one `TX wifi -disconnect`; no `TX stopscan`.
 - Analyzer: `radio_router_teardown_events=2`, `radio_disconnect_commands=['stopscan', 'wifi -disconnect']`,
   `radio_cleanup_logged=True`. The `stopscan` entry is the startup recovery from the preceding

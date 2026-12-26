@@ -40,6 +40,8 @@ def git(*args: str) -> bytes:
 
 def path_category(path: str) -> str | None:
     p = Path(path)
+    if path.startswith("private/"):
+        return "private_local_archive"
     if path.startswith("tests/fixtures/") or path == SYNTHETIC:
         return None
     if path.startswith(".workbuddy-ai/memory/") or path.startswith(".workbuddy-ai/tmp_"):
@@ -213,6 +215,7 @@ def main() -> int:
     ap.add_argument("--history", action="store_true", help="inspect reachable objects in full clone")
     ap.add_argument("--out", type=Path, help="private path inventory; choose ignored local directory")
     ap.add_argument("--current-candidate-indices", action="store_true", help="emit only sorted tracked-path indices and categories, never path/value text")
+    ap.add_argument("--require-clean-current-paths", action="store_true", help="fail if any local-only path is tracked at HEAD")
     ap.add_argument("--require-clean-paths", action="store_true", help="fail if raw/private path candidates remain")
     args = ap.parse_args()
     report = run(args.history)
@@ -234,6 +237,8 @@ def main() -> int:
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+    if args.require_clean_current_paths and report["current_path_candidates"]:
+        return 1
     if args.require_clean_paths and (report["current_path_candidates"] or report.get("history_path_candidates")):
         return 1
     return 0

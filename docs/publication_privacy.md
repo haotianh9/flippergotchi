@@ -1,6 +1,6 @@
 # Publication privacy — same-repository review
 
-Status: initial audit and current-tree cleanup, **not cleared for public visibility**. Preserve this repository, its useful non-sensitive engineering history and scientific summaries. Do not create a replacement repository by default. Keep original raw research data in an access-controlled local archive, not a public Git branch.
+Status: initial audit and current-tree cleanup, **not cleared for public visibility**. Preserve this repository, its useful non-sensitive engineering history and scientific summaries. Do not create a replacement repository by default. Keep original raw research data locally at existing gitignored paths or in a protected local archive, not a public Git branch. Only Git's publication surface is being sanitized.
 
 ## Verified findings
 
@@ -52,9 +52,39 @@ The two current path candidates were the Wi-Fi profile **source implementation**
 
 **Current decision: NO-GO for public visibility.** The current-tree cleanup is real, but historical blobs, local backup/rewriting, content and metadata review, Actions artifact/log cleanup and license clearance are unfinished. Keep the existing repository private while those gates are closed.
 
+## Local preservation before sync or history rewrite
+
+The owner's explicit requirement is to **retain all original information locally**. Removing a tracked path from Git is not permission to delete the local research archive, and a normal pull may delete a formerly tracked file. Preserve first, then synchronize. Do not push an archive branch, backup bundle, private report, or recovered configuration to GitHub.
+
+- Existing raw run paths under `experiments/`, `learning/`, `pentest/` and local capture/work directories can remain in the checkout when ignored and untracked. This preserves existing analysis workflows.
+- The new root `private/` is ignored. Use it for original unredacted reports, personal learning notes, local configuration copies and recovered historical data. Keep tracked public reports separate; avoid copying private originals over them.
+- Use protected, preferably encrypted local storage for the independent backup. Old exposed credentials are historical evidence, not operational credentials; rotate them and do not reactivate them. Do not publish backup contents or its private manifest.
+
+[Local preservation tool](../tools/preserve_private_evidence.py) is read-only with respect to the repository during backup. It creates a Git bundle of all locally reachable refs/HEAD, verifies an independent mirror and its refs, and copies local evidence directories plus modified/untracked non-ignored files with SHA-256 verification. It never pushes, deletes or prints file contents. Include any evidence outside the default roots explicitly; review symlinks, nested repositories, external storage and unreachable local objects separately. Keep the backup outside the checkout; the tool does not provide encryption itself.
+
+Before the first pull containing privacy cleanup, obtain the script via the private GitHub file page or `git fetch origin` and extract it without changing the working tree. Run it from a full authenticated checkout, with a new destination on protected storage:
+
+```powershell
+python tools/preserve_private_evidence.py --repo . backup --destination "D:/private-backups/flippergotchi-pre-public"
+```
+
+If the script is not yet in the local checkout, download it to a temporary directory and substitute that script path in the command. Do not pull first just to obtain it. After verification and normal sync, restore missing raw paths from the backup only where they are untracked and ignored:
+
+```powershell
+python tools/preserve_private_evidence.py --repo . restore-raw --backup "D:/private-backups/flippergotchi-pre-public"
+```
+
+Restore-raw does not restore credential/target configuration files into live paths and never overwrites existing local files. All original committed versions remain in the independent recovery mirror. To recover a pre-cleanup file or report without reintroducing old Git objects into the clean repository, read it directly from the recovery mirror into an ignored location:
+
+```powershell
+python tools/preserve_private_evidence.py --repo . recover-file --backup "D:/private-backups/flippergotchi-pre-public" --ref <old-commit> --path <repo-relative-file>
+```
+
+The destination is under `private/recovered/<commit>/`, not the original tracked public path. The historical mirror remains a private backup, not another public repository. Verify local evidence coverage before any history rewrite. The current connected GitHub session cannot verify files or backups on the owner's workstation.
+
 ## Publication decision and sequence
 
-1. On the authenticated local checkout, make a private verified backup of the full Git history and all original evidence to encrypted/access-controlled storage outside the publication repo. Verify restoration on a separate local copy. Do not push an archive branch/tag back to this repo. Rotate actual exposed credentials or tokens if found.
+1. On the authenticated local checkout, follow the local preservation procedure above and make a verified backup of the full reachable Git history and original local evidence to encrypted/access-controlled storage outside the checkout. Verify restoration on a separate local copy. Do not push an archive branch/tag back to this repo. Rotate actual exposed credentials or tokens if found.
 2. Run `python tools/audit_public_release.py --history --out tmp/publication_privacy_inventory.json` in a full clone. This is a non-destructive triage tool; candidate counts and paths (local JSON only) are not a complete privacy/security audit. Use additional redacted secret scanning (e.g. Gitleaks), review manifests, free-text notes and author/commit metadata, media/figure metadata and binary artifacts. Replace identifiable fields with explicitly synthetic or privacy-preserving values; never mislabel modified data as raw measurement. Keep scientific summaries where rights and privacy permit.
 3. Check all remote refs and path aliases, not just HEAD. Use a fresh local mirror and `git-filter-repo --sensitive-data-removal` (version >=2.47) with an exact reviewed path/removal and replacement specification. The private memory directory, temporary evidence map, real raw logs and any additional sensitive files across history must be included. Review a dry-run/disposable rewrite; do not indiscriminately drop all experiment directories or all JSON/figures. Rebuild historical documentation links that require correction. A normal `git rm` and `.gitignore` do not purge old objects.
 4. Compare the cleaned candidate tree and retained history, verify source/build/test integrity and private backup, then update the original remote through a controlled history rewrite. Freeze concurrent pushes, check remote HEAD/refs before updating, and have all local clones re-clone or rebase onto clean history (never merge old history). Record the commit mapping privately; old public references may need updating. GitHub Support may need to remove cached objects/refs that still expose non-rotatable sensitive data; do not assume force-push itself is sufficient.

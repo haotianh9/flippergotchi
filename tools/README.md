@@ -101,6 +101,10 @@ python tools/export_walk_survey.py --port COM5 --session 524
 python -B tools/test_unified_r7.py --port COM6 --cell
 ```
 
+## Private local preservation
+
+`preserve_private_evidence.py` backs up local evidence and all reachable Git refs to protected local storage, verifies an independent recovery mirror, and restores only absent ignored raw files or explicitly selected historical files into `private/recovered/`. It does not push, rewrite history, delete or overwrite files. Follow [the preservation procedure](../docs/publication_privacy.md#local-preservation-before-sync-or-history-rewrite) before syncing cleanup commits. Do not add the backup to Git.
+
 ## Verification, Integrity & Fixtures (7)
 
 | Script | Role |

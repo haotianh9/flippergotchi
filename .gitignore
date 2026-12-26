@@ -131,3 +131,7 @@ pentest/**/*.ndjson
 !.env.example
 *.p12
 *.pfx
+
+# Private local research archive: never track, even after history cleanup.
+/private/
+/out/

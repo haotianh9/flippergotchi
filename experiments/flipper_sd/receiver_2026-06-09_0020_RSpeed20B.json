@@ -1,6 +1,6 @@
 {
-  "bind_ip": "<redacted-target>",
-  "duration_seconds": 55.0,
+  "bind_ip": "[local bind address withheld]",
+  "duration_seconds": 55,
   "udp": {
     "protocol": "udp",
     "port": 5001,

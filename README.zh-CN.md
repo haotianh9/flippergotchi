@@ -63,7 +63,7 @@ S3 构建参阅[统一 S3 固件构建指南](firmware/esp32_firmware/unified/RE
 - [文档索引](docs/README.md)：架构、命令、硬件、数据传输及恢复。
 - [项目结构](PROJECT_STRUCTURE.md)：固件、工具、分析、测试及实验。
 - [首发计划](docs/first_public_release.md)与[长期 Radio OS 路线图](docs/sdr_lte_integration_plan.md)。
-- [实验证据](experiments/README.md)、[数据政策](docs/evidence_policy.md)及[公开发布隐私审查](docs/publication_privacy.md)。
+- [实验证据](experiments/README.md)、[数据政策](docs/evidence_policy.md)及[公开发布隐私审查](docs/publication_privacy.md)，包括同步前的本地原始资料保全流程。
 - [上游参考库](vendor/README.md)与[贡献指南](CONTRIBUTING.md)。
 
 ## 默认更新流程
@@ -76,7 +76,7 @@ S3 构建参阅[统一 S3 固件构建指南](firmware/esp32_firmware/unified/RE
 
 ## 学习与科研（可选）
 
-[学习课程](learning/README.md)是随项目维护的独立教育资源，不属于安装流程，也不是普通用户必读内容。[文档索引](docs/README.md)还提供科研笔记及实验证据入口。经过整理的课程与固件保留在同一默认分支以维持版本一致性；个人学习记录和可识别的原始数据保留在私有环境。
+[学习课程](learning/README.md)是随项目维护的独立教育资源，不属于安装流程，也不是普通用户必读内容。[文档索引](docs/README.md)还提供科研笔记及实验证据入口。经过整理的课程与固件保留在同一默认分支以维持版本一致性；个人学习记录及可识别的原始数据保留在本地受保护的 Git 忽略目录中，不因公开发布清理而销毁。
 
 ## 致谢与许可证
 

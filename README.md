@@ -63,7 +63,7 @@ Build the S3 image using the [Unified S3 build guide](firmware/esp32_firmware/un
 - [Documentation index](docs/README.md): architecture, commands, hardware, transport and recovery.
 - [Project structure](PROJECT_STRUCTURE.md): firmware, tools, analysis, tests and experiments.
 - [First public release plan](docs/first_public_release.md) and [long-term Radio OS roadmap](docs/sdr_lte_integration_plan.md).
-- [Experiment evidence](experiments/README.md), [data policy](docs/evidence_policy.md) and [publication privacy review](docs/publication_privacy.md).
+- [Experiment evidence](experiments/README.md), [data policy](docs/evidence_policy.md) and [publication privacy review](docs/publication_privacy.md), including local-only preservation before synchronization.
 - [Upstream reference library](vendor/README.md) and [contribution guide](CONTRIBUTING.md).
 
 ## Default Update Path
@@ -76,7 +76,7 @@ Control and host-stream CDC are distinct; see [transport limits](docs/current_ha
 
 ## Learning and research (optional)
 
-The [learning track](learning/README.md) is a separate, optional educational resource maintained with the project. It is not part of installation or required reading. The [documentation index](docs/README.md) also links to research notes and evidence. Curated teaching materials remain on the same default branch for version consistency; personal records and raw identifying data remain private.
+The [learning track](learning/README.md) is a separate, optional educational resource maintained with the project. It is not part of installation or required reading. The [documentation index](docs/README.md) also links to research notes and evidence. Curated teaching materials remain on the same default branch for version consistency; personal records and raw identifying data remain in the maintainer's gitignored local research archive.
 
 ## Acknowledgements and license
 

@@ -17,7 +17,7 @@ Scanned via `Win32_PnPEntity` and `pyserial.tools.list_ports`:
 
 | Device | Port | VID:PID | Status |
 | --- | --- | --- | --- |
-| Flipper Zero (`<redacted-device>`) | `COM5` | `0483:5740` | `OK` (`ConfigManagerErrorCode=0`) |
+| Flipper Zero (`[device name withheld]`) | `COM5` | `0483:5740` | `OK` (`ConfigManagerErrorCode=0`) |
 | Flipper host-stream CDC (during app run) | `COM6` | `0483:5740` | Active during probe, closed cleanly |
 | Bluetooth virtual serial links | `COM3`, `COM4` | — | Present (unrelated) |
 | ESP32-S3 CH343 / native USB | — | — | **Not present** (no `1A86:55D3`, no `303A:*`) |
