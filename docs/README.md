@@ -3,6 +3,12 @@
 Read [the repository README](../README.md) first. Each technical document below has a
 single responsibility; links, not copied status tables or competing roadmaps, connect them.
 
+## Public release preparation
+
+- [S3 Unified RC1 / first public release](first_public_release.md): sole owner of alpha scope, acceptance and publication gates; does not replace the R0–R10 roadmap.
+- [Quickstart (draft)](quickstart.md): user-facing installation and first measurement; candidate-specific steps remain to be verified.
+- [Changelog](../CHANGELOG.md), [contributing](../CONTRIBUTING.md), [security](../SECURITY.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).
+
 ## System design and execution
 
 | Question | Authoritative source |

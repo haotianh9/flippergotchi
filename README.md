@@ -1,6 +1,19 @@
 # FlipperGotchi
 
-Portable wireless communication research with Flipper Zero and ESP32.
+A portable radio research platform for Flipper Zero and ESP32-S3.
+
+**Private development — first public alpha planned, not yet released.**
+The proposed `v1.0.0-alpha.1` targets one passive S3 field firmware and a matched Flipper app for Wi-Fi/CSI, BLE and bounded SDR measurements, with on-device control, recording and offline analysis. The deployed lab image below is development evidence, not a public download. Shared RF resources are arbitrated inside one image; this is not a complete cellular modem or independent simultaneous multi-radio receiver.
+
+| First public release | Purpose |
+| --- | --- |
+| [Quickstart (draft)](docs/quickstart.md) | Hardware, installation and first measurement |
+| [S3 Unified RC1 / first release](docs/first_public_release.md) | Scope, technical blockers, release and publication gates |
+| [Changelog](CHANGELOG.md) | Proposed release highlights and known limits |
+| [Contributing](CONTRIBUTING.md) / [Security](SECURITY.md) | Contribution and reporting guidelines |
+| [License](LICENSE) / [Third-party notices (draft)](THIRD_PARTY_NOTICES.md) | Custom source-available license and pending distribution review |
+
+No release assets are available yet. The public field build must pass the candidate gates before distribution. The long-term research roadmap is unchanged.
 
 FlipperGotchi v1.0 controls both standalone **ESP32-S2** Wi-Fi/SDR baselines and the
 single-image **Unified ESP32-S3 Radio OS** (**`unified-r9-2` deployed** w/ matched FAP `EC3654F5...`)
@@ -11,7 +24,7 @@ or firmware-mode switching. Cellular field operation is strictly receive-only; s
 Wi-Fi/BLE lab transmission uses a fail-closed arming gate (never raw SDR DAC TX or raw
 802.11 injection).
 
-## Current status (2026-12-26)
+## Development evidence (2026-12-26)
 
 Full evidence-backed closeout: [`unified_radio_os_campaign_summary_2026-12-25.md`](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 
@@ -23,7 +36,7 @@ Full evidence-backed closeout: [`unified_radio_os_campaign_summary_2026-12-25.md
 | R0 / R1 | **Pass** — S2 baseline, S3 CH343 bring-up, paired S2/S3 sweeps (9 SVGs), Flipper↔S3 `23/23`; native USB `SPEC`, E08/E09, E25 open |
 | R2–R5 | **Pass** — Single-image `unified/` coexistence (`session_325..402`, 10-min Walk, `0` drops/reboots), live `radio_kernel`/`dsp`/`obs_v1`/`CSI_SUM`, `0x6001cd0c` ramp fix ([R5 HW](experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md), [R7 HW](experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)) |
 | R6–R8 | **Live (`unified-r9-2`, `b56e06f6...`, `BLE:1`)** — 19/19 `--cell` (`r8-3`), 202 transitions, `1,200`- & `820`-frame waterfalls, 27/27 9-action loop, zero-touch `bridge` flash; **10-min continuous R8 soak (`605.87 s`, `15` cycles):** `0` ramp hits, `0` guard/cmd failures, **`0 B` net heap delta**, `tx_always_disarmed=true` (11/12 — honest transient `heap_int_min=26,244 B` vs `60,000 B` floor; [M20 report](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md)). 60-min soak & OTA cell antenna open |
-| R9 | **100% GREEN on `unified-r9-2` Lab TX+BLE (`b56e06f6...`, `858,800 B`) + matched FAP (`EC3654F5...`)** — live **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`, `pci=149, sfn=348`)** & **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`, `pci=507, sfn=612`)**, 9-ch LTE/NR `UCELL_SWEEP`, disarmed `join` `TX_DISARMED`, **`test_unified_r9.py --require-cell-e2e` 14/14 PASS**, **`test_unified_r7.py --cell --lab-tx` 14/14 PASS** ([M20 report](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md), [M19 report](experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md), [sim-vs-silicon](experiments/sdr_integration/r9_sim_vs_silicon_ab_2026-12-26.md)) |
+| R9 | **Engineering regression PASS on `unified-r9-2` Lab TX+BLE (`b56e06f6...`, `858,800 B`) + matched FAP (`EC3654F5...`)** — live **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`, `pci=149, sfn=348`)** & **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`, `pci=507, sfn=612`)**, 9-ch LTE/NR `UCELL_SWEEP`, disarmed `join` `TX_DISARMED`, **`test_unified_r9.py --require-cell-e2e` 14/14 PASS**, **`test_unified_r7.py --cell --lab-tx` 14/14 PASS** ([M20 report](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md), [M19 report](experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md), [sim-vs-silicon](experiments/sdr_integration/r9_sim_vs_silicon_ab_2026-12-26.md)) |
 
 The [validation matrix](docs/flippergotchi_validation_matrix.md) owns acceptance status;
 the [Radio OS roadmap](docs/sdr_lte_integration_plan.md) owns forward milestones. Do not
@@ -176,7 +189,7 @@ OTA LTE/NR capture with a Band 1/3/7/40 antenna (live OFDM MIB decode is now wir
 plus S3 native USB Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09), and calibrated RF
 (E25). Follow
 [the canonical R0–R10 roadmap](docs/sdr_lte_integration_plan.md#87-radio-os-roadmap-r0r10)
-rather than maintaining a second implementation order.
+rather than maintaining a second implementation order. For the next public alpha, prioritize the [release gates](docs/first_public_release.md); full OTA cellular and scientific multi-site comparison are not alpha prerequisites.
 
 Walk Survey reliability and confirmatory Wi-Fi A/B remain a separate scientific
 workstream. The [current agent scope](AUTONOMOUS_AGENT.md) governs existing autonomy;

@@ -1,6 +1,6 @@
 # Current Hardware Development Guide
 
-This is the main engineering guide for the current FlipperGotchi product boundary.
+This is the engineering guide for development and recovery, not a public installation promise. For the planned public RX-only S3 pair see [quickstart](quickstart.md) and the [first-release gates](first_public_release.md).
 
 Use it together with:
 
@@ -379,14 +379,13 @@ automatically unless `--allow-ch343` or `--dry-run` is passed).
 ## ESP-SDR deployment boundary
 
 Phase 1 and Phase 2 use separate ESP-IDF images, documented in [SDR build notes](../experiments/sdr_integration/build_notes.md).
-Preserve a verified rollback image and record the installed backend. No unified or S3 deployment
-has been validated. See the [firmware index](../firmware/esp32_firmware/README.md) for target separation.
+Preserve a verified rollback image and record the installed backend. These historical S2 phases are separate from the later validated S3 unified deployment above. See the [firmware index](../firmware/esp32_firmware/README.md) for target separation.
 
 ## Transport and recovery boundary
 
 The existing Flipper connection and host-stream procedure lives in [AGENTS.md](../AGENTS.md#usb-cdc-stream).
 The documented mirror uses 63-byte writes on the 64-byte USB endpoint with a bounded 30 ms wait per line; raw CSI remains in SD logs rather than the live mirror. Port numbers are examples. If the host tool lacks pyserial, use the project's documented uFBT Python fallback. See [transport limits](current_hardware_bandwidth_constraints.md) and [archive/resume contract](walk_survey.md).
-The current product cannot guarantee unattended ESP32 flashing; hardware download/reset control and its recovery path have not been accepted. Do not equate automated measurement with automated flashing.
+PC-via-Flipper updating of an already compatible S3 image has been verified above. Untethered update, blank-board installation and general recovery are not yet accepted. Do not equate automated measurement with automated flashing.
 
 ## Engineering Guardrails
 
