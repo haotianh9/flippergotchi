@@ -1,8 +1,6 @@
 # ESP32 Firmware Dependencies (pinned)
 
-The Flipper app can be built from a fresh clone without the ESP32 tree, but the
-ESP32 flasher bundle cannot: its working Marauder fork is intentionally
-gitignored. This file records the exact dependency so a release is reproducible.
+Separate the actual build dependencies from the optional developer reference library. The Flipper app and intended public unified S3 build do not require initialization of the nine peer [vendor references](../../vendor/README.md). The historical S2 Marauder flasher bundle does require its separate ignored working fork; standalone ESP-SDR builds use their pinned reference checkout. The exact public S3 SDK/toolchain and clean packaging remain RC2 acceptance work.
 
 ## Backend inventory
 
@@ -10,10 +8,11 @@ gitignored. This file records the exact dependency so a release is reproducible.
 | --- | --- | --- |
 | Marauder | Owned working fork below; Arduino core 2.0.11 / IDF 4.4.5 in the recorded R0 environment | Validated Wi-Fi release |
 | ESP-SDR | `vendor/esp-sdr` at `3ab3b65bb62f2d9427ee33c2c3b627427e729294`; IDF 6.2.0, pinned `25fe69f946` | Separate S2 standalone/bridge images; S3 standalone verified on CH343 UART (native-USB ring `SPEC` open) |
-| NoModem | `vendor/NoModem` at `c47d28d62d4e1b0a96826e987c8fd857d81acecb`; IDF 6.1.1 | Reference only; integrated build not validated |
+| NoModem | `vendor/NoModem` at `c47d28d62d4e1b0a96826e987c8fd857d81acecb`; IDF 6.1.1 | Optional cellular reference, not a linked modem stack |
+| newmodem / nrwave | `vendor/newmodem` at `68d3b533c653906fca58b8353e505f27dad5e092` | Ninth equal peer developer reference; no current linked Rust runtime |
 
 The [R0–R9 evidence index](../../experiments/sdr_integration/README.md) links the measured SDK, memory, and hardware reports. The common runtime is ESP-IDF 6.1.1 + FreeRTOS with public-IDF Wi-Fi migration ([unified/](unified/README.md)), built and validated on ESP32-S3 hardware (Field RX-only and Lab TX-gated BLE profiles; zero IDF patches). Separate standalone SDK pins remain unchanged. The [Radio OS roadmap](../../docs/sdr_lte_integration_plan.md) owns forward acceptance gates. The SDR overlay and its separate build helpers are documented in [SDR build notes](../../experiments/sdr_integration/build_notes.md).
-The gitlink pins and per-backend build provenance must agree. Each upstream retains its own
+Only list a gitlink as an actual build input where it is used. Reference-only pins are provenance, not linked objects. The gitlink pins and per-backend build provenance must agree. Each upstream retains its own
 license; review compatibility before distributing a combined image.
 
 ## Marauder working dependency
@@ -33,7 +32,7 @@ license; review compatibility before distributing a combined image.
 flash, and it is never edited directly. Upstream features are ported into the
 owned `flippergotchi-v121-features` branch one at a time.
 
-## Fresh-clone setup
+## Legacy Marauder fresh-clone setup (optional)
 
 ```powershell
 pwsh tools/init_esp32_firmware.ps1

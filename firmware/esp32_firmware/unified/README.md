@@ -6,6 +6,8 @@ Single-image **ESP-IDF 6.1.1** runtime combining passive Wi-Fi/CSI, raw-IQ RX SD
 - **Field RX-only sibling (`BLE:1`, `lab_tx=0`):** `C:\fg\b_unified_s3_r9_ble` — **`839,472 B`**, SHA-256 `27c62cb8c28d7af309fe61b87a4404ccaa93332c010b738015d37b2647605bcc`, `DIRAM=107,613 B` (`31.49%`), `_bss_end` margin `56,048 B`, `no_tx: PASS`.
 - **Campaign closeout:** [R0–R9 campaign summary](../../../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 
+The [nine optional upstream developer references](../../../vendor/README.md) include newmodem/nrwave as an equal peer; no reference checkout is intended to be required to build the public S3 candidate. No nrwave Rust library is linked in the current runtime. See [code provenance and license review](../../../THIRD_PARTY_NOTICES.md) for actual use and remaining obligations.
+
 ## Components (12)
 
 | Component | Purpose |
@@ -72,4 +74,4 @@ pwsh tools/build_unified_s3.ps1 -Ble
 - `csi -start | -stop`, `ble -start [ms]`
 - `sniffbeacon`, `scanall`, `sniffraw [-serial]`
 
-*License note:* New unified components are `LicenseRef-MITNC-1.0` clean-room code; upstream `vendor/` submodules remain read-only. See §8.13 of the [Radio OS roadmap](../../../docs/sdr_lte_integration_plan.md) for distribution/compatibility review.
+*License note:* Original rights-cleared unified code uses `LicenseRef-MITNC-1.0`; upstream `vendor/` references remain read-only. Independent authorship and combined distribution must be established through file-level review, not assumed from the label. See §8.13 of the [Radio OS roadmap](../../../docs/sdr_lte_integration_plan.md) for distribution/compatibility review.

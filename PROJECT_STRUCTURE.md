@@ -67,14 +67,12 @@ procedures and metric definitions belong with their [experiment designs](experim
 [learning/](learning/README.md) contains the Wi-Fi curriculum, three merged lesson notes,
 teaching data references and future extensions. [pentest/](pentest/README.md) indexes
 authorized assessment research and the existing Wi-Fi agent. Both use common code
-and evidence, not duplicated firmware trees.
+and evidence, not duplicated firmware trees. Keep curated education on the same default branch under `learning/`; do not maintain a parallel long-lived learning branch. Ordinary users follow the short root README and quickstart. Private progress records and raw identifying captures are excluded from publication.
 
 ## Shared (root level)
 
 - [docs/](docs/README.md): canonical documentation, report source, generated fragments, and retired historical notes in [docs/archive/](docs/archive/README.md).
-- [vendor/](vendor): pinned read-only upstream references. The owned Marauder fork is a
-  separate dependency; no new reference project becomes a submodule merely because it
-  appears in the roadmap.
+- [vendor/](vendor/README.md): nine peer, optional, pinned read-only development references, including `vendor/newmodem` (nrwave). Ordinary clones and the intended public unified build do not initialize them. The separate standalone ESP-SDR tools and legacy Marauder working fork retain their own dependencies. Other roadmap references remain link-only unless explicitly promoted.
 - `.workbuddy-ai/`: local agent tooling; private memory and temporary evidence maps must never be tracked or distributed.
 - `tmp/` and `release/`: local ignored working/build artifacts (not tracked source directories). `tmp/` is organized as `tmp/esp_flasher/` (restore/staging — protected), `tmp/runs/` (`2026-12-s2/`, `2026-12-s3-unified/`), and `tmp/archive/` (incl. archived legacy `out/` scratch files, `legacy_out_2026-06/`). Use `python tools/clean_workspace.py` (default `--dry-run`) for safe hygiene checks.
 

@@ -13,6 +13,8 @@ single responsibility; links, not copied status tables or competing roadmaps, co
 
 ## System design and execution
 
+This is the developer/maintainer entrance, not the end-user installation path. The [quickstart](quickstart.md) is the user entrance. Optional [learning materials](../learning/README.md) remain on the same default branch, without duplicating firmware or requiring users to follow lessons.
+
 | Question | Authoritative source |
 | --- | --- |
 | What is the next system milestone and eventual unified architecture? | [Radio OS roadmap](sdr_lte_integration_plan.md), especially §8 (R0–R10) |
@@ -20,6 +22,7 @@ single responsibility; links, not copied status tables or competing roadmaps, co
 | Which functions are hardware-accepted, partial, or open? | [Validation matrix](flippergotchi_validation_matrix.md) |
 | How are current hardware images built, deployed and recovered? | [Hardware development guide](current_hardware_development_guide.md) |
 | Which dependencies and firmware images exist? | [firmware/](../firmware/README.md), [Flipper app](../firmware/flipper_app/README.md), [ESP32 index](../firmware/esp32_firmware/README.md), [Unified S3](../firmware/esp32_firmware/unified/README.md), [pins](../firmware/esp32_firmware/DEPENDENCIES.md) |
+| Which upstream source checkouts are available for optional study and independent reference experiments? | [Nine peer vendor references](../vendor/README.md), [code provenance and licenses](../THIRD_PARTY_NOTICES.md) |
 | Where should new code live? | [Project structure](../PROJECT_STRUCTURE.md), [tools/](../tools/README.md), [analysis/](../analysis/README.md), [tests/](../tests/README.md) |
 | How should an agent run approved work? | [AGENTS.md](../AGENTS.md) |
 
@@ -53,7 +56,9 @@ Compile the template with the existing LaTeX workflow after generating the fragm
 [generated/](generated) contains derived report fragments and historical measurement
 summaries, not editable sources of current implementation truth.
 
-## Historical and learning references
+## Historical and learning references (optional)
+
+Published lessons should be curated, version-linked and usable with reviewed summaries or synthetic examples. Personal progress logs, private agent records and raw identifying evidence belong outside the public repository. No learning branch is required; release downloads are selected artifacts, not the complete curriculum.
 
 - [November 20 experiment design](next_experiments_2026-11-20.md): dated Wi-Fi/UART campaign; use current evidence and Walk Survey for status.
 - [Historical simulation note](archive/flipper_test_simulation.md): superseded pre-hardware planning artifact; see [docs/archive/](archive/README.md) (not an operating guide).

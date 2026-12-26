@@ -74,29 +74,25 @@ calibrated board/antenna measurement:
 | B7 | 2620–2690 MHz | partial: ~2620–2650 MHz |
 | B20/B28 (800/700 MHz) | — | **no** — below PLL range |
 
-### 2.1 Upstream submodules — read-only, kept current
+### 2.1 Upstream submodules — optional, pinned and read-only
 
-Both upstreams are pinned git submodules under `vendor/` (same convention as the
-other six). They are **read-only**: never edit a file in place. To take an upstream
-update, fetch it and move the pin, then commit the new pin in this repo:
+ESP-SDR and NoModem, together with the ninth peer reference `vendor/newmodem` (nrwave), are pinned under `vendor/` on the same terms as the original six other projects. The [vendor guide](../vendor/README.md) owns optional checkout/update practice; [third-party notices](../THIRD_PARTY_NOTICES.md) own exact pins and attribution. These are developer references, not required public-alpha build dependencies. They are **read-only**: never edit a file in place. Initialize only needed references and update a pin after review:
 
 ```bash
 # one-time after clone
-git submodule update --init --recursive vendor/esp-sdr vendor/NoModem
+git submodule update --init --recursive vendor/esp-sdr vendor/NoModem vendor/newmodem
 
-# pull the latest upstream tip into the working tree (does not commit yet)
-git submodule update --remote --merge vendor/esp-sdr vendor/NoModem
-
-# review what changed, then record the new pins
-git -C vendor/esp-sdr log -1 --oneline
-git -C vendor/NoModem log -1 --oneline
-git add vendor/esp-sdr vendor/NoModem
-git commit -m "chore(vendor): bump esp-sdr / NoModem upstream pins"
+# fetch a reference without automatically advancing its pin
+git -C vendor/newmodem fetch origin
+# after reviewing the upstream revision and its license:
+# git -C vendor/newmodem checkout --detach <reviewed-sha>
+# git add vendor/newmodem THIRD_PARTY_NOTICES.md
+# git commit -m "chore(vendor): update reviewed nrwave reference pin"
 ```
 
 To pin a specific reviewed commit instead of the tip:
 `git -C vendor/esp-sdr checkout <sha>` then `git add vendor/esp-sdr`.
-Current pins: `esp-sdr` `3ab3b65` (+ `esp-dsp` `a53a075`), `NoModem` `c47d28d`.
+Current pins: `esp-sdr` `3ab3b65` (+ `esp-dsp` `a53a075`), `NoModem` `c47d28d`, `newmodem` `68d3b53`. The last is a reference checkout, not a linked Rust component.
 `vendor/esp-sdr` is configured `ignore = untracked` so build output inside it does
 not show as parent-repo noise, while any in-place edit to a tracked file still does.
 
@@ -661,13 +657,13 @@ in this plan.
 
 ### 8.13 Upstream project roles, provenance and lab/reference architecture (2026-12-23)
 
-These are reviewed upstream capabilities and proposed integration roles, not hardware results on FlipperGotchi. Keep read-only vendor pins unchanged by this planning revision; any new direct dependency needs a reviewed pin, license inventory, reproducible build and acceptance tests. Projects used only for study or independent equipment do not need submodules.
+These are reviewed upstream capabilities and proposed integration roles, not hardware results on FlipperGotchi. Keep read-only vendor pins unchanged by this planning revision; any new direct dependency needs a reviewed pin, license inventory, reproducible build and acceptance tests. The nine selected developer references are pinned peers, including newmodem/nrwave; other study and independent-equipment projects remain linked references rather than additional submodules.
 
 | Project / source | Verified upstream role and limitation | FlipperGotchi decision |
 | --- | --- | --- |
 | [ESP-SDR](https://github.com/ESPARGOS/esp-sdr/tree/3ab3b65bb62f2d9427ee33c2c3b627427e729294) | GPL-3.0-or-later, RX-only debug capture, board-specific frequency coverage and snapshot/stream limits | Existing reference, candidate RX HAL adapter; preserve S2 evidence |
 | [NoModem](https://github.com/jonathanmuller/NoModem/tree/961c3ac1c07193c6ed492eb3cc1704ffa9005651) | AGPL-3.0, LTE UE on S3, primarily 10 MHz FDD with experimental 20 MHz; author reports 24/24 lab tests, short links and small MTU | R6 protocol/service reference; current repository pin remains c47d28d; no base-station functionality inferred |
-| [newmodem / nrwave](https://github.com/HeroesLament/newmodem/tree/68d3b533c653906fca58b8353e505f27dad5e092) | MIT OR Apache-2.0; independent Rust implementation referencing hardware knowledge, not NoModem code. Author reports limited 5 MHz TDD NR link and mobility experiments. See [feature/evidence table](https://github.com/HeroesLament/newmodem/blob/68d3b533c653906fca58b8353e505f27dad5e092/ARE_WE_5G_YET.md): sequence-number and concealed-identity gaps; encryption/conformance not established for all paths | R7 host library and narrow C ABI first; replace standalone runtime with shared interface only after feasibility. No production security claim |
+| [newmodem / nrwave](https://github.com/HeroesLament/newmodem/tree/68d3b533c653906fca58b8353e505f27dad5e092) | MIT OR Apache-2.0; independent Rust implementation referencing hardware knowledge, not NoModem code. Author reports limited 5 MHz TDD NR link and mobility experiments. See [feature/evidence table](https://github.com/HeroesLament/newmodem/blob/68d3b533c653906fca58b8353e505f27dad5e092/ARE_WE_5G_YET.md): sequence-number and concealed-identity gaps; encryption/conformance not established for all paths | R7 peer developer reference at `vendor/newmodem` (pin `68d3b53`); host library and narrow C ABI research only after feasibility. No production security claim |
 | [ChipCell](https://github.com/whstudio123/ChipCell/tree/7e934e4a6901b243a9d4ccabe1f371c827599d0b) | GPL-3.0, independent ESP32-S31 single-user LTE base-station prototype; reported 5 MHz TDD unlike current NoModem UE FDD path. [Interop note](https://github.com/whstudio123/ChipCell/blob/7e934e4a6901b243a9d4ccabe1f371c827599d0b/docs/interop.md) explicitly unverified. Default image can emit on power-up | R10 independent authorized lab research/reference only; not an R6 dependency and not a Flipper field service. Do not power/flash an emitting configuration outside approved containment |
 | [BirriaSDR](https://github.com/luigifcruz/BirriaSDR/tree/3b227724d7a8ea9f447248b45ce8c586f818ed5f) | MIT, supported MT7961/MT7972 USB Wi-Fi dongles repurposed as RX-only SDR; reports up to 80 MS/s complex, 14-bit IQ, uncalibrated gain/sensitivity | Optional independent host reference receiver and streaming/error-model study. Not an ESP32 or Flipper driver; check actual band overlap and calibration. Professional measurement still needed for absolute power |
 | [GNSS-SDR](https://github.com/gnss-sdr/gnss-sdr) | GPL-3.0-or-later, modular source/conditioning/acquisition/tracking/observables/PVT pipeline | DSP interface and parameter-estimation reference; GNSS requires suitable RF front end, not the verified S3/Birria frequency ranges |
@@ -677,6 +673,6 @@ These are reviewed upstream capabilities and proposed integration roles, not har
 
 Reference setup: keep S2 and the existing router for independent Wi-Fi measurements, S3 as device under test, Flipper as controller, and PC/Python/GNU Radio as analysis host. Add BirriaSDR or another suitable reference receiver only if useful in the measured band. Calibrated source/power/frequency instrumentation and independently verified isolation are prerequisites for absolute claims and approved transmit qualification. Use a compatible authorized reference system for LTE/NR protocol validation rather than assuming ChipCell interoperability. The R10 test equipment may be physically independent; the S3 terminal still uses one image and one runtime.
 
-Licensing gate (updated 2026-12-25): owner confirmed §8.13 licensing is tracked separately and does not block R6/R7 engineering progress. All 8 read-only `vendor/` submodules remain untouched, and all new FlipperGotchi R6/R7 firmware and analysis files (`components/cell_abi/`, `components/cell_pss/`, `components/nr_sync/`, `analysis/lte_pss_vectors.py`, `analysis/cell_nr_vectors.py`) are clean-room `LicenseRef-MITNC-1.0`. Combined binary redistribution of GPL/AGPL upstream code still requires separate license compatibility review before any external release; do not modify root `LICENSE` in this revision.
+Licensing gate (updated 2026-12-25): owner confirmed §8.13 licensing is tracked separately and does not block R6/R7 engineering progress. The eight then-existing read-only `vendor/` submodules remained untouched (newmodem was added later as a ninth peer reference), and all new FlipperGotchi R6/R7 firmware and analysis files (`components/cell_abi/`, `components/cell_pss/`, `components/nr_sync/`, `analysis/lte_pss_vectors.py`, `analysis/cell_nr_vectors.py`) are clean-room `LicenseRef-MITNC-1.0`. Combined binary redistribution of GPL/AGPL upstream code still requires separate license compatibility review before any external release; do not modify root `LICENSE` in this revision.
 
 The review used upstream documentation as of 2026-12-23. Published upstream results do not replace local tests. No new firmware, RF emission, Git submodule update, license change or hardware operation is performed by this document revision.

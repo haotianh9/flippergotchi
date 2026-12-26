@@ -23,3 +23,6 @@
 [submodule "vendor/NoModem"]
 	path = vendor/NoModem
 	url = https://github.com/jonathanmuller/NoModem.git
+[submodule "vendor/newmodem"]
+	path = vendor/newmodem
+	url = https://github.com/HeroesLament/newmodem.git
