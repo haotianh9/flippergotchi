@@ -75,7 +75,7 @@ and evidence, not duplicated firmware trees.
 - [vendor/](vendor): pinned read-only upstream references. The owned Marauder fork is a
   separate dependency; no new reference project becomes a submodule merely because it
   appears in the roadmap.
-- `.workbuddy-ai/`: agent tooling/history, not product documentation or a roadmap.
+- `.workbuddy-ai/`: local agent tooling; private memory and temporary evidence maps must never be tracked or distributed.
 - `tmp/` and `release/`: local ignored working/build artifacts (not tracked source directories). `tmp/` is organized as `tmp/esp_flasher/` (restore/staging — protected), `tmp/runs/` (`2026-12-s2/`, `2026-12-s3-unified/`), and `tmp/archive/` (incl. archived legacy `out/` scratch files, `legacy_out_2026-06/`). Use `python tools/clean_workspace.py` (default `--dry-run`) for safe hygiene checks.
 
 Do not create a `shared/` placeholder or a second command-schema owner. Current command

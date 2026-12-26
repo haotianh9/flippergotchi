@@ -5,6 +5,8 @@ single responsibility; links, not copied status tables or competing roadmaps, co
 
 ## Public release preparation
 
+- [Publication privacy and same-repository cleanup](publication_privacy.md): historical raw evidence, private working notes, all-ref cleanup and release gate.
+
 - [S3 Unified RC1 / first public release](first_public_release.md): sole owner of alpha scope, acceptance and publication gates; does not replace the R0–R10 roadmap.
 - [Quickstart (draft)](quickstart.md): user-facing installation and first measurement; candidate-specific steps remain to be verified.
 - [Changelog](../CHANGELOG.md), [contributing](../CONTRIBUTING.md), [security](../SECURITY.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).

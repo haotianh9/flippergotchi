@@ -1,18 +1,47 @@
-# Third-party notices and distribution review
+# Third-party notices and code provenance
 
-**Draft inventory — not legal clearance or a complete notice file.** The root [LICENSE](LICENSE) is a custom LicenseRef-MITNC-1.0, not standard MIT or OSI-approved. Do not assume it applies to third-party material or is compatible with every dependency. No license is changed here.
+**Initial pinned-license review completed; distribution clearance remains open.** See [license](LICENSE), [first-public-release gates](docs/first_public_release.md) and [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md).
 
-For the first public release, record exact pins, original license text, attribution, whether each item is compiled/linked/copied or reference-only, redistribution and corresponding-source obligations, and reviewer decision. See [release gates](docs/first_public_release.md) RC7 and [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md).
+## Licensing decision
 
-| Component | Current role | Required verification |
+Retain the custom source-available `LicenseRef-MITNC-1.0` for rights-cleared original FlipperGotchi material only. The root license explicitly preserves third-party rights; it is not standard MIT or OSI open source. Neither the project owner nor the root license can impose its excluded-party restriction on GPL/AGPL-covered upstream material or a combined work whose distribution must comply with those licenses. The public field bundle must not include unresolved derivative code, unverified linked SDK objects, or assets without redistribution permission. The [OSI definition](https://opensource.org/osd), [GPLv3](https://www.gnu.org/licenses/gpl-3.0.en.html) sections 5–7 and 10 and [AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) are relevant. The exact combined-work legal determination is not established by this inventory.
+
+## Verified vendor gitlinks and root license documents
+
+The following eight gitlinks and the separate Marauder working fork were verified at their exact commits against their root LICENSE files. GPLv3/AGPLv3 here denotes the actual license document; individual source notices decide only-versus-or-later applicability. A reference-only gitlink does not by itself establish incorporation into the firmware.
+
+| Project | Pinned commit and license evidence | Role in FlipperGotchi / disposition |
 | --- | --- | --- |
-| ESP-IDF 6.1.1 and bundled FreeRTOS/NimBLE/PHY | S3 unified runtime/toolchain | Actual commit, component licenses, linked libraries, notices and redistribution terms |
-| Flipper firmware SDK and uFBT | FAP interface/build | Exact tested API/SDK pin, generated artifact rights, required notices |
-| [Flipper firmware](https://github.com/flipperdevices/flipperzero-firmware) and [Unleashed](https://github.com/DarkFlippers/unleashed-firmware) | Pinned references | Gitlink/license; no untested firmware compatibility claim |
-| [ESP32Marauder](https://github.com/justcallmekoko/ESP32Marauder) and [Flipper Marauder](https://github.com/0xchocolate/flipperzero-wifi-marauder) | Historical/reference and separate legacy backend | Original and fork provenance; not a required public S3 backend |
-| [Blackmagic ESP32-S2](https://github.com/flipperdevices/blackmagic-esp32-s2) and [FZEasyMarauderFlash](https://github.com/SkeletonMan03/FZEasyMarauderFlash) | Reference tools | Determine whether any assets/code are distributed |
-| [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) | Reference and separate RX baseline | Review S3 RF dump-register implementation provenance and derived code; unresolved |
-| [NoModem](https://github.com/jonathanmuller/NoModem) | Cellular reference | Verify pin/license and whether code/fixtures are derived |
-| Host tooling, Python packages, UI assets, figures and fixtures | Build/analysis/documentation | Version locks, licenses and origin of distributed items |
+| Flipper Zero firmware | [e459e2d — GNU GPL v3](https://github.com/flipperdevices/flipperzero-firmware/blob/e459e2d939db7f292d7dcfe6935b8fb2641409e3/LICENSE) | Hardware API, FAP SDK and firmware reference. Review actual SDK header/library use and FAP distribution terms; do not assume plugin or tool use is automatically a derivative work or automatically exempt. |
+| Unleashed firmware | [a96dd64 — GNU GPL v3](https://github.com/DarkFlippers/unleashed-firmware/blob/a96dd64d3520d7643b58e633ab7a99758938c371/LICENSE) | Reference only; not a required alpha backend. |
+| ESP32 Marauder | [d9197cf — MIT](https://github.com/justcallmekoko/ESP32Marauder/blob/d9197cf063cede379104ca8673c2d952d66575a3/LICENSE) | Historical S2 baseline and command/behavior reference. Preserve original notices for any reused code. |
+| Flipper Wi-Fi Marauder | [13e9318 — GNU GPL v3](https://github.com/0xchocolate/flipperzero-wifi-marauder/blob/13e93181f0d515fcb858cdec555cedc5364c45ea/LICENSE) | UI/protocol and legacy workflow reference. Verify whether any FAP source was copied or adapted; currently unresolved. |
+| Blackmagic ESP32-S2 | [9447ee9 — GNU GPL v3](https://github.com/flipperdevices/blackmagic-esp32-s2/blob/9447ee92605c7373d93fe710f6f7e5cc37a7862d/LICENSE) | Independent reference, not a unified-build component. |
+| FZEasyMarauderFlash | [86bf39b — GNU GPL v3](https://github.com/SkeletonMan03/FZEasyMarauderFlash/blob/86bf39bcdfd612907cb49b9d1077b5d9eb102328/LICENSE) | Reference for legacy flashing workflows; do not bundle its binary or code without its own compliance. |
+| ESP-SDR | [3ab3b65 — GNU GPL v3](https://github.com/ESPARGOS/esp-sdr/blob/3ab3b65bb62f2d9427ee33c2c3b627427e729294/LICENSE) | Standalone SDR baseline; source header in our unified SDR adapter acknowledges its hardware findings. Review expression/code reuse before redistribution. |
+| NoModem | [c47d28d — GNU AGPL v3](https://github.com/jonathanmuller/NoModem/blob/c47d28d62d4e1b0a96826e987c8fd857d81acecb/LICENSE) | LTE UE research reference and source of hardware findings acknowledged in SDR adapter. Not a linked UE runtime in the unified CMake configuration reviewed. |
+| Owned ESP32Marauder fork (gitignored separate checkout) | [fe356c4 — MIT](https://github.com/haotianh9/ESP32Marauder/blob/fe356c4c6115899ed87237344189cdb742188dbc/LICENSE) | S2 legacy build dependency; original upstream notice retained. Not required by the proposed public S3 build. |
 
-Maintain a machine-readable SBOM for actual release artifacts, not every research reference. Preserve original notices for included material; exclude unresolved material or obtain permission. The [submodule list](.gitmodules) identifies references, not permission to redistribute them. Fill actual license IDs and required texts after reviewing pinned sources; do not guess.
+## Actual implemented work vs dependencies
+
+| Component | Origin and evidence | Distribution decision |
+| --- | --- | --- |
+| S3 unified runtime, Radio HAL, scheduler, observations, Flipper compatibility, TX safety and shared DSP | Project-specific architecture under [unified firmware](firmware/esp32_firmware/unified/README.md). CMake uses ESP-IDF component interfaces; vendor gitlinks are reference trees, not a concatenated build. | Audit file-level authorship and actual linked objects. No unconditional clean-room claim. |
+| S3 Wi-Fi/BLE | Public ESP-IDF 6.1.1 Wi-Fi and NimBLE APIs, project resource/measurement logic. [ESP-IDF v6.1.1 root license: Apache-2.0](https://github.com/espressif/esp-idf/blob/v6.1.1/LICENSE). | Verify actual ESP-IDF commit and per-component licenses, precompiled libraries, notices and build-map SBOM. The root Apache license alone is not a full inventory. |
+| S3 SDR RX | [Adapter source](firmware/esp32_firmware/unified/components/sdr_rx/sdr_rx.c) identifies hardware register and ROM/librftest findings from ESP-SDR and NoModem. [Component build](firmware/esp32_firmware/unified/components/sdr_rx/CMakeLists.txt) lists local adapter and ESP-IDF requirements. | **Red gate.** Independent implementation is stated in source, not established by independent comparison. Check provenance and similarity against exact upstream source. If protectable upstream expression is incorporated, preserve its license and use a compatible authorized combined-work license or omit/reimplement/obtain permission. Do not rely on the current SPDX label. |
+| LTE PSS/SSS/PBCH/MIB and NR synchronization/Polar decoder | The [LTE source](firmware/esp32_firmware/unified/components/cell_pss/fg_lte_pss.c), [LTE MIB](firmware/esp32_firmware/unified/components/cell_pss/fg_lte_mib.c), [NR sync](firmware/esp32_firmware/unified/components/nr_sync/fg_nr_sync.c) and [NR MIB](firmware/esp32_firmware/unified/components/nr_sync/fg_nr_mib.c) identify 3GPP TS 36.211/36.212 and 38.211/38.212 algorithms and Python vectors. NoModem and newmodem are research references; code copying or standards table reuse rights require review. | Synthetic tests are engineering evidence, not proof of clean-room implementation, standard compliance, patent freedom or live network decoding. Not a core alpha release promise. |
+| Flipper FAP | [Application](firmware/flipper_app/README.md), Flipper SDK APIs, project action catalog, UART, storage, UI, agent and instrument logic; original Wi-Fi workflows were inspired by Marauder. | **Open:** trace code history and actual SDK dependencies, including copied source, headers, linked objects and generated assets. |
+| Build tooling | uFBT is an independently licensed [GPLv3 tool](https://github.com/flipperdevices/flipperzero-ufbt) and is not the FAP itself. Actual installed uFBT version, SDK/API and license pin still need recording. | Build-tool license alone does not determine output license. |
+| ESP PHY / other SDK libraries | [ESP PHY libraries](https://github.com/espressif/esp-phy-lib) document Apache-2.0 binary licensing; actual SDK submodule pins/linkage have not been independently recovered from the candidate build. | Include required license/notice texts in the exact bundle and SBOM after identifying every linked object. |
+| Host analysis, experiments, teaching text and figures | Project measurement/analysis code, synthetic fixtures, summarized local experimental evidence and independently referenced educational sources. | Review authorship, data rights, quoted/derived figures and Python dependency licenses. Do not publish private raw captures. |
+
+Other projects in [roadmap §8.13](docs/sdr_lte_integration_plan.md#813-upstream-project-roles-provenance-and-labreference-architecture-2026-12-23), including newmodem/nrwave, ChipCell, BirriaSDR, GNSS-SDR, OpenRTX and OpenTitan, are study/reference projects, not established dependencies of the current S3 image. Their documented roles do not prove local implementations, licenses of copied material, or qualification.
+
+## Remaining release blockers
+
+1. Produce file-level provenance and compare the SDR adapter and FAP history against relevant pinned upstream code. Record independently implemented logic versus copied/adapted expression and any required permissions. Do not claim all files are owned merely from root license text.
+2. Extract linked objects from the exact RC build maps and SDK pins; generate actual artifact SBOM, component-specific license texts, copyright/attribution, and any required corresponding source/build instructions.
+3. For any mandatory GPL/AGPL combination, use a compatible license for that distribution with explicit rights-holder decision or independently separate/replace the affected component. Do not distribute incompatible artifacts. Retain the custom license on separable original work only.
+4. Verify rights in documentation, figures and data; standards licensing/patents and local RF use are separate from source licensing. This is a technical inventory, not legal advice or legal clearance.
+
+The original upstream license files remain authoritative. Do not relicense vendor submodules, change their pins or present this document as a completed legal sign-off.

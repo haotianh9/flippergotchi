@@ -53,7 +53,7 @@ Cellular: synthetic selftests and explicit limitations may be documented after p
 1. **Freeze scope and make S3 builds reproducible (RC1/RC2).** Fix public capability contract, version/manifest and CI; identify exact supported board/host. Start RC7 license review in parallel so rights blockers are discovered early.
 2. **Qualify the core public pair (RC3/RC4).** Fix RAM peak and transport failures first, then repeat cross-service, measurement, recovery and 60-minute tests. Keep all failed evidence.
 3. **New-user onboarding (RC5/RC8).** Clean install, recovery, independent first-use test, screenshots and one small reproducible measurement example. Revise docs against actual results.
-4. **Review distribution (RC6/RC7).** Audit current source, history and release assets; complete third-party notices and SBOM. Choose reviewed public snapshot or same repository only after evidence clearance.
+4. **Review distribution (RC6/RC7).** Audit current source, history and release assets; complete third-party notices and SBOM. Preserve this repository and sanitize its full reachable history before making it public; use a separate snapshot only if clearance cannot be achieved and the owner changes that decision.
 5. **RC freeze and release (RC9).** Freeze candidate, verify all mandatory gates and exact hashes, privately stage assets; maintainer decides go/no-go. Do not start new protocol work on the release-critical path.
 
 ## 4. Current gaps at the baseline
@@ -78,11 +78,9 @@ Names are proposals, not currently available downloads. Manifest records source 
 
 ## 6. Publication and license boundary
 
-The current repository is private. Making it public exposes more than the current README. Choose explicitly:
-- Same repository: only after review of all reachable history, refs, discussions, workflow logs/artifacts and contents, including previously deleted sensitive files.
-- Reviewed public snapshot: preserve private history/research, publish only an allowlisted rights-cleared source snapshot, record provenance/attribution and ongoing maintenance strategy. Recommended if private history or research cannot be cleared. A branch alone does not conceal history in a public repo.
+**Decision: keep the current repository.** It remains private until all reachable history, refs, discussions, workflow logs/artifacts and contents are reviewed and sensitive material is removed. Archive originals outside Git, rewrite only after verified backup, re-audit and resolve remote caches/old refs. See [publication privacy review](publication_privacy.md). A new branch alone does not hide history.
 
-Current [LICENSE](../LICENSE) is a custom source-available license with an excluded-party clause, not an OSI-approved open-source license. Keep it unchanged unless the owner explicitly decides otherwise. Do not market the project as OSI open source under that license. See [OSI definition](https://opensource.org/osd), [GitHub visibility consequences](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility) and the [draft notices inventory](../THIRD_PARTY_NOTICES.md).
+Current [LICENSE](../LICENSE) is a custom source-available license with an excluded-party clause, not an OSI-approved open-source license. The owner requested review and correction; the license is now explicitly scoped to rights-cleared original material. Preserve upstream licenses and resolve the SDR/FAP combined-distribution gates before release. Do not market the project as OSI open source under that license. See [OSI definition](https://opensource.org/osd), [GitHub visibility consequences](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility) and the [draft notices inventory](../THIRD_PARTY_NOTICES.md).
 
 ## 7. Go/no-go record
 

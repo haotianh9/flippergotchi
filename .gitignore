@@ -107,3 +107,16 @@ experiments/live/
 experiments/crash_probe/
 # Raw device archives are local copies of SD data; keep manifests only if needed
 experiments/device_archive/
+
+# Private agent memory and raw teaching captures are never public evidence.
+.workbuddy-ai/memory/
+.workbuddy-ai/tmp_*
+learning/**/*.log
+learning/**/*.ndjson
+pentest/**/*.log
+pentest/**/*.ndjson
+*.iq
+*.raw
+*.hc22000
+# Explicitly documented synthetic known-answer fixture only.
+!learning/notes/c2_owned_link/data/handshake_audit/selfcheck.hc22000

@@ -1,0 +1,27 @@
+# Publication privacy — same-repository review
+
+Status: initial audit and current-tree cleanup, **not cleared for public visibility**. Preserve this repository, its useful non-sensitive engineering history and scientific summaries. Do not create a replacement repository by default. Keep original raw research data in an access-controlled local archive, not a public Git branch.
+
+## Verified findings
+
+- Pre-cleanup tree: 165 tracked experiment/learning `.log` or `.ndjson` files (about 3.04 MB), despite ignore rules. Sample logs include network identifiers. Remove the raw copies from the public-facing tree; retain reviewed aggregate results and manifests. The separately documented synthetic known-answer fixture is not classified as a real capture.
+- 19 private agent memory files and one temporary evidence map were tracked. Samples contain network identifier patterns and private workstation paths. They are outside the public product.
+- At review time one branch (`master`), no tags, no releases, no pull requests and two issues were visible. Issue text/comments were sampled by identifier-pattern checks; this does not prove clearance. The Actions artifact endpoint reported 216 artifacts. Review all available runs/logs and retained artifacts, including earlier builds, separately.
+- Original historical blobs still exist after a normal cleanup commit. Credential-only current-tree CI does not scan all history, file formats, network identifiers, personal data or GitHub-side surfaces. Do not mark RC6 complete.
+
+## Publication decision and sequence
+
+1. On the authenticated local checkout, make a private verified backup of the full Git history and all original evidence to encrypted/access-controlled storage outside the publication repo. Verify restoration on a separate local copy. Do not push an archive branch/tag back to this repo. Rotate actual exposed credentials or tokens if found.
+2. Run `python tools/audit_public_release.py --history --out tmp/publication_privacy_inventory.json` in a full clone. This is a non-destructive triage tool; candidate counts and paths (local JSON only) are not a complete privacy/security audit. Use additional redacted secret scanning (e.g. Gitleaks), review manifests, free-text notes and author/commit metadata, media/figure metadata and binary artifacts. Replace identifiable fields with explicitly synthetic or privacy-preserving values; never mislabel modified data as raw measurement. Keep scientific summaries where rights and privacy permit.
+3. Check all remote refs and path aliases, not just HEAD. Use a fresh local mirror and `git-filter-repo --sensitive-data-removal` (version >=2.47) with an exact reviewed path/removal and replacement specification. The private memory directory, temporary evidence map, real raw logs and any additional sensitive files across history must be included. Review a dry-run/disposable rewrite; do not indiscriminately drop all experiment directories or all JSON/figures. Rebuild historical documentation links that require correction. A normal `git rm` and `.gitignore` do not purge old objects.
+4. Compare the cleaned candidate tree and retained history, verify source/build/test integrity and private backup, then update the original remote through a controlled history rewrite. Freeze concurrent pushes, check remote HEAD/refs before updating, and have all local clones re-clone or rebase onto clean history (never merge old history). Record the commit mapping privately; old public references may need updating. GitHub Support may need to remove cached objects/refs that still expose non-rotatable sensitive data; do not assume force-push itself is sufficient.
+5. Inspect and, when needed, remove historical Actions runs/logs/artifacts and sensitive issue/comment content. Review forks, deployments, LFS, archived refs and cached pages. GitHub makes Actions history and logs visible when a repo goes public. The connector currently supports repository/commit reads and ordinary Git writes, not full local object-store rewriting and verified off-repository backups or complete Actions deletion. Perform the missing operations in the authorized local environment before changing visibility.
+6. Re-run the history and current-tree audit on a clean clone of the rewritten remote, review all remaining candidate matches manually, verify build and documentation, complete [licensing review](../THIRD_PARTY_NOTICES.md) and record explicit release approval. Only then change the existing repo to public.
+
+Official procedures: [GitHub sensitive-data removal](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository), [repository visibility consequences](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility).
+
+## Prevention
+
+Keep raw and private data outside Git; use session summaries and deterministic synthetic examples in public. New CI must not publish sensitive candidate strings, even when it fails. Add pre-commit/push protection and enforce a clean path inventory for the eventual release. Current audit output intentionally shows counts, not network identifiers, credentials or private path contents. Review results on a private workstation.
+
+**Release criterion:** no unreviewed sensitive material in the intended public surface; independent history, asset and metadata review complete. A green build, a clear HEAD or a custom license change alone is insufficient.

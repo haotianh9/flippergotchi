@@ -1,7 +1,25 @@
-MIT + NO CLAUDE License (MITNC-1.0)
+FlipperGotchi Source-Available License (MITNC-1.0; custom)
 SPDX-License-Identifier: LicenseRef-MITNC-1.0
 
 Copyright (c) 2026 Haotian Hang
+
+0. SCOPE AND THIRD-PARTY RIGHTS.
+   This custom source-available license applies only to original material for
+   which the licensor holds the necessary rights and which is offered under
+   LicenseRef-MITNC-1.0. It is not the standard MIT License and is not an
+   OSI-approved open-source license. Third-party material, including vendor
+   submodules, code incorporated or adapted from upstream, SDKs, libraries,
+   assets and separately licensed files, remains governed by its applicable
+   license and copyright notices. Nothing in this license changes, restricts,
+   or withdraws rights granted independently by a third-party licensor.
+   Sections 1 and 2 apply only to the material actually licensed hereunder;
+   they do not impose additional conditions on independently licensed material.
+   If distribution of a combined or derivative work requires different or
+   incompatible terms, this license does not authorize distribution of that
+   combination. Obtain the necessary permission, apply an authorized compatible
+   license, or omit the affected material before distribution. Publication on
+   a hosting service remains subject to its applicable terms of service.
+   See THIRD_PARTY_NOTICES.md for the component-specific provenance and review.
 
 Permission is hereby granted, free of charge, to any person or entity —
 EXCEPT any Excluded Party defined below — obtaining a copy of this

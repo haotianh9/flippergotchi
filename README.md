@@ -11,7 +11,7 @@ The proposed `v1.0.0-alpha.1` targets one passive S3 field firmware and a matche
 | [S3 Unified RC1 / first release](docs/first_public_release.md) | Scope, technical blockers, release and publication gates |
 | [Changelog](CHANGELOG.md) | Proposed release highlights and known limits |
 | [Contributing](CONTRIBUTING.md) / [Security](SECURITY.md) | Contribution and reporting guidelines |
-| [License](LICENSE) / [Third-party notices (draft)](THIRD_PARTY_NOTICES.md) | Custom source-available license and pending distribution review |
+| [License](LICENSE) / [Third-party notices (draft)](THIRD_PARTY_NOTICES.md) | Custom source-available license, verified upstream pins and pending distribution review |
 
 No release assets are available yet. The public field build must pass the candidate gates before distribution. The long-term research roadmap is unchanged.
 
@@ -164,7 +164,7 @@ any lifecycle behavior.
 ## Evidence and Data Policy
 
 See [evidence policy](docs/evidence_policy.md) for raw captures, tracked fixtures and teaching
-references. Raw captures are excluded from Git; sanitized manifests and derived results are
+references. Raw captures are excluded from the intended public tree; historical tracked logs require privacy cleanup. Sanitized manifests and derived results are
 retained under [experiments](experiments/README.md). Missing local raw data after a fresh
 clone is expected, not evidence that the hardware never ran.
 
@@ -226,6 +226,4 @@ The LaTeX source is [docs/flippergotchi_report.tex](docs/flippergotchi_report.te
 
 ## License
 
-The root [LICENSE](LICENSE) is MITNC-1.0; upstreams retain their own licenses. A combined
-firmware requires compatibility review before integration/distribution. No dependency or
-license change is implied by the Radio OS design.
+Original rights-cleared material uses the custom [MITNC-1.0 source-available license](LICENSE), not standard MIT or OSI open source. Third-party materials retain their own licenses. See [code provenance and third-party notices](THIRD_PARTY_NOTICES.md) for what is based on the Flipper SDK, ESP-IDF, ESP-SDR, NoModem, Marauder and 3GPP specifications. The S3 SDR adapter and FAP provenance/combined distribution remain open gates; no public binary is cleared yet. See [publication privacy](docs/publication_privacy.md) for same-repository cleanup.

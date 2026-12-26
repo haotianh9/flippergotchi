@@ -1,8 +1,7 @@
 # Evidence: single source, three layers
 
-A fresh clone of this repository contains **no hardware JSONL/PCAP/CSV captures**:
-`.gitignore` excludes them because they can contain real BSSIDs/SSIDs and large
-raw frames. `run_info.json` files still reference those captures, so a clone can
+Raw hardware captures belong in a private local archive, never in the public Git tree.
+A pre-publication audit found previously tracked experiment and teaching logs and private agent notes; ignore rules alone did not remove tracked files. The first cleanup removes those raw log copies from the current tree, but their old Git objects remain until history is cleaned. See [publication privacy review](publication_privacy.md). `run_info.json` files still reference those captures, so a clone can
 read the manifest but cannot re-run analysis until the raw data is restored.
 This is expected; it is not a broken commit.
 
@@ -58,6 +57,4 @@ python tools/verify_evidence_manifest.py <path/to/devrun_*>  # a real run
 The verifier reports absent-but-gitignored artifacts separately from checksum
 failures, so "not on this machine" is never confused with "corrupted evidence".
 
-Known historical duplication between `experiments/` and `learning/` is
-intentional teaching evidence and is referenced by exact path in the lesson
-notes; do not bulk-delete it. Consolidate future lessons by reference.
+Historical duplicated raw teaching logs are withheld from the public tree. Retain originals in an access-controlled local archive and preserve derived, reviewed scientific summaries; old path literals refer to private evidence, not downloadable public files. The documented synthetic known-answer fixture is distinct from real captured credentials.
