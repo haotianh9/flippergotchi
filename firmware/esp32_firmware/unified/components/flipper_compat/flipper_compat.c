@@ -979,6 +979,19 @@ bool flipper_compat_handle_line(char *line)
             fc_write_str("FGLAB ERR ARG\n");
             return true;
         }
+        if (strcmp(sub, "status") == 0) {
+            if (strtok_r(NULL, " \t", &save) != NULL) {
+                fc_write_str("FGLAB ERR ARG\n");
+                return true;
+            }
+            fg_tx_gate_status_t st;
+            fg_tx_gate_get_status(&st);
+            fc_replyf("FGLAB ENABLED:%d ARMED:%d SCOPE:%s\n",
+                      st.build_enabled ? 1 : 0, st.armed ? 1 : 0,
+                      fg_tx_gate_scope_name(st.scope_mask));
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
         if (strcmp(sub, "disarm") == 0) {
             fg_tx_gate_disarm("fglab_disarm");
             fc_write_str("FGLAB DISARMED\n");

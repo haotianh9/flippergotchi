@@ -86,6 +86,14 @@ class TestUnifiedR9Driver(unittest.TestCase):
         )
         self.assertTrue(ev.passed, ev.failures)
 
+    def test_accepts_both_r9_0_and_r9_1_banners(self) -> None:
+        r9_1_lines = [
+            l.replace("fw=unified-r9-0", "fw=unified-r9-1") for l in SAMPLE_LINES
+        ]
+        ev = r9.evaluate_r9_session(r9.parse_r9_transcript(r9_1_lines))
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertTrue(ev.checks["uinfo_fw_r9"])
+
 
 if __name__ == "__main__":
     unittest.main()

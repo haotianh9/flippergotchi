@@ -8,15 +8,15 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 
 | Location | Responsibility |
 | --- | --- |
-| [firmware/flipper_app/](firmware/flipper_app) | FAP, operator UI, action catalog, UART, storage, telemetry and current policy |
+| [firmware/flipper_app/](firmware/flipper_app/README.md) | FAP (`flippergotchi.fap`), operator UI, action catalog (incl. `LabArm`/`LabDisarm`/`ESPBoot`/`ESPPwr`), UART/dual-CDC bridge, storage, telemetry and policy |
 | `firmware/esp32_firmware/ESP32Marauder/` | Ignored working clone of the pinned owned fork; existing Wi-Fi image, not the clean vendor reference |
 | [firmware/esp32_firmware/sdr_bridge/](firmware/esp32_firmware/sdr_bridge) | Owned overlay for the separate RX-only ESP-SDR image |
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 Unified Radio OS (`radio_hal`, `wifi_rx`, `sdr_rx`, `flipper_compat`, `radio_kernel`, `dsp`, `observation`, `ble_rx`, `cell_abi`, `cell_pss`, `nr_sync`, plus `safety/` in M16; Field RX-only & Lab TX-enabled profiles) — **`unified-r8-3` (`532da4e0...`, `822,016 B`) live 19/19 PASS on `COM9`**, zero-touch Flipper `bridge` flash (`59.10 s` @ `230400`), 27/27 9-action loop |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 Unified Radio OS (12 components incl. `safety/`; Field RX-only & Lab TX-enabled profiles) — **`unified-r9-1` (`1a4dbcfb...`, `850,000 B`) live 100% GREEN** (`test_unified_r9` 11/11, `test_unified_r7 --cell --lab-tx` 14/14, `ucb` `94–96%` dwell, 5/5 native Lab TX + 5/5 RX) |
 
-Start with the [ESP32 firmware index](firmware/esp32_firmware/README.md) and
+Start with the [firmware index](firmware/README.md), [ESP32 firmware index](firmware/esp32_firmware/README.md), and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP
 service inventory belongs in [architecture](docs/flippergotchi_architecture.md).
 

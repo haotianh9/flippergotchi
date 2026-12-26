@@ -76,6 +76,9 @@ typedef enum {
     /** Utility actions to enter ESP32 ROM download mode and cycle 5V OTG. */
     FlipperGotchiActionKindEspBootloader,
     FlipperGotchiActionKindEspPowerCycle,
+    /** Utility actions to arm/disarm the Lab TX fail-closed safety gate. */
+    FlipperGotchiActionKindLabTxArm,
+    FlipperGotchiActionKindLabTxDisarm,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
     FlipperGotchiActionKindHelp,

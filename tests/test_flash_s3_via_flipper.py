@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import types
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import flash_s3_via_flipper as fs3  # noqa: E402
+import package_unified_s3_flash_bundle as pkg_s3  # noqa: E402
 import push_unified_s3_to_flipper as push_s3  # noqa: E402
 
 
@@ -288,6 +290,49 @@ class FlashS3ViaFlipperTest(unittest.TestCase):
             self.assertEqual(len(summary["pushed_md5"]), 5)
             self.assertEqual(summary["removed_legacy_s2_root"], list(push_s3.LEGACY_S2_ROOT_FILES))
             self.assertEqual(len(st.sent), 5)
+
+    def test_package_unified_s3_emits_manifest_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bdir = root / "b_unified_s3_r9_lab"
+            (bdir / "bootloader").mkdir(parents=True)
+            (bdir / "partition_table").mkdir(parents=True)
+            (bdir / "config").mkdir(parents=True)
+            (bdir / "bootloader" / "bootloader.bin").write_bytes(b"boot")
+            (bdir / "partition_table" / "partition-table.bin").write_bytes(b"part")
+            (bdir / "unified_r2.bin").write_bytes(b"app")
+            (bdir / "config" / "sdkconfig.json").write_text(
+                json.dumps({"FG_ENABLE_BLE_RX": True, "FG_LAB_TX_ENABLE": True}),
+                encoding="utf-8",
+            )
+            fap = root / "flippergotchi.fap"
+            fap.write_bytes(b"fap-bytes")
+            out_dir = root / "bundle"
+
+            pkg_s3.stage_s3_bundle(
+                build_dir=bdir,
+                out_dir=out_dir,
+                title="Test Bundle",
+                app_filename="unified_r2.bin",
+                fap_path=fap,
+            )
+            manifest_path = out_dir / "manifest.json"
+            self.assertTrue(manifest_path.exists())
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertIn("unified-r9-1", data["firmware_version"])
+            self.assertEqual(data["profile"], "ble_lab_tx")
+            self.assertIn("git_head", data)
+            self.assertIn("esp_sdr_pin", data)
+            for fname, offset in (
+                ("bootloader.bin", "0x0"),
+                ("partitions.bin", "0x8000"),
+                ("Firmware.bin", "0x10000"),
+            ):
+                self.assertEqual(data["files"][fname]["offset"], offset)
+                self.assertIn("size", data["files"][fname])
+                self.assertIn("sha256", data["files"][fname])
+            self.assertEqual(data["flipper_fap"]["size"], len(b"fap-bytes"))
+            self.assertIn("sha256", data["flipper_fap"])
 
 
 if __name__ == "__main__":

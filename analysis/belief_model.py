@@ -66,6 +66,8 @@ ACTION_CLASS = {
     "NRScan": APSCAN,  # manual passive 5G NR cell scan: neutral belief class
     "ESPBoot": APSCAN,  # utility: enter ESP32 ROM download mode
     "ESPPwr": APSCAN,  # utility: cycle ESP32 5V OTG rail
+    "LabArm": APSCAN,  # utility: arm fail-closed Lab TX safety gate (30s)
+    "LabDisarm": APSCAN,  # utility: disarm fail-closed Lab TX safety gate
     "APScan": APSCAN,
     "Beacon": BEACON,
     "Packet": PACKET,

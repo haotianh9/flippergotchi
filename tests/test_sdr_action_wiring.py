@@ -305,6 +305,47 @@ class SdrActionWiringTest(unittest.TestCase):
         self.assertIn("FgBridgeUartRx", ub_c)
         self.assertIn("furi_semaphore_alloc(1, 1)", ub_c)
 
+    def test_lab_arm_disarm_actions_and_skip_stopscan_wiring(self) -> None:
+        hdr = _read("services/action_registry.h")
+        reg = _read("services/action_registry.c")
+        cfg = _read("services/app_config.h")
+        app = _read("flippergotchi.c")
+
+        self.assertIn('FLIPPERGOTCHI_LAB_TX_ARM_COMMAND "fglab arm 30000 all"', cfg)
+        self.assertIn('FLIPPERGOTCHI_LAB_TX_DISARM_COMMAND "fglab disarm"', cfg)
+        self.assertIn("FLIPPERGOTCHI_LAB_TX_GATE_DWELL_MS (1500)", cfg)
+
+        for kind, name, short, cmd in (
+            ("FlipperGotchiActionKindLabTxArm", "Lab TX Arm (30s)", "LabArm", "FLIPPERGOTCHI_LAB_TX_ARM_COMMAND"),
+            ("FlipperGotchiActionKindLabTxDisarm", "Lab TX Disarm", "LabDisarm", "FLIPPERGOTCHI_LAB_TX_DISARM_COMMAND"),
+        ):
+            self.assertIn(kind, hdr)
+            self.assertLess(hdr.index(kind), hdr.index("FlipperGotchiActionKindCount"))
+            start = reg.index(f".kind = {kind},")
+            block = reg[start : start + 700]
+            self.assertIn(f'.name = "{name}"', block)
+            self.assertIn(f'.short_name = "{short}"', block)
+            self.assertIn(cmd, block)
+            self.assertIn("FlipperGotchiActionTransportUtility", block)
+            self.assertIn(".runnable = true", block)
+            self.assertIn(".manual_allowed = true", block)
+            self.assertIn(".auto_eligible = false", block)
+            self.assertIn(".requires_allowlist = false", block)
+
+        self.assertIn("bool skip_stopscan_on_exit;", app)
+        self.assertIn("flippergotchi_lab_tx_gate_worker", app)
+        self.assertIn("app->skip_stopscan_on_exit = true;", app)
+        self.assertIn("app->keep_otg_on_exit || app->skip_stopscan_on_exit", app)
+        self.assertIn("preserve_lab_tx_gate", app)
+        self.assertIn("!preserve_lab_tx_gate", app)
+        for kind in (
+            "FlipperGotchiActionKindActiveScan",
+            "FlipperGotchiActionKindDirectedActiveScan",
+            "FlipperGotchiActionKindLabTxArm",
+            "FlipperGotchiActionKindLabTxDisarm",
+        ):
+            self.assertIn(f"launch_config.action == {kind}", app)
+
 
 if __name__ == "__main__":
     unittest.main()

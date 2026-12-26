@@ -279,6 +279,30 @@ class UnifiedR7DriverTest(unittest.TestCase):
             self.assertEqual(proc_miss.returncode, 1)
             self.assertFalse(json.loads(proc_miss.stdout)["passed"])
 
+    def test_lab_tx_flag_accepts_lab_build_uinfo(self) -> None:
+        lab_lines = [
+            line.replace("rx_only=1", "rx_only=0 lab_tx=1") if line.startswith("UINFO ") else line
+            for line in GOOD_TRANSCRIPT
+        ]
+        ev_strict = r7.evaluate_r7_session(r7.parse_transcript_lines(lab_lines))
+        self.assertFalse(ev_strict.passed)
+        self.assertFalse(ev_strict.checks["rx_only_reported"])
+
+        ev_lab = r7.evaluate_r7_session(r7.parse_transcript_lines(lab_lines), allow_lab_tx=True)
+        self.assertTrue(ev_lab.passed, ev_lab.failures)
+        self.assertTrue(ev_lab.checks["rx_only_reported"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "lab.log"
+            p.write_text("\n".join(lab_lines) + "\n", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "tools" / "test_unified_r7.py"),
+                 "--log", str(p), "--lab-tx"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(json.loads(proc.stdout)["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

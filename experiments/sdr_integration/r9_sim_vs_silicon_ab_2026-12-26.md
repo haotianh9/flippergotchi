@@ -49,3 +49,21 @@ Total live runs: **12** | All OK / `guard_ok`: **True** | Total CSI ramp hits: *
    - In `components/radio_kernel/radio_kernel.c`, at `t=3600` in `rk_sched_selftest()`, slot `1` (`last_end=2100, dl=1500`) has slack `3600 - (3600 + 1) = -1` (overdue), whereas slot `2` (`last_end=0, dl=4000`) has slack `4000 - (3600 + 400) = 0`. `sched_pick_next(RK_POLICY_EDF, ...)` correctly selected slot `1` (more urgent); the selftest assertion mistakenly checked `edf_pick == 2U`.
    - **Follow-up (`r9-1`):** Fix the `edf_pick` test vector in `rk_sched_selftest()` (keeping `deadline_edf` urgency ordering intact).
 4. **Zero-drift robustness:** Even through **`974` consecutive RF transitions in `15 s`**, `unified-r9-0` held **`heap_delta=0 B` (`122,704 -> 122,704 B`), `guard_ok=1`, and `ramp_hits=0`** across all 12 runs.
+
+## 4. `unified-r9-1` Verification Addendum (`r9-0` vs `r9-1` Live Silicon)
+
+After fixing `rk_sched_selftest()` (`last_end[1] = 3000;`) and adding duty-efficiency scaling (`eff = actual_dwell / step_wall_ms`) + `cooldown = (age_ratio < 0.25f) ? age_ratio * 4.0f : 1.0f` in `components/radio_kernel/radio_kernel.c`, `unified-r9-1` (`1a4dbcfb...`, `850,000 B`) was flashed zero-touch (`47.68 s` @ `230400`) and re-benchmarked on the identical `12 × 15 s` schedule (`tmp/runs/2026-12-s3-unified/r9_1_validation_2026-12-26/r9_1_tx_and_sched.log`; companion report: [r9_1_consistent_fw_validation_2026-12-26.md](r9_1_consistent_fw_validation_2026-12-26.md)).
+
+- **`USCHED_SELFTEST`:** **`ok=1 parse=1 rr=1 edf=1 ucb=1 deadline=1`** (fixed from `ok=0 edf=0`).
+- **Health (12/12):** `ok=1`, `guard_ok=1`, **`ramp_hits=0`**, **`heap_delta=0 B`** (`122,704 -> 122,704 B`).
+
+| Profile | Policy | `r9-0` Dwell % | **`r9-1` Dwell %** | Sim. Dwell % | `r9-1` Δ Dwell % | `r9-1` Ov % | `r9-1` Leases | `r9-1` Misses | `r9-1` Util/s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `4service` | `edf` | `91.10` | **`91.00`** | `93.80` | `-2.80` | `8.70` | `57.0` | **`0.00`** | `53.26` |
+| `4service` | `rr` | `91.50` | **`91.40`** | `93.77` | `-2.37` | `8.20` | `47.0` | **`0.00`** | `30.52` |
+| `4service` | `ucb` | `18.13` | **`94.33`** | `94.40` | **`-0.07`** | **`5.37`** | **`41.0`** | `4.00` | **`80.31`** |
+| `6service` | `edf` | `92.40` | **`92.40`** | `94.53` | `-2.13` | `7.30` | `57.0` | **`1.00`** | **`102.36`** |
+| `6service` | `rr` | `94.00` | **`93.90`** | `95.28` | `-1.38` | `5.90` | `49.0` | `7.00` | `71.60` |
+| `6service` | `ucb` | `17.80` | **`96.00`** | `94.31` | **`+1.69`** | **`3.70`** | **`40.0`** | `3.00` | `85.66` |
+
+- **Result:** The sim-to-real `ucb` gap closed completely — **`4service` `ucb` moved from `-76.27%` to `-0.07%` vs replay** (`18.13% -> 94.33%` dwell, `80.87% -> 5.37%` overhead, balanced `svc_steps=18..19, 3..4, 4..7, 12..15`), and **`6service` `ucb` reached `96.00%` dwell** (`3.70%` overhead, down from `81.10%`).

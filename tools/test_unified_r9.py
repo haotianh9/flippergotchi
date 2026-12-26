@@ -144,11 +144,12 @@ def evaluate_r9_session(
 
     if uinfos:
         u = uinfos[0]
+        fw_val = str(u.get("fw", ""))
         _check(
             res,
             "uinfo_fw_r9",
-            u.get("fw") == "unified-r9-0",
-            f"expected fw=unified-r9-0, got {u.get('fw')!r}",
+            fw_val.startswith("unified-r9-"),
+            f"expected fw=unified-r9-*, got {u.get('fw')!r}",
         )
         if require_lab_tx:
             _check(

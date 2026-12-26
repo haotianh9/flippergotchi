@@ -94,6 +94,12 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
             self.assertIn(sym, rk_c)
         self.assertIn("fg_tx_gate_disarm(\"stop\")", fc_c)
         self.assertIn("fglab", fc_c)
+        self.assertIn('strcmp(sub, "status")', fc_c)
+        self.assertIn("FGLAB ENABLED:%d ARMED:%d SCOPE:%s", fc_c)
+        self.assertIn("last_end[1] = 3000;", rk_c)
+        self.assertIn("cooldown = (age_ratio < 0.25f)", rk_c)
+        self.assertIn("float eff = (step_wall_ms > 0)", rk_c)
+        self.assertIn("ucb_cooldown", rk_c)
         self.assertIn("fgscan", fc_c)
         self.assertIn("FGSCAN ERR TX_DISARMED", fc_c)
         self.assertIn("FGSCAN ERR TX_DISABLED", fc_c)
@@ -101,7 +107,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         # Keep FGCAP backward-compatible.
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE", fc_c)
 
-        self.assertIn("fw=unified-r9-0", main_c)
+        self.assertIn("fw=unified-r9-1", main_c)
         self.assertIn("rx_only=%d lab_tx=%d", main_c)
         for cmd in (
             '"UTX_STATUS"',

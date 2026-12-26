@@ -220,7 +220,7 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 static void cmd_uinfo(void)
 {
     bool lab_tx = fg_tx_gate_is_build_enabled();
-    replyf("UINFO fw=unified-r9-0 target=esp32s3 idf=%s rx_only=%d lab_tx=%d ble=%d"
+    replyf("UINFO fw=unified-r9-1 target=esp32s3 idf=%s rx_only=%d lab_tx=%d ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,

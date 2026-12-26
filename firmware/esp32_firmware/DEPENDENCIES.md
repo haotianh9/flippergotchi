@@ -12,7 +12,7 @@ gitignored. This file records the exact dependency so a release is reproducible.
 | ESP-SDR | `vendor/esp-sdr` at `3ab3b65bb62f2d9427ee33c2c3b627427e729294`; IDF 6.2.0, pinned `25fe69f946` | Separate S2 standalone/bridge images; S3 standalone verified on CH343 UART (native-USB ring `SPEC` open) |
 | NoModem | `vendor/NoModem` at `c47d28d62d4e1b0a96826e987c8fd857d81acecb`; IDF 6.1.1 | Reference only; integrated build not validated |
 
-The [R0 evidence index](../../experiments/sdr_integration/README.md) links the measured SDK and memory reports. The initial common-runtime direction is ESP-IDF 6.1.1 + FreeRTOS, with public-IDF Wi-Fi migration; the combined build and memory budget are unverified. Separate standalone SDK pins remain unchanged. The [Radio OS roadmap](../../docs/sdr_lte_integration_plan.md) owns the decision and acceptance gates. The SDR overlay and its separate build helpers are documented in [SDR build notes](../../experiments/sdr_integration/build_notes.md).
+The [R0–R9 evidence index](../../experiments/sdr_integration/README.md) links the measured SDK, memory, and hardware reports. The common runtime is ESP-IDF 6.1.1 + FreeRTOS with public-IDF Wi-Fi migration ([unified/](unified/README.md)), built and validated on ESP32-S3 hardware (Field RX-only and Lab TX-gated BLE profiles; zero IDF patches). Separate standalone SDK pins remain unchanged. The [Radio OS roadmap](../../docs/sdr_lte_integration_plan.md) owns forward acceptance gates. The SDR overlay and its separate build helpers are documented in [SDR build notes](../../experiments/sdr_integration/build_notes.md).
 The gitlink pins and per-backend build provenance must agree. Each upstream retains its own
 license; review compatibility before distributing a combined image.
 

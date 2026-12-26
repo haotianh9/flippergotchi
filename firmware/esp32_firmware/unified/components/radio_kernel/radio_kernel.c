@@ -598,7 +598,7 @@ static uint32_t sched_pick_next(rk_sched_policy_t policy, uint32_t n_svc,
         return best;
     }
 
-    /* RK_POLICY_UCB: UCB1 utility-per-second + soft deadline pressure. */
+    /* RK_POLICY_UCB: duty-efficiency weighted UCB1 + cooldown + soft deadline pressure. */
     uint32_t total_visits = 0U;
     for (uint32_t i = 0U; i < n_svc; i++) {
         total_visits += visits[i];
@@ -608,9 +608,13 @@ static uint32_t sched_pick_next(rk_sched_policy_t policy, uint32_t n_svc,
     float best_score = -1.0f;
     for (uint32_t i = 0U; i < n_svc; i++) {
         float age_ratio = (float)(now_ms - last_end_ms[i]) / (float)k_sched_slots[i].deadline_ms;
+        float cooldown = (age_ratio < 0.25f) ? (age_ratio * 4.0f) : 1.0f;
+        if (cooldown < 0.0f) {
+            cooldown = 0.0f;
+        }
         float pressure = (age_ratio > 0.5f) ? (age_ratio - 0.5f) * 4.0f : 0.0f;
         float ucb = 0.5f * sqrtf(log_tot / (float)visits[i]);
-        float score = ema_util_s[i] + ucb + pressure;
+        float score = (ema_util_s[i] * cooldown) + ucb + pressure;
         if (score > best_score) {
             best_score = score;
             best = i;
@@ -643,19 +647,22 @@ bool rk_sched_selftest(rk_sched_selftest_t *out)
     /* Unvisited EDF picks shortest deadline (slot 1: sdr_rx 1500 ms). */
     bool edf0 = (sched_pick_next(RK_POLICY_EDF, 4U, 0U, 0, visits, last_end, ema) == 1U);
     visits[0] = visits[1] = visits[2] = visits[3] = 1U;
-    last_end[0] = 2000; last_end[1] = 2100; last_end[2] = 0; last_end[3] = 1500;
-    /* At t=3600, slot 2 (ble_rx, dl 4000) has age 3600 >= 2000 and slack 4000-(3600+400)=0. */
+    last_end[0] = 2000; last_end[1] = 3000; last_end[2] = 0; last_end[3] = 1500;
+    /* At t=3600, slot 1 age=600 < 750 (not ready); slot 2 (ble_rx, dl 4000) has slack 0. */
     uint32_t edf_pick = sched_pick_next(RK_POLICY_EDF, 4U, 0U, 3600, visits, last_end, ema);
     out->edf_urgency_ok = edf0 && (edf_pick == 2U);
 
-    /* UCB visits unvisited slot 3 first, then exploits highest empirical utility. */
+    /* UCB visits unvisited slot 3 first, exploits highest ready utility, and cools down age=0. */
     visits[0] = 1U; visits[1] = 1U; visits[2] = 1U; visits[3] = 0U;
     bool ucb_exp = (sched_pick_next(RK_POLICY_UCB, 4U, 0U, 100, visits, last_end, ema) == 3U);
-    visits[3] = 10U; visits[0] = 10U; visits[1] = 10U; visits[2] = 10U;
-    last_end[0] = 100; last_end[1] = 100; last_end[2] = 100; last_end[3] = 100;
+    visits[0] = 10U; visits[1] = 10U; visits[2] = 10U; visits[3] = 10U;
+    last_end[0] = 0; last_end[1] = 0; last_end[2] = 0; last_end[3] = 0;
     ema[0] = 1.0f; ema[1] = 9.0f; ema[2] = 0.5f; ema[3] = 1.2f;
-    bool ucb_exploit = (sched_pick_next(RK_POLICY_UCB, 4U, 0U, 200, visits, last_end, ema) == 1U);
-    out->ucb_explore_ok = ucb_exp && ucb_exploit;
+    /* At t=1200, all slots have age_ratio >= 0.25 (cooldown=1.0). */
+    bool ucb_exploit = (sched_pick_next(RK_POLICY_UCB, 4U, 0U, 1200, visits, last_end, ema) == 1U);
+    last_end[1] = 1200; /* freshly visited slot 1 (age=0, cooldown=0.0) must lose */
+    bool ucb_cooldown = (sched_pick_next(RK_POLICY_UCB, 4U, 0U, 1200, visits, last_end, ema) != 1U);
+    out->ucb_explore_ok = ucb_exp && ucb_exploit && ucb_cooldown;
 
     /* Deadline miss math: elapsed revisit > slot deadline. */
     int64_t revisit = 1600;
@@ -730,7 +737,11 @@ esp_err_t rk_sched_run(rk_sched_policy_t policy, uint32_t budget_ms,
         }
 
         float step_s = (step_wall_ms > 0) ? ((float)step_wall_ms / 1000.0f) : 0.001f;
-        float inst_util_s = ((float)st.utility_x100 / 100.0f) / step_s;
+        float eff = (step_wall_ms > 0) ? ((float)actual_dwell / (float)step_wall_ms) : 0.0f;
+        if (eff > 1.0f) {
+            eff = 1.0f;
+        }
+        float inst_util_s = (((float)st.utility_x100 / 100.0f) / step_s) * eff;
         if (visits[idx] == 0U) {
             ema_util_s[idx] = inst_util_s;
         } else {

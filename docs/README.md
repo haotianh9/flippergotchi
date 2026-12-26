@@ -11,7 +11,7 @@ single responsibility; links, not copied status tables or competing roadmaps, co
 | What does the current FAP / ESP32 actually implement? | [Implemented architecture](flippergotchi_architecture.md) |
 | Which functions are hardware-accepted, partial, or open? | [Validation matrix](flippergotchi_validation_matrix.md) |
 | How are current hardware images built, deployed and recovered? | [Hardware development guide](current_hardware_development_guide.md) |
-| Which dependencies and firmware images exist? | [Firmware index](../firmware/esp32_firmware/README.md), [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [pins](../firmware/esp32_firmware/DEPENDENCIES.md) |
+| Which dependencies and firmware images exist? | [firmware/](../firmware/README.md), [Flipper app](../firmware/flipper_app/README.md), [ESP32 index](../firmware/esp32_firmware/README.md), [Unified S3](../firmware/esp32_firmware/unified/README.md), [pins](../firmware/esp32_firmware/DEPENDENCIES.md) |
 | Where should new code live? | [Project structure](../PROJECT_STRUCTURE.md), [tools/](../tools/README.md), [analysis/](../analysis/README.md), [tests/](../tests/README.md) |
 | How should an agent run approved work? | [AGENTS.md](../AGENTS.md) |
 

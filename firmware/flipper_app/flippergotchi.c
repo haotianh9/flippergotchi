@@ -279,6 +279,7 @@ typedef struct {
     volatile bool stop_requested;
     bool running;
     bool keep_otg_on_exit;
+    bool skip_stopscan_on_exit;
     uint32_t run_start_tick;
     /** Shared index for every artifact of the current run. */
     uint32_t log_session_index;
@@ -524,6 +525,8 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_active_actions[] =
 static const FlipperGotchiActionKind flippergotchi_outer_mode_utility_actions[] = {
     FlipperGotchiActionKindEspBootloader,
     FlipperGotchiActionKindEspPowerCycle,
+    FlipperGotchiActionKindLabTxArm,
+    FlipperGotchiActionKindLabTxDisarm,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
     FlipperGotchiActionKindHelp,
@@ -4244,6 +4247,12 @@ static int32_t flippergotchi_active_scan_worker(void* context) {
         dwell_ms,
         cycle_count,
         command);
+    /* Harmless read-only flush clears UART GPIO-init glitch bytes without
+       sending stopscan (which would disarm fg_tx_gate). */
+    flippergotchi_tx_line(app, "");
+    furi_delay_ms(80);
+    flippergotchi_tx_line(app, "fgcap");
+    furi_delay_ms(120);
     flippergotchi_tx_line(app, command);
     bool stop_waiting = flippergotchi_wait_or_stop(app, dwell_ms + 1000U);
     flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
@@ -5371,6 +5380,37 @@ static int32_t flippergotchi_esp_power_cycle_worker(void* context) {
     return 0;
 }
 
+static int32_t flippergotchi_lab_tx_gate_worker(void* context) {
+    FlipperGotchiApp* app = context;
+    bool is_arm = (app->running_action == FlipperGotchiActionKindLabTxArm);
+    const char* cmd = is_arm ? FLIPPERGOTCHI_LAB_TX_ARM_COMMAND : FLIPPERGOTCHI_LAB_TX_DISARM_COMMAND;
+    flippergotchi_set_stage(
+        app,
+        is_arm ? "lab-arm" : "lab-disarm",
+        0,
+        FLIPPERGOTCHI_LAB_TX_GATE_DWELL_MS,
+        app->cycle_count,
+        cmd);
+    if(is_arm) {
+        furi_mutex_acquire(app->io_mutex, FuriWaitForever);
+        app->skip_stopscan_on_exit = true;
+        furi_mutex_release(app->io_mutex);
+    }
+    /* Harmless read-only flush clears UART GPIO-init glitch bytes without
+       sending stopscan (which would disarm fg_tx_gate). */
+    flippergotchi_tx_line(app, "");
+    furi_delay_ms(80);
+    flippergotchi_tx_line(app, "fgcap");
+    furi_delay_ms(120);
+    flippergotchi_tx_line(app, cmd);
+    flippergotchi_wait_or_stop(app, 600U);
+    flippergotchi_model_set_status(
+        app,
+        FlipperGotchiRunStateRunning,
+        is_arm ? "Lab TX armed 30s" : "Lab TX disarmed");
+    return 0;
+}
+
 static int32_t flippergotchi_automation_worker(void* context) {
     FlipperGotchiApp* app = context;
     FlipperGotchiActionKind selected_action = app->running_action;
@@ -5434,6 +5474,11 @@ static int32_t flippergotchi_automation_worker(void* context) {
 
     if(selected_action == FlipperGotchiActionKindEspPowerCycle) {
         return flippergotchi_esp_power_cycle_worker(context);
+    }
+
+    if(selected_action == FlipperGotchiActionKindLabTxArm ||
+       selected_action == FlipperGotchiActionKindLabTxDisarm) {
+        return flippergotchi_lab_tx_gate_worker(context);
     }
 
     if(selected_action != FlipperGotchiActionKindAutoAgent &&
@@ -6006,7 +6051,7 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
     bool router_teardown_by_worker =
         flippergotchi_action_descriptor(app->running_action)->transport_kind ==
         FlipperGotchiActionTransportRouter;
-    bool skip_stop_for_dl = app->keep_otg_on_exit;
+    bool skip_stop_for_dl = app->keep_otg_on_exit || app->skip_stopscan_on_exit;
     bool stop_command_sent = !router_teardown_by_worker && !skip_stop_for_dl;
     const char* disconnect_command =
         router_teardown_by_worker && !app->router_legacy_fallback_active ?
@@ -7134,11 +7179,27 @@ int32_t flippergotchi_app(void* p) {
             /* A previous session may have ended without app_free (crash, reboot,
              * power cut). Put the ESP32 radio back to a known idle state before
              * any new action is allowed to drive it. */
+            bool preserve_lab_tx_gate =
+                launch_config.has_action &&
+                (launch_config.action == FlipperGotchiActionKindActiveScan ||
+                 launch_config.action == FlipperGotchiActionKindDirectedActiveScan ||
+                 launch_config.action == FlipperGotchiActionKindLabTxArm ||
+                 launch_config.action == FlipperGotchiActionKindLabTxDisarm);
             if(!launch_config.has_stream && app->uart) {
-                flippergotchi_write_start_debug(app, "startup: radio recovery stopscan\n");
-                flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
-                app->startup_recovery_sent = true;
-                furi_delay_ms(300);
+                if(!preserve_lab_tx_gate) {
+                    flippergotchi_write_start_debug(app, "startup: radio recovery stopscan\n");
+                    flippergotchi_tx_line(app, FLIPPERGOTCHI_STOP_COMMAND);
+                    app->startup_recovery_sent = true;
+                    furi_delay_ms(300);
+                } else {
+                    /* Read-only flush clears UART GPIO-init glitch bytes without
+                       disarming fg_tx_gate. */
+                    flippergotchi_write_start_debug(app, "startup: lab-tx read-only flush\n");
+                    flippergotchi_tx_line(app, "");
+                    furi_delay_ms(80);
+                    flippergotchi_tx_line(app, "fgcap");
+                    furi_delay_ms(120);
+                }
             }
 
             if(launch_config.has_stream) {

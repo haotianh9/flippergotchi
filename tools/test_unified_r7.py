@@ -117,6 +117,7 @@ def evaluate_r7_session(
     records: list[tuple[str, dict[str, Any]]],
     *,
     require_cell: bool = False,
+    allow_lab_tx: bool = False,
 ) -> R7Evaluation:
     """Grade collected R7 protocol responses against acceptance checks."""
     checks: dict[str, bool] = {}
@@ -147,9 +148,14 @@ def evaluate_r7_session(
     if not checks["no_unplanned_reboot"]:
         failures.append(f"expected exactly 1 boot_id, saw {boot_ids}")
 
-    checks["rx_only_reported"] = bool(infos) and all(f.get("rx_only") == 1 for f in infos)
-    if not checks["rx_only_reported"]:
-        failures.append("UINFO missing or rx_only != 1")
+    if allow_lab_tx:
+        checks["rx_only_reported"] = bool(infos) and all(f.get("lab_tx") == 1 for f in infos)
+        if not checks["rx_only_reported"]:
+            failures.append("UINFO missing or lab_tx != 1 (--lab-tx mode)")
+    else:
+        checks["rx_only_reported"] = bool(infos) and all(f.get("rx_only") == 1 for f in infos)
+        if not checks["rx_only_reported"]:
+            failures.append("UINFO missing or rx_only != 1")
 
     checks["mem_guard_ok"] = bool(mems) and all(
         f.get("guard_ok") == 1
@@ -394,7 +400,7 @@ def run_live(port: str, baud: int, *, run_cell: bool = False) -> list[str]:
         ("UOBS list", 1.0),
         ("USDR freq=2437 samples=4096 rate=80 gain=auto", 2.0),
         ("UCSI channel=6 ms=3000", 4.5),
-        ("UCYCLE count=5 wifi_first", 8.0),
+        ("UCYCLE count=5 order=wifi_first", 35.0),
     ]
     if run_cell:
         commands.extend([
@@ -426,6 +432,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run/require fgcell selftest, fgcell lte 2140 12, and fgcell nr 2140 8",
     )
+    parser.add_argument(
+        "--lab-tx",
+        action="store_true",
+        help="Accept Lab TX build (UINFO lab_tx=1 instead of rx_only=1)",
+    )
     parser.add_argument("--out", type=Path, help="Optional JSON report output path")
     args = parser.parse_args(argv)
 
@@ -435,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         lines = run_live(args.port, args.baud, run_cell=args.cell)
 
     records = parse_transcript_lines(lines)
-    ev = evaluate_r7_session(records, require_cell=args.cell)
+    ev = evaluate_r7_session(records, require_cell=args.cell, allow_lab_tx=args.lab_tx)
     text = json.dumps(asdict(ev), indent=2)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)

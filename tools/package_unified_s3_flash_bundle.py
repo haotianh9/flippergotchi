@@ -15,6 +15,7 @@ SHA-256 checksums. Reuses ``tools/fgflipper.py`` helpers.
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -23,10 +24,50 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fgflipper  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_FAP_PATH = ROOT / "firmware" / "flipper_app" / "dist" / "flippergotchi.fap"
 BUNDLE_NAMES = (
     ("0x0", "bootloader/bootloader.bin", "bootloader.bin"),
     ("0x8000", "partition_table/partition-table.bin", "partitions.bin"),
 )
+
+
+def _detect_firmware_version(build_dir: Path, fallback: str) -> str:
+    cfg = build_dir / "config" / "sdkconfig.json"
+    if cfg.exists():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("FG_LAB_TX_ENABLE"):
+                return f"{fallback} (lab_tx=1)"
+        except (OSError, json.JSONDecodeError):
+            pass
+    return fallback
+
+
+def _detect_profile(build_dir: Path) -> str:
+    cfg = build_dir / "config" / "sdkconfig.json"
+    if cfg.exists():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                ble = bool(data.get("FG_ENABLE_BLE_RX"))
+                lab = bool(data.get("FG_LAB_TX_ENABLE"))
+                if ble and lab:
+                    return "ble_lab_tx"
+                if ble:
+                    return "ble_field_rx"
+                if lab:
+                    return "core_lab_tx"
+                return "core_field_rx"
+        except (OSError, json.JSONDecodeError):
+            pass
+    name = build_dir.name.lower()
+    if "lab" in name:
+        return "ble_lab_tx"
+    if "ble" in name:
+        return "ble_field_rx"
+    if "espsdr" in name or "build-s3" in name:
+        return "standalone_espsdr"
+    return "unified_s3"
 
 
 def _find_app_bin(build_dir: Path, preferred: str) -> Path:
@@ -62,6 +103,10 @@ def stage_s3_bundle(
     title: str,
     app_filename: str,
     notes: list[str] | None = None,
+    *,
+    firmware_version: str = "unified-r9-1",
+    profile: str | None = None,
+    fap_path: Path | None = None,
 ) -> dict[str, dict[str, object]]:
     """Copy bootloader, partitions, and app into a Flipper ESP Flasher bundle."""
     build_dir = build_dir.resolve()
@@ -87,12 +132,37 @@ def stage_s3_bundle(
             "source": src.name,
         }
 
+    git_head = fgflipper.git_revision(ROOT)
+    esp_sdr_pin = fgflipper.git_revision(ROOT / "vendor" / "esp-sdr")
+    resolved_profile = profile or _detect_profile(build_dir)
+    resolved_version = _detect_firmware_version(build_dir, firmware_version)
+    fap_candidate = fap_path if fap_path is not None else DEFAULT_FAP_PATH
+    flipper_fap_meta: dict[str, object] | None = None
+    if fap_candidate.exists():
+        flipper_fap_meta = {
+            "path": str(fap_candidate.name),
+            "size": fap_candidate.stat().st_size,
+            "sha256": fgflipper.sha256_file(fap_candidate),
+        }
+
+    manifest = {
+        "firmware_version": resolved_version,
+        "profile": resolved_profile,
+        "git_head": git_head,
+        "esp_sdr_pin": esp_sdr_pin,
+        "files": meta,
+        "flipper_fap": flipper_fap_meta,
+    }
+    (out_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+
     flags = _read_flash_flags(build_dir)
     lines = [
         title,
         f"Build source: {build_dir}",
-        f"FlipperGotchi HEAD: {fgflipper.git_revision(ROOT)}",
-        f"esp-sdr pin: {fgflipper.git_revision(ROOT / 'vendor' / 'esp-sdr')}",
+        f"FlipperGotchi HEAD: {git_head}",
+        f"esp-sdr pin: {esp_sdr_pin}",
         "",
         "ESP32-S3 Flipper ESP Flasher layout (offset  file  size  SHA-256):",
     ]
