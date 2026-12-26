@@ -9,6 +9,12 @@ Status: initial audit and current-tree cleanup, **not cleared for public visibil
 - At review time one branch (`master`), no tags, no releases, no pull requests and two issues were visible. Issue text/comments were sampled by identifier-pattern checks; this does not prove clearance. The Actions artifact endpoint reported 216 artifacts. Review all available runs/logs and retained artifacts, including earlier builds, separately.
 - Original historical blobs still exist after a normal cleanup commit. Credential-only current-tree CI does not scan all history, file formats, network identifiers, personal data or GitHub-side surfaces. Do not mark RC6 complete.
 
+## Second current-tree cleanup and deletion scope (2026-12-26)
+
+A further tree inspection found 136 raw `start_debug.txt` files, two exported `active_targets.txt` files and one `router_speed_test.txt` file. The target exports contain actual primary/secondary SSID/BSSID fields and the speed-test export contains a real local target address. These are private operational data, not public examples. This cleanup removes all 139 copies from current HEAD and prevents accidental re-addition; manifests and scientific summaries are retained. The deleted bytes remain in old Git objects until the verified history rewrite.
+
+Permanent removal scope includes all real raw captures (including debug output, packet/handshake material, raw IQ), actual profile/target/speed-test exports, private agent diaries/temporary evidence maps, and legacy scratch `out/`/temporary capture artifacts. Preserve synthetic fixtures only when independently identified as synthetic. For useful source/docs/JSON/SVG reports, remove actual identifiers, credentials, private paths and identifying metadata rather than deleting numerical evidence; keep standard example identifiers and generic field names distinct. The expanded scanner emits only categories, counts and optional current path indices to CI; the local JSON inventory supplies paths for private review. It does not publish matched values.
+
 ## Measured first private CI audit (2026-12-26)
 
 The first cleanup removed all 165 tracked experiment/learning log files and all 19 private memory files plus the temporary map from current HEAD. Read-back confirmed zero of those paths remained; the synthetic fixture was retained. The [first cleanup CI](https://github.com/haotianh9/flippergotchi/actions/runs/51990160511) passed repository integrity, Markdown links, existing credential checks, both FAP builds and 258 regression tests.

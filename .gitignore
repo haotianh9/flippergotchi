@@ -120,3 +120,14 @@ pentest/**/*.ndjson
 *.hc22000
 # Explicitly documented synthetic known-answer fixture only.
 !learning/notes/c2_owned_link/data/handshake_audit/selfcheck.hc22000
+
+# Private raw debug records and device configuration exports (all data tracks).
+**/start_debug.txt
+**/active_targets.txt
+**/router_speed_test.txt
+**/wifi_profiles*.txt
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx

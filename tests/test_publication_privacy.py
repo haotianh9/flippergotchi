@@ -23,6 +23,15 @@ class PublicationPrivacyTests(unittest.TestCase):
         self.assertEqual(audit.path_category(".workbuddy-ai/memory/example.md"), "private_agent_record")
         self.assertIsNone(audit.path_category("tests/fixtures/minimal_run/logs/session_901.log"))
         self.assertIsNone(audit.path_category(audit.SYNTHETIC))
+        self.assertEqual(audit.path_category("learning/example/start_debug.txt"), "private_debug_or_config")
+        self.assertEqual(audit.path_category("experiments/example/active_targets.txt"), "private_debug_or_config")
+        self.assertEqual(audit.path_category("out/old.log"), "private_scratch_or_build")
+
+    def test_correlated_private_values(self):
+        values, macs = audit.private_values([("experiments/example/active_targets.txt", b"primary_ssid=DemoPrivateExample\nprimary_bssid=02:11:22:33:44:55\n")])
+        self.assertIn("historical_private_value_match", audit.correlated_flags("DemoPrivateExample", values, macs))
+        self.assertIn("historical_capture_mac_match", audit.correlated_flags("02:11:22:33:44:55", values, macs))
+        self.assertEqual(audit.correlated_flags("unrelated field", values, macs), [])
 
     def test_pattern_detector_returns_only_categories(self):
         sample = "BSSID: " + ":".join(["02", "00", "00", "00", "00", "01"])

@@ -1,5 +1,7 @@
 # FlipperGotchi
 
+**English** | [简体中文](README.zh-CN.md)
+
 A portable radio research platform for Flipper Zero and ESP32-S3.
 
 **Private development — first public alpha planned, not yet released.** FlipperGotchi brings Wi-Fi/CSI, BLE and bounded SDR measurements into one ESP32-S3 runtime and one Flipper Zero interface, with automatic arbitration of the shared RF path, on-device recording and offline analysis.

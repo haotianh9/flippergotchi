@@ -16,7 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEXT = {".md", ".txt", ".json", ".jsonl", ".ndjson", ".log", ".csv", ".yaml", ".yml",
-        ".toml", ".py", ".ps1", ".sh", ".c", ".h", ".cpp", ".hpp", ".tex", ".svg", ".ini"}
+        ".toml", ".py", ".ps1", ".sh", ".c", ".h", ".cpp", ".hpp", ".tex", ".svg", ".ini",
+        ".ino", ".cmake", ".ld", ".fam", ".projbuild", ".defaults", ".ble", ".lab", ".flipper"}
 RAW = {".log", ".ndjson", ".jsonl", ".pcap", ".pcapng", ".csv", ".iq", ".raw", ".hc22000", ".part"}
 SYNTHETIC = "learning/notes/c2_owned_link/data/handshake_audit/selfcheck.hc22000"
 PATTERNS = {
@@ -27,6 +28,10 @@ PATTERNS = {
     "token_like": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b"),
     "workstation_user_path": re.compile(r"(?:[a-z]:[\\/]+Users[\\/]+|/(?:home|Users)/)[^\s/\\]+", re.I),
     "device_name": re.compile(r"\bFLIP_[A-Z0-9]{4,}\b"),
+    "private_ipv4": re.compile(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"),
+    "identifier_value": re.compile(r'''(?i)["']?(?:primary_ssid|secondary_ssid|primary_bssid|secondary_bssid|bssid|ssid|client_mac|peer_mac|target_ip|serial_number|device_serial|device_id|latitude|longitude|gps_lat|gps_lon)["']?\s*[:=]\s*["']?[^<\s"',}\]]'''),
+    "handshake_record": re.compile(r"\bWPA\*0[12]\*[0-9a-f]{16,}\*", re.I),
+    "private_path_extended": re.compile(r"(?:[a-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+|/(?:home|Users)/)[^\s/\\]+", re.I),
     "email_like": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
 }
 
@@ -39,7 +44,12 @@ def path_category(path: str) -> str | None:
         return None
     if path.startswith(".workbuddy-ai/memory/") or path.startswith(".workbuddy-ai/tmp_"):
         return "private_agent_record"
-    if path.startswith(("experiments/", "learning/", "pentest/")) and p.suffix.lower() in RAW:
+    data_track = path.startswith(("experiments/", "learning/", "pentest/"))
+    if data_track and p.name.lower() in {"start_debug.txt", "active_targets.txt", "router_speed_test.txt"}:
+        return "private_debug_or_config"
+    if path.startswith(("out/", "tmp/", "release/")):
+        return "private_scratch_or_build"
+    if data_track and p.suffix.lower() in RAW:
         return "raw_evidence"
     if (p.name.startswith("wifi_profiles") and p.suffix.lower() not in {".c", ".h", ".cpp", ".hpp", ".py", ".md"}) or p.name in {".env", "id_rsa", "id_ed25519"} or p.suffix.lower() in {".key", ".pem", ".p12", ".pfx"}:
         return "secret_file_candidate"
@@ -47,6 +57,45 @@ def path_category(path: str) -> str | None:
 
 def matches(data: str) -> list[str]:
     return [name for name, rx in PATTERNS.items() if rx.search(data)]
+
+# Read historical private operational records only to detect repeats in otherwise
+# useful text. Values never appear in the report, stdout, or an artifact.
+CONFIG_NAMES = {"active_targets.txt", "router_speed_test.txt"}
+CONFIG_VALUE = re.compile(r"(?im)^\s*(?:primary_ssid|secondary_ssid|primary_bssid|secondary_bssid|target_ip|ssid|bssid|passphrase|password|psk)\s*=\s*(.+?)\s*$")
+RAW_MAC = PATTERNS["mac_like"]
+SSID_VALUE = re.compile(r'''(?i)\bSSID\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s,;}\]]+))''')
+
+def private_values(records):
+    values, captured_macs = set(), set()
+    for path, payload in records:
+        cat = path_category(path)
+        if cat not in {"raw_evidence", "private_debug_or_config", "secret_file_candidate", "private_scratch_or_build"}:
+            continue
+        try:
+            s = payload.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if Path(path).name in CONFIG_NAMES or Path(path).name.startswith("wifi_profiles"):
+            values.update(m.group(1).strip("\"' ") for m in CONFIG_VALUE.finditer(s))
+        if cat in {"raw_evidence", "private_debug_or_config"}:
+            captured_macs.update(m.group(0).lower().replace("-", ":") for m in RAW_MAC.finditer(s))
+            for m in SSID_VALUE.finditer(s):
+                value = next((v for v in m.groups() if v), "")
+                if value:
+                    values.add(value)
+    generic = {"ssid", "bssid", "password", "passphrase", "redacted", "unknown", "none", "null", "true", "false", "test", "example", "your_ssid", "your_password"}
+    values = {v for v in values if 4 <= len(v) <= 128 and v.lower() not in generic and not any(ch in v for ch in '<>\r\n') and not re.fullmatch(r"[\d.:+-]+", v)}
+    captured_macs -= {"00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"}
+    return values, captured_macs
+
+def correlated_flags(data, values, captured_macs):
+    found = []
+    # Exact tokens or complete quoted strings, not partial matches to words.
+    if any(re.search(r"(?<![\w-])" + re.escape(v) + r"(?![\w-])", data) for v in values):
+        found.append("historical_private_value_match")
+    if any(m.group(0).lower().replace("-", ":") in captured_macs for m in RAW_MAC.finditer(data)):
+        found.append("historical_capture_mac_match")
+    return found
 
 def paths_from(data: bytes) -> list[str]:
     return sorted({x.decode("utf-8", "surrogateescape").strip("\n") for x in data.split(b"\0") if x.strip(b"\n")})
@@ -82,16 +131,25 @@ def historical_blobs():
 def run(history: bool):
     tracked = paths_from(git("ls-files", "-z"))
     current_path = [{"path": p, "category": c} for p in tracked if (c := path_category(p))]
+    if history and git("rev-parse", "--is-shallow-repository").strip() == b"true":
+        raise RuntimeError("full clone required")
+    values, captured_macs = private_values(historical_blobs()) if history else (set(), set())
     current_content, current_other = [], 0
     for p in tracked:
         f = ROOT / p
         if not f.is_file() or f.is_symlink():
             continue
-        if f.suffix.lower() not in TEXT:
-            current_other += 1
-            continue
         try:
-            flags = matches(f.read_text(encoding="utf-8", errors="replace"))
+            raw = f.read_bytes()
+            if b"\0" in raw[:8192]:
+                current_other += 1
+                continue
+            try:
+                data = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                current_other += 1
+                continue
+            flags = matches(data) + correlated_flags(data, values, captured_macs)
         except OSError as exc:
             raise RuntimeError("working-tree file could not be reviewed") from exc
         if flags:
@@ -99,7 +157,8 @@ def run(history: bool):
     result = {"current_tracked_paths": len(tracked),
               "current_path_candidates": current_path,
               "current_text_candidates": current_content,
-              "current_other_files_not_content_reviewed": current_other}
+              "current_other_files_not_content_reviewed": current_other,
+              "private_value_seed_count": len(values), "capture_mac_seed_count": len(captured_macs)}
     if history:
         if git("rev-parse", "--is-shallow-repository").strip() == b"true":
             raise RuntimeError("full clone required")
@@ -118,7 +177,7 @@ def run(history: bool):
                 binary += 1
                 continue
             text_checked += 1
-            flags = matches(data)
+            flags = matches(data) + correlated_flags(data, values, captured_macs)
             if flags:
                 hist_content.append({"path": p, "categories": flags})
         result["history_blob_count"] = blobs
@@ -132,6 +191,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--history", action="store_true", help="inspect reachable objects in full clone")
     ap.add_argument("--out", type=Path, help="private path inventory; choose ignored local directory")
+    ap.add_argument("--current-candidate-indices", action="store_true", help="emit only sorted tracked-path indices and categories, never path/value text")
     ap.add_argument("--require-clean-paths", action="store_true", help="fail if raw/private path candidates remain")
     args = ap.parse_args()
     report = run(args.history)
@@ -146,6 +206,9 @@ def main() -> int:
         else:
             counts[key] = value
     print(json.dumps(counts, sort_keys=True))
+    if args.current_candidate_indices:
+        indices = {p: i for i, p in enumerate(paths_from(git("ls-files", "-z")))}
+        print("CURRENT_CANDIDATE_INDICES " + json.dumps([[indices[row["path"]], row["categories"]] for row in report["current_text_candidates"]], separators=(",", ":")))
     print("TRIAGE ONLY: manually review text matches, binaries, all remote refs, metadata and GitHub-side surfaces.")
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

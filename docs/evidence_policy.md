@@ -20,9 +20,7 @@ This is expected; it is not a broken commit.
   validation summary in Git. Lesson material should reference the run ID, not
   copy whole telemetry logs. Synthetic fixtures under `tests/fixtures/` remain
   explicitly unignored.
-- Sensitive captures (real SSIDs, client MACs, EAPOL, Wi-Fi profiles) stay in a
-  controlled store outside the repo. `experiments/**/flippergotchi/wifi_profiles*.txt`
-  is always ignored.
+- Sensitive captures (real SSIDs, client MACs, EAPOL, Wi-Fi profiles), raw `start_debug.txt`, exported `active_targets.txt` and `router_speed_test.txt` stay in a controlled store outside the repo. Ignore rules apply across all data tracks. Manifests may refer to those withheld raw inputs; a retained manifest or summary is not the original capture.
 
 ### Physical-layer evidence and firmware provenance
 
