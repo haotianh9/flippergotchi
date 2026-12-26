@@ -72,7 +72,7 @@ class TestR8NrMibContractAndParity(unittest.TestCase):
 
     def test_cli_wired_and_zero_forbidden_tx(self) -> None:
         main_c = (UNIFIED / "main" / "app_main.c").read_text(encoding="utf-8")
-        self.assertIn("fw=unified-r9-1", main_c)
+        self.assertIn("fw=unified-r9-2", main_c)
         self.assertIn('"UNR_MIB_SELFTEST"', main_c)
         for field in ("mib0_ok=", "mib1_ok=", "mib2_ok=", "neg_pci_ok=", "neg_crc_ok="):
             self.assertIn(field, main_c)

@@ -156,6 +156,28 @@ bool fg_lte_pbch_decode(const float *syms_re, const float *syms_im, size_t n_sym
 
 bool fg_lte_mib_selftest(fg_lte_mib_selftest_t *out);
 
+typedef struct {
+    bool ok;
+    bool pss_ok;
+    bool sss_ok;
+    bool mib_ok;
+    bool neg_ok;
+    uint16_t pci;
+    uint16_t sfn;
+    uint16_t dl_bw_x10_mhz;
+    int64_t elapsed_us;
+} fg_lte_e2e_selftest_t;
+
+/* Extract & 1-tap equalize 240 PBCH QPSK symbols from 4 OFDM symbols after pss_idx. */
+bool fg_lte_pbch_extract_ofdm(const float *sig_re, const float *sig_im, size_t n_sig,
+                              uint32_t pss_idx, uint16_t pci,
+                              float out_syms_re[FG_LTE_PBCH_FRAME_SYMS],
+                              float out_syms_im[FG_LTE_PBCH_FRAME_SYMS],
+                              float *noise_var_out, fg_phy_scratch_t *scratch);
+
+/* Full blind OFDM E2E selftest: synth 1.92 MS/s frame -> PSS -> SSS -> PBCH -> MIB + noise. */
+bool fg_lte_e2e_selftest(fg_lte_e2e_selftest_t *out);
+
 #ifdef __cplusplus
 }
 #endif

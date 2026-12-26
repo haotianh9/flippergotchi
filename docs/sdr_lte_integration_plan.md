@@ -1,6 +1,6 @@
 # FlipperGotchi Radio OS — unified Wi-Fi, SDR, LTE and 5G roadmap
 
-Status: **Unified S3 Radio OS R0–R9 validated on hardware — 100% GREEN (`unified-r9-1` Lab TX+BLE, `1a4dbcfb...`, `850,000 B`, FAP `EC3654F5...`)** (updated 2026-12-26).
+Status: **Unified S3 Radio OS R0–R9 validated on hardware — `unified-r9-2` Lab TX+BLE (`b56e06f6...`, `858,800 B`), FAP `EC3654F5...`, 10-min continuous soak `15` cycles (`0 B` delta)** (updated 2026-12-26).
 Full evidence-backed closeout, commit history, SHA-256s, and open items live in
 [`unified_radio_os_campaign_summary_2026-12-25.md`](../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 Development branch: `master`.
@@ -11,10 +11,10 @@ Development branch: `master`.
 | R0–R1 | **Pass** — S2/S3 CH343 bring-up, paired sweeps (9 SVGs), Flipper↔S3 `23/23` |
 | R2–R5 | **Pass** — `unified/` coexistence (`session_325..402`, 10-min Walk, `0` drops), `radio_kernel`/`dsp`/`obs_v1`/`CSI_SUM`, `0x6001cd0c` ramp fix ([R5 HW](../experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md), [R7 HW](../experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)) |
 | R6–R7 (LTE/NR) | **Live** — clean-room PSS/SSS/PBCH/MIB (`8/8` on-silicon selftests `ok=1`), `fgcell` + Flipper `LTEScan`/`NRScan` (`6/6` + `6/6` in loop; [R8-3 HW](../experiments/sdr_integration/r8_3_s3_hw_validation_2026-12-25.md)) |
-| R8 (4-radio + self-update) | **Partial** — **`unified-r8-3` 19/19 `--cell`**, 202 transitions, `1,200`- & `820`-frame waterfalls, `9/9` `BLEObs`, **27/27 9-action loop**, **zero-touch `bridge` flash `59.10 s` @ `230400`** ([M15 report](../experiments/sdr_integration/flipper_s3_self_update_and_cell_2026-12-25.md)); Proof 3 (`esp-flasher`) partial; 60-min soak & OTA cell antenna open |
-| R9 (Lab TX + scheduler) | **100% GREEN** — **`unified-r9-1` (`1a4dbcfb...`) + matched FAP (`EC3654F5...`, `manifest.json`)**: zero-touch `47.68 s` @ `230400` flash, **`test_unified_r9.py` 11/11**, **`test_unified_r7.py --cell --lab-tx` 14/14**, `USCHED_SELFTEST ok=1`, `ucb` **`93.9–96.0%`** dwell (`0` ramp hits, `0 B` drift), **5/5 native Lab TX (`LabArm`→`ActScan` `22` APs→`LabDisarm`)** & **5/5 RX** ([M19 report](../experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md), [sim-vs-silicon](../experiments/sdr_integration/r9_sim_vs_silicon_ab_2026-12-26.md)) |
+| R8 (4-radio + self-update) | **Partial** — 202 transitions, waterfalls, 27/27 9-action loop, zero-touch `bridge` flash; **10-min continuous soak (`605.87 s`, `15` cycles, `0` ramp/guard/cmd fails, `0 B` net heap delta; 11/12 — transient `heap_int_min=26,244 B` vs `60,000 B` floor; [M20 report](../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md))**; 60-min soak & OTA cell antenna open |
+| R9 (Lab TX + scheduler) | **100% GREEN** — **`unified-r9-2` (`b56e06f6...`) + FAP (`EC3654F5...`)**: live **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`)**, **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`)**, 9-ch LTE/NR sweeps, disarmed `join` `TX_DISARMED`, **`test_unified_r9.py --require-cell-e2e` 14/14**, **`test_unified_r7.py --cell --lab-tx` 14/14** ([M20 report](../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md), [M19 report](../experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md)) |
 
-Next physical items: outdoor/high-gain OTA LTE/NR capture with a Band 1/3/7/40 antenna, native-USB ring `SPEC`, 60-min R8 soak, distance/orientation (E08/E09), and calibrated RF (E25). Owner tracks §8.13 licensing separately (`vendor/` read-only; new code clean-room `LicenseRef-MITNC-1.0`).
+Next physical items: investigate transient `heap_int_min=26,244 B` scratch dip before 60-min R8 soak, outdoor/high-gain OTA LTE/NR capture with a Band 1/3/7/40 antenna (live MIB decode now wired), native-USB ring `SPEC`, distance/orientation (E08/E09), and calibrated RF (E25). Owner tracks §8.13 licensing separately (`vendor/` read-only; new code clean-room `LicenseRef-MITNC-1.0`).
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
 **physical-layer radio sensing platform**. ESP32-S2 is the validated reference board;

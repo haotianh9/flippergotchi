@@ -220,7 +220,7 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 static void cmd_uinfo(void)
 {
     bool lab_tx = fg_tx_gate_is_build_enabled();
-    replyf("UINFO fw=unified-r9-1 target=esp32s3 idf=%s rx_only=%d lab_tx=%d ble=%d"
+    replyf("UINFO fw=unified-r9-2 target=esp32s3 idf=%s rx_only=%d lab_tx=%d ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
@@ -974,7 +974,10 @@ static void cmd_unr_mib_selftest(void)
 typedef struct {
     bool ok;
     bool detected;
+    bool mib_ok;
     uint16_t pci;
+    uint16_t sfn;
+    uint16_t bw_or_scs;
     uint8_t sf;
     uint8_t best_nid2;
     uint32_t bursts_tried;
@@ -1032,7 +1035,7 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
     out->status = (int)FG_PHY_ERR_NO_SYNC;
     out->best_papr_db = -999.0f;
 
-    const size_t n_dec = 1024U;
+    const size_t n_dec = is_nr ? 1536U : 1280U;
     const size_t scratch_len = is_nr ? fg_nr_rx_scratch_bytes() : fg_lte_rx_scratch_bytes();
     uint8_t *sbuf = (uint8_t *)malloc(scratch_len);
     float *cap_re = (float *)malloc(n_dec * sizeof(float));
@@ -1053,7 +1056,7 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
         .ratio_num = 25U,
         .ratio_den = is_nr ? 6U : 3U,
     };
-    const uint32_t raw_samples = is_nr ? 4271U : 8542U;
+    const uint32_t raw_samples = is_nr ? 6400U : 10667U;
     int64_t t0 = esp_timer_get_time();
 
     /* Hold a single SDR_RX lease across all bursts so LO and AGC stay locked. */
@@ -1112,6 +1115,29 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
                 out->best_corr = pr.corr_mag;
                 out->crc32 = dctx.crc32;
                 out->status = (int)FG_PHY_OK;
+                /* Attempt live OFDM PBCH/MIB decode with transient heap scratch. */
+                float *eq_re = (float *)malloc(FG_LTE_PBCH_FRAME_SYMS * sizeof(float));
+                float *eq_im = (float *)malloc(FG_LTE_PBCH_FRAME_SYMS * sizeof(float));
+                size_t mib_len = fg_lte_mib_scratch_bytes();
+                uint8_t *mib_buf = (uint8_t *)malloc(mib_len);
+                if (eq_re && eq_im && mib_buf) {
+                    float nvar = 0.1f;
+                    if (fg_lte_pbch_extract_ofdm(cap_re, cap_im, dctx.dec_got,
+                                                 pr.peak_index, pci,
+                                                 eq_re, eq_im, &nvar, &scratch)) {
+                        fg_phy_scratch_t msc = {.ptr = mib_buf, .len_bytes = mib_len, .align_bytes = 4U};
+                        fg_lte_mib_result_t mr;
+                        if (fg_lte_pbch_decode(eq_re, eq_im, FG_LTE_PBCH_FRAME_SYMS,
+                                               pci, nvar, -1, &msc, &mr) && mr.decoded) {
+                            out->mib_ok = true;
+                            out->sfn = mr.sfn;
+                            out->bw_or_scs = mr.dl_bw_x10_mhz;
+                        }
+                    }
+                }
+                free(eq_re);
+                free(eq_im);
+                free(mib_buf);
                 break;
             }
         } else {
@@ -1131,6 +1157,28 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
                 out->best_corr = nr.pss_corr;
                 out->crc32 = dctx.crc32;
                 out->status = (int)FG_PHY_OK;
+                /* Attempt live NR OFDM PBCH/MIB Polar decode with transient heap scratch. */
+                float *eq_re = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
+                float *eq_im = (float *)malloc(FG_NR_PBCH_QPSK_SYMS * sizeof(float));
+                size_t mib_len = fg_nr_mib_scratch_bytes();
+                uint8_t *mib_buf = (uint8_t *)malloc(mib_len);
+                if (eq_re && eq_im && mib_buf) {
+                    float nvar = 0.1f;
+                    if (fg_nr_pbch_extract_ofdm(cap_re, cap_im, dctx.dec_got,
+                                                nr.peak_index, nr.pci,
+                                                eq_re, eq_im, &nvar, &scratch)) {
+                        fg_phy_scratch_t msc = {.ptr = mib_buf, .len_bytes = mib_len, .align_bytes = 4U};
+                        fg_nr_mib_result_t mr;
+                        if (fg_nr_pbch_decode(eq_re, eq_im, nr.pci, nvar, &msc, &mr) && mr.decoded) {
+                            out->mib_ok = true;
+                            out->sfn = mr.sfn;
+                            out->bw_or_scs = mr.scs_common_khz;
+                        }
+                    }
+                }
+                free(eq_re);
+                free(eq_im);
+                free(mib_buf);
                 break;
             }
         }
@@ -1175,19 +1223,105 @@ static void cmd_cell_scan(bool is_nr, char *args)
         replyf("ULTE_SCAN ok=%d detected=%d freq=%" PRIu32 " pci=%u sf=%u"
                " bursts_tried=%" PRIu32 " best_papr_db=%.2f best_corr=%.3f best_nid2=%u"
                " snr_db=%.1f status=%d crc32=%08" PRIx32
-               " capture_us=%" PRId64 " elapsed_us=%" PRId64 "\n",
+               " capture_us=%" PRId64 " elapsed_us=%" PRId64
+               " mib_ok=%d sfn=%u\n",
                r.ok ? 1 : 0, r.detected ? 1 : 0, freq, (unsigned)r.pci, (unsigned)r.sf,
                r.bursts_tried, r.best_papr_db, r.best_corr, (unsigned)r.best_nid2,
-               r.best_papr_db, r.status, r.crc32, r.capture_us, r.elapsed_us);
+               r.best_papr_db, r.status, r.crc32, r.capture_us, r.elapsed_us,
+               r.mib_ok ? 1 : 0, (unsigned)r.sfn);
     } else {
         replyf("UNR_SCAN ok=%d detected=%d freq=%" PRIu32 " pci=%u"
                " bursts_tried=%" PRIu32 " best_papr_db=%.2f best_corr=%.3f best_nid2=%u"
                " snr_db=%.1f status=%d crc32=%08" PRIx32
-               " capture_us=%" PRId64 " elapsed_us=%" PRId64 "\n",
+               " capture_us=%" PRId64 " elapsed_us=%" PRId64
+               " mib_ok=%d sfn=%u\n",
                r.ok ? 1 : 0, r.detected ? 1 : 0, freq, (unsigned)r.pci,
                r.bursts_tried, r.best_papr_db, r.best_corr, (unsigned)r.best_nid2,
-               r.best_papr_db, r.status, r.crc32, r.capture_us, r.elapsed_us);
+               r.best_papr_db, r.status, r.crc32, r.capture_us, r.elapsed_us,
+               r.mib_ok ? 1 : 0, (unsigned)r.sfn);
     }
+}
+
+static void cmd_ulte_e2e_selftest(void)
+{
+    fg_lte_e2e_selftest_t st;
+    (void)fg_lte_e2e_selftest(&st);
+    replyf("ULTE_E2E_SELFTEST ok=%d pss_ok=%d sss_ok=%d mib_ok=%d pci=%u sfn=%u"
+           " bw_x10=%u neg_ok=%d elapsed_us=%" PRId64 "\n",
+           st.ok ? 1 : 0, st.pss_ok ? 1 : 0, st.sss_ok ? 1 : 0, st.mib_ok ? 1 : 0,
+           (unsigned)st.pci, (unsigned)st.sfn, (unsigned)st.dl_bw_x10_mhz,
+           st.neg_ok ? 1 : 0, st.elapsed_us);
+}
+
+static void cmd_unr_e2e_selftest(void)
+{
+    fg_nr_e2e_selftest_t st;
+    (void)fg_nr_e2e_selftest(&st);
+    replyf("UNR_E2E_SELFTEST ok=%d sync_ok=%d mib_ok=%d pci=%u sfn=%u"
+           " scs=%u neg_ok=%d elapsed_us=%" PRId64 "\n",
+           st.ok ? 1 : 0, st.sync_ok ? 1 : 0, st.mib_ok ? 1 : 0,
+           (unsigned)st.pci, (unsigned)st.sfn, (unsigned)st.scs_common_khz,
+           st.neg_ok ? 1 : 0, st.elapsed_us);
+}
+
+static void cmd_ucell_sweep(char *args)
+{
+    const char *rat_str = NULL;
+    uint32_t bursts = 4U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_str_kv(tok, "rat", &rat_str)) continue;
+        if (parse_u32_kv(tok, "bursts", &bursts)) continue;
+        replyf("UERR code=EINVAL msg=bad_ucell_sweep_arg:%s\n", tok);
+        return;
+    }
+    bool is_nr = false;
+    if (rat_str != NULL && strcmp(rat_str, "lte") == 0) {
+        is_nr = false;
+    } else if (rat_str != NULL && strcmp(rat_str, "nr") == 0) {
+        is_nr = true;
+    } else {
+        replyf("UERR code=EINVAL msg=ucell_sweep_rat\n");
+        return;
+    }
+    if (bursts < 1U || bursts > 8U) {
+        replyf("UERR code=EINVAL msg=ucell_sweep_bursts\n");
+        return;
+    }
+    static const uint32_t k_freqs[] = {
+        1815U, 1845U, 1870U, 2120U, 2140U, 2160U, 2320U, 2350U, 2630U, 2660U
+    };
+    int64_t t0 = esp_timer_get_time();
+    uint32_t channels = 0U, detected = 0U, best_freq = 0U;
+    float best_papr = -999.0f;
+    bool all_ok = true;
+    for (size_t i = 0U; i < sizeof(k_freqs) / sizeof(k_freqs[0]); i++) {
+        uint32_t f = k_freqs[i];
+        if (f < SDR_RX_FREQ_MIN_MHZ || f > SDR_RX_FREQ_MAX_MHZ) {
+            continue;
+        }
+        cell_multi_result_t r;
+        run_cell_scan_multi(is_nr, f, SDR_RX_GAIN_AUTO, bursts, &r);
+        channels++;
+        if (!r.ok) all_ok = false;
+        if (r.detected) detected++;
+        if (r.best_papr_db > best_papr) {
+            best_papr = r.best_papr_db;
+            best_freq = f;
+        }
+        replyf("CELL_SWEEP_CH rat=%s freq=%" PRIu32 " det=%d pci=%u mib_ok=%d sfn=%u"
+               " papr_db=%.2f corr=%.3f bursts=%" PRIu32 "\n",
+               is_nr ? "nr" : "lte", f, r.detected ? 1 : 0, (unsigned)r.pci,
+               r.mib_ok ? 1 : 0, (unsigned)r.sfn, r.best_papr_db, r.best_corr,
+               r.bursts_tried);
+    }
+    if (best_papr < -900.0f) best_papr = 0.0f;
+    radio_guard_status_t g = radio_hal_check_guard(true);
+    replyf("UCELL_SWEEP ok=%d rat=%s channels=%" PRIu32 " detected=%" PRIu32
+           " best_freq=%" PRIu32 " best_papr_db=%.2f elapsed_us=%" PRId64 " guard_ok=%d\n",
+           (all_ok && g.all_ok) ? 1 : 0, is_nr ? "nr" : "lte",
+           channels, detected, best_freq, best_papr,
+           esp_timer_get_time() - t0, g.all_ok ? 1 : 0);
 }
 
 static void cmd_uobs_selftest(void)
@@ -1852,6 +1986,12 @@ static void handle_line(char *line)
         cmd_unr_mib_selftest();
     } else if (strcmp(line, "UNR_SCAN") == 0) {
         cmd_cell_scan(true, args);
+    } else if (strcmp(line, "ULTE_E2E_SELFTEST") == 0) {
+        cmd_ulte_e2e_selftest();
+    } else if (strcmp(line, "UNR_E2E_SELFTEST") == 0) {
+        cmd_unr_e2e_selftest();
+    } else if (strcmp(line, "UCELL_SWEEP") == 0) {
+        cmd_ucell_sweep(args);
     } else if (strcmp(line, "UCSI") == 0) {
         cmd_ucsi(args);
     } else if (strcmp(line, "UCYCLE3") == 0) {
@@ -1898,6 +2038,9 @@ static bool fc_cell_scan_bridge(bool is_nr, uint32_t freq_mhz, uint32_t bursts,
         out->best_papr_db = r.best_papr_db;
         out->best_corr = r.best_corr;
         out->bursts_tried = r.bursts_tried;
+        out->mib_ok = r.mib_ok;
+        out->sfn = r.sfn;
+        out->bw_or_scs = r.bw_or_scs;
     }
     return r.ok;
 }

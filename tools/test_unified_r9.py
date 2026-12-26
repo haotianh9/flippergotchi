@@ -49,6 +49,10 @@ R9_KV_PREFIXES = (
     "UBLE_ADV",
     "USCHED_SELFTEST",
     "USCHED",
+    "ULTE_E2E_SELFTEST",
+    "UNR_E2E_SELFTEST",
+    "UCELL_SWEEP",
+    "CELL_SWEEP_CH",
     "UERR",
 )
 
@@ -84,6 +88,15 @@ def parse_r9_line(line: str) -> tuple[str, dict[str, Any]] | None:
     if text.startswith("FGLAB ERR "):
         code = text[len("FGLAB ERR ") :].strip().split()[0]
         return "FGLAB_ERR", {"code": code}
+    if text.startswith("WIFI_EVENT ") or text.startswith("WIFI_STATUS ") or text.startswith("RSSI_LINK "):
+        parts_w = text.split()
+        cmd_w = parts_w[0]
+        fields_w: dict[str, Any] = {}
+        for tok in parts_w[1:]:
+            if ":" in tok:
+                k, v = tok.split(":", 1)
+                fields_w[k.lower()] = _coerce_value(v)
+        return cmd_w, fields_w
 
     parts = text.split()
     cmd = parts[0]
@@ -126,8 +139,9 @@ def evaluate_r9_session(
     *,
     require_lab_tx: bool = True,
     require_sched: bool = True,
+    require_cell_e2e: bool = False,
 ) -> R9Evaluation:
-    """Grade parsed R9 Lab TX gate and scheduler records."""
+    """Grade parsed R9 Lab TX gate, scheduler, and optional R9-2 cell E2E records."""
     res = R9Evaluation(passed=False)
 
     uinfos = [f for c, f in records if c == "UINFO"]
@@ -141,6 +155,11 @@ def evaluate_r9_session(
     fgscan_res = [f for c, f in records if c == "FGSCAN_RESULT"]
     usched_tests = [f for c, f in records if c == "USCHED_SELFTEST"]
     uscheds = [f for c, f in records if c == "USCHED"]
+    lte_e2es = [f for c, f in records if c == "ULTE_E2E_SELFTEST"]
+    nr_e2es = [f for c, f in records if c == "UNR_E2E_SELFTEST"]
+    cell_sweeps = [f for c, f in records if c == "UCELL_SWEEP"]
+    cell_sweep_chs = [f for c, f in records if c == "CELL_SWEEP_CH"]
+    wifi_events = [f for c, f in records if c == "WIFI_EVENT"]
 
     if uinfos:
         u = uinfos[0]
@@ -252,6 +271,36 @@ def evaluate_r9_session(
             f"count={len(uscheds)} bad={bad_sched[:3]}",
         )
 
+    # Auto-grade R9-2 cell E2E selftests & sweeps whenever present or explicitly required.
+    if require_cell_e2e or lte_e2es or nr_e2es or cell_sweeps:
+        _check(
+            res,
+            "lte_e2e_selftest_ok",
+            bool(lte_e2es)
+            and all(
+                t.get("ok") == 1 and t.get("mib_ok") == 1 and t.get("neg_ok") == 1
+                for t in lte_e2es
+            ),
+            f"lte_e2e_count={len(lte_e2es)}",
+        )
+        _check(
+            res,
+            "nr_e2e_selftest_ok",
+            bool(nr_e2es)
+            and all(
+                t.get("ok") == 1 and t.get("mib_ok") == 1 and t.get("neg_ok") == 1
+                for t in nr_e2es
+            ),
+            f"nr_e2e_count={len(nr_e2es)}",
+        )
+        _check(
+            res,
+            "cell_sweep_ok",
+            bool(cell_sweeps)
+            and all(s.get("ok") == 1 and s.get("guard_ok") == 1 for s in cell_sweeps),
+            f"cell_sweep_count={len(cell_sweeps)}",
+        )
+
     res.summary = {
         "records": len(records),
         "uinfo_count": len(uinfos),
@@ -266,6 +315,13 @@ def evaluate_r9_session(
         "usched_policies": sorted({str(s.get("policy")) for s in uscheds if s.get("policy")}),
         "usched_profiles": sorted({str(s.get("profile")) for s in uscheds if s.get("profile")}),
         "ramp_hits_total": sum(int(s.get("ramp_hits", 0) or 0) for s in uscheds),
+        "lte_e2e_count": len(lte_e2es),
+        "nr_e2e_count": len(nr_e2es),
+        "cell_sweep_count": len(cell_sweeps),
+        "cell_sweep_ch_count": len(cell_sweep_chs),
+        "join_tx_disarmed_count": sum(
+            1 for e in wifi_events if e.get("detail") == "TX_DISARMED"
+        ),
     }
     res.passed = not res.failures
     return res
@@ -286,7 +342,13 @@ def _send_cmd(ser: Any, cmd: str, wait_s: float) -> list[str]:
     return lines
 
 
-def run_live(port: str, baud: int, out_path: Path | None) -> R9Evaluation:
+def run_live(
+    port: str,
+    baud: int,
+    out_path: Path | None,
+    *,
+    include_cell_e2e: bool = True,
+) -> R9Evaluation:
     """Run basic live R9 verification over UART (pyserial loaded lazily)."""
     import serial  # type: ignore[import-not-found]
 
@@ -314,11 +376,19 @@ def run_live(port: str, baud: int, out_path: Path | None) -> R9Evaluation:
             ("USCHED_SELFTEST", 2.0),
             ("USCHED policy=rr budget_ms=15000 profile=4service", 22.0),
         ]
+        if include_cell_e2e:
+            commands.extend([
+                ("ULTE_E2E_SELFTEST", 5.0),
+                ("UNR_E2E_SELFTEST", 5.0),
+                ("UCELL_SWEEP rat=lte bursts=2", 18.0),
+                ("UCELL_SWEEP rat=nr bursts=2", 18.0),
+                ("join -s test -p test", 2.0),
+            ])
         for cmd, wait_s in commands:
             raw_lines.extend(_send_cmd(ser, cmd, wait_s))
 
     records = parse_r9_transcript(raw_lines)
-    ev = evaluate_r9_session(records)
+    ev = evaluate_r9_session(records, require_cell_e2e=include_cell_e2e)
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(asdict(ev), indent=2) + "\n", encoding="utf-8")
@@ -333,10 +403,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="Optional JSON summary output path.")
     parser.add_argument("--no-lab-tx", action="store_true", help="Skip Lab TX gate checks (Field build).")
     parser.add_argument("--no-sched", action="store_true", help="Skip USCHED checks.")
+    parser.add_argument("--require-cell-e2e", action="store_true", help="Require R9-2 LTE/NR E2E selftests and UCELL_SWEEP.")
     args = parser.parse_args(argv)
 
     if args.port:
-        ev = run_live(args.port, args.baud, args.out)
+        ev = run_live(args.port, args.baud, args.out, include_cell_e2e=True)
     elif args.log:
         lines: list[str] = []
         for path in args.log:
@@ -346,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
             records,
             require_lab_tx=not args.no_lab_tx,
             require_sched=not args.no_sched,
+            require_cell_e2e=args.require_cell_e2e,
         )
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)

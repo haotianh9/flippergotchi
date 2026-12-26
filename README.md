@@ -3,7 +3,7 @@
 Portable wireless communication research with Flipper Zero and ESP32.
 
 FlipperGotchi v1.0 controls both standalone **ESP32-S2** Wi-Fi/SDR baselines and the
-single-image **Unified ESP32-S3 Radio OS** (**`unified-r9-1` deployed** w/ matched FAP `EC3654F5...`)
+single-image **Unified ESP32-S3 Radio OS** (**`unified-r9-2` deployed** w/ matched FAP `EC3654F5...`)
 over Flipper Zero GPIO UART — one action catalog, on-device controls, measurement logging,
 host export, and zero-touch 4-wire Flipper→S3 flashing via dual-CDC `bridge` mode.
 A single shared RF path requires automatic resource arbitration rather than routine reboots
@@ -22,8 +22,8 @@ Full evidence-backed closeout: [`unified_radio_os_campaign_summary_2026-12-25.md
 | SDR Phase 1 / Phase 2 | S2 direct USB RX pass; 30-action Flipper UART pass (`0` drops); continuous soak & calibrated RF open |
 | R0 / R1 | **Pass** — S2 baseline, S3 CH343 bring-up, paired S2/S3 sweeps (9 SVGs), Flipper↔S3 `23/23`; native USB `SPEC`, E08/E09, E25 open |
 | R2–R5 | **Pass** — Single-image `unified/` coexistence (`session_325..402`, 10-min Walk, `0` drops/reboots), live `radio_kernel`/`dsp`/`obs_v1`/`CSI_SUM`, `0x6001cd0c` ramp fix ([R5 HW](experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md), [R7 HW](experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)) |
-| R6–R8 | **Live on `unified-r8-3` (`532da4e0...`, `BLE:1`)** — 19/19 `--cell` on `COM9`, 202 transitions, `1,200`- & `820`-frame waterfalls, `9/9` `BLEObs`, `6/6` `LTEScan`/`NRScan`, **27/27 9-action 4-radio loop**; **zero-touch 4-wire `bridge` flash `59.10 s` @ `230400`** ([M15 report](experiments/sdr_integration/flipper_s3_self_update_and_cell_2026-12-25.md)). Proof 3 (`esp-flasher`) partial; 60-min soak & OTA cell antenna open |
-| R9 | **100% GREEN on `unified-r9-1` Lab TX+BLE (`1a4dbcfb...`) + matched FAP (`EC3654F5...`, `140,848 B`, `manifest.json`)** — zero-touch `47.68 s` @ `230400` flash; **`test_unified_r9.py` 11/11 PASS** (`USCHED_SELFTEST ok=1`, `ucb` duty **`93.9–95.2%`** `4service` / **`96.0%`** `6service`, `0 B` drift, `0` ramp hits); **`test_unified_r7.py --cell --lab-tx` 14/14 PASS**; **5/5 native Flipper Lab TX (`LabArm`→`ActScan` `22` APs→`LabDisarm`)** & **5/5 native RX** ([M19 report](experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md), [sim-vs-silicon](experiments/sdr_integration/r9_sim_vs_silicon_ab_2026-12-26.md)) |
+| R6–R8 | **Live (`unified-r9-2`, `b56e06f6...`, `BLE:1`)** — 19/19 `--cell` (`r8-3`), 202 transitions, `1,200`- & `820`-frame waterfalls, 27/27 9-action loop, zero-touch `bridge` flash; **10-min continuous R8 soak (`605.87 s`, `15` cycles):** `0` ramp hits, `0` guard/cmd failures, **`0 B` net heap delta**, `tx_always_disarmed=true` (11/12 — honest transient `heap_int_min=26,244 B` vs `60,000 B` floor; [M20 report](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md)). 60-min soak & OTA cell antenna open |
+| R9 | **100% GREEN on `unified-r9-2` Lab TX+BLE (`b56e06f6...`, `858,800 B`) + matched FAP (`EC3654F5...`)** — live **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`, `pci=149, sfn=348`)** & **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`, `pci=507, sfn=612`)**, 9-ch LTE/NR `UCELL_SWEEP`, disarmed `join` `TX_DISARMED`, **`test_unified_r9.py --require-cell-e2e` 14/14 PASS**, **`test_unified_r7.py --cell --lab-tx` 14/14 PASS** ([M20 report](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md), [M19 report](experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md), [sim-vs-silicon](experiments/sdr_integration/r9_sim_vs_silicon_ab_2026-12-26.md)) |
 
 The [validation matrix](docs/flippergotchi_validation_matrix.md) owns acceptance status;
 the [Radio OS roadmap](docs/sdr_lte_integration_plan.md) owns forward milestones. Do not
@@ -170,10 +170,11 @@ R0/R1: S3 direct CH343 UART bring-up, paired S2/S3 sweeps (E05/E07, E10 CSI, E12
 E16/E17, CAP16 E11/E14, and >=60 s E21 stability) are complete. R2: minimal single-image S3
 Wi-Fi/RX-SDR coexistence **passed on hardware** (43/43 leases, 0 unplanned resets, 0 B heap
 drift after init; see [R2 report](experiments/sdr_integration/r2_unified_2026-12-25.md)).
-Next physical step: perform outdoor/high-gain OTA LTE/NR capture with a Band 1/3/7/40
-antenna and wire live MIB decode onto `ULTE_SCAN`/`UNR_SCAN`, plus the 60-min multi-service
-R8 soak, S3 native USB Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09), and
-calibrated RF (E25). Follow
+Next physical step: investigate/trim the transient `heap_int_min=26,244 B` scratch dip under
+combined E2E+multi-service soak before extending to the 60-min R8 soak; perform outdoor/high-gain
+OTA LTE/NR capture with a Band 1/3/7/40 antenna (live OFDM MIB decode is now wired on-device);
+plus S3 native USB Serial/JTAG (ring `SPEC`), distance/orientation (E08/E09), and calibrated RF
+(E25). Follow
 [the canonical R0–R10 roadmap](docs/sdr_lte_integration_plan.md#87-radio-os-roadmap-r0r10)
 rather than maintaining a second implementation order.
 

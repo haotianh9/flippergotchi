@@ -2,8 +2,8 @@
 
 Single-image **ESP-IDF 6.1.1** runtime combining passive Wi-Fi/CSI, raw-IQ RX SDR, BLE 5.0 observer, clean-room LTE/5G NR sync & MIB decoders, shared DSP/observation ring, and Flipper Zero compatibility over UART0 (`115200` baud) with automatic resource arbitration and **no routine reboot or firmware switching**.
 
-- **Current deployed baseline (`fw=unified-r9-1` Lab TX-gated BLE):** `C:\fg\b_unified_s3_r9_lab` — **`850,000 B`**, SHA-256 `1a4dbcfb58c1c45d362d8f29caf791834d6a4653f5b95f480ed5748520849ce3`, `DIRAM=107,629 B` (`31.49%`), `_bss_end` margin `56,032 B`, `no_tx: PASS [LAB]`. **100% GREEN (M19):** zero-touch `47.68 s` @ `230400` flash, `manifest.json` 6/6 MD5 w/ FAP `EC3654F5...` (`140,848 B`), **`test_unified_r9.py` 11/11**, **`test_unified_r7.py --cell --lab-tx` 14/14**, `USCHED_SELFTEST ok=1`, `ucb` `93.9–96.0%` dwell (`0` ramp hits, `0 B` drift), **5/5 native Lab TX + 5/5 RX** ([M19 report](../../../experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md), [sim-vs-silicon](../../../experiments/sdr_integration/r9_sim_vs_silicon_ab_2026-12-26.md)).
-- **Field RX-only sibling (`BLE:1`, `lab_tx=0`):** `C:\fg\b_unified_s3_r9_ble` — **`830,688 B`**, SHA-256 `1c3586555691d4cbccefbce4c22e945655ce05ce3633707a80781aa6732fe3ff`, `DIRAM=107,613 B` (`31.49%`), `_bss_end` margin `56,048 B`, `no_tx: PASS`.
+- **Current deployed baseline (`fw=unified-r9-2` Lab TX-gated BLE):** `C:\fg\b_unified_s3_r9_lab` — **`858,800 B`**, SHA-256 `b56e06f6d5f61c2037665b2090f60e459e78a9721e5c676af0fa69e819bcc0a2`, `DIRAM=107,629 B` (`31.49%`), `_bss_end` margin `56,032 B`, `no_tx: PASS [LAB]`. **Live M20:** zero-touch `230400` full flash, **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`)**, **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`)**, 9-ch LTE/NR `UCELL_SWEEP`, disarmed `join` `TX_DISARMED`, **`test_unified_r9.py --require-cell-e2e` 14/14**, **`test_unified_r7.py --cell --lab-tx` 14/14**, **10-min continuous soak (`15` cycles, `0 B` net heap delta, `0` ramp/guard/cmd fails; 11/12 — honest `heap_int_min=26,244 B` transient watermark)** ([M20 report](../../../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md), [M19 report](../../../experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md)).
+- **Field RX-only sibling (`BLE:1`, `lab_tx=0`):** `C:\fg\b_unified_s3_r9_ble` — **`839,472 B`**, SHA-256 `27c62cb8c28d7af309fe61b87a4404ccaa93332c010b738015d37b2647605bcc`, `DIRAM=107,613 B` (`31.49%`), `_bss_end` margin `56,048 B`, `no_tx: PASS`.
 - **Campaign closeout:** [R0–R9 campaign summary](../../../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 
 ## Components (12)
@@ -61,7 +61,7 @@ pwsh tools/build_unified_s3.ps1 -Ble
 - **Kernel / DSP / observation:** `UTASK`, `UTASK_SELFTEST`, `UDSP_SELFTEST`, `UOBS`, `UOBS_SELFTEST`
 - **BLE observer:** `UBLE`
 - **Cellular RX & selftests:** `ULTE_PSS_SELFTEST`, `ULTE_CELL_SELFTEST`, `ULTE_MIB_SELFTEST`, `ULTE_SCAN`, `UNR_SYNC_SELFTEST`, `UNR_MIB_SELFTEST`, `UNR_SCAN`
-- **Lab TX & R9 scheduler (`unified-r9-1`):** `UTX_STATUS`, `UTX_ARM`, `UTX_DISARM`, `UTX_SELFTEST`, `UWIFI_ACTIVE`, `UWIFI_JOIN`, `UBLE_ADV`, `USCHED_SELFTEST`, `USCHED` (plus Flipper-compat `fglab status|arm|disarm` and `fgscan -type active`)
+- **Lab TX & R9 scheduler (`unified-r9-1` / `unified-r9-2`):** `UTX_STATUS`, `UTX_ARM`, `UTX_DISARM`, `UTX_SELFTEST`, `UWIFI_ACTIVE`, `UWIFI_JOIN`, `UBLE_ADV`, `USCHED_SELFTEST`, `USCHED` (plus R9-2 `ULTE_E2E_SELFTEST`, `UNR_E2E_SELFTEST`, `UCELL_SWEEP`) and Flipper-compat `fglab status|arm|disarm`, `fgscan -type active`, `fgcell sweep lte|nr [bursts]`, `join -s <ssid> [-p <pass>]`
 
 ### Flipper Compatibility Commands (`components/flipper_compat/flipper_compat.c`)
 

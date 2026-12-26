@@ -122,6 +122,27 @@ bool fg_nr_pbch_decode(const float syms_re[FG_NR_PBCH_QPSK_SYMS],
 
 bool fg_nr_mib_selftest(fg_nr_mib_selftest_t *out);
 
+typedef struct {
+    bool ok;
+    bool sync_ok;
+    bool mib_ok;
+    bool neg_ok;
+    uint16_t pci;
+    uint16_t sfn;
+    uint8_t scs_common_khz;
+    int64_t elapsed_us;
+} fg_nr_e2e_selftest_t;
+
+/* Extract & 1-tap equalize 432 PBCH QPSK symbols from NR SSB syms 1..3 after pss_idx. */
+bool fg_nr_pbch_extract_ofdm(const float *sig_re, const float *sig_im, size_t n_sig,
+                             uint32_t pss_idx, uint16_t pci,
+                             float out_syms_re[FG_NR_PBCH_QPSK_SYMS],
+                             float out_syms_im[FG_NR_PBCH_QPSK_SYMS],
+                             float *noise_var_out, fg_phy_scratch_t *scratch);
+
+/* Full blind OFDM E2E selftest: synth 3.84 MS/s SSB -> PSS/SSS -> PBCH -> Polar MIB + noise. */
+bool fg_nr_e2e_selftest(fg_nr_e2e_selftest_t *out);
+
 #ifdef __cplusplus
 }
 #endif

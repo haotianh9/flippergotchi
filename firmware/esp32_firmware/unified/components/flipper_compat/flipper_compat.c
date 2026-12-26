@@ -1219,6 +1219,72 @@ bool flipper_compat_handle_line(char *line)
             return true;
         }
         bool is_nr = false;
+        if (strcmp(sub, "sweep") == 0) {
+            char *rat_tok = strtok_r(NULL, " \t", &save);
+            if (rat_tok == NULL || s_io.cell_scan_fn == NULL) {
+                fc_write_str("FGRADIO ERR ARG\n");
+                return true;
+            }
+            if (strcmp(rat_tok, "lte") == 0) {
+                is_nr = false;
+            } else if (strcmp(rat_tok, "nr") == 0) {
+                is_nr = true;
+            } else {
+                fc_write_str("FGRADIO ERR ARG\n");
+                return true;
+            }
+            uint32_t bursts = is_nr ? 4U : 4U;
+            char *tok_b = strtok_r(NULL, " \t", &save);
+            if (tok_b != NULL) {
+                char *end = NULL;
+                unsigned long v = strtoul(tok_b, &end, 10);
+                if (end == tok_b || *end != '\0' || v < 1UL || v > 8UL) {
+                    fc_write_str("FGRADIO ERR ARG\n");
+                    return true;
+                }
+                bursts = (uint32_t)v;
+            }
+            if (strtok_r(NULL, " \t", &save) != NULL) {
+                fc_write_str("FGRADIO ERR ARG\n");
+                return true;
+            }
+            static const uint32_t k_sweep_freqs[] = {
+                1815U, 1845U, 1870U, 2120U, 2140U, 2160U, 2320U, 2350U, 2630U, 2660U
+            };
+            fc_cell_scan_result_t best = {0};
+            uint32_t best_freq = 2140U;
+            best.best_papr_db = -999.0f;
+            for (size_t i = 0U; i < sizeof(k_sweep_freqs) / sizeof(k_sweep_freqs[0]); i++) {
+                uint32_t f = k_sweep_freqs[i];
+                if (f < (uint32_t)SDR_RX_FREQ_MIN_MHZ || f > (uint32_t)SDR_RX_FREQ_MAX_MHZ) {
+                    continue;
+                }
+                fc_cell_scan_result_t cr = {0};
+                if (!s_io.cell_scan_fn(is_nr, f, bursts, &cr, s_io.ctx)) {
+                    continue;
+                }
+                if ((cr.detected && !best.detected) ||
+                    (cr.detected == best.detected && cr.best_papr_db > best.best_papr_db)) {
+                    best = cr;
+                    best_freq = f;
+                }
+            }
+            if (best.best_papr_db < -900.0f) {
+                best.best_papr_db = 0.0f;
+            }
+            int32_t sf_out = (!is_nr && best.detected) ? (int32_t)best.sf : -1;
+            uint32_t pci_out = best.detected ? (uint32_t)best.pci : 0U;
+            int32_t papr_x10 = (int32_t)lroundf(best.best_papr_db * 10.0f);
+            int32_t corr_x1000 = (int32_t)lroundf(best.best_corr * 1000.0f);
+            fc_replyf("CELL_SUM RAT:%s FREQ:%" PRIu32 " DET:%d PCI:%" PRIu32
+                      " SF:%" PRId32 " PAPR_X10:%" PRId32 " CORR_X1000:%" PRId32
+                      " BURSTS:%" PRIu32 " MIB:%d SFN:%u\n",
+                      is_nr ? "NR" : "LTE", best_freq, best.detected ? 1 : 0, pci_out,
+                      sf_out, papr_x10, corr_x1000, best.bursts_tried,
+                      best.mib_ok ? 1 : 0, (unsigned)best.sfn);
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
         if (strcmp(sub, "lte") == 0) {
             is_nr = false;
         } else if (strcmp(sub, "nr") == 0) {
@@ -1266,9 +1332,83 @@ bool flipper_compat_handle_line(char *line)
         int32_t corr_x1000 = (int32_t)lroundf(cr.best_corr * 1000.0f);
         fc_replyf("CELL_SUM RAT:%s FREQ:%" PRIu32 " DET:%d PCI:%" PRIu32
                   " SF:%" PRId32 " PAPR_X10:%" PRId32 " CORR_X1000:%" PRId32
-                  " BURSTS:%" PRIu32 "\n",
+                  " BURSTS:%" PRIu32 " MIB:%d SFN:%u\n",
                   is_nr ? "NR" : "LTE", freq, cr.detected ? 1 : 0, pci_out,
-                  sf_out, papr_x10, corr_x1000, cr.bursts_tried);
+                  sf_out, papr_x10, corr_x1000, cr.bursts_tried,
+                  cr.mib_ok ? 1 : 0, (unsigned)cr.sfn);
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
+        return true;
+    }
+
+    if (strncmp(line, "join", 4) == 0 && (line[4] == '\0' || line[4] == ' ')) {
+        char ssid[33];
+        char pass[65];
+        memset(ssid, 0, sizeof(ssid));
+        memset(pass, 0, sizeof(pass));
+        bool have_ssid = false;
+        char *p = line + 4;
+        while (*p != '\0') {
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '\0') break;
+            if (strncmp(p, "-s", 2) == 0 && (p[2] == ' ' || p[2] == '\t')) {
+                p += 2;
+                while (*p == ' ' || *p == '\t') p++;
+                char quote = (*p == '"' || *p == '\'') ? *p++ : '\0';
+                size_t n = 0U;
+                while (*p != '\0' && (quote ? (*p != quote) : (*p != ' ' && *p != '\t'))) {
+                    if (n + 1U < sizeof(ssid)) ssid[n++] = *p;
+                    p++;
+                }
+                if (quote && *p == quote) p++;
+                ssid[n] = '\0';
+                have_ssid = (n > 0U);
+            } else if (strncmp(p, "-p", 2) == 0 && (p[2] == ' ' || p[2] == '\t')) {
+                p += 2;
+                while (*p == ' ' || *p == '\t') p++;
+                char quote = (*p == '"' || *p == '\'') ? *p++ : '\0';
+                size_t n = 0U;
+                while (*p != '\0' && (quote ? (*p != quote) : (*p != ' ' && *p != '\t'))) {
+                    if (n + 1U < sizeof(pass)) pass[n++] = *p;
+                    p++;
+                }
+                if (quote && *p == quote) p++;
+                pass[n] = '\0';
+            } else {
+                while (*p != '\0' && *p != ' ' && *p != '\t') p++;
+            }
+        }
+        if (!have_ssid) {
+            memset(pass, 0, sizeof(pass));
+            fc_write_str("WIFI_EVENT EVENT:CONNECT_FAIL DETAIL:BAD_ARG\n");
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
+        if (!fg_tx_gate_is_build_enabled()) {
+            memset(pass, 0, sizeof(pass));
+            fc_write_str("WIFI_EVENT EVENT:CONNECT_FAIL DETAIL:TX_DISABLED\n");
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
+        if (!fg_tx_gate_check(FG_TX_SCOPE_WIFI_STA)) {
+            memset(pass, 0, sizeof(pass));
+            fc_write_str("WIFI_EVENT EVENT:CONNECT_FAIL DETAIL:TX_DISARMED\n");
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
+        wifi_lab_join_result_t jr = {0};
+        (void)wifi_lab_sta_join(ssid, (pass[0] != '\0') ? pass : NULL, 10000U, &jr);
+        memset(ssid, 0, sizeof(ssid));
+        memset(pass, 0, sizeof(pass));
+        if (jr.ok && jr.connected) {
+            fc_replyf("WIFI_STATUS STATE:CONNECTED CH:%u RSSI:%d\n",
+                      (unsigned)jr.channel, (int)jr.rssi);
+            fc_replyf("RSSI_LINK RSSI:%d\n", (int)jr.rssi);
+        } else {
+            const char *detail = (jr.step != NULL && strcmp(jr.step, "tx_gate") == 0)
+                                     ? "TX_DISARMED"
+                                     : "TIMEOUT";
+            fc_replyf("WIFI_EVENT EVENT:CONNECT_FAIL DETAIL:%s\n", detail);
+        }
         fc_write_str("FGRADIO DONE STATUS:OK\n");
         return true;
     }

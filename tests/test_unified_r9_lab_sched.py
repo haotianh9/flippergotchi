@@ -107,7 +107,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         # Keep FGCAP backward-compatible.
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE", fc_c)
 
-        self.assertIn("fw=unified-r9-1", main_c)
+        self.assertIn("fw=unified-r9-2", main_c)
         self.assertIn("rx_only=%d lab_tx=%d", main_c)
         for cmd in (
             '"UTX_STATUS"',
@@ -119,8 +119,20 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
             '"UBLE_ADV"',
             '"USCHED_SELFTEST"',
             '"USCHED"',
+            '"ULTE_E2E_SELFTEST"',
+            '"UNR_E2E_SELFTEST"',
+            '"UCELL_SWEEP"',
         ):
             self.assertIn(cmd, main_c)
+        self.assertIn("fg_lte_pbch_extract_ofdm", main_c)
+        self.assertIn("fg_nr_pbch_extract_ofdm", main_c)
+        self.assertIn("MIB:%d SFN:%u", fc_c)
+        self.assertIn('strcmp(sub, "sweep")', fc_c)
+        self.assertIn('strncmp(line, "join", 4)', fc_c)
+        self.assertIn("WIFI_EVENT EVENT:CONNECT_FAIL DETAIL:TX_DISARMED", fc_c)
+        self.assertIn("WIFI_EVENT EVENT:CONNECT_FAIL DETAIL:TX_DISABLED", fc_c)
+        self.assertIn("WIFI_STATUS STATE:CONNECTED", fc_c)
+        self.assertIn("RSSI_LINK RSSI:%d", fc_c)
 
 
 if __name__ == "__main__":

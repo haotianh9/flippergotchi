@@ -25,6 +25,9 @@ typedef struct {
     float best_papr_db;
     float best_corr;
     uint32_t bursts_tried;
+    bool mib_ok;
+    uint16_t sfn;
+    uint16_t bw_or_scs;
 } fc_cell_scan_result_t;
 
 typedef struct {

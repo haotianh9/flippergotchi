@@ -94,6 +94,40 @@ class TestUnifiedR9Driver(unittest.TestCase):
         self.assertTrue(ev.passed, ev.failures)
         self.assertTrue(ev.checks["uinfo_fw_r9"])
 
+    def test_r9_2_cell_e2e_sweep_and_join_records(self) -> None:
+        r9_2_lines = [
+            l.replace("fw=unified-r9-0", "fw=unified-r9-2") for l in SAMPLE_LINES
+        ] + [
+            "  < ULTE_E2E_SELFTEST ok=1 pss_ok=1 sss_ok=1 mib_ok=1 pci=149 sfn=348 bw_x10=100 neg_ok=1 elapsed_us=120000",
+            "  < UNR_E2E_SELFTEST ok=1 sync_ok=1 mib_ok=1 pci=507 sfn=612 scs=15 neg_ok=1 elapsed_us=135000",
+            "  < CELL_SWEEP_CH rat=lte freq=1845 det=0 pci=0 mib_ok=0 sfn=0 papr_db=9.12 corr=0.120 bursts=2",
+            "  < UCELL_SWEEP ok=1 rat=lte channels=10 detected=0 best_freq=1845 best_papr_db=9.12 elapsed_us=500000 guard_ok=1",
+            "  < WIFI_EVENT EVENT:CONNECT_FAIL DETAIL:TX_DISARMED",
+            "  < WIFI_STATUS STATE:CONNECTED CH:6 RSSI:-52",
+            "  < RSSI_LINK RSSI:-52",
+        ]
+        ev = r9.evaluate_r9_session(r9.parse_r9_transcript(r9_2_lines), require_cell_e2e=True)
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertTrue(ev.checks["lte_e2e_selftest_ok"])
+        self.assertTrue(ev.checks["nr_e2e_selftest_ok"])
+        self.assertTrue(ev.checks["cell_sweep_ok"])
+        self.assertEqual(ev.summary["cell_sweep_ch_count"], 1)
+        self.assertEqual(ev.summary["join_tx_disarmed_count"], 1)
+
+        # Missing cell E2E fails when require_cell_e2e=True, passes when False (backward compat).
+        ev_missing = r9.evaluate_r9_session(r9.parse_r9_transcript(SAMPLE_LINES), require_cell_e2e=True)
+        self.assertFalse(ev_missing.passed)
+        self.assertFalse(ev_missing.checks["lte_e2e_selftest_ok"])
+
+        # mib_ok=0 triggers failure automatically even without --require-cell-e2e.
+        bad_e2e = [
+            l.replace("mib_ok=1", "mib_ok=0") if l.startswith("  < ULTE_E2E_SELFTEST") else l
+            for l in r9_2_lines
+        ]
+        ev_bad = r9.evaluate_r9_session(r9.parse_r9_transcript(bad_e2e))
+        self.assertFalse(ev_bad.passed)
+        self.assertFalse(ev_bad.checks["lte_e2e_selftest_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
