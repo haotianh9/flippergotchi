@@ -176,6 +176,73 @@ def restore_raw(repo, backup_dir):
         restored += 1
     print("Restored %d absent ignored raw files; %d existing/nonignored paths skipped." % (restored, skipped))
 
+def private_history_path(rel):
+    p = PurePosixPath(rel)
+    if rel.startswith(("tests/fixtures/", "vendor/")) or rel == "learning/notes/c2_owned_link/data/handshake_audit/selfcheck.hc22000":
+        return False
+    if rel.startswith(("private/", ".workbuddy-ai/memory/", ".workbuddy-ai/tmp_", "out/", "tmp/", "release/")):
+        return True
+    if p.name.startswith("wifi_profiles") and p.suffix.lower() not in {".c", ".h", ".cpp", ".hpp", ".py", ".md"}:
+        return True
+    if p.name == ".env" or (p.name.startswith(".env.") and p.name != ".env.example") or p.suffix.lower() in {".key", ".pem", ".p12", ".pfx"}:
+        return True
+    if rel.startswith(("experiments/", "learning/", "pentest/")):
+        return raw_restore_path(rel) or p.name in {"active_targets.txt", "router_speed_test.txt"} or p.suffix.lower() == ".hc22000"
+    return False
+
+def latest_historical_file(mirror, rel):
+    # The bundle contains all reachable versions. This helper selects the most
+    # recent available regular-file version for convenient local extraction.
+    for commit in git(mirror, "log", "--all", "--format=%H", "--", rel).decode("ascii").splitlines():
+        tree = git(mirror, "ls-tree", "-z", commit, "--", rel)
+        for record in tree.split(b"\0"):
+            header, sep, name = record.partition(b"\t")
+            if sep and os.fsdecode(name) == rel and header.startswith((b"100644 blob ", b"100755 blob ")):
+                oid = header.split()[-1].decode("ascii")
+                return commit, git(mirror, "cat-file", "blob", oid)
+    return None
+
+def write_payload(dst, payload):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with dst.open("xb") as f:
+        f.write(payload)
+    if sha(dst) != hashlib.sha256(payload).hexdigest():
+        raise RuntimeError("recovery verification failed")
+
+def recover_history(repo, backup_dir, restore_original_raw=False):
+    read_manifest(backup_dir)
+    mirror = backup_dir / "recovery.git"
+    git(mirror, "fsck", "--full", "--no-reflogs")
+    data = git(mirror, "log", "--all", "--format=", "--name-only", "--no-renames", "-z")
+    paths = sorted({os.fsdecode(x).strip("\n") for x in data.split(b"\0") if x.strip(b"\n")})
+    archived, restored, skipped = 0, 0, 0
+    for rel in paths:
+        if not private_history_path(rel):
+            continue
+        dst_rel = "private/recovered-history/" + rel
+        dst = safe_path(repo, dst_rel)
+        if not ignored_untracked(repo, dst_rel):
+            raise RuntimeError("private recovered-history destination is not ignored")
+        historical = latest_historical_file(mirror, rel)
+        if historical is None:
+            skipped += 1
+            continue
+        _, payload = historical
+        if not dst.exists():
+            write_payload(dst, payload)
+            archived += 1
+        else:
+            skipped += 1
+        if restore_original_raw and raw_restore_path(rel):
+            original = safe_path(repo, rel)
+            if not original.exists() and ignored_untracked(repo, rel):
+                # Prefer the archived live worktree when it has already been
+                # restored. Never replace a newer local file with old history.
+                write_payload(original, payload)
+                restored += 1
+    print("Historical private files recovered: %d; absent ignored raw paths restored: %d; skipped: %d." % (archived, restored, skipped))
+    print("All older reachable versions remain in the independent local backup.")
+
 def recover_file(repo, backup_dir, ref, rel):
     read_manifest(backup_dir)
     mirror = backup_dir / "recovery.git"
@@ -208,6 +275,9 @@ def main():
     b.add_argument("--include", action="append", default=[], help="additional repo-relative data root")
     s = subs.add_parser("restore-raw")
     s.add_argument("--backup", type=Path, required=True)
+    h = subs.add_parser("recover-history")
+    h.add_argument("--backup", type=Path, required=True)
+    h.add_argument("--restore-original-raw", action="store_true", help="also restore absent ignored raw evidence at original paths")
     f = subs.add_parser("recover-file")
     f.add_argument("--backup", type=Path, required=True)
     f.add_argument("--ref", required=True)
@@ -221,6 +291,8 @@ def main():
             backup(repo, args.destination, args.include)
         elif args.action == "restore-raw":
             restore_raw(repo, args.backup.resolve())
+        elif args.action == "recover-history":
+            recover_history(repo, args.backup.resolve(), args.restore_original_raw)
         else:
             recover_file(repo, args.backup.resolve(), args.ref, args.path)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError) as exc:

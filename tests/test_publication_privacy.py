@@ -26,6 +26,7 @@ class PublicationPrivacyTests(unittest.TestCase):
         self.assertEqual(audit.path_category("learning/example/start_debug.txt"), "private_debug_or_config")
         self.assertEqual(audit.path_category("experiments/example/active_targets.txt"), "private_debug_or_config")
         self.assertEqual(audit.path_category("out/old.log"), "private_scratch_or_build")
+        self.assertEqual(audit.path_category("private/reports/original.json"), "private_local_archive")
 
     def test_correlated_private_values(self):
         values, macs, configured, credentials = audit.private_values([("experiments/example/active_targets.txt", b"primary_ssid=DemoPrivateExample\nprimary_bssid=02:11:22:33:44:55\n"), ("experiments/example/wifi_profiles.txt", b"1|FictionalNetwork|synthetic-test-secret\n")])

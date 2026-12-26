@@ -74,7 +74,13 @@ If the script is not yet in the local checkout, download it to a temporary direc
 python tools/preserve_private_evidence.py --repo . restore-raw --backup "D:/private-backups/flippergotchi-pre-public"
 ```
 
-Restore-raw does not restore credential/target configuration files into live paths and never overwrites existing local files. All original committed versions remain in the independent recovery mirror. To recover a pre-cleanup file or report without reintroducing old Git objects into the clean repository, read it directly from the recovery mirror into an ignored location:
+Restore-raw does not restore credential/target configuration files into live paths and never overwrites existing local files. If an earlier cleanup was already pulled, recover the most recent available versions of historical private files in bulk, including old configuration and work-memory files, into ignored `private/recovered-history/`. The optional flag also restores missing ignored raw evidence at its original paths (after restoring the live worktree backup):
+
+```powershell
+python tools/preserve_private_evidence.py --repo . recover-history --backup "D:/private-backups/flippergotchi-pre-public" --restore-original-raw
+```
+
+All original committed versions remain in the independent recovery mirror. Historical configuration copies are archived, not automatically installed on the device. To recover a pre-cleanup file or report without reintroducing old Git objects into the clean repository, read it directly from the recovery mirror into an ignored location:
 
 ```powershell
 python tools/preserve_private_evidence.py --repo . recover-file --backup "D:/private-backups/flippergotchi-pre-public" --ref <old-commit> --path <repo-relative-file>
