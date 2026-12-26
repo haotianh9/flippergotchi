@@ -34,14 +34,14 @@ Usage
 -----
     python analysis/audit_handshake.py \
         --capture capture.hc22000 \
-        --owned-bssid <redacted-bssid> \
+        --owned-bssid <OWNED_BSSID> \
         --known-password 'MyKnownPassphrase' \
         --i-own-this-network \
         --audit-log audit.json
 
     # GPU engine with a rules file
     python analysis/audit_handshake.py --capture capture.hc22000 \
-        --owned-bssid <redacted-bssid> --known-password 'MyKnownPassphrase' \
+        --owned-bssid <OWNED_BSSID> --known-password 'MyKnownPassphrase' \
         --i-own-this-network --use-hashcat --hashcat-rules best64.rule
 
 Self-test the implementation (no hardware needed):
@@ -389,7 +389,7 @@ def audit(args) -> int:
 # ---------------------------------------------------------------------------
 def self_test() -> int:
     ssid = b"MyOwnNetwork"
-    ap = bytes.fromhex("<redacted-mac>")
+    ap = bytes.fromhex("020000cafe01")
     sta = bytes.fromhex("aabbccddeeff")
     passphrase = "correct horse battery staple"
 

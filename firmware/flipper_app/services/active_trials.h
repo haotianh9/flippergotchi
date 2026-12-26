@@ -8,14 +8,14 @@
 #include "telemetry_parser.h"
 
 /*
- * Active lab trials are enabled by default. Configure your owned lab AP
+ * No owned lab target is configured by default. Configure your owned lab AP
  * targets via the Flipper SD active_targets.txt file or compile-time overrides.
  *
  * To customize targets, set these in app_config.h:
- *   FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID = "aa:bb:cc:dd:ee:ff"
+ *   FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID = ""
  *   FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL = that AP's channel
  * Optional second owned target:
- *   FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID_2 = "<redacted-mac>"
+ *   FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID_2 = ""
  *   FLIPPERGOTCHI_ACTIVE_TRIAL_CHANNEL_2 = that AP's channel
  */
 #define FLIPPERGOTCHI_ACTIVE_TRIAL_MAX_MS (10000)

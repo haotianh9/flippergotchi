@@ -23,7 +23,7 @@ Output records:
 Usage
 -----
     python analysis/extract_handshake.py raw_frames/session_25.pcap -o out.hc22000
-    python analysis/extract_handshake.py raw_frames/*.pcap -o out.hc22000 --ssid <redacted-target>
+    python analysis/extract_handshake.py raw_frames/*.pcap -o out.hc22000 --ssid <OWNED_SSID>
 """
 
 from __future__ import annotations

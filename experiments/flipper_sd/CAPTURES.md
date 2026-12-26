@@ -29,7 +29,7 @@ Every `raw_frames/*.pcap` under `experiments/flipper_sd/`, scanned with
 | `devrun_2026-06-17_224923_EAPMan` | `session_22.pcap` | 110 | 0 | 0 | — |
 | `devrun_2026-06-17_225515_EAPMan` | `session_23.pcap` | 0 | 0 | 0 | — |
 | `devrun_2026-06-17_225924_EAPMan` | `session_24.pcap` | 112 | 0 | 0 | — |
-| `devrun_2026-06-17_231522_EAPMan` | `session_25.pcap` | 114 | 8 | 2 | <redacted-target> |
+| `devrun_2026-06-17_231522_EAPMan` | `session_25.pcap` | 114 | 8 | 2 | withheld |
 
 **25 captures, 1 with EAPOL-Key frames.** Only one yields handshake records.
 

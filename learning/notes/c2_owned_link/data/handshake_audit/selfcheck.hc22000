@@ -1,8 +1,3 @@
-# Lesson 21 synthetic known-answer fixture (NOT a real network).
-# SSID=Lesson21-Lab  owned AP=<redacted-bssid>  STA=aa:bb:cc:dd:ee:ff
-# record 0: weak passphrase 'password123' -> dictionary hit expected
-WPA*01*80a61b7ea1b2e0d2cf99276055a65d40*<redacted-mac>*aabbccddeeff*4c6573736f6e32312d4c6162***
-# record 1: strong passphrase 'correct horse battery staple' -> no hit expected
-WPA*01*b01eea733e06deed852c7dea67f4c7a3*<redacted-mac>*aabbccddeeff*4c6573736f6e32312d4c6162***
-# record 2: foreign AP de:ad:be:ef:00:01 -> must be REJECTED by the allowlist
-WPA*01*f1f04aa5f7553a4fec13b9b5f51178d3*deadbeef0001*aabbccddeeff*4c6573736f6e32312d4c6162***
+WPA*01*94b32346d8d503c1375e0242e85c5457*020000cafe01*020000cafe03*466c6970706572476f746368692d53796e746865746963***
+WPA*01*d88b05daf18d7e3d0950ddb22461bca1*020000cafe01*020000cafe03*466c6970706572476f746368692d53796e746865746963***
+WPA*01*228e6d8ceab7b87d390bf896afdc51be*020000cafe02*020000cafe03*466c6970706572476f746368692d53796e746865746963***

@@ -361,17 +361,17 @@
 #endif
 
 /*
- * Owned-network active-trial default targets.
- * These are used by the first-class Active actions.
- * Override at compile time if targeting different owned lab APs.
+ * Owned-network target identifiers are intentionally empty in repository builds.
+ * Configure only explicitly authorized targets in private device-local storage.
+ * No maintainer-specific identifiers or credentials belong in source.
  */
 
 #ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID
-#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID "<redacted-target>"
+#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID ""
 #endif
 
 #ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID
-#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID "<redacted-bssid>"
+#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID ""
 #endif
 
 #ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_CLIENT_MAC
@@ -383,11 +383,11 @@
 #endif
 
 #ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID_2
-#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID_2 "<redacted-target>"
+#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_SSID_2 ""
 #endif
 
 #ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID_2
-#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID_2 "<redacted-bssid>"
+#define FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_BSSID_2 ""
 #endif
 
 #ifndef FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_CLIENT_MAC_2

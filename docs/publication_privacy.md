@@ -15,6 +15,12 @@ A further tree inspection found 136 raw `start_debug.txt` files, two exported `a
 
 Permanent removal scope includes all real raw captures (including debug output, packet/handshake material, raw IQ), actual profile/target/speed-test exports, private agent diaries/temporary evidence maps, and legacy scratch `out/`/temporary capture artifacts. Preserve synthetic fixtures only when independently identified as synthetic. For useful source/docs/JSON/SVG reports, remove actual identifiers, credentials, private paths and identifying metadata rather than deleting numerical evidence; keep standard example identifiers and generic field names distinct. The expanded scanner emits only categories, counts and optional current path indices to CI; the local JSON inventory supplies paths for private review. It does not publish matched values.
 
+## Confirmed credential and default-target exposure
+
+A documented earlier experiment confirms a plaintext Wi-Fi profile was once committed. This is a genuine credential exposure, not a regex-only candidate. The affected credential must be treated as compromised and rotated if still in use, including any reuse elsewhere. Do not copy its value, structure, captured proof or real network identifiers into public notes.
+
+The Flipper app had actual maintainer target SSIDs/BSSIDs as compile-time defaults. These defaults are now empty; users must configure authorized targets locally. The previous synthetic handshake fixture also reused a real AP identifier; it was replaced with a fully fictional known-answer dataset. The original fixture and source/configuration values must be purged from reachable history, not merely overwritten. Personal operational details have been removed from the corresponding learning data pack.
+
 ## Measured first private CI audit (2026-12-26)
 
 The first cleanup removed all 165 tracked experiment/learning log files and all 19 private memory files plus the temporary map from current HEAD. Read-back confirmed zero of those paths remained; the synthetic fixture was retained. The [first cleanup CI](https://github.com/haotianh9/flippergotchi/actions/runs/51990160511) passed repository integrity, Markdown links, existing credential checks, both FAP builds and 258 regression tests.

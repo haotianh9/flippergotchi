@@ -76,9 +76,9 @@ Hard rules, enforced in code and in these notes:
 ### Actual Retained Observations
 
 - The retained router-link run validates end-to-end `wifi -connect`, `wifi -status`, and
-  `wifi -maintain` on the Flipper path: it reached SSID `<redacted-target>`, IP `192.0.2.1`,
+  `wifi -maintain` on the Flipper path: it reached SSID `[withheld SSID]`, IP `[withheld local address]`,
   channel `6`, and streamed `RSSI_LINK` between `-43` and `-28 dBm` (16 samples, avg ≈ `-33.6`).
-- `20A` really joined the AP and reached `GOT_IP` (e.g. `192.0.2.1`, channel `11`), pinged the
+- `20A` really joined the AP and reached `GOT_IP` (e.g. `[withheld local address]`, channel `11`), pinged the
   gateway (`RTT_MS:8`, `LOSS_PCT:0`), and disconnected cleanly.
 - `20B` really emitted a retained `SPEED_TEST` event and the LAN receiver confirmed the transfer
   (`bytes_received = 3072`, `packets_received = 3`). The retained firmware line prints
@@ -142,7 +142,7 @@ xychart-beta
 
 - The retained run proves a bounded owned-network deauth path, not a free-running default behavior.
 - `module_73.jsonl` records: `armed` → `start` → `complete`.
-- Trial metadata: channel `1`, `trial_ms = 1000`, BSSID `<redacted-bssid>`.
+- Trial metadata: channel `1`, `trial_ms = 1000`, BSSID `[withheld address]`.
 - The project lesson is not "how to deauth" — it is that this action is separate, manual,
   allowlist-gated, time-bounded, and auditable. It can optionally induce a reconnect scenario used
   by the EAPOL observation topic, but it is never automatic and never outside the allowlist.
@@ -400,76 +400,13 @@ Results from the run quoted above are retained at
 
 ### Retained Data
 
-**Real capture (present in the tree, deliberately not in git).** The session-25 EAPMan run from
-`2026-06-17 23:15:22` (channel 11, 18 s dwell) contains a **complete 4-way handshake**:
+An earlier controlled, owned-network experiment recorded 114 frames, including eight EAPOL-Key frames. The original network and device identifiers, raw capture, credential data and private operational details are withheld. The public evidence is an aggregate count, not the original capture.
 
-- `learning/evidence/manual_reconnect_primary_2026-06-17/flippergotchi/raw_frames/session_25.pcap`
-  (identical copy of the experiment-store original
-  `experiments/flipper_sd/devrun_2026-06-17_231522_EAPMan/.../session_25.pcap`,
-  md5 `7a0a066e6a78c73687399cd696b01b2b`)
-- AP: SSID `<redacted-target>`, BSSID `<redacted-bssid>` — client `<redacted-mac>`
-- 114 frames, of which 8 are EAPOL-Key: **M1 ×1, M2 ×1, M3 ×5, M4 ×1**, and M1 carries a PMKID KDE
-- extracting it yields **2 records**: one `WPA*02` (4-way) and one `WPA*01` (PMKID), same BSSID/client/SSID
+The [fully synthetic data pack](data/handshake_audit/README.md) uses fictional identifiers and known-answer tests. A historical data-pack version included a real AP identifier and has been replaced.
 
-`*.pcap` is gitignored by policy, so this capture lives in the working tree rather than in the
-repository. That is also why a plain `git ls-files` search does not find it — search the filesystem,
-not the index.
+The experiment also demonstrated an important distinction: the credential was exposed by plaintext profile storage, not by the handshake protocol. Previously committed profile data must be removed from Git history, and affected credentials rotated. Public learning examples must never reproduce the real identifier, credential characteristics or proof values.
 
-**Committed fixture.** `data/handshake_audit/selfcheck.hc22000` is a synthetic known-answer fixture
-for the lab SSID `Lesson21-Lab` (fake passphrases). The tool's `--self-test` reproduces both a PMKID
-and an EAPOL vector from a known passphrase, so the implementation is verifiable in CI without
-committing any real network secret.
-
-Reproduce the real-capture extraction:
-
-```bash
-python analysis/extract_handshake.py \
-  learning/evidence/manual_reconnect_primary_2026-06-17/flippergotchi/raw_frames/session_25.pcap \
-  -o session25.hc22000
-```
-
-**Audit outcome (2026-10-18, owned AP):** both records passed the allowlist; 51 built-in words and
-1,349 rule-expanded candidates produced **no hit**, in 13.1 s (103 guesses/s — the rate
-`bench_pmk.py` predicts). That rules out "trivially guessable from a tiny list" and nothing more: it
-covers ~5×10⁻¹⁰ of an 8-character lowercase+digit keyspace. Full record in
-`data/handshake_audit/README.md`.
-
-**Where the passphrase actually came from.** Not from the handshake. It was found in plaintext in the
-device profile store (`experiments/**/flippergotchi/wifi_profiles.txt`), then confirmed against the
-capture twice — once by `--known-password` on both records, once by an independent `hashlib`/`hmac`
-re-derivation that reproduced the captured PMKID exactly. Two lessons follow:
-
-- the KDF is not the weak link; **storing the profile in plaintext is**;
-- firmware redaction covers log lines (`-p <redacted>`), **not** the profile store — that file is now
-  untracked and gitignored, but it was in git history, so the passphrase should be rotated.
-
-#### Could Any Search Method Have Found It?
-
-Worth answering honestly, because "the profile file leaked it" is not the same as "it was crackable".
-
-The passphrase is 10 characters of digits and uppercase letters, with no ambiguous characters
-(`0`, `1`, `O`, `I`, `L` all absent) — the shape of a vendor-generated default, not a human choice.
-That shape is *not* evidence of a weak generator: a uniform 36-character string shows exactly this
-digit/letter arrangement about 1 time in 38, so one sample proves nothing about the rule.
-
-| Route | Space / cost | Verdict |
-| --- | --- | --- |
-| Dictionary (51 words) | 51 | tried, miss |
-| Dictionary + rules | 1,349 | tried, miss |
-| Derivation from BSSID/SSID (base-36 mapping) | O(1) | tried, no match |
-| Uniform brute force, 36¹⁰ | 3.7×10¹⁵ guesses | ≈1.1 million years at the measured 103 H/s; still ≈112 years at 10,000× that rate |
-| Mask, assuming shape `DDDDLDLLDL` | 4.6×10¹¹ | ≈141 years at 103 H/s — and the shape is an assumption, not a finding |
-
-No search-based route was going to work at any rate this project can reach. The only method that would
-have beaten it is **structure knowledge**: if the vendor derives the default from a PRNG seeded by a
-serial number or MAC, the passphrase is *derivable* in O(1) instead of *searchable*. That needs the
-vendor's algorithm and the seed — neither is present in the capture, and the capture exposes nothing
-about the generator. That is a research/OSINT path, not a compute path.
-
-The lesson matches the Cluster 3 finding: **length and structure dominate everything.** A 10-character
-random default is already out of reach; going to 12 characters multiplies the work by 36² = 1,296.
-
-> Full capture index: `experiments/flipper_sd/CAPTURES.md` — 25 captures, exactly one with EAPOL.
+The retained benchmark rates and general computational analysis describe the cost of password-derived key computation, not a security verdict on a real network. See the [publication privacy review](../../docs/publication_privacy.md).
 
 ### Key Limits
 
