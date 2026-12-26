@@ -80,7 +80,7 @@ Names are proposals, not currently available downloads. Manifest records source 
 
 **Decision: keep the current repository.** It remains private until all reachable history, refs, discussions, workflow logs/artifacts and contents are reviewed and sensitive material is removed. Archive originals outside Git, rewrite only after verified backup, re-audit and resolve remote caches/old refs. See [publication privacy review](publication_privacy.md). A new branch alone does not hide history.
 
-Current [LICENSE](../LICENSE) is a custom source-available license with an excluded-party clause, not an OSI-approved open-source license. The owner requested review and correction; the license is now explicitly scoped to rights-cleared original material. Preserve upstream licenses and resolve the SDR/FAP combined-distribution gates before release. Do not market the project as OSI open source under that license. See [OSI definition](https://opensource.org/osd), [GitHub visibility consequences](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility) and the [draft notices inventory](../THIRD_PARTY_NOTICES.md).
+Current [LICENSE](../LICENSE) is a custom source-available license with an excluded-party clause, not an OSI-approved open-source license. The owner requested review and correction; the license is now explicitly scoped to rights-cleared original material. Preserve upstream licenses and resolve the SDR/FAP combined-distribution gates before release. Do not market the project as OSI open source under that license. See [OSI definition](https://opensource.org/osd), [GitHub visibility consequences](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility) and the [pinned-license and provenance inventory](../THIRD_PARTY_NOTICES.md).
 
 ## 7. Go/no-go record
 
@@ -89,7 +89,7 @@ Current [LICENSE](../LICENSE) is a custom source-available license with an exclu
 | RC candidate commit and exact artifact identities | Pending |
 | Public scope / supported board and host | Proposed, not qualified |
 | RC1–RC8 evidence and optional features included/omitted | Pending |
-| Privacy/history and license sign-off | Pending |
+| Privacy/history and license sign-off | Initial audit and current-tree cleanup done; history rewrite, remaining candidate review, component licensing and artifact clearance pending (RC6/RC7 NO-GO) |
 | Independent installation and rollback evidence | Pending |
 | Maintainer approval to publish | Pending |
 

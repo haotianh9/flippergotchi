@@ -37,6 +37,23 @@ The following eight gitlinks and the separate Marauder working fork were verifie
 
 Other projects in [roadmap §8.13](docs/sdr_lte_integration_plan.md#813-upstream-project-roles-provenance-and-labreference-architecture-2026-12-23), including newmodem/nrwave, ChipCell, BirriaSDR, GNSS-SDR, OpenRTX and OpenTitan, are study/reference projects, not established dependencies of the current S3 image. Their documented roles do not prove local implementations, licenses of copied material, or qualification.
 
+## Targeted source similarity screening (2026-12-26)
+
+A first read-only comparison used the project's current S3 SDR adapter, main FAP and UART transport and the exact upstream pins above. C comments and whitespace were removed; a simple lexical tokenizer preserved identifiers, operators, numbers and strings. Each overlapping sequence of at least 24 tokens was counted, and coverage is the union of matching positions divided by the project's file token count. This is a conservative screening method, not semantic or legal proof; it can match ordinary API usage/register declarations and miss rewritten or renamed code.
+
+| Our file | Upstream file | Matching 24-token windows | Longest exact token sequence | Our file coverage |
+| --- | --- | ---: | ---: | ---: |
+| `sdr_rx.c` (2,170 tokens) | [ESP-SDR S3 receiver](https://github.com/ESPARGOS/esp-sdr/blob/3ab3b65bb62f2d9427ee33c2c3b627427e729294/main/targets/esp32s3/receiver.c) | 23 | 46 | 2.12% |
+| Same | [NoModem esp_sdr.c](https://github.com/jonathanmuller/NoModem/blob/c47d28d62d4e1b0a96826e987c8fd857d81acecb/components/esp_sdr/src/esp_sdr.c) | 0 | 0 | 0% |
+| Same | [NoModem esp_sdr_rx.c](https://github.com/jonathanmuller/NoModem/blob/c47d28d62d4e1b0a96826e987c8fd857d81acecb/components/esp_sdr/src/esp_sdr_rx.c) | 0 | 0 | 0% |
+| Same | [NoModem private header](https://github.com/jonathanmuller/NoModem/blob/c47d28d62d4e1b0a96826e987c8fd857d81acecb/components/esp_sdr/src/esp_sdr_priv.h) | 33 | 41 | 4.70% |
+| `flippergotchi.c` (37,431 tokens) | [Marauder main app](https://github.com/0xchocolate/flipperzero-wifi-marauder/blob/13e93181f0d515fcb858cdec555cedc5364c45ea/wifi_marauder_app.c) | 11 | 30 | 0.15% |
+| `uart_link.c` (1,022 tokens) | [Marauder UART](https://github.com/0xchocolate/flipperzero-wifi-marauder/blob/13e93181f0d515fcb858cdec555cedc5364c45ea/wifi_marauder_uart.c) | 0 | 0 | 0% |
+
+These six pairwise comparisons show limited verbatim token overlap in the selected files, not proof of independent authorship. The SDR header already discloses upstream hardware research; review matched sequences and other upstream files, source history, standards tables, actual SDK linkage and earlier FAP implementations. Keep the SDR/FAP distribution gates open.
+
+**Release disposition:** retain the same repository and the scoped custom license for original work; GPL/AGPL upstream rights are unconditional under their own terms. Prefer verified independent S3/FAP implementations and rights-cleared documentation. If an inseparable copyleft-derived combination is established, do not distribute it under MITNC; obtain permission or make a separate authorized compatible licensing decision for the affected combination, or replace/exclude the affected code. An OSI-approved license would require removing the excluded-party restriction for the work covered by it. The maintainer's explicit restriction is not silently discarded.
+
 ## Remaining release blockers
 
 1. Produce file-level provenance and compare the SDR adapter and FAP history against relevant pinned upstream code. Record independently implemented logic versus copied/adapted expression and any required permissions. Do not claim all files are owned merely from root license text.

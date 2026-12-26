@@ -41,7 +41,7 @@ def path_category(path: str) -> str | None:
         return "private_agent_record"
     if path.startswith(("experiments/", "learning/", "pentest/")) and p.suffix.lower() in RAW:
         return "raw_evidence"
-    if p.name.startswith("wifi_profiles") or p.name in {".env", "id_rsa", "id_ed25519"} or p.suffix.lower() in {".key", ".pem", ".p12", ".pfx"}:
+    if (p.name.startswith("wifi_profiles") and p.suffix.lower() not in {".c", ".h", ".cpp", ".hpp", ".py", ".md"}) or p.name in {".env", "id_rsa", "id_ed25519"} or p.suffix.lower() in {".key", ".pem", ".p12", ".pfx"}:
         return "secret_file_candidate"
     return None
 

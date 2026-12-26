@@ -9,6 +9,31 @@ Status: initial audit and current-tree cleanup, **not cleared for public visibil
 - At review time one branch (`master`), no tags, no releases, no pull requests and two issues were visible. Issue text/comments were sampled by identifier-pattern checks; this does not prove clearance. The Actions artifact endpoint reported 216 artifacts. Review all available runs/logs and retained artifacts, including earlier builds, separately.
 - Original historical blobs still exist after a normal cleanup commit. Credential-only current-tree CI does not scan all history, file formats, network identifiers, personal data or GitHub-side surfaces. Do not mark RC6 complete.
 
+## Measured first private CI audit (2026-12-26)
+
+The first cleanup removed all 165 tracked experiment/learning log files and all 19 private memory files plus the temporary map from current HEAD. Read-back confirmed zero of those paths remained; the synthetic fixture was retained. The [first cleanup CI](https://github.com/haotianh9/flippergotchi/actions/runs/51990160511) passed repository integrity, Markdown links, existing credential checks, both FAP builds and 258 regression tests.
+
+The full-history triage in that private CI reported:
+
+| Surface | Count |
+| --- | ---: |
+| Current tracked paths | 966 |
+| Current path candidates | 2 |
+| Current text files with at least one candidate pattern | 90 |
+| Current other files not content-reviewed by text scanner | 21 |
+| Historical unique path candidates | 279 |
+| Historical raw-evidence paths | 254 |
+| Historical private-agent paths | 20 |
+| Historical secret-file-name candidates | 5 |
+| Historical reachable blobs | 2,366 |
+| Historical text blobs inspected | 2,252 |
+| Historical text blobs with at least one candidate pattern | 417 |
+| Historical binary/undecodable blobs | 114 |
+
+The two current path candidates were the Wi-Fi profile **source implementation** (.c and .h), not actual saved profile files. The path classifier was corrected to avoid this false positive; rerun before claiming updated counts. Other pattern hits can include deliberately synthetic data, source field names, example paths and actual identifying information. Neither all 90 nor all 417 are proven sensitive or proven harmless. Manually classify them; do not dump matched text into CI logs. The 279 historical candidates are from the pre-correction path classifier, not an exact deletion list. Historical path aliases and binary contents remain in scope. Audit counts are a snapshot, not permanent truth.
+
+**Current decision: NO-GO for public visibility.** The current-tree cleanup is real, but historical blobs, local backup/rewriting, content and metadata review, Actions artifact/log cleanup and license clearance are unfinished. Keep the existing repository private while those gates are closed.
+
 ## Publication decision and sequence
 
 1. On the authenticated local checkout, make a private verified backup of the full Git history and all original evidence to encrypted/access-controlled storage outside the publication repo. Verify restoration on a separate local copy. Do not push an archive branch/tag back to this repo. Rotate actual exposed credentials or tokens if found.

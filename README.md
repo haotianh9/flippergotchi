@@ -11,7 +11,7 @@ The proposed `v1.0.0-alpha.1` targets one passive S3 field firmware and a matche
 | [S3 Unified RC1 / first release](docs/first_public_release.md) | Scope, technical blockers, release and publication gates |
 | [Changelog](CHANGELOG.md) | Proposed release highlights and known limits |
 | [Contributing](CONTRIBUTING.md) / [Security](SECURITY.md) | Contribution and reporting guidelines |
-| [License](LICENSE) / [Third-party notices (draft)](THIRD_PARTY_NOTICES.md) | Custom source-available license, verified upstream pins and pending distribution review |
+| [License](LICENSE) / [Third-party notices and provenance](THIRD_PARTY_NOTICES.md) | Custom source-available license, verified upstream pins and pending distribution review |
 
 No release assets are available yet. The public field build must pass the candidate gates before distribution. The long-term research roadmap is unchanged.
 
