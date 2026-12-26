@@ -100,18 +100,19 @@ python tools/export_walk_survey.py --port COM5 --session 524
 python -B tools/test_unified_r7.py --port COM6 --cell
 ```
 
-## Verification, Integrity & Fixtures (6)
+## Verification, Integrity & Fixtures (7)
 
 | Script | Role |
 | --- | --- |
 | `check_doc_links.py` | Check tracked Markdown inline links and known stale path literals |
 | `check_no_secrets.py` | Scan tracked or staged text files for likely Wi-Fi credentials |
 | `check_reward_parity.py` | Verify `analysis/reward_config.py` matches the shipped C scheduler constants |
+| `clean_workspace.py` | Safe workspace hygiene reporter/cleaner (`--dry-run` default; `--apply` removes `__pycache__/` & empty untracked dirs; protects `vendor/`, `tmp/esp_flasher/`, `release/esp_flasher/`, `experiments/device_archive/`, tracked files) |
 | `verify_evidence_manifest.py` | Verify a `run_info.json` manifest and its artifact checksums |
 | `verify_walk_manifest.py` | Verify a portable Walk Survey export bundle |
 | `make_test_fixture.py` | Regenerate the synthetic, credential-free fixture under `tests/fixtures/minimal_run/` |
 
-*(6 integrity/fixture scripts total; 4 + 7 + 8 + 11 + 14 + 6 = 50 scripts.)*
+*(7 integrity/fixture scripts total; 4 + 7 + 8 + 11 + 14 + 7 = 51 scripts.)*
 
 ```powershell
 python tools/check_doc_links.py

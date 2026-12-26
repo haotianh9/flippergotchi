@@ -32,7 +32,7 @@ stable for existing scripts, CI and reproducible experiments; new tools should r
 | Device lifecycle and retrieval | `run_flippergotchi_action.py`, `pull_flippergotchi_logs.ps1`, `listen_flippergotchi_stream.py`, archive/export helpers |
 | SDR and RF reference measurements | `espsdr_probe.py`, `flipper_sdr_bridge.py`, `flipper_sdr_uart_soak.py`, `rf_benchmark_runner.py`, `rf_benchmark_manifest.py`, `run_s2_e14_noise_snr.py`, `run_paired_cap16_benchmark.py`, `run_paired_e05.py`, `run_paired_sdr_sweeps.py`, `run_paired_e10_csi.py`, `test_unified_r2.py`, `test_unified_r7.py` |
 | Reproducibility and experiments | `run_ab_trials.py`, `run_packet_repeatability.py`, `export_walk_survey.py`, `report_walk_bundle.py` |
-| Integrity | `check_doc_links.py`, `check_reward_parity.py`, `check_no_secrets.py`, manifest verification helpers |
+| Integrity | `check_doc_links.py`, `check_reward_parity.py`, `check_no_secrets.py`, `clean_workspace.py`, manifest verification helpers |
 
 Full operation and approval boundaries: [AGENTS.md](AGENTS.md), [hardware guide](docs/current_hardware_development_guide.md).
 The tool directory is not an independent analysis framework.
@@ -76,7 +76,7 @@ and evidence, not duplicated firmware trees.
   separate dependency; no new reference project becomes a submodule merely because it
   appears in the roadmap.
 - `.workbuddy-ai/`: agent tooling/history, not product documentation or a roadmap.
-- `tmp/`, `out/` and `release/`: local working/build artifacts, not tracked source directories.
+- `tmp/` and `release/`: local ignored working/build artifacts (not tracked source directories). `tmp/` is organized as `tmp/esp_flasher/` (restore/staging — protected), `tmp/runs/` (`2026-12-s2/`, `2026-12-s3-unified/`), and `tmp/archive/` (incl. archived legacy `out/` scratch files, `legacy_out_2026-06/`). Use `python tools/clean_workspace.py` (default `--dry-run`) for safe hygiene checks.
 
 Do not create a `shared/` placeholder or a second command-schema owner. Current command
 definitions live with the firmware; future shared interfaces belong to the implemented

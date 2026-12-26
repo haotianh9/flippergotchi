@@ -33,9 +33,9 @@ git diff --check
 - `telemetry/session_901.jsonl`
 - `windows/windows_901.jsonl`
 
-## Test Suites by Area (29 modules)
+## Test Suites by Area (30 modules)
 
-### Analysis, Policy & Flipper Wiring (6)
+### Analysis, Policy & Flipper Wiring (7)
 
 | Test file | Coverage |
 | --- | --- |
@@ -45,6 +45,7 @@ git diff --check
 | `test_radio_os_scheduler.py` | Offline R9 passive sensing scheduler simulator (`analysis/radio_os_scheduler.py`) |
 | `test_r9_hardware_replay.py` | Hardware-grounded R9 replay determinism and schema (`analysis/r9_hardware_replay.py`) |
 | `test_analyze_r9_ondevice_ab.py` | Live `USCHED` transcript parser and sim-vs-silicon comparison (`analysis/analyze_r9_ondevice_ab.py`) |
+| `test_clean_workspace.py` | `tools/clean_workspace.py` `--dry-run`, `--apply`, tracked-file & protected-path safety guards |
 
 ### ESP-SDR, Bridge & RF Benchmark (7)
 
@@ -86,6 +87,6 @@ git diff --check
 | `test_unified_r9_lab_sched.py` | M16 `safety/` fail-closed gate, `no_tx.cmake` Field/Lab split, `sdkconfig.defaults.ble.lab`, and `radio_kernel` `USCHED` |
 | `test_unified_r9_driver.py` | `tools/test_unified_r9.py` offline Lab TX gate & `USCHED` grader (incl. SSID/BSSID redaction) |
 
-*(6 + 7 + 4 + 12 = 29 test modules total.)*
+*(7 + 7 + 4 + 12 = 30 test modules total.)*
 
 See also [tools/README.md](../tools/README.md), [analysis/README.md](../analysis/README.md), and [CI workflow](../.github/workflows/build.yml).
