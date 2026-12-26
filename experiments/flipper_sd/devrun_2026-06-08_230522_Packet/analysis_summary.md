@@ -60,11 +60,13 @@
 
 ## Top APs
 
-| observations | ch | RSSI mean | RSSI sd | age s | BSSID | SSID |
+Network identifiers are report-local labels; measurement values are unchanged. Labels are not join keys across reports.
+
+| observations | ch | RSSI mean | RSSI sd | age s | AP label | Network label |
 |---:|---:|---:|---:|---:|---|---|
-| 1 | 11 | -88.0 | 0.0 | 0.588 | <redacted-mac> | NUMERICABLE-108E |
-| 1 | 11 | -71.0 | 0.0 | 0.0 | <redacted-mac> | NUMERICABLE-FF30 |
-| 1 | 11 | -89.0 | 0.0 | 0.513 | <redacted-mac> | NUMERICABLE-FDF5 |
-| 1 | 6 | -76.0 | 0.0 | 5.165 | <redacted-mac> | NUMERICABLE-FF69 |
-| 1 | 6 | -86.0 | 0.0 | 5.575 | <redacted-mac> | Numericable-ce52 |
-| 1 | 4 | -81.0 | 0.0 | 7.491 | <redacted-mac> | NUMERICABLE-735F |
+| 1 | 11 | -88.0 | 0.0 | 0.588 | AP-01 | Network-01 |
+| 1 | 11 | -71.0 | 0.0 | 0.0 | AP-02 | Network-02 |
+| 1 | 11 | -89.0 | 0.0 | 0.513 | AP-03 | Network-03 |
+| 1 | 6 | -76.0 | 0.0 | 5.165 | AP-04 | Network-04 |
+| 1 | 6 | -86.0 | 0.0 | 5.575 | AP-05 | Network-05 |
+| 1 | 4 | -81.0 | 0.0 | 7.491 | AP-06 | Network-06 |

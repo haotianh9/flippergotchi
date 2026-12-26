@@ -81,8 +81,8 @@
       "sniffbeacon": 1
     },
     "selected_channels": {
-      "6": 1,
-      "1": 2
+      "1": 2,
+      "6": 1
     },
     "raw_pcap_artifacts": 0,
     "raw_pcap_total_packets": 0,
@@ -94,15 +94,15 @@
   "signal_model": {
     "passive": {
       "window_count": 2,
-      "dwell_s_total": 10.0,
-      "passive_rssi_mean": -69.0,
+      "dwell_s_total": 10,
+      "passive_rssi_mean": -69,
       "passive_rssi_min": -89,
       "passive_rssi_max": -53,
-      "rssi_spread_mean": 36.0,
+      "rssi_spread_mean": 36,
       "beacon_yield_per_s": 8.4,
       "packet_yield_per_s": 281.9,
-      "data_yield_per_s": 105.0,
-      "eapol_yield_per_s": 0.0,
+      "data_yield_per_s": 105,
+      "eapol_yield_per_s": 0,
       "total_beacons": 84,
       "total_packets": 2819,
       "total_eapol": 0
@@ -117,8 +117,8 @@
         "rssi_mean": -65.6,
         "csi_event_count": 5,
         "csi_amp_mean_x100_mean": 859.4,
-        "csi_amp_std_x100_mean": 685.0,
-        "noise_floor_mean": -93.0,
+        "csi_amp_std_x100_mean": 685,
+        "noise_floor_mean": -93,
         "first_word_invalid_count": 0
       },
       "passive_raw": null,
@@ -128,11 +128,11 @@
           6
         ],
         "unique_macs": 1,
-        "rssi_mean": -34.0,
+        "rssi_mean": -34,
         "csi_event_count": 4,
-        "csi_amp_mean_x100_mean": 1577.0,
+        "csi_amp_mean_x100_mean": 1577,
         "csi_amp_std_x100_mean": 1637.5,
-        "noise_floor_mean": -93.0,
+        "noise_floor_mean": -93,
         "first_word_invalid_count": 0
       },
       "router_raw": null
@@ -142,8 +142,8 @@
       "link_rssi_mean": -30.89,
       "link_rssi_stddev": 3.28,
       "link_ping_events": 1,
-      "link_ping_rtt_mean_ms": 0.0,
-      "link_ping_loss_mean_pct": 100.0,
+      "link_ping_rtt_mean_ms": 0,
+      "link_ping_loss_mean_pct": 100,
       "speed_test_events": 0,
       "speed_test_mean_mbps": null,
       "speed_test_max_mbps": null
@@ -171,8 +171,8 @@
     "link_rssi_mean": -30.89,
     "link_rssi_stddev": 3.28,
     "link_ping_events": 1,
-    "link_ping_rtt_mean_ms": 0.0,
-    "link_ping_loss_mean_pct": 100.0,
+    "link_ping_rtt_mean_ms": 0,
+    "link_ping_loss_mean_pct": 100,
     "speed_test_events": 0,
     "speed_test_mean_mbps": null
   },
@@ -191,17 +191,17 @@
       "packet_frames": 2819,
       "data_frames": 1050,
       "eapol_frames": 0,
-      "dwell_s": 10.0,
+      "dwell_s": 10,
       "event_span_s": 32365.518,
       "beacons_per_s": 8.4,
       "new_aps_per_s": 3.1,
       "packet_yield_per_s": 281.9,
-      "data_yield_per_s": 105.0,
-      "eapol_yield_per_s": 0.0,
-      "rssi_mean": -69.0,
-      "rssi_stddev": 0.0,
+      "data_yield_per_s": 105,
+      "eapol_yield_per_s": 0,
+      "rssi_mean": -69,
+      "rssi_stddev": 0,
       "unique_tx_mean": 39.5,
-      "unique_rx_mean": 24.0,
+      "unique_rx_mean": 24,
       "window_count": 2
     },
     {
@@ -218,13 +218,13 @@
       "packet_frames": 1,
       "data_frames": 1,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
+      "dwell_s": 15,
       "event_span_s": 32347.245,
-      "beacons_per_s": 0.0,
-      "new_aps_per_s": 1.0,
+      "beacons_per_s": 0,
+      "new_aps_per_s": 1,
       "packet_yield_per_s": 0.067,
       "data_yield_per_s": 0.067,
-      "eapol_yield_per_s": 0.0,
+      "eapol_yield_per_s": 0,
       "rssi_mean": -73.22,
       "rssi_stddev": 12.24,
       "unique_tx_mean": null,
@@ -245,13 +245,13 @@
       "packet_frames": 0,
       "data_frames": 0,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
+      "dwell_s": 15,
       "event_span_s": 32347.365,
-      "beacons_per_s": 0.0,
+      "beacons_per_s": 0,
       "new_aps_per_s": 1.067,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
       "rssi_mean": -76.9,
       "rssi_stddev": 13.3,
       "unique_tx_mean": null,
@@ -272,13 +272,13 @@
       "packet_frames": 0,
       "data_frames": 0,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
+      "dwell_s": 15,
       "event_span_s": 32347.021,
-      "beacons_per_s": 0.0,
+      "beacons_per_s": 0,
       "new_aps_per_s": 0.267,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
       "rssi_mean": -72.5,
       "rssi_stddev": 12.38,
       "unique_tx_mean": null,
@@ -299,13 +299,13 @@
       "packet_frames": 0,
       "data_frames": 0,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
+      "dwell_s": 15,
       "event_span_s": 32346.528,
-      "beacons_per_s": 0.0,
+      "beacons_per_s": 0,
       "new_aps_per_s": 0.133,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
       "rssi_mean": -82.33,
       "rssi_stddev": 1.25,
       "unique_tx_mean": null,
@@ -326,13 +326,13 @@
       "packet_frames": 0,
       "data_frames": 0,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
+      "dwell_s": 15,
       "event_span_s": 32346.854,
-      "beacons_per_s": 0.0,
+      "beacons_per_s": 0,
       "new_aps_per_s": 0.133,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
       "rssi_mean": -49.5,
       "rssi_stddev": 14.26,
       "unique_tx_mean": null,
@@ -353,14 +353,14 @@
       "packet_frames": 0,
       "data_frames": 0,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
+      "dwell_s": 15,
       "event_span_s": 32360.804,
-      "beacons_per_s": 0.0,
+      "beacons_per_s": 0,
       "new_aps_per_s": 0.133,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
-      "rssi_mean": -69.0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
+      "rssi_mean": -69,
       "rssi_stddev": 11.43,
       "unique_tx_mean": null,
       "unique_rx_mean": null,
@@ -380,15 +380,15 @@
       "packet_frames": 0,
       "data_frames": 0,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
-      "event_span_s": 0.0,
-      "beacons_per_s": 0.0,
+      "dwell_s": 15,
+      "event_span_s": 0,
+      "beacons_per_s": 0,
       "new_aps_per_s": 0.067,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
-      "rssi_mean": -83.0,
-      "rssi_stddev": 0.0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
+      "rssi_mean": -83,
+      "rssi_stddev": 0,
       "unique_tx_mean": null,
       "unique_rx_mean": null,
       "window_count": 0
@@ -407,15 +407,15 @@
       "packet_frames": 0,
       "data_frames": 0,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
-      "event_span_s": 0.0,
-      "beacons_per_s": 0.0,
+      "dwell_s": 15,
+      "event_span_s": 0,
+      "beacons_per_s": 0,
       "new_aps_per_s": 0.067,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
-      "rssi_mean": -54.0,
-      "rssi_stddev": 0.0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
+      "rssi_mean": -54,
+      "rssi_stddev": 0,
       "unique_tx_mean": null,
       "unique_rx_mean": null,
       "window_count": 0
@@ -434,15 +434,15 @@
       "packet_frames": 0,
       "data_frames": 0,
       "eapol_frames": 0,
-      "dwell_s": 15.0,
-      "event_span_s": 0.0,
-      "beacons_per_s": 0.0,
-      "new_aps_per_s": 0.0,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
-      "rssi_mean": -24.0,
-      "rssi_stddev": 0.0,
+      "dwell_s": 15,
+      "event_span_s": 0,
+      "beacons_per_s": 0,
+      "new_aps_per_s": 0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
+      "rssi_mean": -24,
+      "rssi_stddev": 0,
       "unique_tx_mean": null,
       "unique_rx_mean": null,
       "window_count": 0
@@ -457,7 +457,7 @@
       "amp_mean": 11.78,
       "amp_std_mean": 11.08,
       "csi_len_mean": 270.22,
-      "noise_floor_mean": -93.0,
+      "noise_floor_mean": -93,
       "first_word_invalid_events": 0,
       "sources": {
         "passive": 5,
@@ -467,8 +467,8 @@
   ],
   "top_aps_by_observations": [
     {
-      "bssid": "<redacted-bssid>",
-      "ssid": "<redacted-target>",
+      "bssid": "AP-01",
+      "ssid": "Network-01",
       "channels": [
         1
       ],
@@ -481,11 +481,11 @@
       "rssi_max": -48,
       "first_tick": 12321651,
       "last_tick": 44687141,
-      "age_s": 0.0
+      "age_s": 0
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "Numericable-8b18",
+      "bssid": "AP-02",
+      "ssid": "Network-02",
       "channels": [
         1
       ],
@@ -501,8 +501,8 @@
       "age_s": 0.026
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-5F8E",
+      "bssid": "AP-03",
+      "ssid": "Network-03",
       "channels": [
         1
       ],
@@ -518,8 +518,8 @@
       "age_s": 0.039
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-61EA",
+      "bssid": "AP-04",
+      "ssid": "Network-04",
       "channels": [
         1
       ],
@@ -535,15 +535,15 @@
       "age_s": 0.033
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-0691",
+      "bssid": "AP-05",
+      "ssid": "Network-05",
       "channels": [
         1
       ],
       "observations": 7,
       "telemetry_observations": 7,
       "data_frames": 0,
-      "rssi_mean": -81.0,
+      "rssi_mean": -81,
       "rssi_stddev": 3.74,
       "rssi_min": -90,
       "rssi_max": -79,
@@ -552,8 +552,8 @@
       "age_s": 0.255
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "Numericable-ef88",
+      "bssid": "AP-06",
+      "ssid": "Network-06",
       "channels": [
         1
       ],
@@ -569,8 +569,8 @@
       "age_s": 0.383
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-4683",
+      "bssid": "AP-07",
+      "ssid": "Network-07",
       "channels": [
         1
       ],
@@ -586,8 +586,8 @@
       "age_s": 0.524
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-56DE",
+      "bssid": "AP-08",
+      "ssid": "Network-08",
       "channels": [
         1
       ],
@@ -603,8 +603,8 @@
       "age_s": 0.367
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-2405",
+      "bssid": "AP-09",
+      "ssid": "Network-09",
       "channels": [
         1
       ],
@@ -620,8 +620,8 @@
       "age_s": 0.322
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-F90F",
+      "bssid": "AP-10",
+      "ssid": "Network-10",
       "channels": [
         1
       ],
@@ -637,8 +637,8 @@
       "age_s": 0.084
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-5091",
+      "bssid": "AP-11",
+      "ssid": "Network-11",
       "channels": [
         1
       ],
@@ -654,15 +654,15 @@
       "age_s": 0.05
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-78C8",
+      "bssid": "AP-12",
+      "ssid": "Network-12",
       "channels": [
         1
       ],
       "observations": 4,
       "telemetry_observations": 4,
       "data_frames": 0,
-      "rssi_mean": -77.0,
+      "rssi_mean": -77,
       "rssi_stddev": 0.71,
       "rssi_min": -78,
       "rssi_max": -76,
@@ -671,15 +671,15 @@
       "age_s": 0.231
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-97D7",
+      "bssid": "AP-13",
+      "ssid": "Network-13",
       "channels": [
         1
       ],
       "observations": 4,
       "telemetry_observations": 4,
       "data_frames": 0,
-      "rssi_mean": -72.0,
+      "rssi_mean": -72,
       "rssi_stddev": 1.22,
       "rssi_min": -73,
       "rssi_max": -70,
@@ -688,8 +688,8 @@
       "age_s": 0.016
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "Numericable-da09",
+      "bssid": "AP-14",
+      "ssid": "Network-14",
       "channels": [
         1
       ],
@@ -705,8 +705,8 @@
       "age_s": 0.225
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-7B44",
+      "bssid": "AP-15",
+      "ssid": "Network-15",
       "channels": [
         1
       ],
@@ -722,8 +722,8 @@
       "age_s": 0.044
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-1070",
+      "bssid": "AP-16",
+      "ssid": "Network-16",
       "channels": [
         1
       ],
@@ -739,8 +739,8 @@
       "age_s": 0.748
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-108E",
+      "bssid": "AP-17",
+      "ssid": "Network-17",
       "channels": [
         11
       ],
@@ -756,8 +756,8 @@
       "age_s": 8.717
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-FF30",
+      "bssid": "AP-18",
+      "ssid": "Network-18",
       "channels": [
         11
       ],
@@ -773,16 +773,16 @@
       "age_s": 8.66
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-FF69",
+      "bssid": "AP-19",
+      "ssid": "Network-19",
       "channels": [
         6
       ],
       "observations": 2,
       "telemetry_observations": 2,
       "data_frames": 0,
-      "rssi_mean": -78.0,
-      "rssi_stddev": 1.0,
+      "rssi_mean": -78,
+      "rssi_stddev": 1,
       "rssi_min": -79,
       "rssi_max": -77,
       "first_tick": 12326772,
@@ -790,16 +790,16 @@
       "age_s": 13.071
     },
     {
-      "bssid": "<redacted-mac>",
-      "ssid": "NUMERICABLE-735F",
+      "bssid": "AP-20",
+      "ssid": "Network-20",
       "channels": [
         4
       ],
       "observations": 2,
       "telemetry_observations": 2,
       "data_frames": 0,
-      "rssi_mean": -64.0,
-      "rssi_stddev": 1.0,
+      "rssi_mean": -64,
+      "rssi_stddev": 1,
       "rssi_min": -65,
       "rssi_max": -63,
       "first_tick": 12324695,
@@ -813,7 +813,7 @@
       "cycle": 1,
       "mode": "sniff",
       "ch": 1,
-      "dwell_s": 5.0,
+      "dwell_s": 5,
       "aps_seen": 23,
       "new_aps": 3,
       "beacons": 84,
@@ -825,14 +825,14 @@
       "packet_total": 0,
       "unique_transmitter_count": 0,
       "unique_receiver_count": 0,
-      "rssi_mean": -69.0,
+      "rssi_mean": -69,
       "rssi_min": -89,
       "rssi_max": -53,
       "rssi_spread": 36,
       "beacon_yield_per_s": 16.8,
-      "packet_yield_per_s": 0.0,
-      "data_yield_per_s": 0.0,
-      "eapol_yield_per_s": 0.0,
+      "packet_yield_per_s": 0,
+      "data_yield_per_s": 0,
+      "eapol_yield_per_s": 0,
       "score": 24.99,
       "score_x100": 2499,
       "reason": "stop",
@@ -847,7 +847,7 @@
       "cycle": 1,
       "mode": "sniff",
       "ch": 1,
-      "dwell_s": 5.0,
+      "dwell_s": 5,
       "aps_seen": 0,
       "new_aps": 0,
       "beacons": 0,
@@ -863,10 +863,10 @@
       "rssi_min": null,
       "rssi_max": null,
       "rssi_spread": null,
-      "beacon_yield_per_s": 0.0,
+      "beacon_yield_per_s": 0,
       "packet_yield_per_s": 563.8,
-      "data_yield_per_s": 210.0,
-      "eapol_yield_per_s": 0.0,
+      "data_yield_per_s": 210,
+      "eapol_yield_per_s": 0,
       "score": 431.86,
       "score_x100": 43186,
       "reason": "module-complete",
@@ -885,7 +885,7 @@
       "capture_stream": false,
       "stream_port": null,
       "stream_error": null,
-      "wait_seconds": 18.0,
+      "wait_seconds": 18,
       "channel": null,
       "transport_kind": "passive",
       "output_kind": "csi_summary",
@@ -903,7 +903,7 @@
       "capture_stream": false,
       "stream_port": null,
       "stream_error": null,
-      "wait_seconds": 22.0,
+      "wait_seconds": 22,
       "channel": null,
       "transport_kind": "router",
       "output_kind": "csi_summary",
@@ -921,7 +921,7 @@
       "capture_stream": false,
       "stream_port": null,
       "stream_error": null,
-      "wait_seconds": 22.0,
+      "wait_seconds": 22,
       "channel": null,
       "transport_kind": "passive",
       "output_kind": "telemetry",
@@ -939,7 +939,7 @@
       "capture_stream": true,
       "stream_port": null,
       "stream_error": null,
-      "wait_seconds": 25.0,
+      "wait_seconds": 25,
       "channel": null,
       "transport_kind": "router",
       "output_kind": "link_rssi",
@@ -957,7 +957,7 @@
       "capture_stream": false,
       "stream_port": null,
       "stream_error": null,
-      "wait_seconds": 42.0,
+      "wait_seconds": 42,
       "channel": null,
       "transport_kind": "router",
       "output_kind": "link_perf",
@@ -975,7 +975,7 @@
       "capture_stream": false,
       "stream_port": null,
       "stream_error": null,
-      "wait_seconds": 28.0,
+      "wait_seconds": 28,
       "channel": null,
       "transport_kind": "passive",
       "output_kind": "telemetry",
@@ -992,5 +992,9 @@
     "next_channel": 1,
     "dwell_s": 15,
     "reason": "exploitation: highest useful-information score"
+  },
+  "public_privacy": {
+    "identifiers": "report-local ordinal labels; original network identifiers withheld",
+    "measurement_values": "unchanged; labels must not be joined across report families"
   }
 }

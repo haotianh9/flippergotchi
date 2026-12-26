@@ -66,17 +66,19 @@
 
 ## Top APs
 
-| observations | ch | RSSI mean | RSSI sd | age s | BSSID | SSID |
+Network identifiers are report-local labels; measurement values are unchanged. Labels are not join keys across reports.
+
+| observations | ch | RSSI mean | RSSI sd | age s | AP label | Network label |
 |---:|---:|---:|---:|---:|---|---|
-| 14 | 11 | -45.36 | 1.44 | 0.0 | <redacted-bssid> | <redacted-target> |
-| 13 | 10,11 | -57.15 | 1.46 | 0.029 | <redacted-mac> | NUMERICABLE-0627 |
-| 9 | 11 | -80.11 | 2.6 | 0.268 | <redacted-mac> | XXXX-c00c |
-| 9 | 11 | -75.78 | 1.23 | 0.152 | <redacted-mac> | Numericable-27b0 |
-| 6 | 11 | -76.83 | 1.46 | 0.429 | <redacted-mac> | Numericable-471f |
-| 6 | 11 | -81.17 | 2.48 | 0.274 | <redacted-mac> | XXXX-b00b |
-| 5 | 11 | -85.0 | 1.1 | 0.109 | <redacted-mac> | GL-SFT1200-0ec |
-| 5 | 11 | -81.0 | 0.63 | 0.229 | <redacted-mac> | NUMERICABLE-047C |
-| 3 | 11 | -80.67 | 0.94 | 0.358 | <redacted-mac> | NUMERICABLE-108E |
-| 3 | 11 | -88.67 | 1.25 | 0.293 | <redacted-mac> | NUMERICABLE-C3A7 |
-| 2 | 2 | -47.0 | 1.0 | 2.411 | <redacted-mac> | NUMERICABLE-C3F4 |
-| 2 | 11 | -87.0 | 1.0 | 0.237 | <redacted-mac> | NUMERICABLE-4BF8 |
+| 14 | 11 | -45.36 | 1.44 | 0.0 | AP-01 | Network-01 |
+| 13 | 10,11 | -57.15 | 1.46 | 0.029 | AP-02 | Network-02 |
+| 9 | 11 | -80.11 | 2.6 | 0.268 | AP-03 | Network-03 |
+| 9 | 11 | -75.78 | 1.23 | 0.152 | AP-04 | Network-04 |
+| 6 | 11 | -76.83 | 1.46 | 0.429 | AP-05 | Network-05 |
+| 6 | 11 | -81.17 | 2.48 | 0.274 | AP-06 | Network-06 |
+| 5 | 11 | -85.0 | 1.1 | 0.109 | AP-07 | Network-07 |
+| 5 | 11 | -81.0 | 0.63 | 0.229 | AP-08 | Network-08 |
+| 3 | 11 | -80.67 | 0.94 | 0.358 | AP-09 | Network-09 |
+| 3 | 11 | -88.67 | 1.25 | 0.293 | AP-10 | Network-10 |
+| 2 | 2 | -47.0 | 1.0 | 2.411 | AP-11 | Network-11 |
+| 2 | 11 | -87.0 | 1.0 | 0.237 | AP-12 | Network-12 |
