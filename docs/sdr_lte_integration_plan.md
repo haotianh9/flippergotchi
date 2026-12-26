@@ -1,6 +1,6 @@
 # FlipperGotchi Radio OS — unified Wi-Fi, SDR, LTE and 5G roadmap
 
-Status: **Unified S3 Radio OS engineering regressions through R9 on hardware — `unified-r9-2` Lab TX+BLE (`b56e06f6...`, `858,800 B`), FAP `EC3654F5...`, 10-min continuous soak `15` cycles (`0 B` delta)** (updated 2026-12-26).
+Status: **Unified S3 Radio OS engineering regressions through R9 on hardware — `unified-r9-3` Lab (`6d681bca...`, `864,816 B`, `auto_tx=1`), clean-room SDR DAC TX (`1842–2700 MHz`), FAP `493659A4...`** (updated 2026-12-26).
 Full evidence-backed closeout, commit history, SHA-256s, and open items live in
 [`unified_radio_os_campaign_summary_2026-12-25.md`](../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 Development branch: `master`.
@@ -14,9 +14,9 @@ Development branch: `master`.
 | R2–R5 | **Pass** — `unified/` coexistence (`session_325..402`, 10-min Walk, `0` drops), `radio_kernel`/`dsp`/`obs_v1`/`CSI_SUM`, `0x6001cd0c` ramp fix ([R5 HW](../experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md), [R7 HW](../experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)) |
 | R6–R7 (LTE/NR) | **Live** — clean-room PSS/SSS/PBCH/MIB (`8/8` on-silicon selftests `ok=1`), `fgcell` + Flipper `LTEScan`/`NRScan` (`6/6` + `6/6` in loop; [R8-3 HW](../experiments/sdr_integration/r8_3_s3_hw_validation_2026-12-25.md)) |
 | R8 (4-radio + self-update) | **Partial** — 202 transitions, waterfalls, 27/27 9-action loop, zero-touch `bridge` flash; **10-min continuous soak (`605.87 s`, `15` cycles, `0` ramp/guard/cmd fails, `0 B` net heap delta; 11/12 — transient `heap_int_min=26,244 B` vs `60,000 B` floor; [M20 report](../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md))**; 60-min soak & OTA cell antenna open |
-| R9 (Lab TX + scheduler) | **Engineering regression PASS; scientific acceptance open** — **`unified-r9-2` (`b56e06f6...`) + FAP (`EC3654F5...`)**: live **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`)**, **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`)**, 9-ch LTE/NR sweeps, disarmed `join` `TX_DISARMED`, **`test_unified_r9.py --require-cell-e2e` 14/14**, **`test_unified_r7.py --cell --lab-tx` 14/14** ([M20 report](../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md), [M19 report](../experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md)) |
+| R9 (Lab TX + scheduler) | **Engineering regression PASS (`unified-r9-3`); scientific acceptance open** — **`6d681bca...` (`auto_tx=1`) + FAP (`493659A4...`)**: clean-room SDR DAC TX (`1842–2700 MHz`), 5/5 rejects, 5/5 `2437 MHz gain=0` waveforms, **two-board S3→S2 `COM11`**, **`r9` 14/14**, **`r7` 14/14**, **5/5 native `SDRTx`** ([M21 report](../experiments/sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md), [M20](../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md)); follow-ups: `sdr_tx_selftest()` restore & `_s2_spec_peak()` syntax (`10/11`) |
 
-Next physical items: investigate transient `heap_int_min=26,244 B` scratch dip before 60-min R8 soak, outdoor/high-gain OTA LTE/NR capture with a Band 1/3/7/40 antenna (live MIB decode now wired), native-USB ring `SPEC`, distance/orientation (E08/E09), and calibrated RF (E25). Owner tracks §8.13 licensing separately (`vendor/` read-only; new code clean-room `LicenseRef-MITNC-1.0`).
+Next physical items: fix `sdr_tx_selftest()` gate restore & `_s2_spec_peak()` syntax, investigate transient `heap_int_min=26,244 B` scratch dip before 60-min R8 soak, outdoor/high-gain OTA LTE/NR capture with a Band 1/3/7/40 antenna (or shielded `1842–2700 MHz` SDR TX test), native-USB ring `SPEC`, distance/orientation (E08/E09), and calibrated RF (E25). Owner tracks §8.13 licensing separately (`vendor/` read-only; new code clean-room `LicenseRef-MITNC-1.0`).
 
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
 **physical-layer radio sensing platform**. ESP32-S2 is the validated reference board;

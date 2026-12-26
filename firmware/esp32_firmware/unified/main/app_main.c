@@ -48,6 +48,7 @@
 #include "radio_hal.h"
 #include "radio_kernel.h"
 #include "sdr_rx.h"
+#include "sdr_tx.h"
 #include "wifi_rx.h"
 
 #define CONSOLE_UART UART_NUM_0
@@ -220,11 +221,13 @@ static void print_sdr_result(const sdr_rx_result_t *r)
 static void cmd_uinfo(void)
 {
     bool lab_tx = fg_tx_gate_is_build_enabled();
-    replyf("UINFO fw=unified-r9-2 target=esp32s3 idf=%s rx_only=%d lab_tx=%d ble=%d"
+    bool sdr_tx = fg_tx_gate_is_sdr_tx_enabled();
+    bool auto_tx = fg_tx_gate_is_auto_arm_enabled();
+    replyf("UINFO fw=unified-r9-3 target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
-           ble_rx_is_enabled() ? 1 : 0,
+           sdr_tx ? 1 : 0, auto_tx ? 1 : 0, ble_rx_is_enabled() ? 1 : 0,
            (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
            reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000);
 }
@@ -1646,10 +1649,10 @@ static void cmd_utx_status(void)
 {
     fg_tx_gate_status_t st;
     fg_tx_gate_get_status(&st);
-    replyf("UTX_STATUS build_enabled=%d armed=%d scope=%s scope_mask=0x%02" PRIx32
+    replyf("UTX_STATUS build_enabled=%d armed=%d auto_arm=%d scope=%s scope_mask=0x%02" PRIx32
            " remaining_ms=%" PRIu32 " arm_count=%" PRIu32 " disarm_count=%" PRIu32
            " deny_count=%" PRIu32 " expiry_count=%" PRIu32 " reason=%s\n",
-           st.build_enabled ? 1 : 0, st.armed ? 1 : 0,
+           st.build_enabled ? 1 : 0, st.armed ? 1 : 0, st.auto_arm_active ? 1 : 0,
            fg_tx_gate_scope_name(st.scope_mask), st.scope_mask,
            st.remaining_ms, st.arm_count, st.disarm_count,
            st.deny_count, st.expiry_count, st.last_reason ? st.last_reason : "?");
@@ -1658,17 +1661,29 @@ static void cmd_utx_status(void)
 static void cmd_utx_arm(char *args)
 {
     uint32_t confirm = 0U;
+    uint32_t auto_req = 0U;
     uint32_t ms = 0U;
     const char *scope_str = NULL;
     char *save = NULL;
     for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
         if (parse_u32_kv(tok, "confirm", &confirm)) continue;
+        if (parse_u32_kv(tok, "auto", &auto_req)) continue;
         if (parse_u32_kv(tok, "ms", &ms)) continue;
         if (parse_str_kv(tok, "scope", &scope_str)) continue;
         replyf("UERR code=EINVAL msg=bad_utx_arm_arg:%s\n", tok);
         return;
     }
-    if (confirm != 1U || scope_str == NULL) {
+    if (confirm != 1U) {
+        replyf("UERR code=EINVAL msg=utx_arm_confirm_required\n");
+        return;
+    }
+    if (auto_req == 1U) {
+        esp_err_t err = fg_tx_gate_set_lab_auto(s_boot_id);
+        replyf("UTX_ARM ok=%d scope=all auto_arm=%d err=%d\n",
+               (err == ESP_OK) ? 1 : 0, (err == ESP_OK) ? 1 : 0, (int)err);
+        return;
+    }
+    if (scope_str == NULL) {
         replyf("UERR code=EINVAL msg=utx_arm_confirm_required\n");
         return;
     }
@@ -1692,12 +1707,111 @@ static void cmd_utx_selftest(void)
 {
     fg_tx_gate_selftest_t st;
     (void)fg_tx_gate_selftest(&st);
-    replyf("UTX_SELFTEST ok=%d boot_disarmed=%d bad_args=%d wrong_scope=%d"
+    replyf("UTX_SELFTEST ok=%d boot_disarmed=%d bad_args=%d wrong_scope=%d sdr_scope=%d"
            " expiry=%d manual_disarm=%d fault_disarm=%d\n",
            st.ok ? 1 : 0, st.boot_disarmed_ok ? 1 : 0,
            st.bad_args_rejected ? 1 : 0, st.wrong_scope_rejected ? 1 : 0,
+           st.sdr_scope_ok ? 1 : 0,
            st.expiry_ok ? 1 : 0, st.manual_disarm_ok ? 1 : 0,
            st.fault_disarm_ok ? 1 : 0);
+}
+
+static void cmd_usdr_tx_caps(void)
+{
+    replyf("USDR_TX_CAPS enabled=%d freq_min_mhz=%u freq_max_mhz=%u"
+           " ism_min_mhz=%u ism_max_mhz=%u ism_max_gain=%u oob_max_gain=%u"
+           " max_samples=%u max_bursts=%u max_total_us=%u"
+           " bands_4ghz_5ghz_hw_supported=0 rates=40,80"
+           " waveforms=cw,twotone,bpsk,lte_pss,nr_pss\n",
+           fg_tx_gate_is_sdr_tx_enabled() ? 1 : 0,
+           (unsigned)SDR_TX_FREQ_MIN_MHZ, (unsigned)SDR_TX_FREQ_MAX_MHZ,
+           (unsigned)SDR_TX_ISM_MIN_MHZ, (unsigned)SDR_TX_ISM_MAX_MHZ,
+           (unsigned)SDR_TX_ISM_MAX_GAIN, (unsigned)SDR_TX_OOB_MAX_GAIN,
+           (unsigned)SDR_TX_SAMPLES_MAX, (unsigned)SDR_TX_MAX_BURSTS,
+           (unsigned)SDR_TX_MAX_TOTAL_US);
+}
+
+static void cmd_usdr_tx_selftest(void)
+{
+    sdr_tx_selftest_t st;
+    (void)sdr_tx_selftest(&st);
+    replyf("USDR_TX_SELFTEST ok=%d pack_ok=%d waveforms_ok=%d"
+           " disarmed_rejected=%d oob_unshielded_rejected=%d"
+           " hw_limit_4g_rejected=%d hw_limit_5g_rejected=%d gain_cap_rejected=%d\n",
+           st.ok ? 1 : 0, st.pack_ok ? 1 : 0, st.waveforms_ok ? 1 : 0,
+           st.disarmed_rejected ? 1 : 0, st.oob_unshielded_rejected ? 1 : 0,
+           st.hw_limit_4g_rejected ? 1 : 0, st.hw_limit_5g_rejected ? 1 : 0,
+           st.gain_cap_rejected ? 1 : 0);
+}
+
+static bool parse_i32_kv(const char *tok, const char *key, int32_t *out)
+{
+    size_t klen = strlen(key);
+    if (strncmp(tok, key, klen) != 0 || tok[klen] != '=') {
+        return false;
+    }
+    const char *val = tok + klen + 1;
+    if (*val == '\0') {
+        return false;
+    }
+    char *end = NULL;
+    long v = strtol(val, &end, 10);
+    if (end == val || *end != '\0') {
+        return false;
+    }
+    *out = (int32_t)v;
+    return true;
+}
+
+static void cmd_usdr_tx(char *args)
+{
+    uint32_t freq = 0U;
+    const char *wf_str = "cw";
+    int32_t tone_khz = 1000;
+    uint32_t gain = 0U;
+    uint32_t rate = 80U;
+    uint32_t samples = 4096U;
+    uint32_t bursts = 20U;
+    uint32_t shielded = 0U;
+
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "freq", &freq)) continue;
+        if (parse_str_kv(tok, "wf", &wf_str)) continue;
+        if (parse_i32_kv(tok, "tone_khz", &tone_khz)) continue;
+        if (parse_u32_kv(tok, "gain", &gain)) continue;
+        if (parse_u32_kv(tok, "rate", &rate)) continue;
+        if (parse_u32_kv(tok, "samples", &samples)) continue;
+        if (parse_u32_kv(tok, "bursts", &bursts)) continue;
+        if (parse_u32_kv(tok, "shielded", &shielded)) continue;
+        replyf("UERR code=EINVAL msg=bad_usdr_tx_arg:%s\n", tok);
+        return;
+    }
+    sdr_tx_waveform_t wf = SDR_TX_WF_CW;
+    if (!sdr_tx_parse_waveform(wf_str, &wf) || shielded > 1U) {
+        replyf("UERR code=EINVAL msg=bad_usdr_tx_arg\n");
+        return;
+    }
+    sdr_tx_params_t p = {
+        .freq_mhz = freq,
+        .waveform = wf,
+        .tone_khz = tone_khz,
+        .gain_step = gain,
+        .rate_msps = rate,
+        .samples = samples,
+        .bursts = bursts,
+        .shielded = (shielded == 1U),
+    };
+    sdr_tx_result_t r;
+    (void)sdr_tx_run(&p, &r);
+    replyf("USDR_TX ok=%d lease_id=%" PRIu32 " freq=%" PRIu32 " wf=%s gain=%" PRIu32
+           " rate=%" PRIu32 " samples=%" PRIu32 " bursts=%" PRIu32 " bursts_done=%" PRIu32
+           " pll_ok=%d crc32=%08" PRIx32 " tx_us=%" PRId64
+           " guard_ok=%d step=%s err=%d\n",
+           r.ok ? 1 : 0, r.lease_id, r.freq_mhz, sdr_tx_waveform_name(r.waveform),
+           r.gain_step, r.rate_msps, r.samples, r.bursts_requested, r.bursts_done,
+           r.pll_ok ? 1 : 0, r.crc32, r.tx_us,
+           r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
 }
 
 static void cmd_uwifi_active(char *args)
@@ -2010,6 +2124,12 @@ static void handle_line(char *line)
         cmd_uwifi_join(args);
     } else if (strcmp(line, "UBLE_ADV") == 0) {
         cmd_uble_adv(args);
+    } else if (strcmp(line, "USDR_TX_CAPS") == 0) {
+        cmd_usdr_tx_caps();
+    } else if (strcmp(line, "USDR_TX_SELFTEST") == 0) {
+        cmd_usdr_tx_selftest();
+    } else if (strcmp(line, "USDR_TX") == 0) {
+        cmd_usdr_tx(args);
     } else if (strcmp(line, "USCHED_SELFTEST") == 0) {
         cmd_usched_selftest();
     } else if (strcmp(line, "USCHED") == 0) {

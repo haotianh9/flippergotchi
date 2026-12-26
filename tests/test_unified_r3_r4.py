@@ -194,16 +194,20 @@ class TestR4DspAndObservation(unittest.TestCase):
 
     def test_zero_tx_symbols_and_guard_assertions(self) -> None:
         forbidden = (
-            "force_tx_gain",
-            "rom_pbus_xpd_tx_on",
             "esp_wifi_80211_tx",
             "esp_sdr_dac_",
             "esp_sdr_tx_",
         )
+        sdr_tx_only = ("force_tx_gain", "rom_pbus_xpd_tx_on")
         for path in UNIFIED.rglob("*.c"):
             text = path.read_text(encoding="utf-8")
             for sym in forbidden:
                 self.assertNotIn(sym, text, f"forbidden TX symbol {sym} in {path}")
+            for sym in sdr_tx_only:
+                if sym in text:
+                    self.assertEqual(path.name, "sdr_tx.c", f"{sym} only allowed in sdr_tx.c, found in {path}")
+                    self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE", text)
+                    self.assertIn("fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)", text)
             if "esp_wifi_connect" in text:
                 self.assertIn("CONFIG_FG_LAB_TX_ENABLE", text)
                 self.assertIn("fg_tx_gate_check(", text)

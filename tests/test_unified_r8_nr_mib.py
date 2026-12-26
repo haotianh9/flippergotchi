@@ -14,11 +14,13 @@ NR_SYNC = UNIFIED / "components" / "nr_sync"
 CELL_PSS = UNIFIED / "components" / "cell_pss"
 
 FORBIDDEN_TX_SUBSTRINGS = (
-    "force_tx_gain",
-    "rom_pbus_xpd_tx_on",
     "esp_wifi_80211_tx",
     "esp_sdr_dac_",
     "esp_sdr_tx_",
+)
+SDR_TX_ONLY_SUBSTRINGS = (
+    "force_tx_gain",
+    "rom_pbus_xpd_tx_on",
 )
 # Matches any mutable static array (rejects non-const static arrays of any numeric type).
 MUTABLE_STATIC_ARRAY_RE = re.compile(
@@ -72,7 +74,7 @@ class TestR8NrMibContractAndParity(unittest.TestCase):
 
     def test_cli_wired_and_zero_forbidden_tx(self) -> None:
         main_c = (UNIFIED / "main" / "app_main.c").read_text(encoding="utf-8")
-        self.assertIn("fw=unified-r9-2", main_c)
+        self.assertIn("fw=unified-r9-3", main_c)
         self.assertIn('"UNR_MIB_SELFTEST"', main_c)
         for field in ("mib0_ok=", "mib1_ok=", "mib2_ok=", "neg_pci_ok=", "neg_crc_ok="):
             self.assertIn(field, main_c)
@@ -80,6 +82,11 @@ class TestR8NrMibContractAndParity(unittest.TestCase):
             txt = path.read_text(encoding="utf-8")
             for sym in FORBIDDEN_TX_SUBSTRINGS:
                 self.assertNotIn(sym, txt, f"forbidden TX substring {sym} in {path}")
+            for sym in SDR_TX_ONLY_SUBSTRINGS:
+                if sym in txt:
+                    self.assertEqual(path.name, "sdr_tx.c", f"{sym} only allowed in sdr_tx.c, found in {path}")
+                    self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE", txt)
+                    self.assertIn("fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)", txt)
 
     def test_python_reference_selftest_passes(self) -> None:
         report = nr_mib_vectors.run_selftest()

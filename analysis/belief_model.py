@@ -68,6 +68,7 @@ ACTION_CLASS = {
     "ESPPwr": APSCAN,  # utility: cycle ESP32 5V OTG rail
     "LabArm": APSCAN,  # utility: arm fail-closed Lab TX safety gate (30s)
     "LabDisarm": APSCAN,  # utility: disarm fail-closed Lab TX safety gate
+    "SDRTx": APSCAN,  # active contained-lab SDR DAC TX trial
     "APScan": APSCAN,
     "Beacon": BEACON,
     "Packet": PACKET,

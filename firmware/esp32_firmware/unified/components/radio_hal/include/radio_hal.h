@@ -27,6 +27,7 @@ typedef enum {
     RADIO_OWNER_WIFI_RX = 1,
     RADIO_OWNER_SDR_RX = 2,
     RADIO_OWNER_BLE_RX = 3,
+    RADIO_OWNER_SDR_TX = 4,
 } radio_owner_t;
 
 typedef struct {
@@ -44,6 +45,7 @@ typedef struct {
     uint32_t wifi_leases;
     uint32_t sdr_leases;
     uint32_t ble_leases;
+    uint32_t sdr_tx_leases;
     uint32_t overlap_rejects;
     uint32_t fault_count;
     uint32_t cleanup_count;

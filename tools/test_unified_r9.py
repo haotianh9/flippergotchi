@@ -53,6 +53,9 @@ R9_KV_PREFIXES = (
     "UNR_E2E_SELFTEST",
     "UCELL_SWEEP",
     "CELL_SWEEP_CH",
+    "USDR_TX_CAPS",
+    "USDR_TX_SELFTEST",
+    "USDR_TX",
     "UERR",
 )
 
@@ -88,6 +91,16 @@ def parse_r9_line(line: str) -> tuple[str, dict[str, Any]] | None:
     if text.startswith("FGLAB ERR "):
         code = text[len("FGLAB ERR ") :].strip().split()[0]
         return "FGLAB_ERR", {"code": code}
+    if text.startswith("FGSDR TX ERR "):
+        code = text[len("FGSDR TX ERR ") :].strip().split()[0]
+        return "FGSDR_TX", {"ok": 0, "err_code": code}
+    if text.startswith("FGSDR TX "):
+        fields_t: dict[str, Any] = {"ok": 1}
+        for tok in text.split()[2:]:
+            if ":" in tok:
+                k, v = tok.split(":", 1)
+                fields_t[k.lower()] = _coerce_value(v)
+        return "FGSDR_TX", fields_t
     if text.startswith("WIFI_EVENT ") or text.startswith("WIFI_STATUS ") or text.startswith("RSSI_LINK "):
         parts_w = text.split()
         cmd_w = parts_w[0]
@@ -189,12 +202,21 @@ def evaluate_r9_session(
             bool(utx_tests) and all(t.get("ok") == 1 for t in utx_tests),
             f"utx_selftest count={len(utx_tests)}",
         )
-        _check(
-            res,
-            "utx_boot_disarmed",
-            bool(utx_st) and utx_st[0].get("armed") == 0,
-            f"first UTX_STATUS={utx_st[0] if utx_st else None}",
-        )
+        boot_auto_arm = bool(utx_st) and utx_st[0].get("auto_arm") == 1
+        if boot_auto_arm:
+            _check(
+                res,
+                "utx_boot_disarmed",
+                utx_st[0].get("armed") == 1 and utx_st[0].get("auto_arm") == 1,
+                f"expected Lab auto-arm boot armed=1 auto_arm=1, got {utx_st[0]}",
+            )
+        else:
+            _check(
+                res,
+                "utx_boot_disarmed",
+                bool(utx_st) and utx_st[0].get("armed") == 0,
+                f"first UTX_STATUS={utx_st[0] if utx_st else None}",
+            )
         fgscan_disarmed = any(e.get("code") == "TX_DISARMED" for e in fgscan_errs)
         uwifi_disarmed = any(w.get("ok") == 0 for w in uwifi_act)
         uble_disarmed = any(b.get("ok") == 0 for b in uble_adv)
@@ -322,6 +344,7 @@ def evaluate_r9_session(
         "join_tx_disarmed_count": sum(
             1 for e in wifi_events if e.get("detail") == "TX_DISARMED"
         ),
+        "boot_auto_arm": bool(utx_st) and utx_st[0].get("auto_arm") == 1,
     }
     res.passed = not res.failures
     return res
@@ -348,6 +371,7 @@ def run_live(
     out_path: Path | None,
     *,
     include_cell_e2e: bool = True,
+    restore_auto: bool = False,
 ) -> R9Evaluation:
     """Run basic live R9 verification over UART (pyserial loaded lazily)."""
     import serial  # type: ignore[import-not-found]
@@ -358,10 +382,24 @@ def run_live(
         ser.flush()
         time.sleep(0.2)
         ser.reset_input_buffer()
-        commands = [
-            ("UINFO", 1.0),
-            ("UTX_SELFTEST", 2.0),
-            ("UTX_STATUS", 1.0),
+        raw_lines.extend(_send_cmd(ser, "UINFO", 1.0))
+        raw_lines.extend(_send_cmd(ser, "UTX_SELFTEST", 2.0))
+        init_st_lines = _send_cmd(ser, "UTX_STATUS", 1.0)
+        raw_lines.extend(init_st_lines)
+
+        init_recs = parse_r9_transcript(init_st_lines)
+        is_auto_arm = any(
+            c == "UTX_STATUS" and f.get("auto_arm") == 1 for c, f in init_recs
+        )
+        commands: list[tuple[str, float]] = []
+        if is_auto_arm:
+            # Verify automatic TX works immediately without UTX_ARM, then disarm!
+            commands.extend([
+                ("UBLE_ADV ms=1000", 3.0),
+                ("UTX_DISARM", 1.0),
+                ("UTX_STATUS", 1.0),
+            ])
+        commands.extend([
             ("fgscan -type active", 2.0),
             ("UWIFI_ACTIVE", 2.0),
             ("UBLE_ADV ms=1000", 2.0),
@@ -375,7 +413,7 @@ def run_live(
             ("UTX_STATUS", 1.0),
             ("USCHED_SELFTEST", 2.0),
             ("USCHED policy=rr budget_ms=15000 profile=4service", 22.0),
-        ]
+        ])
         if include_cell_e2e:
             commands.extend([
                 ("ULTE_E2E_SELFTEST", 5.0),
@@ -384,6 +422,8 @@ def run_live(
                 ("UCELL_SWEEP rat=nr bursts=2", 18.0),
                 ("join -s test -p test", 2.0),
             ])
+        if is_auto_arm and restore_auto:
+            commands.append(("UTX_ARM confirm=1 auto=1", 1.0))
         for cmd, wait_s in commands:
             raw_lines.extend(_send_cmd(ser, cmd, wait_s))
 
@@ -404,10 +444,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-lab-tx", action="store_true", help="Skip Lab TX gate checks (Field build).")
     parser.add_argument("--no-sched", action="store_true", help="Skip USCHED checks.")
     parser.add_argument("--require-cell-e2e", action="store_true", help="Require R9-2 LTE/NR E2E selftests and UCELL_SWEEP.")
+    parser.add_argument("--restore-auto", action="store_true", help="Re-enable Lab auto-arm at end of live run.")
     args = parser.parse_args(argv)
 
     if args.port:
-        ev = run_live(args.port, args.baud, args.out, include_cell_e2e=True)
+        ev = run_live(
+            args.port,
+            args.baud,
+            args.out,
+            include_cell_e2e=True,
+            restore_auto=args.restore_auto,
+        )
     elif args.log:
         lines: list[str] = []
         for path in args.log:

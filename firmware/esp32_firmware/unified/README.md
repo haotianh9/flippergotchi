@@ -2,8 +2,8 @@
 
 Single-image **ESP-IDF 6.1.1** runtime combining passive Wi-Fi/CSI, raw-IQ RX SDR, BLE 5.0 observer, clean-room LTE/5G NR sync & MIB decoders, shared DSP/observation ring, and Flipper Zero compatibility over UART0 (`115200` baud) with automatic resource arbitration and **no routine reboot or firmware switching**.
 
-- **Current deployed baseline (`fw=unified-r9-2` Lab TX-gated BLE):** `C:\fg\b_unified_s3_r9_lab` — **`858,800 B`**, SHA-256 `b56e06f6d5f61c2037665b2090f60e459e78a9721e5c676af0fa69e819bcc0a2`, `DIRAM=107,629 B` (`31.49%`), `_bss_end` margin `56,032 B`, `no_tx: PASS [LAB]`. **Live M20:** zero-touch `230400` full flash, **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`)**, **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`)**, 9-ch LTE/NR `UCELL_SWEEP`, disarmed `join` `TX_DISARMED`, **`test_unified_r9.py --require-cell-e2e` 14/14**, **`test_unified_r7.py --cell --lab-tx` 14/14**, **10-min continuous soak (`15` cycles, `0 B` net heap delta, `0` ramp/guard/cmd fails; 11/12 — honest `heap_int_min=26,244 B` transient watermark)** ([M20 report](../../../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md), [M19 report](../../../experiments/sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md)).
-- **Field RX-only sibling (`BLE:1`, `lab_tx=0`):** `C:\fg\b_unified_s3_r9_ble` — **`839,472 B`**, SHA-256 `27c62cb8c28d7af309fe61b87a4404ccaa93332c010b738015d37b2647605bcc`, `DIRAM=107,613 B` (`31.49%`), `_bss_end` margin `56,048 B`, `no_tx: PASS`.
+- **Current deployed baseline (`fw=unified-r9-3` Lab, `auto_tx=1`):** `C:\fg\b_unified_s3_r9_lab` — **`864,816 B`**, SHA-256 `6d681bca7eddb50deb9eeae0e406fe8c42f94b842f14cf2271932ead109f40e1`, `DIRAM=107,629 B` (`31.49%`), `_bss_end` margin `56,032 B`, `no_tx: PASS [LAB+SDR_TX]`. **Live M21:** zero-touch `230400` flash, `manifest.json` 6/6 MD5 w/ FAP `493659A4...` (`141,456 B`), clean-room SDR DAC TX (`1842–2700 MHz`), 5/5 rejects, 5/5 live `2437 MHz gain=0` waveforms (`1082–1085 us`), **two-board S3→S2 (`COM11`)**, **`r9` 14/14**, **`r7` 14/14**, **5/5 native `SDRTx`** ([M21 report](../../../experiments/sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md), [M20 report](../../../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md)). Follow-ups: `sdr_tx_selftest()` clears `auto_arm`, `_s2_spec_peak()` syntax (`10/11`).
+- **Field explicit-arm sibling (`BLE:1`, `auto_tx=0`, boots `DISARMED`):** `C:\fg\b_unified_s3_r9_ble` — **`861,168 B`**, SHA-256 `a205163839681a4728bc2a0110dbcda80943422efb2595885e15822e59ccb0ed`, `DIRAM=107,629 B` (`31.49%`), `_bss_end` margin `56,032 B`, `no_tx: PASS [LAB+SDR_TX]`.
 - **Campaign closeout:** [R0–R9 campaign summary](../../../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 
 The [nine optional upstream developer references](../../../vendor/README.md) include newmodem/nrwave as an equal peer; no reference checkout is intended to be required to build the public S3 candidate. No nrwave Rust library is linked in the current runtime. See [code provenance and license review](../../../THIRD_PARTY_NOTICES.md) for actual use and remaining obligations.
@@ -15,7 +15,7 @@ The [nine optional upstream developer references](../../../vendor/README.md) inc
 | `components/radio_hal/` | Exclusive radio lease arbitration, owner state machine, and clean release/recovery |
 | `components/radio_kernel/` | R3 task/queue kernel and R9 scheduler policy engine (zero-heap core) |
 | `components/wifi_rx/` | Public-IDF Wi-Fi promiscuous RX, beacon/raw capture, passive CSI (`CSI_SUM`, `0x6001cd0c` guard); lab-gated active scan/STA join when `CONFIG_FG_LAB_TX_ENABLE=y` |
-| `components/sdr_rx/` | Raw-IQ burst RX, spectrum/power/snapshot, and `radio_guard.ld` dump-bank linker assertions |
+| `components/sdr_rx/` | Raw-IQ burst RX, spectrum/power/snapshot, `radio_guard.ld` dump-bank linker assertions, and clean-room fail-closed SDR DAC TX (`sdr_tx.{h,c}`, `1842–2700 MHz`, `FG_TX_SCOPE_SDR_TX`) |
 | `components/ble_rx/` | NimBLE passive observer (`BLE_SUM`, `CONFIG_BT_NIMBLE_SECURITY_ENABLE=n` — zero IDF patches); lab-gated non-connectable beacon when `CONFIG_FG_LAB_TX_ENABLE=y` |
 | `components/dsp/` | R4 shared FFT/window/power DSP primitives |
 | `components/observation/` | R4 structured `obs_v1` observation records and ring buffer |
@@ -52,7 +52,7 @@ pwsh tools/build_unified_s3.ps1 -Ble
    - `ASSERT(_data_end <= 0x3fcb0000, ...)`
    - `ASSERT(_bss_end <= 0x3fcb0000, ...)`
 2. **Post-build symbol gate (`no_tx.cmake`):**
-   Runs `nm` on the linked ELF after every build (`-DFG_LAB_TX`). Raw SDR DAC TX (`esp_sdr_dac_*`, `esp_sdr_tx_*`, `force_tx_gain`, `rom_pbus_xpd_tx_on`) and raw 802.11 injection (`esp_wifi_80211_tx`) are **always forbidden in every profile**. Field RX-only builds additionally forbid `esp_wifi_connect`, `ble_gap_adv_start`, `ble_gap_ext_adv_start`, and `ble_gap_connect`. Lab builds (`no_tx: PASS [LAB]`) still forbid `ble_gap_ext_adv_start`/`ble_gap_connect` and assert `fg_tx_gate_arm` and `fg_tx_gate_check` are linked.
+   Runs `nm` on the linked ELF after every build (`-DFG_LAB_TX`, `-DFG_LAB_SDR_TX`). Raw 802.11 injection (`esp_wifi_80211_tx`), `ble_gap_ext_adv_start`, `ble_gap_connect`, and ungated upstream `esp_sdr_dac_*`/`esp_sdr_tx_*` are **always forbidden in every profile**. `unified-r9-3` builds compile fail-closed TX + clean-room `sdr_tx_run` (`no_tx: PASS [LAB+SDR_TX]`, asserting `fg_tx_gate_arm`/`fg_tx_gate_check`/`sdr_tx_run` linked); Field builds (`CONFIG_FG_LAB_TX_AUTO_ARM=n`) boot `DISARMED` (`auto_tx=0`), while Lab builds (`CONFIG_FG_LAB_TX_AUTO_ARM=y`) boot `AUTO-ARMED` (`auto_tx=1`, preserved across routine `stopscan`).
 
 ## Console Command Reference (`UART0 @ 115200`)
 
@@ -63,7 +63,7 @@ pwsh tools/build_unified_s3.ps1 -Ble
 - **Kernel / DSP / observation:** `UTASK`, `UTASK_SELFTEST`, `UDSP_SELFTEST`, `UOBS`, `UOBS_SELFTEST`
 - **BLE observer:** `UBLE`
 - **Cellular RX & selftests:** `ULTE_PSS_SELFTEST`, `ULTE_CELL_SELFTEST`, `ULTE_MIB_SELFTEST`, `ULTE_SCAN`, `UNR_SYNC_SELFTEST`, `UNR_MIB_SELFTEST`, `UNR_SCAN`
-- **Lab TX & R9 scheduler (`unified-r9-1` / `unified-r9-2`):** `UTX_STATUS`, `UTX_ARM`, `UTX_DISARM`, `UTX_SELFTEST`, `UWIFI_ACTIVE`, `UWIFI_JOIN`, `UBLE_ADV`, `USCHED_SELFTEST`, `USCHED` (plus R9-2 `ULTE_E2E_SELFTEST`, `UNR_E2E_SELFTEST`, `UCELL_SWEEP`) and Flipper-compat `fglab status|arm|disarm`, `fgscan -type active`, `fgcell sweep lte|nr [bursts]`, `join -s <ssid> [-p <pass>]`
+- **Lab TX & R9 scheduler (`unified-r9-1` / `unified-r9-2` / `unified-r9-3`):** `UTX_STATUS`, `UTX_ARM`, `UTX_DISARM`, `UTX_SELFTEST`, `UWIFI_ACTIVE`, `UWIFI_JOIN`, `UBLE_ADV`, `USCHED_SELFTEST`, `USCHED` (plus R9-2 `ULTE_E2E_SELFTEST`, `UNR_E2E_SELFTEST`, `UCELL_SWEEP`; R9-3 `USDR_TX_CAPS`, `USDR_TX_SELFTEST`, `USDR_TX`) and Flipper-compat `fglab status|arm|disarm`, `fgscan -type active`, `fgcell sweep lte|nr [bursts]`, `fgsdr tx [freq] [wf] [gain] [bursts]`, `join -s <ssid> [-p <pass>]`
 
 ### Flipper Compatibility Commands (`components/flipper_compat/flipper_compat.c`)
 

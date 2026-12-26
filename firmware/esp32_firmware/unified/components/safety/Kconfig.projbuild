@@ -1,11 +1,31 @@
 menu "FlipperGotchi Safety"
     config FG_LAB_TX_ENABLE
-        bool "Enable lab-only fail-closed TX gate (standard public-IDF Wi-Fi/BLE only)"
+        bool "Enable fail-closed TX gate (strictly RX-only at boot; TX only when armed+commanded)"
+        default y
+        help
+            Compiles the fail-closed runtime arming gate (fg_tx_gate) and standard
+            public ESP-IDF lab TX services (active Wi-Fi scan, STA join, and
+            non-connectable BLE test beacon). Boots strictly RX-only (armed=0,
+            scope=none). Raw 802.11 injection remains forbidden in all profiles.
+
+    config FG_LAB_SDR_TX_ENABLE
+        bool "Enable fail-closed ESP32-S3 SDR DAC TX (1842-2700 MHz only)"
+        depends on FG_LAB_TX_ENABLE
+        default y
+        help
+            Compiles the clean-room, bounded ESP32-S3 DAC TX adapter (sdr_tx)
+            gated by FG_TX_SCOPE_SDR_TX, hardware PLL lock check, ISM/shielded
+            policy, and low-power TX gain caps (<=6 ISM, <=3 shielded OOB).
+            4 GHz / 5 GHz bands are physically unsupported by ESP32-S3 silicon.
+
+    config FG_LAB_TX_AUTO_ARM
+        bool "Auto-arm TX gate at boot in lab builds"
+        depends on FG_LAB_TX_ENABLE
         default n
         help
-            Enables the runtime fail-closed arming gate (fg_tx_gate) and standard
-            public ESP-IDF lab TX services (active Wi-Fi scan, STA join, and
-            non-connectable BLE test beacon). Raw SDR DAC TX and raw 802.11
-            frame injection remain strictly forbidden in all profiles.
-            Leave disabled (n) for standard receive-only field builds.
+            When enabled (lab bench builds only), fg_tx_gate_init() boots with
+            TX gate armed across all scopes (auto_arm_active=1) so authorized
+            bench TX commands run without explicit arming. Routine "stop" calls
+            preserve lab auto-arm; manual/fault disarm always closes the gate.
+            Leave disabled (default n) for field builds so boot is DISARMED.
 endmenu

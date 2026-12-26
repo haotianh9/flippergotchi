@@ -24,6 +24,7 @@ typedef enum {
     FlipperGotchiTelemetryKindCapabilities,
     FlipperGotchiTelemetryKindBleSummary,
     FlipperGotchiTelemetryKindCellSummary,
+    FlipperGotchiTelemetryKindSdrTxSummary,
 } FlipperGotchiTelemetryKind;
 
 typedef struct {
@@ -58,6 +59,12 @@ typedef struct {
     int cell_papr_x10;
     int cell_corr_x1000;
     uint32_t cell_bursts;
+    uint32_t sdr_tx_freq_mhz;
+    char sdr_tx_wf[16];
+    uint32_t sdr_tx_gain;
+    uint32_t sdr_tx_bursts;
+    bool sdr_tx_pll_ok;
+    long long sdr_tx_us;
     bool session_active;
     char status[FLIPPERGOTCHI_TELEMETRY_STATUS_SIZE];
     char detail[FLIPPERGOTCHI_TELEMETRY_DETAIL_SIZE];

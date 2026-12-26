@@ -10,11 +10,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 UNIFIED = ROOT / "firmware" / "esp32_firmware" / "unified"
 
 FORBIDDEN_TX_SUBSTRINGS = (
-    "force_tx_gain",
-    "rom_pbus_xpd_tx_on",
     "esp_wifi_80211_tx",
     "esp_sdr_dac_",
     "esp_sdr_tx_",
+)
+SDR_TX_ONLY_SUBSTRINGS = (
+    "force_tx_gain",
+    "rom_pbus_xpd_tx_on",
 )
 MUTABLE_STATIC_ARRAY_RE = re.compile(
     r"static\s+(?!const\b)(?:float|double|uint32_t|int32_t|uint16_t|int16_t|uint8_t|int8_t)\s+\w+\s*\["
@@ -43,7 +45,7 @@ class TestR8CellCompatContract(unittest.TestCase):
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:0 LTE_RX:0 FLAGS:CSI,SDR", fc_c)
         self.assertIn("FGRADIO ERR MODE_UNSUPPORTED", fc_c)
 
-        self.assertIn("fw=unified-r9-2", main_c)
+        self.assertIn("fw=unified-r9-3", main_c)
         self.assertIn("fc_cell_scan_bridge", main_c)
         self.assertIn("fc_cell_selftest_bridge", main_c)
 
@@ -52,6 +54,11 @@ class TestR8CellCompatContract(unittest.TestCase):
             txt = path.read_text(encoding="utf-8")
             for sym in FORBIDDEN_TX_SUBSTRINGS:
                 self.assertNotIn(sym, txt, f"forbidden TX substring {sym} in {path}")
+            for sym in SDR_TX_ONLY_SUBSTRINGS:
+                if sym in txt:
+                    self.assertEqual(path.name, "sdr_tx.c", f"{sym} only allowed in sdr_tx.c, found in {path}")
+                    self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE", txt)
+                    self.assertIn("fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)", txt)
         for comp in ("cell_pss", "nr_sync"):
             for path in (UNIFIED / "components" / comp).glob("*.c"):
                 self.assertIsNone(

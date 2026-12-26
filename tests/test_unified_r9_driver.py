@@ -128,6 +128,53 @@ class TestUnifiedR9Driver(unittest.TestCase):
         self.assertFalse(ev_bad.passed)
         self.assertFalse(ev_bad.checks["lte_e2e_selftest_ok"])
 
+    def test_r9_3_sdr_tx_records_and_compat(self) -> None:
+        r9_3_lines = [
+            l.replace("fw=unified-r9-0", "fw=unified-r9-3") for l in SAMPLE_LINES
+        ] + [
+            "  < USDR_TX_CAPS enabled=1 freq_min=1842 freq_max=2700 bands_4ghz_5ghz_hw_supported=0",
+            "  < USDR_TX_SELFTEST ok=1",
+            "  < USDR_TX ok=1 freq=2437 wf=cw gain=0 bursts=20 bursts_done=20 pll_ok=1 guard_ok=1",
+            "  < FGSDR TX ERR TX_DISARMED",
+            "  < FGSDR TX FREQ:2437 WF:cw GAIN:0 BURSTS:20 PLL:1 TX_US:1024",
+        ]
+        recs = r9.parse_r9_transcript(r9_3_lines)
+        cmds = [c for c, _ in recs]
+        for expected in ("USDR_TX_CAPS", "USDR_TX_SELFTEST", "USDR_TX", "FGSDR_TX"):
+            self.assertIn(expected, cmds)
+        ev = r9.evaluate_r9_session(recs)
+        self.assertTrue(ev.passed, ev.failures)
+
+    def test_lab_auto_arm_boot_and_disarm_flow(self) -> None:
+        auto_lines = [
+            "  < UINFO fw=unified-r9-3 target=esp32s3 idf=v6.1.1 rx_only=0 lab_tx=1 sdr_tx=1 auto_tx=1 ble=1 boot_id=aabbccdd",
+            "  < UTX_SELFTEST ok=1 boot_disarmed=1 bad_args=1 wrong_scope=1 expiry=1 manual_disarm=1 fault_disarm=1",
+            "  < UTX_STATUS build_enabled=1 armed=1 auto_arm=1 scope=all scope_mask=0x0f remaining_ms=0 arm_count=0 disarm_count=0 deny_count=0 expiry_count=0 reason=lab_auto",
+            "  < UBLE_ADV ok=1 enabled=1 lease_id=1 ms=1000 elapsed_us=1012000 guard_ok=1 step=ok err=0",
+            "  < UTX_DISARM ok=1",
+            "  < UTX_STATUS build_enabled=1 armed=0 auto_arm=0 scope=none scope_mask=0x00 remaining_ms=0 arm_count=0 disarm_count=1 deny_count=0 expiry_count=0 reason=manual",
+            "  < FGSCAN ERR TX_DISARMED",
+            "  < UWIFI_ACTIVE ok=0 lease_id=0 channel=0 ap_count=0 elapsed_us=12 guard_ok=1 step=tx_gate err=259",
+            "  < UTX_ARM ok=1 scope=wifi_scan ms=15000 err=0",
+            "  < FGSCAN RESULT TYPE:ACTIVE SSID:SYNTH_TEST_AP BSSID:02:00:00:00:00:01 CH:6 RSSI:-50",
+            "  < UWIFI_ACTIVE ok=1 lease_id=2 channel=0 ap_count=1 elapsed_us=1800000 guard_ok=1 step=ok err=0",
+            "  < UTX_STATUS build_enabled=1 armed=0 auto_arm=0 scope=none scope_mask=0x00 remaining_ms=0 arm_count=1 disarm_count=2 deny_count=2 expiry_count=0 reason=stop",
+            "  < USCHED_SELFTEST ok=1 parse=1 rr=1 edf=1 ucb=1 deadline=1",
+            "  < USCHED ok=1 policy=edf profile=4service budget_ms=15000 elapsed_ms=15010 steps=13 dwell_ms=14250 overhead_ms=760 duty_pct_x10=949 ov_pct_x10=50 misses=0 utility_x100=13100 ramp_hits=0 heap_delta=0 guard_ok=1",
+        ]
+        ev = r9.evaluate_r9_session(r9.parse_r9_transcript(auto_lines))
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertTrue(ev.summary["boot_auto_arm"])
+        self.assertTrue(ev.checks["utx_boot_disarmed"])
+
+        # Auto-arm build that wrongly boots armed=0 fails the check.
+        bad_auto = [
+            l.replace("armed=1 auto_arm=1", "armed=0 auto_arm=1") for l in auto_lines
+        ]
+        ev_bad = r9.evaluate_r9_session(r9.parse_r9_transcript(bad_auto))
+        self.assertFalse(ev_bad.passed)
+        self.assertFalse(ev_bad.checks["utx_boot_disarmed"])
+
 
 if __name__ == "__main__":
     unittest.main()

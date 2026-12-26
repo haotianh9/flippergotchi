@@ -38,6 +38,7 @@
 
 #include "ble_rx.h"
 #include "fg_tx_gate.h"
+#include "sdr_tx.h"
 #include "fg_dsp.h"
 #include "obs.h"
 #include "radio_hal.h"
@@ -986,9 +987,24 @@ bool flipper_compat_handle_line(char *line)
             }
             fg_tx_gate_status_t st;
             fg_tx_gate_get_status(&st);
-            fc_replyf("FGLAB ENABLED:%d ARMED:%d SCOPE:%s\n",
+            fc_replyf("FGLAB ENABLED:%d ARMED:%d AUTO:%d SCOPE:%s\n",
                       st.build_enabled ? 1 : 0, st.armed ? 1 : 0,
+                      st.auto_arm_active ? 1 : 0,
                       fg_tx_gate_scope_name(st.scope_mask));
+            fc_write_str("FGRADIO DONE STATUS:OK\n");
+            return true;
+        }
+        if (strcmp(sub, "auto") == 0) {
+            if (strtok_r(NULL, " \t", &save) != NULL) {
+                fc_write_str("FGLAB ERR ARG\n");
+                return true;
+            }
+            esp_err_t aerr = fg_tx_gate_set_lab_auto(1U);
+            if (aerr == ESP_ERR_NOT_SUPPORTED) {
+                fc_write_str("FGLAB ERR TX_DISABLED\n");
+                return true;
+            }
+            fc_write_str("FGLAB AUTO SCOPE:all\n");
             fc_write_str("FGRADIO DONE STATUS:OK\n");
             return true;
         }
@@ -1187,6 +1203,72 @@ bool flipper_compat_handle_line(char *line)
             samples = (uint32_t)strtoul(line + 15, NULL, 10);
         }
         fc_handle_fgsdr_snapshot(samples);
+        return true;
+    }
+    if (strncmp(line, "fgsdr tx", 8) == 0 && (line[8] == '\0' || line[8] == ' ')) {
+        uint32_t freq = 2437U;
+        sdr_tx_waveform_t wf = SDR_TX_WF_CW;
+        uint32_t gain = 0U;
+        uint32_t bursts = 20U;
+        char *save = NULL;
+        char *tok_f = strtok_r(line + 8, " \t", &save);
+        if (tok_f != NULL) {
+            char *end = NULL;
+            unsigned long v = strtoul(tok_f, &end, 10);
+            if (end == tok_f || *end != '\0') { fc_write_str("FGSDR TX ERR ARG\n"); return true; }
+            freq = (uint32_t)v;
+        }
+        char *tok_w = strtok_r(NULL, " \t", &save);
+        if (tok_w != NULL && !sdr_tx_parse_waveform(tok_w, &wf)) {
+            fc_write_str("FGSDR TX ERR ARG\n");
+            return true;
+        }
+        char *tok_g = strtok_r(NULL, " \t", &save);
+        if (tok_g != NULL) {
+            char *end = NULL;
+            unsigned long v = strtoul(tok_g, &end, 10);
+            if (end == tok_g || *end != '\0') { fc_write_str("FGSDR TX ERR ARG\n"); return true; }
+            gain = (uint32_t)v;
+        }
+        char *tok_b = strtok_r(NULL, " \t", &save);
+        if (tok_b != NULL) {
+            char *end = NULL;
+            unsigned long v = strtoul(tok_b, &end, 10);
+            if (end == tok_b || *end != '\0') { fc_write_str("FGSDR TX ERR ARG\n"); return true; }
+            bursts = (uint32_t)v;
+        }
+        if (strtok_r(NULL, " \t", &save) != NULL) {
+            fc_write_str("FGSDR TX ERR ARG\n");
+            return true;
+        }
+        sdr_tx_params_t p = {
+            .freq_mhz = freq,
+            .waveform = wf,
+            .tone_khz = 1000,
+            .gain_step = gain,
+            .rate_msps = 80U,
+            .samples = 4096U,
+            .bursts = bursts,
+            .shielded = false,
+        };
+        sdr_tx_result_t tr = {0};
+        (void)sdr_tx_run(&p, &tr);
+        if (!tr.ok) {
+            const char *st = tr.step ? tr.step : "fail";
+            const char *code = "FAIL";
+            if (strcmp(st, "build_disabled") == 0) code = "TX_DISABLED";
+            else if (strcmp(st, "tx_gate") == 0) code = "TX_DISARMED";
+            else if (strcmp(st, "freq_hw_limit") == 0) code = "HW_LIMIT";
+            else if (strcmp(st, "shielded_required") == 0) code = "SHIELDED_REQ";
+            else if (strcmp(st, "gain_limit") == 0) code = "GAIN_LIMIT";
+            fc_replyf("FGSDR TX ERR %s\n", code);
+            return true;
+        }
+        fc_replyf("FGSDR TX FREQ:%" PRIu32 " WF:%s GAIN:%" PRIu32 " BURSTS:%" PRIu32
+                  " PLL:%d TX_US:%" PRId64 "\n",
+                  tr.freq_mhz, sdr_tx_waveform_name(tr.waveform), tr.gain_step,
+                  tr.bursts_done, tr.pll_ok ? 1 : 0, tr.tx_us);
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
         return true;
     }
     if (strncmp(line, "fgsdr", 5) == 0 && (line[5] == '\0' || line[5] == ' ')) {

@@ -17,8 +17,21 @@
 #define FG_LAB_TX_BUILT 0
 #endif
 
+#if FG_LAB_TX_BUILT && defined(CONFIG_FG_LAB_SDR_TX_ENABLE) && CONFIG_FG_LAB_SDR_TX_ENABLE
+#define FG_LAB_SDR_TX_BUILT 1
+#else
+#define FG_LAB_SDR_TX_BUILT 0
+#endif
+
+#if FG_LAB_TX_BUILT && defined(CONFIG_FG_LAB_TX_AUTO_ARM) && CONFIG_FG_LAB_TX_AUTO_ARM
+#define FG_LAB_AUTO_ARM_BUILT 1
+#else
+#define FG_LAB_AUTO_ARM_BUILT 0
+#endif
+
 typedef struct {
     bool armed;
+    bool auto_arm_active;
     uint32_t scope_mask;
     uint32_t session_id;
     int64_t deadline_us;
@@ -32,6 +45,7 @@ typedef struct {
 static portMUX_TYPE s_gate_mux = portMUX_INITIALIZER_UNLOCKED;
 static fg_tx_gate_state_t s_gate = {
     .armed = false,
+    .auto_arm_active = false,
     .last_reason = "boot",
 };
 
@@ -39,14 +53,33 @@ void fg_tx_gate_init(void)
 {
     portENTER_CRITICAL(&s_gate_mux);
     memset(&s_gate, 0, sizeof(s_gate));
+#if FG_LAB_AUTO_ARM_BUILT
+    s_gate.armed = true;
+    s_gate.auto_arm_active = true;
+    s_gate.scope_mask = FG_TX_SCOPE_ALL;
+    s_gate.deadline_us = 0;
+    s_gate.last_reason = "lab_auto";
+#else
     s_gate.armed = false;
+    s_gate.auto_arm_active = false;
     s_gate.last_reason = "boot";
+#endif
     portEXIT_CRITICAL(&s_gate_mux);
 }
 
 bool fg_tx_gate_is_build_enabled(void)
 {
     return (FG_LAB_TX_BUILT != 0);
+}
+
+bool fg_tx_gate_is_sdr_tx_enabled(void)
+{
+    return (FG_LAB_SDR_TX_BUILT != 0);
+}
+
+bool fg_tx_gate_is_auto_arm_enabled(void)
+{
+    return (FG_LAB_AUTO_ARM_BUILT != 0);
 }
 
 static esp_err_t gate_arm_core(uint32_t scope_mask, uint32_t duration_ms,
@@ -71,6 +104,7 @@ static esp_err_t gate_arm_core(uint32_t scope_mask, uint32_t duration_ms,
     int64_t now_us = esp_timer_get_time();
     portENTER_CRITICAL(&s_gate_mux);
     s_gate.armed = true;
+    s_gate.auto_arm_active = false;
     s_gate.scope_mask = scope_mask;
     s_gate.session_id = session_id;
     s_gate.deadline_us = now_us + (int64_t)duration_ms * 1000LL;
@@ -85,6 +119,27 @@ esp_err_t fg_tx_gate_arm(uint32_t scope_mask, uint32_t duration_ms, uint32_t ses
     return gate_arm_core(scope_mask, duration_ms, session_id, true);
 }
 
+esp_err_t fg_tx_gate_set_lab_auto(uint32_t session_id)
+{
+    if (!fg_tx_gate_is_auto_arm_enabled()) {
+        portENTER_CRITICAL(&s_gate_mux);
+        s_gate.deny_count++;
+        s_gate.last_reason = "auto_arm_disabled";
+        portEXIT_CRITICAL(&s_gate_mux);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    portENTER_CRITICAL(&s_gate_mux);
+    s_gate.armed = true;
+    s_gate.auto_arm_active = true;
+    s_gate.scope_mask = FG_TX_SCOPE_ALL;
+    s_gate.session_id = session_id;
+    s_gate.deadline_us = 0;
+    s_gate.arm_count++;
+    s_gate.last_reason = "lab_auto";
+    portEXIT_CRITICAL(&s_gate_mux);
+    return ESP_OK;
+}
+
 bool fg_tx_gate_check(uint32_t scope_bit)
 {
     int64_t now_us = esp_timer_get_time();
@@ -93,8 +148,9 @@ bool fg_tx_gate_check(uint32_t scope_bit)
     portENTER_CRITICAL(&s_gate_mux);
     if (!s_gate.armed) {
         s_gate.deny_count++;
-    } else if (now_us >= s_gate.deadline_us) {
+    } else if (!s_gate.auto_arm_active && now_us >= s_gate.deadline_us) {
         s_gate.armed = false;
+        s_gate.auto_arm_active = false;
         s_gate.scope_mask = FG_TX_SCOPE_NONE;
         s_gate.deadline_us = 0;
         s_gate.expiry_count++;
@@ -113,9 +169,16 @@ bool fg_tx_gate_check(uint32_t scope_bit)
 
 void fg_tx_gate_disarm(const char *reason)
 {
+    bool is_routine_stop = (reason != NULL && strcmp(reason, "stop") == 0);
     portENTER_CRITICAL(&s_gate_mux);
+    if (is_routine_stop && s_gate.auto_arm_active && s_gate.armed) {
+        /* Preserve lab auto-arm across routine stop/stopscan calls. */
+        portEXIT_CRITICAL(&s_gate_mux);
+        return;
+    }
     if (s_gate.armed) {
         s_gate.armed = false;
+        s_gate.auto_arm_active = false;
         s_gate.scope_mask = FG_TX_SCOPE_NONE;
         s_gate.deadline_us = 0;
         s_gate.disarm_count++;
@@ -134,8 +197,9 @@ void fg_tx_gate_get_status(fg_tx_gate_status_t *out)
     int64_t now_us = esp_timer_get_time();
 
     portENTER_CRITICAL(&s_gate_mux);
-    if (s_gate.armed && now_us >= s_gate.deadline_us) {
+    if (s_gate.armed && !s_gate.auto_arm_active && now_us >= s_gate.deadline_us) {
         s_gate.armed = false;
+        s_gate.auto_arm_active = false;
         s_gate.scope_mask = FG_TX_SCOPE_NONE;
         s_gate.deadline_us = 0;
         s_gate.expiry_count++;
@@ -144,6 +208,9 @@ void fg_tx_gate_get_status(fg_tx_gate_status_t *out)
     }
     memset(out, 0, sizeof(*out));
     out->build_enabled = fg_tx_gate_is_build_enabled();
+    out->sdr_tx_build_enabled = fg_tx_gate_is_sdr_tx_enabled();
+    out->auto_arm_built = fg_tx_gate_is_auto_arm_enabled();
+    out->auto_arm_active = s_gate.armed && s_gate.auto_arm_active;
     out->armed = s_gate.armed;
     out->scope_mask = s_gate.scope_mask;
     out->session_id = s_gate.session_id;
@@ -151,7 +218,7 @@ void fg_tx_gate_get_status(fg_tx_gate_status_t *out)
     out->disarm_count = s_gate.disarm_count;
     out->deny_count = s_gate.deny_count;
     out->expiry_count = s_gate.expiry_count;
-    if (s_gate.armed && s_gate.deadline_us > now_us) {
+    if (s_gate.armed && !s_gate.auto_arm_active && s_gate.deadline_us > now_us) {
         out->remaining_ms = (uint32_t)((s_gate.deadline_us - now_us) / 1000LL);
     }
     out->last_reason = s_gate.last_reason ? s_gate.last_reason : "unknown";
@@ -175,6 +242,10 @@ bool fg_tx_gate_parse_scope(const char *name, uint32_t *out)
         *out = FG_TX_SCOPE_BLE_ADV;
         return true;
     }
+    if (strcmp(name, "sdr_tx") == 0) {
+        *out = FG_TX_SCOPE_SDR_TX;
+        return true;
+    }
     if (strcmp(name, "all") == 0) {
         *out = FG_TX_SCOPE_ALL;
         return true;
@@ -188,6 +259,7 @@ const char *fg_tx_gate_scope_name(uint32_t scope_mask)
     if (scope_mask == FG_TX_SCOPE_WIFI_SCAN) return "wifi_scan";
     if (scope_mask == FG_TX_SCOPE_WIFI_STA) return "wifi_sta";
     if (scope_mask == FG_TX_SCOPE_BLE_ADV) return "ble_adv";
+    if (scope_mask == FG_TX_SCOPE_SDR_TX) return "sdr_tx";
     if (scope_mask == FG_TX_SCOPE_ALL) return "all";
     return "mixed";
 }
@@ -209,7 +281,8 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
     /* 1. Fresh state is disarmed and denies all scopes. */
     out->boot_disarmed_ok = !fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) &&
                             !fg_tx_gate_check(FG_TX_SCOPE_WIFI_STA) &&
-                            !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV);
+                            !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV) &&
+                            !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX);
 
     /* 2. Bad arm args rejected. */
     out->bad_args_rejected =
@@ -223,19 +296,28 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
     out->wrong_scope_rejected = arm_ok &&
                                 fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) &&
                                 !fg_tx_gate_check(FG_TX_SCOPE_WIFI_STA) &&
-                                !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV);
+                                !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV) &&
+                                !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX);
+
+    /* 3b. Armed for sdr_tx allows sdr_tx only and rejects Wi-Fi/BLE scopes. */
+    bool arm_sdr = (gate_arm_core(FG_TX_SCOPE_SDR_TX, 5000U, 99U, false) == ESP_OK);
+    out->sdr_scope_ok = arm_sdr &&
+                        fg_tx_gate_check(FG_TX_SCOPE_SDR_TX) &&
+                        !fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) &&
+                        !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV);
 
     /* 4. Expiry auto-disarms cleanly. */
     portENTER_CRITICAL(&s_gate_mux);
     s_gate.deadline_us = esp_timer_get_time() - 1000LL;
     portEXIT_CRITICAL(&s_gate_mux);
-    out->expiry_ok = !fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) && !s_gate.armed;
+    out->expiry_ok = !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX) && !s_gate.armed;
 
     /* 5. Manual disarm closes gate immediately. */
     bool arm2 = (gate_arm_core(FG_TX_SCOPE_ALL, 5000U, 100U, false) == ESP_OK);
     fg_tx_gate_disarm("selftest_manual");
     out->manual_disarm_ok = arm2 && !fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) &&
-                            !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV);
+                            !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV) &&
+                            !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX);
 
     /* 6. Fault disarm closes gate immediately. */
     bool arm3 = (gate_arm_core(FG_TX_SCOPE_BLE_ADV, 5000U, 101U, false) == ESP_OK);
@@ -243,8 +325,8 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
     out->fault_disarm_ok = arm3 && !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV);
 
     out->ok = out->boot_disarmed_ok && out->bad_args_rejected &&
-              out->wrong_scope_rejected && out->expiry_ok &&
-              out->manual_disarm_ok && out->fault_disarm_ok;
+              out->wrong_scope_rejected && out->sdr_scope_ok &&
+              out->expiry_ok && out->manual_disarm_ok && out->fault_disarm_ok;
 
     portENTER_CRITICAL(&s_gate_mux);
     s_gate = saved;

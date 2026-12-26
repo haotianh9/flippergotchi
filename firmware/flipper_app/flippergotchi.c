@@ -518,6 +518,7 @@ static const FlipperGotchiActionKind flippergotchi_outer_mode_connect_actions[] 
 static const FlipperGotchiActionKind flippergotchi_outer_mode_active_actions[] = {
     FlipperGotchiActionKindActiveScan,
     FlipperGotchiActionKindDirectedActiveScan,
+    FlipperGotchiActionKindSdrTxTrial,
     FlipperGotchiActionKindEapolCaptureDeauthLab,
     FlipperGotchiActionKindActiveDeauthTrial,
 };
@@ -1953,6 +1954,8 @@ static const char*
         return "ble_summary";
     case FlipperGotchiTelemetryKindCellSummary:
         return "cell_summary";
+    case FlipperGotchiTelemetryKindSdrTxSummary:
+        return "sdr_tx_summary";
     default:
         return "unknown";
     }
@@ -7183,6 +7186,7 @@ int32_t flippergotchi_app(void* p) {
                 launch_config.has_action &&
                 (launch_config.action == FlipperGotchiActionKindActiveScan ||
                  launch_config.action == FlipperGotchiActionKindDirectedActiveScan ||
+                 launch_config.action == FlipperGotchiActionKindSdrTxTrial ||
                  launch_config.action == FlipperGotchiActionKindLabTxArm ||
                  launch_config.action == FlipperGotchiActionKindLabTxDisarm);
             if(!launch_config.has_stream && app->uart) {

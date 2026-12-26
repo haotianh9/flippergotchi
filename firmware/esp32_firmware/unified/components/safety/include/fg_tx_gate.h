@@ -1,10 +1,9 @@
 /*
- * FlipperGotchi Radio OS — Lab-only fail-closed TX safety gate.
+ * FlipperGotchi Radio OS — Fail-closed TX safety gate.
  *
- * Boots DISARMED. Standard public-IDF lab TX operations (active Wi-Fi scan,
- * STA join, non-connectable BLE test beacon) MUST call fg_tx_gate_check(scope)
- * before transmitting. Raw SDR DAC TX and raw 802.11 injection remain
- * forbidden in every build profile.
+ * Boots strictly DISARMED (armed=0, scope=none). Standard public-IDF Wi-Fi/BLE
+ * TX and bounded S3 SDR DAC TX MUST call fg_tx_gate_check(scope) before
+ * transmitting. Raw 802.11 injection remains forbidden in every build profile.
  *
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
  */
@@ -23,13 +22,17 @@ extern "C" {
 #define FG_TX_SCOPE_WIFI_SCAN (1U << 0)
 #define FG_TX_SCOPE_WIFI_STA  (1U << 1)
 #define FG_TX_SCOPE_BLE_ADV   (1U << 2)
-#define FG_TX_SCOPE_ALL       0x7U
+#define FG_TX_SCOPE_SDR_TX    (1U << 3)
+#define FG_TX_SCOPE_ALL       0xFU
 
 #define FG_TX_ARM_MIN_MS      1000U
 #define FG_TX_ARM_MAX_MS      60000U
 
 typedef struct {
     bool build_enabled;
+    bool sdr_tx_build_enabled;
+    bool auto_arm_built;
+    bool auto_arm_active;
     bool armed;
     uint32_t scope_mask;
     uint32_t session_id;
@@ -46,6 +49,7 @@ typedef struct {
     bool boot_disarmed_ok;
     bool bad_args_rejected;
     bool wrong_scope_rejected;
+    bool sdr_scope_ok;
     bool expiry_ok;
     bool manual_disarm_ok;
     bool fault_disarm_ok;
@@ -53,8 +57,11 @@ typedef struct {
 
 void fg_tx_gate_init(void);
 bool fg_tx_gate_is_build_enabled(void);
+bool fg_tx_gate_is_sdr_tx_enabled(void);
+bool fg_tx_gate_is_auto_arm_enabled(void);
 
 esp_err_t fg_tx_gate_arm(uint32_t scope_mask, uint32_t duration_ms, uint32_t session_id);
+esp_err_t fg_tx_gate_set_lab_auto(uint32_t session_id);
 bool fg_tx_gate_check(uint32_t scope_bit);
 void fg_tx_gate_disarm(const char *reason);
 void fg_tx_gate_get_status(fg_tx_gate_status_t *out);

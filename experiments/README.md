@@ -14,7 +14,7 @@ that its raw files exist on a fresh clone.
 | Scheduler evaluation | [scheduler_optimization/](scheduler_optimization/README.md); [December trace](scheduler_optimization/fresh_trace_2026-12-10.md) |
 | UART health and synthetic stress | [diagnostics](uart_diagnostics_2026-11-20/uart_diagnostics.md), [stress attempt](uart_stress/attempt_2026-12-10.md) |
 | Host stream repair | [November report](host_stream_fix_2026-11-20/report.md) |
-| SDR and Radio OS feasibility | [sdr_integration/](sdr_integration/README.md): standalone/bridge acceptance, offline R0, paired S2/S3 sweeps, Unified S3 R2–R9 ([campaign summary](sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md), [M19 `r9-1`](sdr_integration/r9_1_consistent_fw_validation_2026-12-26.md), [M20 `r9-2` E2E MIB & 10-min soak](sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md)) |
+| SDR and Radio OS feasibility | [sdr_integration/](sdr_integration/README.md): standalone/bridge acceptance, offline R0, paired S2/S3 sweeps, Unified S3 R2–R9 ([campaign summary](sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md), [M20 `r9-2` E2E MIB & soak](sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md), [M21 `r9-3` SDR DAC TX](sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md)) |
 
 Use the [validation matrix](../docs/flippergotchi_validation_matrix.md) for acceptance
 decisions. Use the [RF characterization plan](../docs/rf_characterization_campaign.md)

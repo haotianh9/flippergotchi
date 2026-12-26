@@ -479,6 +479,53 @@ static bool flippergotchi_telemetry_parse_cell_summary(
     return true;
 }
 
+static bool flippergotchi_telemetry_parse_sdr_tx(
+    const char* line,
+    FlipperGotchiTelemetry* out) {
+    line = flippergotchi_find_record_start(line, "FGSDR TX");
+    if(!line || strncmp(line, "FGSDR TX", strlen("FGSDR TX")) != 0) return false;
+
+    if(strncmp(line, "FGSDR TX ERR ", strlen("FGSDR TX ERR ")) == 0) {
+        char code[24] = "";
+        sscanf(line + strlen("FGSDR TX ERR "), "%23s", code);
+        flippergotchi_telemetry_reset(out);
+        out->valid = true;
+        out->kind = FlipperGotchiTelemetryKindSdrTxSummary;
+        snprintf(out->status, sizeof(out->status), "%s", "sdr_tx_err");
+        snprintf(out->detail, sizeof(out->detail), "%s", code);
+        return true;
+    }
+
+    unsigned long freq = 0;
+    char wf[16] = "";
+    unsigned long gain = 0;
+    unsigned long bursts = 0;
+    int pll = 0;
+    long tx_us = 0;
+    int matched = sscanf(
+        line,
+        "FGSDR TX FREQ:%lu WF:%15s GAIN:%lu BURSTS:%lu PLL:%d TX_US:%ld",
+        &freq,
+        wf,
+        &gain,
+        &bursts,
+        &pll,
+        &tx_us);
+    if(matched < 5) return false;
+
+    flippergotchi_telemetry_reset(out);
+    out->valid = true;
+    out->kind = FlipperGotchiTelemetryKindSdrTxSummary;
+    out->sdr_tx_freq_mhz = (uint32_t)freq;
+    snprintf(out->sdr_tx_wf, sizeof(out->sdr_tx_wf), "%s", wf);
+    out->sdr_tx_gain = (uint32_t)gain;
+    out->sdr_tx_bursts = (uint32_t)bursts;
+    out->sdr_tx_pll_ok = pll != 0;
+    out->sdr_tx_us = (long long)tx_us;
+    snprintf(out->status, sizeof(out->status), "%s", "sdr_tx_ok");
+    return true;
+}
+
 static bool flippergotchi_telemetry_parse_rssi_link(
     const char* line,
     FlipperGotchiTelemetry* out) {
@@ -613,6 +660,7 @@ bool flippergotchi_telemetry_parse_line(const char* line, FlipperGotchiTelemetry
     if(flippergotchi_telemetry_parse_fgcap(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_ble_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_cell_summary(line, telemetry)) return true;
+    if(flippergotchi_telemetry_parse_sdr_tx(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_active_scan(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_packet_summary(line, telemetry)) return true;
     if(flippergotchi_telemetry_parse_rssi_link(line, telemetry)) return true;

@@ -33,7 +33,7 @@ git diff --check
 - `telemetry/session_901.jsonl`
 - `windows/windows_901.jsonl`
 
-## Test Suites by Area (31 modules)
+## Test Suites by Area (32 modules)
 
 ### Analysis, Policy & Flipper Wiring (7)
 
@@ -70,7 +70,7 @@ git diff --check
 | `test_lte_mib_vectors.py` | TS 36.212 / TS 36.211 LTE PBCH/MIB |
 | `test_nr_mib_vectors.py` | TS 38.212 / TS 38.211 5G NR Polar PBCH/MIB |
 
-### Unified S3 Radio OS Contracts & Parity (13)
+### Unified S3 Radio OS Contracts & Parity (14)
 
 | Test file | Coverage |
 | --- | --- |
@@ -87,7 +87,8 @@ git diff --check
 | `test_unified_r9_lab_sched.py` | M16 `safety/` fail-closed gate, `no_tx.cmake` Field/Lab split, `sdkconfig.defaults.ble.lab`, and `radio_kernel` `USCHED` |
 | `test_unified_r9_driver.py` | `tools/test_unified_r9.py` offline Lab TX gate, `USCHED`, and R9-2 cell E2E/sweep/`join -s` grader (incl. SSID/BSSID redaction & `r9-0`/`r9-1` compat) |
 | `test_run_r8_soak.py` | `tools/run_r8_soak.py` offline parser, multi-cycle soak, reboot/ramp/heap-leak/guard/TX-armed checks, and `--dry-run` |
+| `test_sdr_tx_trial_driver.py` | `tools/test_sdr_tx_trial.py` offline 1-board/2-board, disarmed-leak, 4/5 GHz bypass, ramp/guard, `--dry-run`, and `--log` tests |
 
-*(7 + 7 + 4 + 13 = 31 test modules total.)*
+*(7 + 7 + 4 + 14 = 32 test modules total.)*
 
 See also [tools/README.md](../tools/README.md), [analysis/README.md](../analysis/README.md), and [CI workflow](../.github/workflows/build.yml).

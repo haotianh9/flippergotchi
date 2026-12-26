@@ -12,11 +12,13 @@ CELL_PSS = UNIFIED / "components" / "cell_pss"
 NR_SYNC = UNIFIED / "components" / "nr_sync"
 
 FORBIDDEN_TX_SUBSTRINGS = (
-    "force_tx_gain",
-    "rom_pbus_xpd_tx_on",
     "esp_wifi_80211_tx",
     "esp_sdr_dac_",
     "esp_sdr_tx_",
+)
+SDR_TX_ONLY_SUBSTRINGS = (
+    "force_tx_gain",
+    "rom_pbus_xpd_tx_on",
 )
 STATIC_ARRAY_RE = re.compile(r"static\s+(?:float|double|uint32_t|int32_t|int16_t)\s+\w+\s*\[")
 
@@ -98,7 +100,7 @@ class TestR7IntegrationAndSafetyGuards(unittest.TestCase):
         self.assertIn('"lte_rx"', obs_c)
         self.assertIn('"nr_rx"', obs_c)
 
-        self.assertIn("fw=unified-r9-2", main_c)
+        self.assertIn("fw=unified-r9-3", main_c)
         self.assertIn("sdr_rx_capture_cb", main_c)
         self.assertIn("8542U", main_c)
         self.assertIn("4271U", main_c)
@@ -151,6 +153,11 @@ class TestR7IntegrationAndSafetyGuards(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             for sym in FORBIDDEN_TX_SUBSTRINGS:
                 self.assertNotIn(sym, text, f"forbidden TX substring {sym} in {path}")
+            for sym in SDR_TX_ONLY_SUBSTRINGS:
+                if sym in text:
+                    self.assertEqual(path.name, "sdr_tx.c", f"{sym} only allowed in sdr_tx.c, found in {path}")
+                    self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE", text)
+                    self.assertIn("fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)", text)
 
 
 if __name__ == "__main__":

@@ -1,37 +1,43 @@
 # Post-build TX gate for unified_r2.
-# ALWAYS forbids raw SDR DAC TX and raw 802.11 injection entry points in every
-# profile (Field and Lab).
-# When FG_LAB_TX is OFF (Field receive-only build): ALSO forbids
-#   esp_wifi_connect, ble_gap_adv_start, ble_gap_ext_adv_start, ble_gap_connect.
-# When FG_LAB_TX is ON (Lab fail-closed TX build): STILL forbids
-#   ble_gap_ext_adv_start, ble_gap_connect, AND asserts that fg_tx_gate_arm and
-#   fg_tx_gate_check ARE linked into the image.
+# ALWAYS forbids raw 802.11 injection, BLE ext adv/connect, and upstream
+# ungated esp_sdr_dac_*/esp_sdr_tx_* symbols in every profile.
+#   FG_LAB_TX=0                 -> strict RX-only (no connect/adv/SDR TX symbols)
+#   FG_LAB_TX=1, FG_LAB_SDR_TX=0 -> Lab public-IDF Wi-Fi/BLE only (no SDR TX symbols)
+#   FG_LAB_TX=1, FG_LAB_SDR_TX=1 -> Lab + fail-closed SDR DAC TX (fg_tx_gate + sdr_tx_run linked)
 execute_process(COMMAND ${NM} ${ELF} OUTPUT_VARIABLE syms RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "no_tx: nm failed on ${ELF}")
 endif()
 
-# Always forbidden across ALL profiles (Field and Lab).
-string(REGEX MATCHALL " [TtWw] (esp_sdr_dac_[a-zA-Z0-9_]+|esp_sdr_tx_[a-zA-Z0-9_]+|force_tx_gain|rom_pbus_xpd_tx_on|esp_wifi_80211_tx)\n" always_tx "${syms}")
+# Always forbidden across ALL profiles.
+string(REGEX MATCHALL " [TtWw] (esp_wifi_80211_tx|ble_gap_ext_adv_start|ble_gap_connect|esp_sdr_dac_[a-zA-Z0-9_]+|esp_sdr_tx_[a-zA-Z0-9_]+)\n" always_tx "${syms}")
 if(always_tx)
-  message(FATAL_ERROR "no_tx: forbidden raw/injection TX symbol(s) linked:${always_tx}")
+  message(FATAL_ERROR "no_tx: always-forbidden TX symbol(s) linked:${always_tx}")
 endif()
 
-if(FG_LAB_TX)
-  string(REGEX MATCHALL " [TtWw] (ble_gap_ext_adv_start|ble_gap_connect)\n" lab_bad "${syms}")
-  if(lab_bad)
-    message(FATAL_ERROR "no_tx: forbidden lab symbol(s) linked:${lab_bad}")
+if(NOT FG_LAB_TX)
+  string(REGEX MATCHALL " [TtWw] (esp_wifi_connect|ble_gap_adv_start|force_tx_gain|rom_pbus_xpd_tx_on|sdr_tx_run)\n" field_tx "${syms}")
+  if(field_tx)
+    message(FATAL_ERROR "no_tx: forbidden transmit symbol(s) linked into receive-only image:${field_tx}")
+  endif()
+  message(STATUS "no_tx: PASS (no forbidden TX entry points in ${ELF})")
+elseif(NOT FG_LAB_SDR_TX)
+  string(REGEX MATCHALL " [TtWw] (force_tx_gain|rom_pbus_xpd_tx_on|sdr_tx_run)\n" sdr_tx_bad "${syms}")
+  if(sdr_tx_bad)
+    message(FATAL_ERROR "no_tx: forbidden SDR TX symbol(s) linked with FG_LAB_SDR_TX=0:${sdr_tx_bad}")
   endif()
   string(REGEX MATCH " [Tt] fg_tx_gate_arm\n" has_arm "${syms}")
   string(REGEX MATCH " [Tt] fg_tx_gate_check\n" has_chk "${syms}")
   if(NOT has_arm OR NOT has_chk)
     message(FATAL_ERROR "no_tx: lab build missing mandatory fg_tx_gate_arm/fg_tx_gate_check symbols")
   endif()
-  message(STATUS "no_tx: PASS [LAB] (0 raw/injection/connect TX symbols; fg_tx_gate linked in ${ELF})")
+  message(STATUS "no_tx: PASS [LAB] (0 raw/injection/connect/SDR TX symbols; fg_tx_gate linked in ${ELF})")
 else()
-  string(REGEX MATCHALL " [TtWw] (esp_wifi_connect|ble_gap_adv_start|ble_gap_ext_adv_start|ble_gap_connect)\n" field_tx "${syms}")
-  if(field_tx)
-    message(FATAL_ERROR "no_tx: forbidden transmit symbol(s) linked into receive-only image:${field_tx}")
+  string(REGEX MATCH " [Tt] fg_tx_gate_arm\n" has_arm "${syms}")
+  string(REGEX MATCH " [Tt] fg_tx_gate_check\n" has_chk "${syms}")
+  string(REGEX MATCH " [Tt] sdr_tx_run\n" has_sdr "${syms}")
+  if(NOT has_arm OR NOT has_chk OR NOT has_sdr)
+    message(FATAL_ERROR "no_tx: lab+sdr_tx build missing fg_tx_gate_arm/fg_tx_gate_check/sdr_tx_run")
   endif()
-  message(STATUS "no_tx: PASS (no forbidden TX entry points in ${ELF})")
+  message(STATUS "no_tx: PASS [LAB+SDR_TX] (0 raw 802.11/ext_adv/connect/ungated DAC symbols; fg_tx_gate + sdr_tx_run linked in ${ELF})")
 endif()

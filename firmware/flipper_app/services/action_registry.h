@@ -79,6 +79,8 @@ typedef enum {
     /** Utility actions to arm/disarm the Lab TX fail-closed safety gate. */
     FlipperGotchiActionKindLabTxArm,
     FlipperGotchiActionKindLabTxDisarm,
+    /** Contained-lab SDR DAC TX trial (requires armed fg_tx_gate sdr_tx scope). */
+    FlipperGotchiActionKindSdrTxTrial,
     FlipperGotchiActionKindWiFiProfiles,
     FlipperGotchiActionKindLogsSession,
     FlipperGotchiActionKindHelp,

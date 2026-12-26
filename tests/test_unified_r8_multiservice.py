@@ -10,11 +10,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 UNIFIED = ROOT / "firmware" / "esp32_firmware" / "unified"
 
 FORBIDDEN_TX_SUBSTRINGS = (
-    "force_tx_gain",
-    "rom_pbus_xpd_tx_on",
     "esp_wifi_80211_tx",
     "esp_sdr_dac_",
     "esp_sdr_tx_",
+)
+SDR_TX_ONLY_SUBSTRINGS = (
+    "force_tx_gain",
+    "rom_pbus_xpd_tx_on",
 )
 STATIC_ARRAY_RE = re.compile(r"static\s+(?:float|double|uint32_t|int32_t|int16_t)\s+\w+\s*\[")
 
@@ -62,7 +64,7 @@ class TestR8BleObserverOverlay(unittest.TestCase):
 class TestR8MultiBurstScanAndUcycle3(unittest.TestCase):
     def test_app_main_multiburst_and_ucycle3(self) -> None:
         main_c = (UNIFIED / "main" / "app_main.c").read_text(encoding="utf-8")
-        self.assertIn("fw=unified-r9-2", main_c)
+        self.assertIn("fw=unified-r9-3", main_c)
         self.assertIn("run_cell_scan_multi", main_c)
         self.assertIn("sdr_rx_session_open", main_c)
         self.assertIn("sdr_rx_session_close", main_c)
@@ -85,6 +87,11 @@ class TestR8MultiBurstScanAndUcycle3(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             for sym in FORBIDDEN_TX_SUBSTRINGS:
                 self.assertNotIn(sym, text, f"forbidden TX substring {sym} in {path}")
+            for sym in SDR_TX_ONLY_SUBSTRINGS:
+                if sym in text:
+                    self.assertEqual(path.name, "sdr_tx.c", f"{sym} only allowed in sdr_tx.c, found in {path}")
+                    self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE", text)
+                    self.assertIn("fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)", text)
         for comp in ("cell_pss", "nr_sync"):
             for path in (UNIFIED / "components" / comp).glob("*.c"):
                 text = path.read_text(encoding="utf-8")

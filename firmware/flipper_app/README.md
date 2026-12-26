@@ -42,6 +42,6 @@ Utility actions in the `Utility` outer mode:
 - `LabArm` (`fglab arm 30000 all`, sets `skip_stopscan_on_exit` so exiting does **not** send `stopscan` / disarm `fg_tx_gate`)
 - `LabDisarm` (`fglab disarm`)
 
-Startup recovery `stopscan` is automatically skipped when launching `ActScan`, `DirScan`, `LabArm`, or `LabDisarm` so `LabArm` followed by `ActScan` keeps the Lab TX gate armed.
+Startup recovery `stopscan` is automatically skipped when launching `ActScan`, `DirScan`, `SDRTx`, `LabArm`, or `LabDisarm` so `LabArm` followed by `ActScan`/`SDRTx` keeps the Lab TX gate armed.
 
 See [docs/flippergotchi_architecture.md](../../docs/flippergotchi_architecture.md) for the full action catalog and [tools/README.md](../../tools/README.md) for host orchestration.

@@ -58,3 +58,7 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 # Quiet default ESP_LOG output so the UART0 line protocol is unambiguous.
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
+# Fail-closed TX policy: compiled in, strictly RX-only (armed=0) at boot.
+CONFIG_FG_LAB_TX_ENABLE=y
+CONFIG_FG_LAB_SDR_TX_ENABLE=y
