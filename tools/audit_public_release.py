@@ -61,22 +61,31 @@ def matches(data: str) -> list[str]:
 # Read historical private operational records only to detect repeats in otherwise
 # useful text. Values never appear in the report, stdout, or an artifact.
 CONFIG_NAMES = {"active_targets.txt", "router_speed_test.txt"}
+SOURCE_DEFAULTS = re.compile(r'(?m)^\s*#define\s+FLIPPERGOTCHI_ACTIVE_TRIAL_LAB_(?:SSID|BSSID|CLIENT_MAC)(?:_2)?\s+"([^"]+)"')
+PROFILE_ROW = re.compile(r"(?m)^\s*\d+\|([^|\r\n]+)\|([^|\r\n]+)\s*$")
 CONFIG_VALUE = re.compile(r"(?im)^\s*(?:primary_ssid|secondary_ssid|primary_bssid|secondary_bssid|target_ip|ssid|bssid|passphrase|password|psk)\s*=\s*(.+?)\s*$")
 RAW_MAC = PATTERNS["mac_like"]
 SSID_VALUE = re.compile(r'''(?i)\bSSID\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s,;}\]]+))''')
 
 def private_values(records):
-    values, captured_macs = set(), set()
+    values, captured_macs, credentials, configured = set(), set(), set(), set()
     for path, payload in records:
         cat = path_category(path)
-        if cat not in {"raw_evidence", "private_debug_or_config", "secret_file_candidate", "private_scratch_or_build"}:
+        source_default = path.endswith("/services/app_config.h")
+        if not source_default and cat not in {"raw_evidence", "private_debug_or_config", "secret_file_candidate", "private_scratch_or_build"}:
             continue
         try:
             s = payload.decode("utf-8")
         except UnicodeDecodeError:
             continue
+        if source_default:
+            configured.update(m.group(1).strip() for m in SOURCE_DEFAULTS.finditer(s))
         if Path(path).name in CONFIG_NAMES or Path(path).name.startswith("wifi_profiles"):
-            values.update(m.group(1).strip("\"' ") for m in CONFIG_VALUE.finditer(s))
+            configured.update(m.group(1).strip("\"' ") for m in CONFIG_VALUE.finditer(s))
+        if Path(path).name.startswith("wifi_profiles"):
+            for m in PROFILE_ROW.finditer(s):
+                configured.add(m.group(1).strip())
+                credentials.add(m.group(2).strip())
         if cat in {"raw_evidence", "private_debug_or_config"}:
             captured_macs.update(m.group(0).lower().replace("-", ":") for m in RAW_MAC.finditer(s))
             for m in SSID_VALUE.finditer(s):
@@ -84,17 +93,28 @@ def private_values(records):
                 if value:
                     values.add(value)
     generic = {"ssid", "bssid", "password", "passphrase", "redacted", "unknown", "none", "null", "true", "false", "test", "example", "your_ssid", "your_password"}
-    values = {v for v in values if 4 <= len(v) <= 128 and v.lower() not in generic and not any(ch in v for ch in '<>\r\n') and not re.fullmatch(r"[\d.:+-]+", v)}
+    def usable(v):
+        return 4 <= len(v) <= 128 and v.lower() not in generic and not any(ch in v for ch in '<>\r\n')
+    values = {v for v in values if usable(v) and not re.fullmatch(r"[\d.:+-]+", v)}
+    configured = {v for v in configured if usable(v)}
+    credentials = {v for v in credentials if usable(v)}
+    captured_macs.update(v.lower().replace("-", ":") for v in configured if RAW_MAC.fullmatch(v))
     captured_macs -= {"00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"}
-    return values, captured_macs
+    return values, captured_macs, configured, credentials
 
-def correlated_flags(data, values, captured_macs):
+def correlated_flags(data, values, captured_macs, configured=(), credentials=()):
     found = []
-    # Exact tokens or complete quoted strings, not partial matches to words.
-    if any(re.search(r"(?<![\w-])" + re.escape(v) + r"(?![\w-])", data) for v in values):
+    def exact(v):
+        return re.search(r"(?<![\w-])" + re.escape(v) + r"(?![\w-])", data) is not None
+    if any(exact(v) for v in values):
         found.append("historical_private_value_match")
-    if any(m.group(0).lower().replace("-", ":") in captured_macs for m in RAW_MAC.finditer(data)):
+    if any(exact(v) for v in configured):
+        found.append("historical_configured_target_match")
+    # Also detect compact and separator-form MACs carried over into test data.
+    if any(m.group(0).lower().replace("-", ":") in captured_macs for m in RAW_MAC.finditer(data)) or any(re.search(r"(?i)(?<![0-9a-f])"+re.escape(v.replace(":", ""))+r"(?![0-9a-f])", data) for v in captured_macs):
         found.append("historical_capture_mac_match")
+    if any(v in data for v in credentials):
+        found.append("historical_plaintext_profile_credential_match")
     return found
 
 def paths_from(data: bytes) -> list[str]:
@@ -133,7 +153,7 @@ def run(history: bool):
     current_path = [{"path": p, "category": c} for p in tracked if (c := path_category(p))]
     if history and git("rev-parse", "--is-shallow-repository").strip() == b"true":
         raise RuntimeError("full clone required")
-    values, captured_macs = private_values(historical_blobs()) if history else (set(), set())
+    values, captured_macs, configured, credentials = private_values(historical_blobs()) if history else (set(), set(), set(), set())
     current_content, current_other = [], 0
     for p in tracked:
         f = ROOT / p
@@ -149,7 +169,7 @@ def run(history: bool):
             except UnicodeDecodeError:
                 current_other += 1
                 continue
-            flags = matches(data) + correlated_flags(data, values, captured_macs)
+            flags = matches(data) + correlated_flags(data, values, captured_macs, configured, credentials)
         except OSError as exc:
             raise RuntimeError("working-tree file could not be reviewed") from exc
         if flags:
@@ -158,7 +178,8 @@ def run(history: bool):
               "current_path_candidates": current_path,
               "current_text_candidates": current_content,
               "current_other_files_not_content_reviewed": current_other,
-              "private_value_seed_count": len(values), "capture_mac_seed_count": len(captured_macs)}
+              "private_value_seed_count": len(values), "capture_mac_seed_count": len(captured_macs),
+              "configured_target_seed_count": len(configured), "historical_plaintext_profile_credential_seed_count": len(credentials)}
     if history:
         if git("rev-parse", "--is-shallow-repository").strip() == b"true":
             raise RuntimeError("full clone required")
@@ -177,7 +198,7 @@ def run(history: bool):
                 binary += 1
                 continue
             text_checked += 1
-            flags = matches(data) + correlated_flags(data, values, captured_macs)
+            flags = matches(data) + correlated_flags(data, values, captured_macs, configured, credentials)
             if flags:
                 hist_content.append({"path": p, "categories": flags})
         result["history_blob_count"] = blobs

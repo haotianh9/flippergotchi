@@ -28,9 +28,10 @@ class PublicationPrivacyTests(unittest.TestCase):
         self.assertEqual(audit.path_category("out/old.log"), "private_scratch_or_build")
 
     def test_correlated_private_values(self):
-        values, macs = audit.private_values([("experiments/example/active_targets.txt", b"primary_ssid=DemoPrivateExample\nprimary_bssid=02:11:22:33:44:55\n")])
-        self.assertIn("historical_private_value_match", audit.correlated_flags("DemoPrivateExample", values, macs))
+        values, macs, configured, credentials = audit.private_values([("experiments/example/active_targets.txt", b"primary_ssid=DemoPrivateExample\nprimary_bssid=02:11:22:33:44:55\n"), ("experiments/example/wifi_profiles.txt", b"1|FictionalNetwork|synthetic-test-secret\n")])
+        self.assertIn("historical_configured_target_match", audit.correlated_flags("DemoPrivateExample", values, macs, configured, credentials))
         self.assertIn("historical_capture_mac_match", audit.correlated_flags("02:11:22:33:44:55", values, macs))
+        self.assertIn("historical_plaintext_profile_credential_match", audit.correlated_flags("synthetic-test-secret", values, macs, configured, credentials))
         self.assertEqual(audit.correlated_flags("unrelated field", values, macs), [])
 
     def test_pattern_detector_returns_only_categories(self):

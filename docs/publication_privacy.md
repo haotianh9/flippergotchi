@@ -21,6 +21,12 @@ A documented earlier experiment confirms a plaintext Wi-Fi profile was once comm
 
 The Flipper app had actual maintainer target SSIDs/BSSIDs as compile-time defaults. These defaults are now empty; users must configure authorized targets locally. The previous synthetic handshake fixture also reused a real AP identifier; it was replaced with a fully fictional known-answer dataset. The original fixture and source/configuration values must be purged from reachable history, not merely overwritten. Personal operational details have been removed from the corresponding learning data pack.
 
+## Expanded inventory (after debug/config removal)
+
+The private history inventory at the bilingual README cleanup commit found 463 distinct path candidates: 254 raw-evidence paths, 175 debug/config exports, 20 agent records, 13 scratch/build paths and one secret-file-name candidate. It examined 2,392 reachable blobs, of which 2,278 were text and 114 were binary or undecodable. The 518 historical text candidates are **not all confirmed secrets**; match classes include ordinary source fields, examples and actual identifiers. The profile format and source-default correlation are now checked separately. Do not copy any matched credential or identifying value into the inventory.
+
+Nine JSON/Markdown/LaTeX analysis reports with actual AP tables were converted to report-local ordinal labels while preserving numerical measurements. These labels are not cross-report identity keys. This is a privacy transformation of derived reports, not a rewrite of raw measurements.
+
 ## Measured first private CI audit (2026-12-26)
 
 The first cleanup removed all 165 tracked experiment/learning log files and all 19 private memory files plus the temporary map from current HEAD. Read-back confirmed zero of those paths remained; the synthetic fixture was retained. The [first cleanup CI](https://github.com/haotianh9/flippergotchi/actions/runs/51990160511) passed repository integrity, Markdown links, existing credential checks, both FAP builds and 258 regression tests.

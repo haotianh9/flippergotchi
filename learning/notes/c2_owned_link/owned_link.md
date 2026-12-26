@@ -406,7 +406,7 @@ The [fully synthetic data pack](data/handshake_audit/README.md) uses fictional i
 
 The experiment also demonstrated an important distinction: the credential was exposed by plaintext profile storage, not by the handshake protocol. Previously committed profile data must be removed from Git history, and affected credentials rotated. Public learning examples must never reproduce the real identifier, credential characteristics or proof values.
 
-The retained benchmark rates and general computational analysis describe the cost of password-derived key computation, not a security verdict on a real network. See the [publication privacy review](../../docs/publication_privacy.md).
+The retained benchmark rates and general computational analysis describe the cost of password-derived key computation, not a security verdict on a real network. See the [publication privacy review](../../../docs/publication_privacy.md).
 
 ### Key Limits
 
