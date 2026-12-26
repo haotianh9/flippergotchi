@@ -27,17 +27,19 @@ The [nine optional upstream developer references](../../../vendor/README.md) inc
 
 ## Build Profiles
 
+**Current r9-3 development profiles are not release profiles.** The field-labeled explicit-arm sibling compiles standard TX and experimental SDR TX; it is not truly RX-only. The private lab overlay enables boot auto-arm, which the revised public candidate must eliminate. The target is one disarmed-by-default unified image with qualified normal Wi-Fi/BLE lab communication, and an optional truly RX-only build. Preserve advanced SDR research under separate containment/qualification. See [low-power TX contract](../../../docs/low_power_radio_tx.md) for the future configuration, power and authorization gates. No profile implementation is changed by this plan.
+
 Built via `tools/build_unified_s3.ps1` using ESP-IDF 6.1.1 (`MINIMAL_BUILD ON`, `IDF_COMPONENT_MANAGER=0` offline/deterministic).
 
 | Profile | Config overlays | Purpose |
 | --- | --- | --- |
-| Field core (RX-only, non-BLE) | `sdkconfig.defaults` | Minimal Wi-Fi/CSI + SDR + LTE/NR RX |
-| Field 4-service (RX-only, BLE) | `sdkconfig.defaults` + `sdkconfig.defaults.ble` | Standard deployed Flipper/S3 runtime (`BLE:1`, `rx_only=1`) |
-| Lab core | `sdkconfig.defaults` + `sdkconfig.defaults.lab` | Adds fail-closed Lab TX gate (`CONFIG_FG_LAB_TX_ENABLE=y`, boots `DISARMED`) |
-| Lab 4-service | `sdkconfig.defaults` + `sdkconfig.defaults.ble.lab` | BLE observer/broadcaster (`ROLE_BROADCASTER=y`, `SECURITY_ENABLE=n`) + Lab TX gate (boots `DISARMED`) |
+| Current field core (explicit arm, non-BLE) | `sdkconfig.defaults` | Wi-Fi/CSI + SDR + LTE/NR RX, TX compiled, auto-arm off |
+| Current field 4-service (explicit arm, BLE) | `sdkconfig.defaults` + `sdkconfig.defaults.ble` | BLE observer and TX-capable runtime; auto-arm off, not compile-time RX-only |
+| Current private lab core | `sdkconfig.defaults` + `sdkconfig.defaults.lab` | TX compiled, historical bench auto-arm on; not public release policy |
+| Current private lab 4-service | `sdkconfig.defaults` + `sdkconfig.defaults.ble.lab` | BLE observer/broadcaster, TX compiled, historical bench auto-arm on; connection roles/security not yet qualified |
 
 ```powershell
-# Field RX-only 4-service image
+# Current development explicit-arm 4-service image (not a qualified RX-only release)
 pwsh tools/build_unified_s3.ps1 -Ble
 
 # Partition table (partitions.csv, 4 MB layout compatible with 4/8/16 MB S3 modules)

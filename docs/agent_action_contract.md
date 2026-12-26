@@ -1,5 +1,7 @@
 # Agent Action Contract (authoritative)
 
+**Release boundary:** this document describes the existing development action catalog, not authorization of those actions in the future public build. The revised public alpha must remain passive by default and may admit qualified normal low-power Wi-Fi/BLE lab tasks through explicit bounded permission only. Public auto/survey cannot initiate TX, and legacy intrusive actions are excluded from public admission. The [low-power TX contract](low_power_radio_tx.md) defines the prospective power, gate and lifecycle requirements; the current source behavior below is not proof of those requirements.
+
 `firmware/flipper_app/services/action_registry.c` is the single source of truth.
 Do not infer permission from a menu label or an action's English name. Four
 independent questions describe an action:

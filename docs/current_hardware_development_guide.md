@@ -1,6 +1,6 @@
 # Current Hardware Development Guide
 
-This is the engineering guide for development and recovery, not a public installation promise. For the planned public RX-only S3 pair see [quickstart](quickstart.md) and the [first-release gates](first_public_release.md).
+This is the engineering guide for development and recovery, not a public installation promise. For the planned disarmed-by-default public unified S3 pair with qualified standard low-power lab communication, see [quickstart](quickstart.md), [first-release gates](first_public_release.md) and [low-power TX contract](low_power_radio_tx.md). Current private r9-3 bench images are not the release candidate.
 
 Use it together with:
 

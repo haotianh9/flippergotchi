@@ -5,7 +5,7 @@ Full evidence-backed closeout, commit history, SHA-256s, and open items live in
 [`unified_radio_os_campaign_summary_2026-12-25.md`](../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 Development branch: `master`.
 
-**Next delivery target:** [S3 Unified RC1 / first public alpha](first_public_release.md) owns the release scope and publication gates. R0–R10 remain the long-term research roadmap. Green engineering regressions are not full R9 scientific acceptance or public-release acceptance.
+**Next delivery target:** [S3 Unified RC1 / first public alpha](first_public_release.md) owns the release scope and publication gates. R0–R10 remain the long-term research roadmap. Green engineering regressions are not full R9 scientific acceptance or public-release acceptance. The revised alpha prioritizes normal low-power Wi-Fi/BLE laboratory TX in the same disarmed-by-default unified image; [low-power TX contract](low_power_radio_tx.md) owns admission, measurement and TX-A–TX-F acceptance.
 
 | Stage | Current status (key evidence) |
 | --- | --- |
@@ -24,7 +24,7 @@ ESP32-S3 is the primary integration target. It follows the same evidence discipl
 every phase has an acceptance gate, raw captures stay under ignored paths, and no
 claim is made before a retained run proves it.
 
-**Progression and scope (2026-12-23).** Preserve accepted standalone S2 and Flipper bridge results, then prove a single S3 runtime for ordinary Wi-Fi and RX-SDR before expanding services. The final laboratory image includes supported Wi-Fi/BLE, SDR and cellular research services, with authorized and contained transmission capability; field cellular operation remains receive-only. No routine reboot, reflash, dual-image selection or operator-visible radio mode switch is a valid final architecture. The RF hardware remains shared, so the kernel must admit, queue or reject incompatible tasks. Sections 1–7 retain the initial phase record and constraints; §8 owns forward engineering decisions and R0–R10 gates.
+**Progression and scope (2026-12-23).** Preserve accepted standalone S2 and Flipper bridge results, then prove a single S3 runtime for ordinary Wi-Fi and RX-SDR before expanding services. The final laboratory image includes supported Wi-Fi/BLE, SDR and cellular research services, with authorized, low-power and contained transmission capability; field cellular operation remains receive-only. The first release now targets qualified standard Wi-Fi/BLE TX, not a passive-only product. No routine reboot, reflash, dual-image selection or operator-visible radio mode switch is a valid final architecture. The RF hardware remains shared, so the kernel must admit, queue or reject incompatible tasks. Sections 1–7 retain the initial phase record and constraints; §8 owns forward engineering decisions and R0–R10 gates.
 
 Canonical companions:
 
@@ -36,7 +36,7 @@ Canonical companions:
 ## 1. Safety and licensing boundary (receive-first, then authorized transmit)
 
 - **Field:** ordinary Wi-Fi/BLE operation within the existing authorization boundary; SDR and cellular observation of broadcast/reference signals only. No cellular transmission, third-party user-content interception or collection of subscriber identifiers. Walk Survey remains strictly passive and its evidence contract is unchanged.
-- **Lab:** supported standard communication and controlled RF measurement experiments require explicit authorization, owned test devices, matching test credentials, contained/cabled RF setup, verified isolation, and no connection to live subscriber networks. One lab image may contain RX and TX services, but capability is not permission. Boot, reset, controller loss and faults must not authorize emission. The transmitter remains disarmed until an approved bounded test session; independent instrument verification and a physical stop are required. No arbitrary replay, jamming, impersonation of public networks or targeting third parties. See §5.1 and §8.5.
+- **Lab:** supported standard communication and controlled RF measurement experiments require explicit authorization, owned test devices, matching test credentials, contained/cabled RF setup, verified isolation, and no connection to live subscriber networks. One lab image may contain RX and TX services, but capability is not permission. Boot, reset, controller loss and faults must not authorize emission. The historical r9-3 auto-arm behavior is private development evidence, not an accepted public boot policy; all future release candidates must pass the low-power TX contract. The transmitter remains disarmed until an approved bounded test session; independent instrument verification and a physical stop are required. No arbitrary replay, jamming, impersonation of public networks or targeting third parties. See §5.1 and §8.5.
 - **Licenses:** ESP-SDR is GPL-3.0-or-later; NoModem is AGPL-3.0; root FlipperGotchi MITNC-1.0 adds downstream restrictions. Review compatibility before combining or distributing derived code; a git submodule is not a license exemption. Existing upstream references remain pinned and read-only. See §8.2 and §8.13.
 - **No automatic flashing:** build-only and document-only tasks do not authorize flashing or radio operation. Preserve the verified restore image and require explicit operator approval for hardware work. No secrets in code, logs, manifests or commits.
 
@@ -272,9 +272,10 @@ The lab variant uses the same service interfaces and unified runtime as the fiel
 
 | Capability | S2 reference | S3 integration target |
 | --- | --- | --- |
-| Standard Wi-Fi | Existing reference, authorized operation | Public-IDF migration and regression |
+| Standard Wi-Fi | Existing reference, authorized operation | Public-IDF low-power scan, owned STA and local data exchange; optional SoftAP and ESP-NOW |
+| Standard BLE | S2 lacks native BLE | S3 low-power advertising and connected GATT central/peripheral; separately qualify supported roles and PHY |
 | ESP-SDR I/Q and spectrum | RX-only bridge validated; calibrated performance open | CH343 UART bring-up + E16/E17 done; native-USB ring `SPEC` & Flipper bridge open |
-| SDR lab TX | Not validated | NoModem provides a chip-specific experimental TX implementation; independent validation required |
+| SDR lab TX | Not validated | M21 short S3 engineering trials; retain contained experimental research, independent power/spectral/containment validation required before any lab preview |
 | LTE / NR broadcast RX | S2 decoder not validated | NoModem / nrwave upstream prototypes; local integration open |
 | LTE / NR lab UE | Not validated / not a target | Upstream prototypes with limited supported configurations; gated local acceptance pending |
 
@@ -413,10 +414,10 @@ tools/ analysis/ tests/ experiments/ docs/  # existing owners and evidence
 
 | Service | Initial deliverable | Later qualification |
 | --- | --- | --- |
-| Wi-Fi | Public-IDF observation, statistics, CSI/RSSI and ordinary owned-link regression against Marauder | Supported existing authorized experiments subject to own readiness/permissions; preserve old evidence and API compatibility |
-| BLE | S3 standard broadcast/connection capability where supported | coexistence, latency and resource accounting; no S2 BLE claim |
+| Wi-Fi | Public-IDF observation, statistics, CSI/RSSI and ordinary low-power owned-link communication against Marauder | Qualified SoftAP/local links and ESP-NOW optional; preserve old evidence and API compatibility |
+| BLE | S3 standard low-power broadcasting and prioritized GATT connection roles, as qualified | Additional supported BLE modes, coexistence, latency and resource accounting; no S2 BLE claim |
 | SDR RX | existing spectrum, power, bounded IQ; then waterfall/sweep/quality metrics | shared observations, gap-aware capture, calibrated measurements |
-| SDR lab | simulation and analysis of standard known test signals | contained, instrument-verified supported RF measurements only; no arbitrary RF replay |
+| SDR lab | Preserve M21 experimental evidence, simulation and approved reference-signal research | Contained, independently power/spectrum-verified measurements only; no unrestricted public waveform interface or arbitrary RF replay |
 | LTE UE | offline PSS/SSS, PBCH/MIB/SIB and recorded/synthetic broadcast validation | contained authorized NoModem-compatible terminal communication, then broader supported bandwidth and endurance; no public network attach |
 | 5G NR UE | offline nrwave, FFI proof, supported broadcast acquisition/decoding | contained authorized prototype link/data and later mobility validation; no production-security or conformance claim |
 | Navigation / digital voice | architecture/algorithm study | independent appropriate front ends (GNSS; narrowband FM/M17), later decision |
@@ -463,7 +464,7 @@ Targets below are proposed engineering gates, not measured outcomes. Preregister
 | R2 RF lifecycle | Wi-Fi-only and RX-SDR-only vs standalone; both orderings; cancel/timeout/duplicate task/invalid request; known reference output, no overlap, no normal reset; log restore failures |
 | Memory | Guard assertions, fixed-region integrity, measured minimum internal heap, largest block, stack high-water marks and long-run trend; no sustained leak or overwrite |
 | DSP | Deterministic known vectors, frequency/PSD/error and clipping/coverage checks; comparison with independent implementations; measure processing cost and quantization |
-| Wi-Fi/BLE | Supported ordinary observation, CSI and owned-link tests vs reference; existing action/log schema and Walk Survey regression; standard BLE capability proven on S3 |
+| Wi-Fi/BLE | Supported ordinary observation, CSI and owned-link tests vs reference; low-power standard TX and connected BLE qualification under [TX contract](low_power_radio_tx.md); existing action/log schema and Walk Survey regression |
 | SDR | Known-source signal presence, spectral position, relative power and gain trend; report uncertainty/calibration; compare unified S3 to standalone S3, not S2 alone |
 | LTE and NR | Offline vectors and broadcast decode, supported configuration and timing report; separate approved contained lab communication acceptance, no public network or interoperability claim beyond tested configuration |
 | Concurrent requests | At least 100 ordinary cross-service lifecycle trials without unplanned restart/reflash; accepted tasks obey deadlines, incompatible work waits or is rejected; data coverage reported |

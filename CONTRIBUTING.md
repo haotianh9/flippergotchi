@@ -1,6 +1,6 @@
 # Contributing to FlipperGotchi
 
-The project is preparing its first public alpha. Read [first release](docs/first_public_release.md), [project structure](PROJECT_STRUCTURE.md), [architecture](docs/flippergotchi_architecture.md) and [validation matrix](docs/flippergotchi_validation_matrix.md). Prioritize reliable, reproducible passive measurements.
+The project is preparing its first public alpha. Read [first release](docs/first_public_release.md), [project structure](PROJECT_STRUCTURE.md), [architecture](docs/flippergotchi_architecture.md) and [validation matrix](docs/flippergotchi_validation_matrix.md). Prioritize reliable, reproducible passive measurements and authorized standard low-power laboratory communication.
 
 ## Bug reports
 
@@ -22,4 +22,4 @@ See the [hardware guide](docs/current_hardware_development_guide.md) for develop
 
 ## Scope and rights
 
-The first public release prioritizes lawful, passive radio measurement with owned or controlled sources. Do not add intrusive actions, credential-oriented capture, public-network cellular interaction or arbitrary waveform transmission to the public distribution. Contributions must be yours to submit, identify third-party material and its license, and comply with the repository's [license](LICENSE). Final contribution terms and upstream redistribution obligations require review before publication.
+The first public release supports lawful passive observation and qualified normal low-power Wi-Fi/BLE communication with owned or controlled sources. New TX services must satisfy the [low-power TX contract](docs/low_power_radio_tx.md), with explicit bounded authorization, independent power and stop evidence. Experimental advanced RF research is separate from public capability admission. Do not add intrusive actions, credential-oriented capture, public-network cellular interaction or arbitrary waveform transmission to the public distribution. Contributions must be yours to submit, identify third-party material and its license, and comply with the repository's [license](LICENSE). Final contribution terms and upstream redistribution obligations require review before publication.

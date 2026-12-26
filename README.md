@@ -4,7 +4,7 @@
 
 A portable radio research platform for Flipper Zero and ESP32-S3.
 
-**Private development — first public alpha planned, not yet released.** FlipperGotchi brings Wi-Fi/CSI, BLE and bounded SDR measurements into one ESP32-S3 runtime and one Flipper Zero interface, with automatic arbitration of the shared RF path, on-device recording and offline analysis.
+**Private development — first public alpha planned, not yet released.** FlipperGotchi brings Wi-Fi/CSI, BLE and bounded SDR measurements and qualified low-power laboratory communication into one ESP32-S3 runtime and one Flipper Zero interface, with automatic arbitration of the shared RF path, on-device recording and offline analysis.
 
 ## Start here
 
@@ -21,14 +21,14 @@ No downloadable public release exists yet. The first release is proposed as `v1.
 
 | Feature | Intended release scope |
 | --- | --- |
-| Wi-Fi | Passive AP/beacon/RSSI and aggregate CSI measurements |
-| BLE | Passive advertisement observation |
+| Wi-Fi | Passive observations/CSI plus qualified low-power lab active discovery and owned-link data exchange |
+| BLE | Passive observation, low-power lab advertising and planned connected GATT communication |
 | SDR | Spectrum, power and bounded IQ snapshots; no absolute RF calibration claim |
 | Unified radio runtime | Automatic exclusive RF resource arbitration; no routine firmware switching |
 | Data | Structured local sessions, export and offline analysis |
-| Experimental research | Walk Survey, adaptive scheduling and LTE/NR algorithms subject to separate qualification |
+| Experimental research | Walk Survey, adaptive scheduling, advanced contained SDR TX and LTE/NR research subject to separate qualification |
 
-The public candidate uses the field RX-only profile with BLE. The currently deployed lab image is development evidence, not the public binary. The public alpha is not a general transmitter, a full cellular modem, an independent simultaneous multi-radio receiver or a continuous full-rate IQ streamer. See the [complete release scope](docs/first_public_release.md).
+The primary candidate boots passive/disarmed and provides qualified normal low-power Wi-Fi/BLE lab communication in the same runtime. A true compile-time RX-only image is optional. Current private bench builds are development evidence, not public binaries. Experimental SDR TX remains separately qualified contained research; no unrestricted RF generator, full cellular modem, simultaneous independent RF receiver or continuous full-rate IQ streaming claim. See [release scope](docs/first_public_release.md) and [low-power TX policy](docs/low_power_radio_tx.md).
 
 ## Hardware and installation
 
@@ -36,9 +36,9 @@ The intended setup uses Flipper Zero, a microSD card, a qualified ESP32-S3 board
 
 ## Development evidence (2026-12-26)
 
-The single-image `unified-r9-2` Lab TX+BLE development image and matching FAP passed two 14-check hardware regressions. The 10-minute multi-service soak had zero net heap loss and no unintended reboot, but failed the internal-memory low-watermark gate (26,244 B versus 60,000 B). LTE/NR synthetic OFDM selftests passed; indoor ambient sweeps detected no valid cells. These results do not qualify the public field candidate.
+The newer single-image `unified-r9-3` private lab baseline passed two 14-check engineering regressions and short SDR TX hardware trials. Its automatic lab arming and uncalibrated output do not satisfy public low-power acceptance. The 10-minute multi-service soak had zero net heap loss and no unintended reboot, but failed the internal-memory low-watermark gate (26,244 B versus 60,000 B). LTE/NR synthetic OFDM selftests passed; indoor ambient sweeps detected no valid cells. These results do not qualify the public unified candidate.
 
-Read the [validation matrix](docs/flippergotchi_validation_matrix.md) for canonical acceptance, [latest hardware report](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md) for exact evidence, and [campaign summary](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md) for the history of the unified architecture.
+Read the [validation matrix](docs/flippergotchi_validation_matrix.md) for canonical acceptance, [M21 hardware report](experiments/sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md) and [M20 soak](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md) for exact evidence, and [campaign summary](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md) for the history of the unified architecture.
 
 ## Build
 

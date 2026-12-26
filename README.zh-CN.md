@@ -4,7 +4,7 @@
 
 一个面向 Flipper Zero 和 ESP32-S3 的便携式无线电研究平台。
 
-**当前处于私有开发阶段，首次公开 Alpha 尚未发布。** FlipperGotchi 将 Wi-Fi/CSI、BLE 和有限长度的 SDR 测量整合进同一个 ESP32-S3 固件，使用统一的 Flipper Zero 界面，自动仲裁共享射频资源，并支持设备端记录及离线分析。
+**当前处于私有开发阶段，首次公开 Alpha 尚未发布。** FlipperGotchi 将 Wi-Fi/CSI、BLE、有限长度的 SDR 测量及经过验收的低功率实验室通信整合进同一个 ESP32-S3 固件，使用统一的 Flipper Zero 界面，自动仲裁共享射频资源，并支持设备端记录及离线分析。
 
 ## 快速开始
 
@@ -21,14 +21,14 @@
 
 | 功能 | 计划发布范围 |
 | --- | --- |
-| Wi-Fi | 被动 AP/Beacon/RSSI 观测、CSI 统计测量 |
-| BLE | 被动广播观测 |
+| Wi-Fi | 被动观测、CSI 统计及经过验收的低功率实验室主动发现和自有链路数据收发 |
+| BLE | 被动广播观测、低功率实验室广播及计划中的 GATT 连接通信 |
 | SDR | 频谱、功率及有限长度 IQ 快照；不宣称具备绝对射频校准精度 |
 | 统一无线电运行时 | 自动独占射频资源仲裁，无须日常切换固件 |
 | 数据 | 结构化本地会话、数据导出及离线分析 |
-| 实验性研究 | Walk Survey、适应性调度及 LTE/NR 算法，须单独验证 |
+| 实验性研究 | Walk Survey、适应性调度、受控实验室 SDR 发射及 LTE/NR 研究，须单独验证 |
 
-公开候选版采用带 BLE 的 Field RX-only 配置。目前部署的实验室固件属于开发证据，并非公开发行二进制。首发版本不属于通用发射机、完整蜂窝通信终端、可独立并行接收多个无线电协议的设备或连续全速 IQ 流式采集仪。参见[完整首发范围](docs/first_public_release.md)。
+首发主候选版默认被动接收、发射未授权，在同一个运行时提供经过验收的正常低功率 Wi-Fi/BLE 实验室通信。可选真正从编译层面关闭发射的固件；日常使用无需切换固件。现有私有实验台版本不是公开候选版。实验性 SDR 发射保留为独立验收的受控实验室研究；不宣称具备不受限制的任意射频发射、完整蜂窝终端、独立并行接收或连续全速 IQ 流式采集能力。参见[首发范围](docs/first_public_release.md)及[低功率收发规范](docs/low_power_radio_tx.md)。
 
 ## 硬件与安装
 
@@ -36,9 +36,9 @@
 
 ## 开发验证（2026-12-26）
 
-单固件 `unified-r9-2` Lab TX+BLE 开发版及配套 FAP 通过了两套各 14 项的硬件回归测试。10 分钟多服务压力测试没有净堆内存损失或非预期重启，但内部可用内存最低值未达到验收门槛（26,244 B，要求 60,000 B）。LTE/NR 合成 OFDM 信号自测通过；室内环境扫频未检测到有效小区。上述结果不能替代公开 Field 候选版的验收。
+最新单固件 `unified-r9-3` 私有实验室版通过了两套各 14 项工程回归及短时 SDR 发射实机试验。其自动授权与未校准发射功率尚不能满足公开低功率验收。10 分钟多服务压力测试没有净堆内存损失或非预期重启，但内部可用内存最低值未达到验收门槛（26,244 B，要求 60,000 B）。LTE/NR 合成 OFDM 信号自测通过；室内环境扫频未检测到有效小区。上述结果不能替代公开统一固件候选版的验收。
 
-[验证矩阵](docs/flippergotchi_validation_matrix.md)记录正式验收状态，[最新硬件报告](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md)提供具体实验依据，[开发总结](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)记录统一架构的发展过程。
+[验证矩阵](docs/flippergotchi_validation_matrix.md)记录正式验收状态，[M21 硬件报告](experiments/sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md)和[M20 压力测试](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md)提供具体实验依据，[开发总结](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)记录统一架构的发展过程。
 
 ## 构建
 
