@@ -104,10 +104,10 @@ Port names such as `COM5` / `COM6` (Windows) or `/dev/ttyACM0` / `/dev/ttyACM1` 
 Before flashing **anything**:
 
 1. Obtain the matched candidate release files:
-   - Flipper app: `flippergotchi.fap` (`public_release` profile)
-   - ESP32-S3 bundle: `bootloader.bin`, `partitions.bin`, `Firmware.bin` (`public_unified`, or optional compile-time `rx_only`)
-   - Integrity files: `manifest.json` (and `candidate_manifest.json` when supplied) and `SHA256SUMS.txt`
-2. **Verify SHA-256 checksums before flashing:**
+   - Flipper app: `flippergotchi-v1.0.0-alpha.1.fap` (`public_release` profile; renamed to `flippergotchi.fap` on the Flipper SD card)
+   - ESP32-S3 bundle ZIP: `flippergotchi-s3-unified-v1.0.0-alpha.1.zip` (or optional compile-time `flippergotchi-s3-rx-only-v1.0.0-alpha.1.zip`), which unpacks into `<release-dir>` containing `bootloader.bin`, `partitions.bin`, `Firmware.bin`, `manifest.json`, `SHA256SUMS.txt`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`
+   - Integrity files: top-level `SHA256SUMS.txt`, `candidate_manifest.json`, `sbom_rc1.spdx.json`, and `THIRD_PARTY_NOTICES.md`
+2. **Verify SHA-256 checksums before flashing** (run once in your downloads directory against top-level `SHA256SUMS.txt`, then unpack the S3 ZIP and run again inside `<release-dir>`):
    - **Linux / macOS:**
      ```sh
      cd <release-dir>
@@ -123,20 +123,20 @@ Before flashing **anything**:
          Write-Host "OK  $file"
      }
      ```
-3. **Inspect `manifest.json`:** confirm:
-   - `profile` is `"public_unified"` (or `"rx_only"` if you chose the receive-only build) — **never** `"private_lab"`.
+3. **Inspect `manifest.json` and `candidate_manifest.json`:** confirm:
+   - In `<release-dir>/manifest.json`: `profile` is `"public_unified"` (or `"rx_only"` if you chose the receive-only build) — **never** `"private_lab"`.
    - `tx_flags.sdr_tx` is `false` and `tx_flags.auto_arm` is `false`.
    - `provenance.build_matches_packaging_head` is `true` (not a stale/mixed build).
    - `board_config.partitions_csv_sha256` and `board_config.partitions_bin_sha256` match the verified `4 MB` layout (`nvs` `0x9000` 24 KiB, `phy_init` `0xf000` 4 KiB, `factory` `0x10000` 4,032 KiB).
-   - `flipper_fap.sha256` matches the `.fap` file you are installing.
+   - In top-level `candidate_manifest.json`: `provenance.all_artifacts_same_commit` is `true` and `flipper_fap[0].sha256` matches the `.fap` file you are installing (inside an individual S3 bundle's `manifest.json`, `flipper_fap` is `null` unless staged locally with `--fap`).
 4. **Back up existing Flipper SD data** (`/ext/apps_data/flippergotchi/`) and keep a local copy of your last known-good firmware bundle for rollback (Path B).
-5. **Install the matching Flipper `.fap`:** copy `flippergotchi.fap` to `/ext/apps/GPIO/flippergotchi.fap` on the Flipper microSD card (via qFlipper or Flipper CLI storage upload). **Installing the `.fap` does NOT flash ESP32-S3 firmware.**
+5. **Install the matching Flipper `.fap`:** copy `flippergotchi-v1.0.0-alpha.1.fap` (renamed to `flippergotchi.fap`) to `/ext/apps/GPIO/flippergotchi.fap` on the Flipper microSD card (via qFlipper or Flipper CLI storage upload). **Installing the `.fap` does NOT flash ESP32-S3 firmware.**
 
 ---
 
 ### Path A — Blank-Board First Install (Direct USB)
 
-> **Verification Status:** Exact offsets and partition layout are verified in CI and local builds; **independent clean-environment blank-board installation on a second tester/board is PENDING live hardware execution (RC5 gate).**
+> **Verification Status:** Exact offsets, partition table, image headers (`esptool image-info` / `gen_esp32part.py`), checksum commands, FAP ELF metadata, and standalone example reproduction passed an isolated clean-host rehearsal ([RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md)); **physical blank-second-board direct USB erase/flash and recovery remain PENDING live hardware execution on a second board or owner-approved erase (RC5 gate).**
 
 Use Path A for a brand-new or factory-blank ESP32-S3 board.
 
@@ -379,7 +379,7 @@ python analysis/analyze_flippergotchi.py examples/rc1_sample_session \
   --md-out tmp_rc1_repro/report.md
 ```
 
-Compare `tmp_rc1_repro/report.md` against `examples/rc1_sample_session/expected_report.md` and `tmp_rc1_repro/summary.json` against `examples/rc1_sample_session/expected_summary.json`, or verify exact reproduction, SHA-256 manifest integrity, and zero privacy leaks automatically:
+Compare `tmp_rc1_repro/report.md` against `examples/rc1_sample_session/expected_report.md` and `tmp_rc1_repro/summary.json` against `examples/rc1_sample_session/expected_summary.json` (if you unpacked `flippergotchi-example-v1.0.0-alpha.1.zip` outside the repository, pass the unpacked `rc1_sample_session` directory path instead of `examples/rc1_sample_session` to reproduce `expected_report.md` verbatim and `expected_summary.json` identically after path normalization), or verify exact reproduction, SHA-256 manifest integrity, and zero privacy leaks automatically:
 
 ```sh
 python -m unittest tests/test_rc1_example_repro.py -v
@@ -435,7 +435,7 @@ python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.jso
 
 ## 7. Next Steps and Related Docs
 
-- **Qualification evidence:** [RC1-1 live qualification report](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md), [RC1-0 baseline report](../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)
+- **Qualification evidence:** [RC1-1 live qualification report](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md), [RC5 clean-host onboarding rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md), [RC1-0 baseline report](../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)
 - **Developer / clean-clone builds:** [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [Flipper app README](../firmware/flipper_app/README.md), [Hardware development guide](current_hardware_development_guide.md), [Architecture](flippergotchi_architecture.md)
 - **Safety & release contracts:** [First public release gates](first_public_release.md), [Low-power TX contract](low_power_radio_tx.md), [Radio state restore acceptance](radio_state_restore_acceptance.md)
 - **Contributing, security, and licensing:** [CONTRIBUTING.md](../CONTRIBUTING.md), [SECURITY.md](../SECURITY.md), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), [LICENSE](../LICENSE)
