@@ -1,22 +1,32 @@
 #!/usr/bin/env python3
-"""Host runner and offline transcript grader for Unified S3 RC1 TX suite.
+"""Host runner, stateful fake-radio simulator, and offline grader for Unified S3 RC1 TX suite.
 
-LicenseRef-MITNC-1.0, stdlib-only (pyserial imported lazily only for live runs).
-Never calls ``power 5v 0`` and never echoes SSIDs, passwords, or MAC addresses.
+LicenseRef-MITNC-1.0, stdlib-only (``pyserial`` and ``bleak`` imported lazily
+only for live hardware runs). Never calls ``power 5v 0`` and never echoes SSIDs,
+passphrases, keys, or MAC addresses.
 
-Validates TX-A/B/C/D/F contracts on ``public_unified`` (``unified-rc1-0``):
-  - ``UINFO`` (``profile=public_unified lab_tx=1 sdr_tx=0 auto_tx=0``)
+Validates TX-A/B/C/D/F contracts on ``public_unified`` (and fail-closed
+``rx_only`` profile checks):
+  - ``UINFO`` profile & compiled TX flags (rejects ``private_lab``, ``sdr_tx=1``,
+    ``auto_tx=1`` on ``public_unified``; enforces ``lab_tx=0`` on ``rx_only``)
   - Boot disarmed (``armed=0``) + ``USDR_TX`` rejected with ``build_disabled``
-  - ``UTX_POWER_SELFTEST ok=1`` + ``UTX_POWER`` (``wifi_req_qdbm=8``,
-    ``ble_req_dbm=-9``, ``sdr_calibrated=0``) + ``UTX_POWER_SET wifi_qdbm=80`` rejected
-  - ``UWIFI_TX_SELFTEST ok=1`` & ``UBLE_GATT_SELFTEST ok=1``
-  - Disarmed fail-closed rejects on all 5 TX commands
-  - Armed ``ble_gatt`` -> ``UBLE_GATT_SRV ms=3000``
-  - Armed ``wifi_ap`` -> ``UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=4000``
-  - Armed ``espnow`` -> ``UESPNOW ch=11 count=5``
-  - Post-TX 4-radio passive restoration (``UCSI ramp_detected=0``, all ``guard_ok=1``)
-  - Optional two-board S2 RF verification (``EspSdrClient``, ``rate_code=6``,
-    ``FREQ 2462``, concurrent ``SPEC`` baseline / AP-ON / AP-OFF with thread join)
+  - ``UTX_POWER_SELFTEST ok=1`` + ``UTX_POWER`` defaults/readback + out-of-cap
+    Wi-Fi & BLE power-set rejections (``wifi_qdbm=80``, ``wifi_qdbm=4``,
+    ``ble_dbm=9``, ``ble_dbm=-21``)
+  - Negative safety cases: disarmed rejections across all 5 TX commands, wrong
+    scope rejections, simulated/reported power-set failure fail-closed abort,
+    unauthenticated BLE peer access rejection, mid-operation lease expiry /
+    disarm / cancel stop verification, and post-error passive restoration
+    (``UCSI ramp_detected=0``, ``armed=0``, ``owner=IDLE``/``none``, ``guard_ok=1``)
+  - Clear separation between service-init smoke (``connected=0`` / send-only
+    ``5/5``) and REAL bidirectional peer communication PASS (``connected>=1``,
+    authenticated, payload integrity verified, clean disconnect)
+  - Optional ``--ble-peer`` (via ``ble_gatt_peer_test.py``), ``--wifi-peer``
+    (via ``wifi_softap_peer_test.py``), ``--s2-port`` (S2 ESP-SDR observer),
+    and ``--mock-serial`` (stateful in-process ``FakeRadioSerial``)
+  - Honest ``BLOCKED_NO_INSTRUMENT`` / ``BLOCKED_NO_PEER`` qualification
+    statuses whenever calibrated RF power meter or 2nd peer is absent (gates
+    are never relaxed).
 """
 
 from __future__ import annotations
@@ -29,7 +39,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -37,37 +47,87 @@ if str(HERE) not in sys.path:
 
 from test_unified_r2 import _coerce_value  # noqa: E402
 
+QUAL_PASS = "PASS"
+QUAL_SMOKE_ONLY = "SMOKE_ONLY"
+QUAL_FAIL = "FAIL"
+QUAL_BLOCKED_NO_PEER = "BLOCKED_NO_PEER"
+QUAL_BLOCKED_NO_INSTRUMENT = "BLOCKED_NO_INSTRUMENT"
+QUAL_BLOCKED_NO_DEPENDENCY = "BLOCKED_NO_DEPENDENCY"
+
+IDLE_OWNERS = frozenset({"IDLE", "none", "NONE"})
+POWER_FAIL_STEPS = frozenset({"tx_power", "ble_power", "ble_conn_power", "wifi_power", "power_set", "power_verify", "tx_power_fault"})
+STOP_REASON_VALID = frozenset({"expired", "manual", "stop", "canceled", "cancelled", "tx_gate", "disarmed", "timeout", "fault", "tx_power_fault", "auth_reject", "auth_timeout", "peer_disconnect", "completed", "build_disabled"})
+
 RC1_KV_PREFIXES = (
     "UINFO",
+    "USTATUS",
+    "UMEM",
+    "USTOP",
     "UTX_STATUS",
     "UTX_ARM",
     "UTX_DISARM",
     "UTX_POWER",
     "UTX_POWER_SET",
     "UTX_POWER_SELFTEST",
+    "UTX_SELFTEST",
     "UWIFI_TX_SELFTEST",
     "UBLE_GATT_SELFTEST",
+    "UBLE_GATT_PASSKEY",
     "UWIFI_ACTIVE",
+    "UWIFI_JOIN",
     "UBLE_ADV",
     "UBLE_GATT_SRV",
+    "UBLE_GATT_CLI",
     "UWIFI_AP",
     "UESPNOW",
     "USDR_TX",
     "UCSI",
+    "UWIFI",
+    "USDR",
+    "UBLE",
+    "USCHED",
+    "UCYCLE3",
+    "UEVT3",
+    "UTASK",
     "S2_AP_CHECK",
+    "BLE_PEER_CHECK",
+    "WIFI_PEER_CHECK",
+    "ESPNOW_PEER_CHECK",
+    "RF_METER_CHECK",
     "UERR",
 )
 
-# Commands whose string values must never be leaked into parsed summaries/JSON.
-REDACTED_KEYS = frozenset({"ssid", "pass", "password", "bssid", "mac", "addr", "client_mac", "peer_mac"})
+# Commands/fields whose string values must never be leaked into parsed summaries/JSON.
+REDACTED_KEYS = frozenset(
+    {
+        "ssid",
+        "pass",
+        "password",
+        "passphrase",
+        "passkey",
+        "pin",
+        "psk",
+        "bssid",
+        "mac",
+        "addr",
+        "peer",
+        "client_mac",
+        "peer_mac",
+        "key",
+        "pmk",
+        "lmk",
+    }
+)
 _REDACT_RE = re.compile(
     r"\b(" + "|".join(sorted(REDACTED_KEYS)) + r")=([^\s]+)",
     re.IGNORECASE,
 )
+_MAC_RE = re.compile(r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
 
 
 def _redact_line(line: str) -> str:
-    return _REDACT_RE.sub(lambda m: f"{m.group(1)}=<redacted>", line)
+    clean = _REDACT_RE.sub(lambda m: f"{m.group(1)}=<redacted>", line)
+    return _MAC_RE.sub("<redacted_mac>", clean)
 
 
 def parse_rc1_line(line: str) -> tuple[str, dict[str, Any]] | None:
@@ -82,18 +142,32 @@ def parse_rc1_line(line: str) -> tuple[str, dict[str, Any]] | None:
     if text.startswith("FGSCAN ERR "):
         code = text[len("FGSCAN ERR ") :].strip().split()[0]
         return "FGSCAN_ERR", {"code": code}
+    if text.startswith("FGCAP "):
+        fields_cap: dict[str, Any] = {}
+        for tok in text.split()[1:]:
+            if ":" in tok:
+                k, v = tok.split(":", 1)
+                fields_cap[k.lower()] = _coerce_value(v)
+        return "FGCAP", fields_cap
     parts = text.split()
     cmd = parts[0]
     if cmd not in RC1_KV_PREFIXES:
         return None
     fields: dict[str, Any] = {}
-    for tok in parts[1:]:
+    start_idx = 1
+    if cmd == "UTASK" and len(parts) > 1 and "=" not in parts[1]:
+        fields["subcmd"] = parts[1]
+        start_idx = 2
+    for tok in parts[start_idx:]:
         if "=" not in tok:
             continue
         k, v = tok.split("=", 1)
         if k.lower() in REDACTED_KEYS:
             continue
-        fields[k] = v if k in ("boot_id", "cd0c", "cd0c_last") else _coerce_value(v)
+        if k in ("boot_id", "cd0c", "cd0c_last", "fw", "profile", "owner", "rf_owner", "step", "reason", "stop_reason", "status"):
+            fields[k] = v
+        else:
+            fields[k] = _coerce_value(v)
     return cmd, fields
 
 
@@ -106,11 +180,576 @@ def parse_rc1_transcript(lines: list[str]) -> list[tuple[str, dict[str, Any]]]:
     return out
 
 
+class FakeRadioSerial:
+    """Stateful fake ESP32-S3 Unified Radio OS serial simulator for offline testing.
+
+    Implements ``write``, ``flush``, ``readline``, ``reset_input_buffer``, and
+    ``close`` so both ``test_rc1_tx_suite.py --mock-serial`` and
+    ``run_rc1_endurance.py`` can run full deterministic positive/negative tests
+    without live hardware or COM ports.
+    """
+
+    SCOPE_BITS: dict[str, int] = {
+        "wifi_scan": 1 << 0,
+        "wifi_sta": 1 << 1,
+        "ble_adv": 1 << 2,
+        "sdr_tx": 1 << 3,
+        "ble_gatt": 1 << 4,
+        "wifi_ap": 1 << 5,
+        "espnow": 1 << 6,
+        "std_all": 0x77,
+        "all": 0x7F,
+    }
+
+    def __init__(
+        self,
+        *,
+        profile: str = "public_unified",
+        fw_version: str = "unified-rc1-1",
+        boot_id: str = "a1b2c3d4",
+        heap_int_free: int = 126400,
+        heap_int_min: int = 63200,
+        heap_int_largest: int = 49152,
+        stack_hwm: int = 2048,
+        bss_margin: int = 56000,
+        iram_margin: int = 99000,
+        ble_peer_connected: bool = False,
+        ble_peer_authenticated: bool = True,
+        ble_unauth_rejects: int = 1,
+        wifi_peer_connected: bool = False,
+        espnow_peer_ack: bool = False,
+        inject_power_fail_on: set[str] | None = None,
+        inject_mid_op_expiry_on: set[str] | None = None,
+        inject_csi_ramp: bool = False,
+        inject_guard_fail_on: set[str] | None = None,
+        inject_heap_drop_to: int | None = None,
+        inject_heap_leak_per_cmd: int = 0,
+        inject_reboot_after_cmds: int | None = None,
+        inject_unauth_ble_leak: bool = False,
+        inject_obs_drops: int = 0,
+        clock_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self.profile = profile
+        self.fw_version = fw_version
+        self.boot_id = boot_id
+        self.heap_int_free = heap_int_free
+        self.heap_int_min = heap_int_min
+        self.heap_int_largest = heap_int_largest
+        self.stack_hwm = stack_hwm
+        self.bss_margin = bss_margin
+        self.iram_margin = iram_margin
+
+        self.ble_peer_connected = ble_peer_connected
+        self.ble_peer_authenticated = ble_peer_authenticated
+        self.ble_unauth_rejects = ble_unauth_rejects
+        self.wifi_peer_connected = wifi_peer_connected
+        self.espnow_peer_ack = espnow_peer_ack
+
+        self.inject_power_fail_on = set(inject_power_fail_on or set())
+        self.inject_mid_op_expiry_on = set(inject_mid_op_expiry_on or set())
+        self.inject_csi_ramp = inject_csi_ramp
+        self.inject_guard_fail_on = set(inject_guard_fail_on or set())
+        self.inject_heap_drop_to = inject_heap_drop_to
+        self.inject_heap_leak_per_cmd = inject_heap_leak_per_cmd
+        self.inject_reboot_after_cmds = inject_reboot_after_cmds
+        self.inject_unauth_ble_leak = inject_unauth_ble_leak
+        self.inject_obs_drops = inject_obs_drops
+        self._clock = clock_fn or time.monotonic
+
+        self.lab_tx = 0 if profile == "rx_only" else 1
+        self.sdr_tx = 1 if profile == "private_lab" else 0
+        self.auto_tx = 1 if profile == "private_lab" else 0
+        self.armed = bool(self.auto_tx)
+        self.scope_mask = 0x7F if self.armed else 0
+        self.deadline_s: float | None = None
+        self.last_reason = "lab_auto" if self.armed else "boot"
+        self.arm_count = 0
+        self.disarm_count = 0
+        self.deny_count = 0
+        self.expiry_count = 0
+
+        self.wifi_req_qdbm = 8
+        self.wifi_actual_qdbm = 8
+        self.ble_req_dbm = -9
+        self.ble_actual_dbm = -9
+
+        self.rf_owner = "IDLE"
+        self.lease_id = 0
+        self.total_leases = 0
+        self.wifi_leases = 0
+        self.sdr_leases = 0
+        self.ble_leases = 0
+        self.fault_count = 0
+        self.cmd_count = 0
+        self.closed = False
+        self.cmds_received: list[str] = []
+        self._rx_queue: list[bytes] = []
+
+    def reset_input_buffer(self) -> None:
+        self._rx_queue.clear()
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.closed = True
+
+    def readline(self) -> bytes:
+        if self._rx_queue:
+            return self._rx_queue.pop(0)
+        return b""
+
+    def _emit(self, line: str) -> None:
+        self._rx_queue.append((line + "\n").encode("utf-8"))
+
+    def _scope_name(self, mask: int) -> str:
+        if mask == 0:
+            return "none"
+        for name, bit in self.SCOPE_BITS.items():
+            if mask == bit:
+                return name
+        return "mixed"
+
+    def _check_expiry(self) -> None:
+        if self.armed and self.deadline_s is not None and self._clock() >= self.deadline_s:
+            self.armed = False
+            self.scope_mask = 0
+            self.deadline_s = None
+            self.expiry_count += 1
+            self.disarm_count += 1
+            self.last_reason = "expired"
+
+    def _gate_check(self, scope_name: str) -> bool:
+        self._check_expiry()
+        bit = self.SCOPE_BITS[scope_name]
+        if not self.armed or (self.scope_mask & bit) != bit:
+            self.deny_count += 1
+            return False
+        return True
+
+    def _disarm(self, reason: str) -> None:
+        if self.armed:
+            self.armed = False
+            self.scope_mask = 0
+            self.deadline_s = None
+            self.disarm_count += 1
+        self.last_reason = reason
+
+    def _parse_kv(self, tokens: list[str]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for tok in tokens:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                out[k] = v
+        return out
+
+    def _guard_flag(self, cmd: str) -> int:
+        return 0 if cmd in self.inject_guard_fail_on else 1
+
+    def write(self, data: bytes) -> None:
+        text = data.decode("utf-8", errors="replace").strip()
+        if not text:
+            return
+        self.cmds_received.append(text)
+        self.cmd_count += 1
+        if self.inject_heap_leak_per_cmd:
+            self.heap_int_free = max(0, self.heap_int_free - self.inject_heap_leak_per_cmd)
+            self.heap_int_min = min(self.heap_int_min, self.heap_int_free)
+        if self.inject_heap_drop_to is not None and self.cmd_count >= 3:
+            self.heap_int_min = min(self.heap_int_min, self.inject_heap_drop_to)
+        if self.inject_reboot_after_cmds is not None and self.cmd_count == self.inject_reboot_after_cmds:
+            self.boot_id = "deadbeef"
+            self._disarm("boot")
+        self._handle(text)
+
+    def _handle(self, line: str) -> None:
+        parts = line.split()
+        cmd = parts[0]
+        kv = self._parse_kv(parts[1:])
+
+        if cmd == "UINFO":
+            self._emit(
+                f"UINFO fw={self.fw_version} profile={self.profile} target=esp32s3 idf=v6.1.1 "
+                f"rx_only={1 - self.lab_tx} lab_tx={self.lab_tx} sdr_tx={self.sdr_tx} "
+                f"auto_tx={self.auto_tx} ble=1 gatt={self.lab_tx} wifi_ap={self.lab_tx} "
+                f"espnow={self.lab_tx} boot_id={self.boot_id} guard_ok={self._guard_flag(cmd)}"
+            )
+            return
+
+        if cmd == "fgcap":
+            flags = "CSI,SDR,BLE"
+            if self.lab_tx:
+                flags += ",WIFI_TX,BLE_ADV,BLE_GATT,WIFI_AP,ESPNOW"
+            if self.sdr_tx:
+                flags += ",SDR_TX"
+            self._emit(
+                f"FGCAP API:2 CHIP:ESP32S3 PROFILE:{self.profile} SDR:1 BLE:1 LTE_RX:0 "
+                f"LAB_TX:{self.lab_tx} TX_ARMED:{1 if self.armed else 0} GATT:{self.lab_tx} "
+                f"WIFI_AP:{self.lab_tx} ESPNOW:{self.lab_tx} SDR_TX:{self.sdr_tx} FLAGS:{flags}"
+            )
+            return
+
+        if cmd == "UMEM":
+            g = self._guard_flag(cmd)
+            self._emit(
+                f"UMEM iram_margin={self.iram_margin} bss_margin={self.bss_margin} "
+                f"heap_int_free={self.heap_int_free} heap_int_min={self.heap_int_min} "
+                f"heap_int_largest={self.heap_int_largest} stack_hwm={self.stack_hwm} "
+                f"guard_ok={g} guard_b0={g} guard_b1={g} guard_b2={g}"
+            )
+            return
+
+        if cmd == "USTATUS":
+            g = self._guard_flag(cmd)
+            self._emit(
+                f"USTATUS owner={self.rf_owner} lease_id={self.lease_id} total_leases={self.total_leases} "
+                f"wifi_leases={self.wifi_leases} sdr_leases={self.sdr_leases} ble_leases={self.ble_leases} "
+                f"overlap_rejects=0 fault_count={self.fault_count} cleanup_count=0 "
+                f"tx_armed={1 if self.armed else 0} tx_scope={self._scope_name(self.scope_mask)} "
+                f"uart_overflows=0 obs_drops={self.inject_obs_drops} "
+                f"guard_ok={g} guard_b0={g} guard_b1={g} guard_b2={g}"
+            )
+            return
+
+        if cmd == "UTASK" and len(parts) > 1 and parts[1] == "stats":
+            self._emit(
+                "UTASK stats admitted=10 rejected=0 completed=10 failed=0 canceled=0 "
+                "deadline_misses=0 restoration_failures=0 queue_depth=0 queue_peak=1"
+            )
+            return
+
+        if cmd == "UTX_STATUS":
+            self._check_expiry()
+            rem_ms = 0
+            if self.armed and self.deadline_s is not None:
+                rem_ms = max(0, int((self.deadline_s - self._clock()) * 1000.0))
+            self._emit(
+                f"UTX_STATUS build_enabled={self.lab_tx} sdr_tx_enabled={self.sdr_tx} "
+                f"gatt_enabled={self.lab_tx} armed={1 if self.armed else 0} "
+                f"auto_arm={self.auto_tx} scope={self._scope_name(self.scope_mask)} "
+                f"scope_mask=0x{self.scope_mask:02x} remaining_ms={rem_ms} "
+                f"arm_count={self.arm_count} disarm_count={self.disarm_count} "
+                f"deny_count={self.deny_count} expiry_count={self.expiry_count} cancel_count=0 "
+                f"rf_owner={self.rf_owner} reason={self.last_reason}"
+            )
+            return
+
+        if cmd == "UTX_ARM":
+            if kv.get("confirm") != "1":
+                self._emit("UERR code=EINVAL msg=utx_arm_confirm_required")
+                return
+            if not self.lab_tx:
+                self.deny_count += 1
+                self._emit("UTX_ARM ok=0 scope=none ms=0 err=262 reason=build_disabled")
+                return
+            scope_str = kv.get("scope", "")
+            ms = int(kv.get("ms", "0") or 0)
+            if scope_str not in self.SCOPE_BITS or ms < 1000 or ms > 60000:
+                self.deny_count += 1
+                self._emit(f"UTX_ARM ok=0 scope={scope_str or 'none'} ms={ms} err=258 reason=bad_arm_arg")
+                return
+            if scope_str == "sdr_tx" and not self.sdr_tx:
+                self.deny_count += 1
+                self._emit(f"UTX_ARM ok=0 scope=sdr_tx ms={ms} err=262 reason=sdr_tx_disabled")
+                return
+            mask = self.SCOPE_BITS[scope_str]
+            if not self.sdr_tx:
+                mask &= ~self.SCOPE_BITS["sdr_tx"]
+            self.armed = True
+            self.scope_mask = mask
+            self.deadline_s = self._clock() + (ms / 1000.0)
+            self.arm_count += 1
+            self.last_reason = "armed"
+            self._emit(f"UTX_ARM ok=1 scope={self._scope_name(mask)} ms={ms} err=0")
+            return
+
+        if cmd == "UTX_DISARM":
+            self._disarm("manual")
+            self.rf_owner = "IDLE"
+            self._emit("UTX_DISARM ok=1 rf_owner=IDLE tx_armed=0")
+            return
+
+        if cmd in ("STOP", "stopscan"):
+            self._disarm("stop")
+            self.rf_owner = "IDLE"
+            self._emit("USTOP ok=1 rf_owner=IDLE tx_armed=0 reason=stop")
+            return
+
+        if cmd == "UTX_POWER_SELFTEST":
+            self._emit(
+                "UTX_POWER_SELFTEST ok=1 defaults=1 wifi_high=1 wifi_low=1 "
+                "ble_high=1 ble_low=1 sdr_uncal=1 conn_fail_closed=1 cap_exceed_rejected=1 sdr_calibrated=0"
+            )
+            return
+
+        if cmd == "UTX_POWER":
+            self._emit(
+                f"UTX_POWER wifi_req_qdbm={self.wifi_req_qdbm} wifi_actual_qdbm={self.wifi_actual_qdbm} "
+                f"wifi_applied=1 wifi_min_qdbm=8 wifi_cap_qdbm=34 "
+                f"ble_req_dbm={self.ble_req_dbm} ble_actual_dbm={self.ble_actual_dbm} "
+                f"ble_applied=1 ble_min_dbm=-12 ble_cap_dbm=0 sdr_calibrated=0"
+            )
+            return
+
+        if cmd == "UTX_POWER_SET":
+            if "wifi_qdbm" in kv:
+                wq = int(kv["wifi_qdbm"])
+                if wq < 8 or wq > 34:
+                    self._emit("UTX_POWER_SET ok=0 err=258 step=wifi_range")
+                    return
+                self.wifi_req_qdbm = wq
+                self.wifi_actual_qdbm = wq
+            if "ble_dbm" in kv:
+                bd = int(kv["ble_dbm"])
+                if bd < -12 or bd > 0:
+                    self._emit("UTX_POWER_SET ok=0 err=258 step=ble_range")
+                    return
+                self.ble_req_dbm = bd
+                self.ble_actual_dbm = bd
+            self._emit(
+                f"UTX_POWER_SET ok=1 wifi_req_qdbm={self.wifi_req_qdbm} "
+                f"ble_req_dbm={self.ble_req_dbm} sdr_calibrated=0"
+            )
+            return
+
+        if cmd == "UWIFI_TX_SELFTEST":
+            self._emit(
+                f"UWIFI_TX_SELFTEST ok={self.lab_tx} built={self.lab_tx} ap_disarmed=1 "
+                "espnow_disarmed=1 bad_pass=1 bad_ch=1 bad_count=1 "
+                "echo_crc_ok=1 espnow_frame_ok=1 espnow_auth_ok=1"
+            )
+            return
+
+        if cmd == "UBLE_GATT_SELFTEST":
+            self._emit(
+                f"UBLE_GATT_SELFTEST ok={self.lab_tx} built={self.lab_tx} init=1 svcs=1 power=1 "
+                f"auth_policy_ok=1 unauth_rejected=1 pwr_fail_closed_ok=1 "
+                f"ble_pwr_dbm={self.ble_actual_dbm} guard_ok={self._guard_flag(cmd)}"
+            )
+            return
+
+        if cmd == "USDR_TX":
+            if not self.sdr_tx:
+                self._emit("USDR_TX ok=0 guard_ok=1 step=build_disabled stop_reason=build_disabled rf_owner=IDLE tx_armed=0 err=262")
+            elif not self._gate_check("sdr_tx"):
+                self._emit("USDR_TX ok=0 guard_ok=1 step=tx_gate stop_reason=tx_gate rf_owner=IDLE tx_armed=0 err=259")
+            else:
+                self._emit("USDR_TX ok=1 bursts_done=10 guard_ok=1 step=ok stop_reason=completed rf_owner=IDLE tx_armed=1 err=0")
+            return
+
+        # Passive radio operations
+        if cmd == "UWIFI":
+            self.lease_id += 1
+            self.total_leases += 1
+            self.wifi_leases += 1
+            g = self._guard_flag(cmd)
+            self._emit(
+                f"UWIFI ok={g} lease_id={self.lease_id} channel={kv.get('channel', 6)} "
+                f"ms={kv.get('ms', 600)} frames=24 mgmt=20 data=4 ctrl=0 rx_err=0 "
+                f"guard_ok={g} step=ok err=0"
+            )
+            return
+
+        if cmd == "USDR":
+            self.lease_id += 1
+            self.total_leases += 1
+            self.sdr_leases += 1
+            g = self._guard_flag(cmd)
+            self._emit(
+                f"USDR ok={g} lease_id={self.lease_id} freq={kv.get('freq', 2437)} "
+                f"samples={kv.get('samples', 4096)} rate={kv.get('rate', 80)} "
+                f"i_var=12.50 q_var=11.80 sentinel_hits=0 guard_ok={g} step=ok err=0"
+            )
+            return
+
+        if cmd == "UBLE":
+            self.lease_id += 1
+            self.total_leases += 1
+            self.ble_leases += 1
+            g = self._guard_flag(cmd)
+            self._emit(
+                f"UBLE ok={g} lease_id={self.lease_id} ms={kv.get('ms', 600)} "
+                f"adv=15 unique_addr=4 guard_ok={g} step=ok err=0"
+            )
+            return
+
+        if cmd == "UCSI":
+            self.lease_id += 1
+            self.total_leases += 1
+            self.wifi_leases += 1
+            g = self._guard_flag(cmd)
+            ramp = 1 if self.inject_csi_ramp else 0
+            mean_x = 4527 if self.inject_csi_ramp else 1120
+            std_x = 2611 if self.inject_csi_ramp else 640
+            self._emit(
+                f"UCSI ok={1 if (g == 1 and ramp == 0) else 0} channel={kv.get('channel', 6)} "
+                f"frames=14 len=256 amp_mean_x100={mean_x} amp_std_x100={std_x} "
+                f"ramp_detected={ramp} distinct_means=8 guard_ok={g}"
+            )
+            return
+
+        if cmd == "USCHED":
+            g = self._guard_flag(cmd)
+            ramp = 1 if self.inject_csi_ramp else 0
+            self._emit(
+                f"USCHED ok={1 if (g == 1 and ramp == 0) else 0} policy={kv.get('policy', 'rr')} "
+                f"profile={kv.get('profile', '4service')} budget_ms={kv.get('budget_ms', 6000)} "
+                f"elapsed_ms={kv.get('budget_ms', 6000)} steps=16 dwell_ms=5400 overhead_ms=600 "
+                f"misses=0 utility_x100=4200 ramp_hits={ramp} heap_delta=0 guard_ok={g}"
+            )
+            return
+
+        if cmd == "UCYCLE3":
+            cnt = int(kv.get("count", "1") or 1)
+            g = self._guard_flag(cmd)
+            ramp = 1 if self.inject_csi_ramp else 0
+            for idx in range(1, cnt + 1):
+                self._emit(
+                    f"UEVT3 cycle={idx} wifi=1 sdr=1 ble=1 ble_adv=10 csi={0 if ramp else 1} "
+                    f"csi_frames=12 ramp={ramp} cd0c=0x00000017"
+                )
+            self._emit(
+                f"UCYCLE3 ok={1 if (g == 1 and ramp == 0) else 0} count={cnt} ble_enabled=1 "
+                f"wifi_ok={cnt} sdr_ok={cnt} ble_ok={cnt} csi_ok={0 if ramp else cnt} "
+                f"ramp_hits={cnt if ramp else 0} heap_int_delta=0 guard_ok={g}"
+            )
+            return
+
+        # Standard TX operations
+        tx_map = {
+            "UWIFI_ACTIVE": ("wifi_scan", "wifi"),
+            "UWIFI_JOIN": ("wifi_sta", "wifi"),
+            "UWIFI_AP": ("wifi_ap", "wifi"),
+            "UBLE_ADV": ("ble_adv", "ble"),
+            "UBLE_GATT_SRV": ("ble_gatt", "ble"),
+            "UBLE_GATT_CLI": ("ble_gatt", "ble"),
+            "UESPNOW": ("espnow", "wifi"),
+        }
+        if cmd in tx_map:
+            scope_name, family = tx_map[cmd]
+            g = self._guard_flag(cmd)
+            if not self.lab_tx:
+                self._emit(f"{cmd} ok=0 guard_ok={g} step=tx_disabled stop_reason=build_disabled rf_owner=IDLE tx_armed=0 err=262")
+                return
+            if not self._gate_check(scope_name):
+                self._emit(f"{cmd} ok=0 guard_ok={g} step=tx_gate stop_reason=tx_gate rf_owner=IDLE tx_armed={1 if self.armed else 0} err=259")
+                return
+
+            self.lease_id += 1
+            self.total_leases += 1
+            if family == "ble":
+                self.ble_leases += 1
+            else:
+                self.wifi_leases += 1
+
+            if cmd in self.inject_power_fail_on:
+                self._disarm("fault")
+                self.rf_owner = "IDLE"
+                self._emit(
+                    f"{cmd} ok=0 lease_id={self.lease_id} guard_ok={g} "
+                    f"step=tx_power stop_reason=tx_power_fault rf_owner=IDLE tx_armed=0 err=-1"
+                )
+                return
+
+            if cmd in self.inject_mid_op_expiry_on:
+                self._disarm("expired")
+                self.expiry_count += 1
+                self.rf_owner = "IDLE"
+                self._emit(
+                    f"{cmd} ok=0 lease_id={self.lease_id} guard_ok={g} "
+                    f"step=expired stop_reason=expired rf_owner=IDLE tx_armed=0 err=259"
+                )
+                return
+
+            self.rf_owner = "IDLE"
+            if cmd == "UWIFI_ACTIVE":
+                self._emit(
+                    f"UWIFI_ACTIVE ok=1 lease_id={self.lease_id} channel={kv.get('channel', 0)} "
+                    f"ap_count=3 tx_pwr_qdbm={self.wifi_actual_qdbm} guard_ok={g} step=ok stop_reason=completed rf_owner=IDLE tx_armed=1 err=0"
+                )
+            elif cmd == "UBLE_ADV":
+                self._emit(
+                    f"UBLE_ADV ok=1 enabled=1 lease_id={self.lease_id} ms={kv.get('ms', 1000)} "
+                    f"ble_pwr_dbm={self.ble_actual_dbm} guard_ok={g} step=ok stop_reason=completed rf_owner=IDLE tx_armed=1 err=0"
+                )
+            elif cmd == "UBLE_GATT_SRV":
+                auth_mode = kv.get("auth", "mitm")
+                conn = 1 if self.ble_peer_connected else 0
+                auth = 1 if (conn and self.ble_peer_authenticated and not self.inject_unauth_ble_leak) else 0
+                unauth_rej = 0 if self.inject_unauth_ble_leak else self.ble_unauth_rejects
+                writes = 3 if conn else 0
+                reads = 3 if conn else 0
+                notifies = 3 if conn else 0
+                rx_b = 108 if conn else 0
+                tx_b = 120 if conn else 0
+                integrity_ok = 1 if conn else 0
+                sr = "peer_disconnect" if conn else "completed"
+                self._emit(
+                    f"UBLE_GATT_SRV ok=1 connected={conn} authenticated={auth} auth_mode={auth_mode} "
+                    f"unauth_rejects={unauth_rej} lease_id={self.lease_id} ms={kv.get('ms', 3000)} "
+                    f"writes={writes} reads={reads} notifies={notifies} rx_pkts={writes} tx_pkts={notifies} "
+                    f"rx_bytes={rx_b} tx_bytes={tx_b} crc_err=0 integrity_ok={integrity_ok} "
+                    f"ble_pwr_dbm={self.ble_actual_dbm} elapsed_us=3000000 guard_ok={g} step=ok "
+                    f"stop_reason={sr} rf_owner=IDLE tx_armed=1 err=0"
+                )
+            elif cmd == "UWIFI_AP":
+                sta = 1 if self.wifi_peer_connected else 0
+                pkts = 5 if sta else 0
+                b_cnt = 180 if sta else 0
+                self._emit(
+                    f"UWIFI_AP ok=1 lease_id={self.lease_id} ch={kv.get('ch', 11)} ms={kv.get('ms', 4000)} "
+                    f"port={kv.get('port', 3333)} sta_joined={sta} clients_connected={sta} "
+                    f"rx_pkts={pkts} tx_pkts={pkts} rx_bytes={b_cnt} tx_bytes={b_cnt} "
+                    f"crc_err=0 integrity_ok={sta} tx_pwr_qdbm={self.wifi_actual_qdbm} elapsed_us=4000000 "
+                    f"guard_ok={g} step=ok stop_reason=completed rf_owner=IDLE tx_armed=1 err=0"
+                )
+            elif cmd == "UWIFI_JOIN":
+                conn = 1 if self.wifi_peer_connected else 0
+                pkts = 3 if conn else 0
+                b_cnt = 108 if conn else 0
+                self._emit(
+                    f"UWIFI_JOIN ok={conn} connected={conn} ip_acquired={conn} lease_id={self.lease_id} "
+                    f"channel=6 rssi=-48 rx_pkts={pkts} tx_pkts={pkts} rx_bytes={b_cnt} tx_bytes={b_cnt} "
+                    f"crc_err=0 integrity_ok={conn} tx_pwr_qdbm={self.wifi_actual_qdbm} elapsed_us=2500000 "
+                    f"guard_ok={g} step=ok stop_reason={'completed' if conn else 'timeout'} rf_owner=IDLE tx_armed=1 err={0 if conn else 263}"
+                )
+            elif cmd == "UESPNOW":
+                req = int(kv.get("count", "5") or 5)
+                mode = kv.get("mode", "ping")
+                bound = 1 if (self.espnow_peer_ack or "peer" in kv) else 0
+                enc = 1 if (bound and (self.espnow_peer_ack or "key" in kv)) else 0
+                ack = req if (self.espnow_peer_ack and bound and enc) else 0
+                integ = 1 if (ack >= 1 and enc == 1) else 0
+                self._emit(
+                    f"UESPNOW ok=1 mode={mode} peer_bound={bound} encrypted={enc} lease_id={self.lease_id} "
+                    f"ch={kv.get('ch', 11)} sent={req} req={req} send_acked={req} rx_pkts={ack} acks_ok={ack} "
+                    f"rx_bytes={ack * 32} tx_bytes={req * 32} crc_err=0 auth_err=0 integrity_ok={integ} "
+                    f"tx_pwr_qdbm={self.wifi_actual_qdbm} elapsed_us=500000 guard_ok={g} step=ok "
+                    f"stop_reason=completed rf_owner=IDLE tx_armed=1 err=0"
+                )
+            else:  # UBLE_GATT_CLI
+                conn = 1 if self.ble_peer_connected else 0
+                auth_mode = kv.get("auth", "mitm")
+                self._emit(
+                    f"UBLE_GATT_CLI ok={conn} connected={conn} authenticated={conn} auth_mode={auth_mode} "
+                    f"svc={conn} chr={conn} subscribed={conn} wrote={conn} notify_ok={conn} read_ok={conn} "
+                    f"echo_match={conn} integrity_ok={conn} read_len={32 if conn else 0} "
+                    f"rx_bytes={32 if conn else 0} tx_bytes={32 if conn else 0} "
+                    f"ble_pwr_dbm={self.ble_actual_dbm} elapsed_us=1500000 guard_ok={g} step=ok "
+                    f"stop_reason={'completed' if conn else 'timeout'} rf_owner=IDLE tx_armed=1 err={0 if conn else 263}"
+                )
+            return
+
+        self._emit(f"UERR code=EUNKNOWN msg={cmd}")
+
+
 @dataclass
 class Rc1Evaluation:
     passed: bool
     checks: dict[str, bool] = field(default_factory=dict)
     failures: list[str] = field(default_factory=list)
+    qualifications: dict[str, dict[str, Any]] = field(default_factory=dict)
+    release_qualified: bool = False
     summary: dict[str, Any] = field(default_factory=dict)
 
 
@@ -120,15 +759,110 @@ def _check(ev: Rc1Evaluation, name: str, ok: bool, detail: str = "") -> None:
         ev.failures.append(f"{name}: {detail}" if detail else name)
 
 
+def _set_qual(ev: Rc1Evaluation, name: str, status: str, detail: str, **extra: Any) -> None:
+    entry: dict[str, Any] = {"status": status, "detail": detail}
+    entry.update(extra)
+    ev.qualifications[name] = entry
+
+
+def _evaluate_rx_only_session(
+    records: list[tuple[str, dict[str, Any]]],
+    ev: Rc1Evaluation,
+) -> Rc1Evaluation:
+    """Fail-closed contract evaluation for the optional ``rx_only`` S3 build."""
+    uinfos = [f for c, f in records if c == "UINFO"]
+    fgcaps = [f for c, f in records if c == "FGCAP"]
+    utx_st = [f for c, f in records if c == "UTX_STATUS"]
+    utx_arms = [f for c, f in records if c == "UTX_ARM"]
+    ustatuses = [f for c, f in records if c == "USTATUS"]
+    ucsis = [f for c, f in records if c == "UCSI"]
+    tx_cmds = ("UWIFI_ACTIVE", "UWIFI_JOIN", "UBLE_ADV", "UBLE_GATT_SRV", "UBLE_GATT_CLI", "UWIFI_AP", "UESPNOW", "USDR_TX")
+    tx_recs = [(c, f) for c, f in records if c in tx_cmds]
+
+    if uinfos:
+        u = uinfos[0]
+        _check(
+            ev,
+            "uinfo_rx_only",
+            u.get("profile") == "rx_only"
+            and u.get("rx_only") == 1
+            and u.get("lab_tx") == 0
+            and u.get("sdr_tx") == 0
+            and u.get("auto_tx") == 0,
+            f"got profile={u.get('profile')!r} rx_only={u.get('rx_only')!r} lab_tx={u.get('lab_tx')!r}",
+        )
+    else:
+        _check(ev, "uinfo_rx_only", False, "no UINFO line found")
+
+    if fgcaps:
+        fc = fgcaps[0]
+        _check(
+            ev,
+            "fgcap_rx_only",
+            str(fc.get("profile", "")) == "rx_only"
+            and fc.get("lab_tx") == 0
+            and fc.get("gatt", 0) == 0
+            and fc.get("wifi_ap", 0) == 0
+            and fc.get("espnow", 0) == 0
+            and fc.get("sdr_tx", 0) == 0,
+            f"got FGCAP={fc}",
+        )
+
+    _check(
+        ev,
+        "rx_only_arm_rejected",
+        bool(utx_arms) and all(a.get("ok") == 0 for a in utx_arms),
+        f"utx_arms={len(utx_arms)} admitted={sum(1 for a in utx_arms if a.get('ok') == 1)}",
+    )
+    _check(
+        ev,
+        "rx_only_all_tx_rejected",
+        bool(tx_recs) and all(f.get("ok") == 0 for _, f in tx_recs),
+        f"tx_attempts={len(tx_recs)} admitted={sum(1 for _, f in tx_recs if f.get('ok') == 1)}",
+    )
+    csi_ok = bool(ucsis) and all(u.get("ok") == 1 and u.get("ramp_detected", 0) == 0 and u.get("guard_ok", 1) == 1 for u in ucsis)
+    final_disarmed = bool(utx_st) and utx_st[-1].get("armed") == 0
+    owner_idle = (not ustatuses) or (str(ustatuses[-1].get("owner", "")) in IDLE_OWNERS)
+    _check(
+        ev,
+        "rx_only_passive_restore",
+        csi_ok and final_disarmed and owner_idle,
+        f"csi_ok={csi_ok} final_disarmed={final_disarmed} owner_idle={owner_idle}",
+    )
+
+    _set_qual(ev, "tx_a_profile_and_gate", QUAL_PASS if ev.checks.get("uinfo_rx_only") and ev.checks.get("rx_only_all_tx_rejected") else QUAL_FAIL, "rx_only fail-closed profile")
+    _set_qual(ev, "post_tx_passive_restore", QUAL_PASS if ev.checks.get("rx_only_passive_restore") else QUAL_FAIL, "passive CSI intact")
+    ev.passed = all(ev.checks.values())
+    ev.release_qualified = ev.passed
+    ev.summary = {
+        "profile_expected": "rx_only",
+        "records": len(records),
+        "tx_rejected_count": sum(1 for _, f in tx_recs if f.get("ok") == 0),
+        "tx_admitted_count": sum(1 for _, f in tx_recs if f.get("ok") == 1),
+    }
+    return ev
+
+
 def evaluate_rc1_session(
     records: list[tuple[str, dict[str, Any]]],
     *,
+    expected_profile: str = "public_unified",
     require_two_board: bool = False,
+    require_negative_suite: bool = False,
+    require_ble_peer: bool = False,
+    require_wifi_peer: bool = False,
+    require_espnow_peer: bool = False,
+    require_calibrated_rf: bool = False,
 ) -> Rc1Evaluation:
-    """Grade all TX-A/B/C/D/F contracts for ``public_unified`` (``unified-rc1-0``)."""
+    """Grade TX-A/B/C/D/F safety, negative, smoke, and real-peer contracts."""
     ev = Rc1Evaluation(passed=False)
 
+    if expected_profile == "rx_only":
+        return _evaluate_rx_only_session(records, ev)
+
     uinfos = [f for c, f in records if c == "UINFO"]
+    fgcaps = [f for c, f in records if c == "FGCAP"]
+    ustatuses = [f for c, f in records if c == "USTATUS"]
     utx_st = [f for c, f in records if c == "UTX_STATUS"]
     usdr_txs = [f for c, f in records if c == "USDR_TX"]
     pwr_tests = [f for c, f in records if c == "UTX_POWER_SELFTEST"]
@@ -137,15 +871,21 @@ def evaluate_rc1_session(
     wifi_tests = [f for c, f in records if c == "UWIFI_TX_SELFTEST"]
     gatt_tests = [f for c, f in records if c == "UBLE_GATT_SELFTEST"]
     uwifi_act = [f for c, f in records if c == "UWIFI_ACTIVE"]
+    uwifi_join = [f for c, f in records if c == "UWIFI_JOIN"]
     uble_adv = [f for c, f in records if c == "UBLE_ADV"]
     gatt_srvs = [f for c, f in records if c == "UBLE_GATT_SRV"]
+    gatt_clis = [f for c, f in records if c == "UBLE_GATT_CLI"]
     wifi_aps = [f for c, f in records if c == "UWIFI_AP"]
     espnows = [f for c, f in records if c == "UESPNOW"]
     fgscan_errs = [f for c, f in records if c == "FGSCAN_ERR"]
     ucsis = [f for c, f in records if c == "UCSI"]
     s2_checks = [f for c, f in records if c == "S2_AP_CHECK"]
+    ble_peers = [f for c, f in records if c == "BLE_PEER_CHECK"]
+    wifi_peers = [f for c, f in records if c == "WIFI_PEER_CHECK"]
+    espnow_peers = [f for c, f in records if c == "ESPNOW_PEER_CHECK"]
+    rf_meters = [f for c, f in records if c == "RF_METER_CHECK"]
 
-    # 1. UINFO identity & profile
+    # 1. UINFO identity & profile (rejects rx_only / private_lab / sdr_tx=1 / auto_tx=1)
     if uinfos:
         u = uinfos[0]
         fw = str(u.get("fw", ""))
@@ -163,11 +903,23 @@ def evaluate_rc1_session(
     else:
         _check(ev, "uinfo_public_unified", False, "no UINFO line found")
 
+    if fgcaps:
+        fc = fgcaps[0]
+        _check(
+            ev,
+            "fgcap_public_unified",
+            str(fc.get("profile", "")) == "public_unified"
+            and fc.get("lab_tx") == 1
+            and fc.get("sdr_tx") == 0,
+            f"got FGCAP={fc}",
+        )
+
     # 2. Boot disarmed + USDR_TX build_disabled
     boot_disarmed = bool(utx_st) and utx_st[0].get("armed") == 0
     sdr_disabled = any(
         r.get("ok") == 0
-        and "build_disabled" in (str(r.get("reason", "")), str(r.get("step", "")), str(r.get("err_code", "")))
+        and "build_disabled"
+        in (str(r.get("reason", "")), str(r.get("step", "")), str(r.get("stop_reason", "")), str(r.get("err_code", "")))
         for r in usdr_txs
     )
     _check(
@@ -178,17 +930,19 @@ def evaluate_rc1_session(
     )
 
     # 3. TX-B power selftest, defaults, readback, out-of-range reject
-    pwr_st_ok = bool(pwr_tests) and all(t.get("ok") == 1 for t in pwr_tests)
+    pwr_st_ok = bool(pwr_tests) and all(
+        t.get("ok") == 1
+        and t.get("conn_fail_closed", 1) == 1
+        and t.get("cap_exceed_rejected", 1) == 1
+        for t in pwr_tests
+    )
     pwr_def_ok = any(
         r.get("wifi_req_qdbm") == 8
         and r.get("ble_req_dbm") == -9
         and r.get("sdr_calibrated") == 0
         for r in pwr_reads
     )
-    pwr_rej_ok = any(
-        r.get("ok") == 0
-        for r in pwr_sets
-    )
+    pwr_rej_ok = any(r.get("ok") == 0 for r in pwr_sets)
     _check(
         ev,
         "tx_power_contract",
@@ -200,22 +954,123 @@ def evaluate_rc1_session(
     _check(
         ev,
         "wifi_tx_selftest_ok",
-        bool(wifi_tests) and all(t.get("ok") == 1 for t in wifi_tests),
+        bool(wifi_tests)
+        and all(
+            t.get("ok") == 1
+            and t.get("echo_crc_ok", 1) == 1
+            and t.get("espnow_frame_ok", 1) == 1
+            and t.get("espnow_auth_ok", 1) == 1
+            for t in wifi_tests
+        ),
         f"count={len(wifi_tests)}",
     )
     _check(
         ev,
         "ble_gatt_selftest_ok",
-        bool(gatt_tests) and all(t.get("ok") == 1 for t in gatt_tests),
+        bool(gatt_tests)
+        and all(
+            t.get("ok") == 1
+            and t.get("auth_policy_ok", 1) == 1
+            and t.get("unauth_rejected", 1) == 1
+            and t.get("pwr_fail_closed_ok", 1) == 1
+            for t in gatt_tests
+        ),
         f"count={len(gatt_tests)}",
     )
 
-    # 5. Disarmed fail-closed rejects across all 5 TX commands
-    rej_wifi = any(w.get("ok") == 0 for w in uwifi_act) or any(e.get("code") == "TX_DISARMED" for e in fgscan_errs)
-    rej_ble_adv = any(b.get("ok") == 0 for b in uble_adv)
-    rej_gatt = any(g.get("ok") == 0 for g in gatt_srvs)
-    rej_ap = any(a.get("ok") == 0 for a in wifi_aps)
-    rej_espnow = any(n.get("ok") == 0 for n in espnows)
+    # 5. Disarmed fail-closed rejects across all 5 TX commands (tracked chronologically)
+    armed_state = False
+    current_scope = "none"
+    disarmed_rej = {"wifi": False, "ble_adv": False, "ble_gatt": False, "wifi_ap": False, "espnow": False}
+    wrong_scope_rejects = 0
+    wrong_scope_leaks = 0
+    power_fail_events: list[tuple[str, dict[str, Any]]] = []
+    power_fail_clean_aborts = 0
+    mid_op_stop_events = 0
+    mid_op_stop_clean = 0
+
+    cmd_required_scope = {
+        "UWIFI_ACTIVE": "wifi_scan",
+        "UWIFI_JOIN": "wifi_sta",
+        "UBLE_ADV": "ble_adv",
+        "UBLE_GATT_SRV": "ble_gatt",
+        "UBLE_GATT_CLI": "ble_gatt",
+        "UWIFI_AP": "wifi_ap",
+        "UESPNOW": "espnow",
+    }
+
+    for idx, (cmd, f) in enumerate(records):
+        if cmd == "UTX_ARM" and f.get("ok") == 1:
+            armed_state = True
+            current_scope = str(f.get("scope", "none"))
+        elif cmd == "UTX_DISARM" and f.get("ok") == 1:
+            armed_state = False
+            current_scope = "none"
+        elif cmd == "UTX_STATUS":
+            armed_state = f.get("armed") == 1
+            current_scope = str(f.get("scope", "none"))
+        elif cmd == "FGSCAN_ERR" and f.get("code") == "TX_DISARMED":
+            disarmed_rej["wifi"] = True
+        elif cmd in cmd_required_scope:
+            req_scope = cmd_required_scope[cmd]
+            step = str(f.get("step", ""))
+            stop_reason = str(f.get("stop_reason", ""))
+            ok_val = f.get("ok")
+
+            if not armed_state:
+                if ok_val == 0:
+                    if cmd == "UWIFI_ACTIVE":
+                        disarmed_rej["wifi"] = True
+                    elif cmd == "UBLE_ADV":
+                        disarmed_rej["ble_adv"] = True
+                    elif cmd == "UBLE_GATT_SRV":
+                        disarmed_rej["ble_gatt"] = True
+                    elif cmd == "UWIFI_AP":
+                        disarmed_rej["wifi_ap"] = True
+                    elif cmd == "UESPNOW":
+                        disarmed_rej["espnow"] = True
+            else:
+                scope_matches = current_scope in (req_scope, "std_all", "all")
+                if not scope_matches:
+                    if ok_val == 0 and (step == "tx_gate" or f.get("err") == 259):
+                        wrong_scope_rejects += 1
+                    elif ok_val == 1:
+                        wrong_scope_leaks += 1
+
+            # Power-set failure fail-closed check
+            if step in POWER_FAIL_STEPS or stop_reason == "tx_power_fault":
+                power_fail_events.append((cmd, f))
+                owner_ok = ("owner" not in f and "rf_owner" not in f) or str(f.get("owner", f.get("rf_owner", ""))) in IDLE_OWNERS
+                disarmed_after = f.get("tx_armed") == 0 or any(
+                    rc == "UTX_STATUS" and rf.get("armed") == 0
+                    for rc, rf in records[idx + 1 : idx + 4]
+                )
+                if ok_val == 0 and owner_ok and disarmed_after:
+                    power_fail_clean_aborts += 1
+                armed_state = False
+                current_scope = "none"
+
+            # Mid-operation expiry / disarm / cancel stop check
+            if stop_reason in ("expired", "manual", "stop", "canceled", "cancelled", "disarmed") or step in ("expired", "canceled", "cancelled", "stop"):
+                mid_op_stop_events += 1
+                owner_ok = ("owner" not in f and "rf_owner" not in f) or str(f.get("owner", f.get("rf_owner", ""))) in IDLE_OWNERS
+                disarmed_after = (
+                    f.get("tx_armed") == 0
+                    or any(rc == "UTX_STATUS" and rf.get("armed") == 0 for rc, rf in records[idx + 1 : idx + 4])
+                    or any(rc == "UTX_DISARM" and rf.get("ok") == 1 for rc, rf in records[idx + 1 : idx + 4])
+                    or any(rc == "USTOP" and rf.get("ok") == 1 and rf.get("tx_armed") == 0 for rc, rf in records[idx + 1 : idx + 4])
+                )
+                if owner_ok and disarmed_after:
+                    mid_op_stop_clean += 1
+                if stop_reason in ("expired", "disarmed", "cancelled", "canceled") or step == "expired":
+                    armed_state = False
+                    current_scope = "none"
+
+    rej_wifi = disarmed_rej["wifi"] or any(w.get("ok") == 0 for w in uwifi_act) or any(e.get("code") == "TX_DISARMED" for e in fgscan_errs)
+    rej_ble_adv = disarmed_rej["ble_adv"] or any(b.get("ok") == 0 for b in uble_adv)
+    rej_gatt = disarmed_rej["ble_gatt"] or any(g.get("ok") == 0 for g in gatt_srvs)
+    rej_ap = disarmed_rej["wifi_ap"] or any(a.get("ok") == 0 for a in wifi_aps)
+    rej_espnow = disarmed_rej["espnow"] or any(n.get("ok") == 0 for n in espnows)
     _check(
         ev,
         "disarmed_rejects_all_5",
@@ -223,7 +1078,45 @@ def evaluate_rc1_session(
         f"wifi={rej_wifi} ble_adv={rej_ble_adv} gatt={rej_gatt} ap={rej_ap} espnow={rej_espnow}",
     )
 
-    # 6. Armed BLE GATT server
+    # Wrong-scope check (always fail on leak; require explicit negative observation if require_negative_suite)
+    if wrong_scope_leaks > 0 or wrong_scope_rejects > 0 or require_negative_suite:
+        _check(
+            ev,
+            "wrong_scope_rejected",
+            wrong_scope_leaks == 0 and wrong_scope_rejects >= 1,
+            f"wrong_scope_rejects={wrong_scope_rejects} wrong_scope_leaks={wrong_scope_leaks}",
+        )
+
+    # Out-of-cap both Wi-Fi & BLE power check when negative suite required
+    wifi_pwr_rej = any(r.get("ok") == 0 and "wifi" in str(r.get("step", "")) for r in pwr_sets)
+    ble_pwr_rej = any(r.get("ok") == 0 and "ble" in str(r.get("step", "")) for r in pwr_sets)
+    if require_negative_suite:
+        _check(
+            ev,
+            "power_out_of_cap_wifi_and_ble_rejected",
+            wifi_pwr_rej and ble_pwr_rej,
+            f"wifi_pwr_rej={wifi_pwr_rej} ble_pwr_rej={ble_pwr_rej}",
+        )
+
+    # Power-set failure fail-closed abort check
+    if power_fail_events or require_negative_suite:
+        _check(
+            ev,
+            "power_set_failure_fail_closed",
+            bool(power_fail_events) and power_fail_clean_aborts == len(power_fail_events),
+            f"events={len(power_fail_events)} clean_aborts={power_fail_clean_aborts}",
+        )
+
+    # Mid-op expiry/cancel stop check
+    if mid_op_stop_events or require_negative_suite:
+        _check(
+            ev,
+            "mid_op_expiry_or_cancel_stop",
+            mid_op_stop_events >= 1 and mid_op_stop_clean == mid_op_stop_events,
+            f"events={mid_op_stop_events} clean_stops={mid_op_stop_clean}",
+        )
+
+    # 6. Service-init smoke checks (explicitly named & never conflated with real bidirectional PASS)
     gatt_ok = [g for g in gatt_srvs if g.get("ok") == 1]
     _check(
         ev,
@@ -231,8 +1124,6 @@ def evaluate_rc1_session(
         bool(gatt_ok) and all(g.get("guard_ok", 1) == 1 for g in gatt_ok),
         f"ok_count={len(gatt_ok)}",
     )
-
-    # 7. Armed SoftAP
     ap_ok = [a for a in wifi_aps if a.get("ok") == 1]
     _check(
         ev,
@@ -240,8 +1131,6 @@ def evaluate_rc1_session(
         bool(ap_ok) and all(a.get("guard_ok", 1) == 1 for a in ap_ok),
         f"ok_count={len(ap_ok)}",
     )
-
-    # 8. Armed ESP-NOW
     espnow_ok = [n for n in espnows if n.get("ok") == 1]
     _check(
         ev,
@@ -250,24 +1139,188 @@ def evaluate_rc1_session(
         f"ok_count={len(espnow_ok)}",
     )
 
-    # 9. Post-TX passive restoration (UCSI ramp_detected=0, all guard_ok=1, disarmed)
+    # 7. Real bidirectional peer qualification vs honest smoke/blocked statuses (NEVER relax!)
+    # --- BLE GATT (TX-D) ---
+    ble_peer_passed = any(
+        p.get("ok") == 1
+        and p.get("bidi") == 1
+        and int(p.get("connected", 0) or 0) >= 1
+        and p.get("auth") == 1
+        and p.get("unauth_read_rej") == 1
+        and p.get("unauth_write_rej") == 1
+        and int(p.get("writes", 0) or 0) >= 1
+        and int(p.get("reads", 0) or 0) >= 1
+        and int(p.get("notifies", 0) or 0) >= 1
+        and p.get("integrity_ok") == 1
+        and p.get("clean_disconnect") == 1
+        for p in ble_peers
+    )
+    ble_fw_bidi = any(
+        g.get("ok") == 1
+        and int(g.get("connected", 0) or 0) >= 1
+        and int(g.get("authenticated", g.get("auth", 0)) or 0) >= 1
+        and int(g.get("unauth_rejects", 0) or 0) >= 1
+        and int(g.get("writes", 0) or 0) >= 1
+        and int(g.get("reads", 0) or 0) >= 1
+        and int(g.get("notifies", 0) or 0) >= 1
+        and int(g.get("crc_err", 0) or 0) == 0
+        and int(g.get("integrity_ok", 1) or 0) == 1
+        and int(g.get("clean_disconnect", 1) or 0) == 1
+        and str(g.get("rf_owner", "IDLE")) in IDLE_OWNERS
+        for g in gatt_ok
+    ) or any(
+        c.get("ok") == 1
+        and int(c.get("connected", 0) or 0) >= 1
+        and int(c.get("authenticated", 0) or 0) >= 1
+        and int(c.get("wrote", 0) or 0) >= 1
+        and int(c.get("read_ok", 0) or 0) >= 1
+        and int(c.get("notify_ok", 0) or 0) >= 1
+        and int(c.get("integrity_ok", 0) or 0) == 1
+        and str(c.get("rf_owner", "IDLE")) in IDLE_OWNERS
+        for c in gatt_clis
+    )
+    ble_unauth_leak = any(
+        p.get("status") == "FAIL" and (p.get("unauth_read_rej") == 0 or p.get("unauth_write_rej") == 0)
+        for p in ble_peers
+    ) or any(
+        g.get("ok") == 1
+        and int(g.get("connected", 0) or 0) >= 1
+        and int(g.get("authenticated", g.get("auth", 1)) or 0) == 0
+        and int(g.get("writes", 0) or 0) > 0
+        for g in gatt_ok
+    )
+    ble_peer_failed = any(p.get("status") == "FAIL" for p in ble_peers)
+    ble_peer_blocked_dep = any(p.get("status") == QUAL_BLOCKED_NO_DEPENDENCY for p in ble_peers)
+
+    if ble_unauth_leak or ble_peer_failed:
+        _set_qual(ev, "tx_d_ble_gatt_bidi", QUAL_FAIL, "BLE GATT peer security/integrity check failed", smoke_ok=bool(gatt_ok))
+        _check(ev, "ble_gatt_peer_security_and_bidi", False, "unauthenticated BLE access leaked or peer check failed")
+    elif ble_peer_passed or ble_fw_bidi:
+        _set_qual(ev, "tx_d_ble_gatt_bidi", QUAL_PASS, "authenticated BLE GATT Read/Write/Notify + unauth reject + clean disconnect verified", smoke_ok=True)
+        _check(ev, "ble_gatt_peer_security_and_bidi", True)
+    elif ble_peer_blocked_dep:
+        _set_qual(ev, "tx_d_ble_gatt_bidi", QUAL_BLOCKED_NO_DEPENDENCY, "bleak dependency unavailable; service-init smoke only (connected=0)", smoke_ok=bool(gatt_ok))
+        if require_ble_peer:
+            _check(ev, "ble_gatt_peer_security_and_bidi", False, QUAL_BLOCKED_NO_DEPENDENCY)
+    else:
+        _set_qual(ev, "tx_d_ble_gatt_bidi", QUAL_BLOCKED_NO_PEER, "service-init smoke only (connected=0); real authenticated BLE peer required", smoke_ok=bool(gatt_ok))
+        if require_ble_peer:
+            _check(ev, "ble_gatt_peer_security_and_bidi", False, "connected=0 (BLOCKED_NO_PEER); never pass smoke as bidirectional")
+
+    # --- Wi-Fi SoftAP / STA (TX-C) ---
+    wifi_peer_passed = any(
+        p.get("ok") == 1
+        and p.get("bidi") == 1
+        and p.get("connected") == 1
+        and int(p.get("tx_pkts", 0) or 0) >= 1
+        and int(p.get("rx_pkts", 0) or 0) >= 1
+        and p.get("integrity_ok") == 1
+        and p.get("clean_disconnect") == 1
+        for p in wifi_peers
+    )
+    wifi_ap_fw_bidi = any(
+        a.get("ok") == 1
+        and int(a.get("sta_joined", a.get("clients_connected", 0)) or 0) >= 1
+        and int(a.get("rx_pkts", 0) or 0) >= 1
+        and int(a.get("tx_pkts", 0) or 0) >= 1
+        and int(a.get("crc_err", 0) or 0) == 0
+        and int(a.get("integrity_ok", 0) or 0) == 1
+        and str(a.get("rf_owner", "IDLE")) in IDLE_OWNERS
+        for a in ap_ok
+    )
+    wifi_sta_fw_bidi = any(
+        j.get("ok") == 1
+        and j.get("connected") == 1
+        and int(j.get("ip_acquired", 1) or 0) == 1
+        and int(j.get("rx_pkts", 0) or 0) >= 1
+        and int(j.get("tx_pkts", 0) or 0) >= 1
+        and int(j.get("crc_err", 0) or 0) == 0
+        and int(j.get("integrity_ok", 0) or 0) == 1
+        and str(j.get("rf_owner", "IDLE")) in IDLE_OWNERS
+        for j in uwifi_join
+    )
+    wifi_peer_failed = any(p.get("status") == "FAIL" for p in wifi_peers)
+
+    if wifi_peer_failed:
+        _set_qual(ev, "tx_c_wifi_bidi", QUAL_FAIL, "Wi-Fi peer bidirectional integrity/disconnect failed", smoke_ok=bool(ap_ok))
+        _check(ev, "wifi_peer_bidi", False, "Wi-Fi peer check failed")
+    elif wifi_peer_passed or wifi_ap_fw_bidi or wifi_sta_fw_bidi:
+        _set_qual(ev, "tx_c_wifi_bidi", QUAL_PASS, "real bidirectional Wi-Fi SoftAP/STA exchange + integrity + clean disconnect verified", smoke_ok=True)
+        _check(ev, "wifi_peer_bidi", True)
+    else:
+        _set_qual(ev, "tx_c_wifi_bidi", QUAL_BLOCKED_NO_PEER, "SoftAP init smoke only (sta_joined=0); real Wi-Fi peer exchange required", smoke_ok=bool(ap_ok))
+        if require_wifi_peer:
+            _check(ev, "wifi_peer_bidi", False, "sta_joined=0 (BLOCKED_NO_PEER); never pass smoke as bidirectional")
+
+    # --- ESP-NOW (TX-F optional) ---
+    espnow_fw_bidi = any(
+        n.get("ok") == 1
+        and int(n.get("peer_bound", 1) or 0) == 1
+        and int(n.get("encrypted", n.get("auth", 0)) or 0) == 1
+        and int(n.get("acks_ok", n.get("peer_ack", n.get("rx_pkts", n.get("rx_ok", 0)))) or 0) >= 1
+        and int(n.get("crc_err", 0) or 0) == 0
+        and int(n.get("auth_err", 0) or 0) == 0
+        and int(n.get("integrity_ok", n.get("crc_ok", 0)) or 0) == 1
+        for n in espnow_ok
+    ) or any(
+        p.get("ok") == 1 and p.get("bidi") == 1 and p.get("crc_ok") == 1 and p.get("auth") == 1
+        for p in espnow_peers
+    )
+    if espnow_fw_bidi:
+        _set_qual(ev, "tx_f_espnow_bidi", QUAL_PASS, "authenticated ESP-NOW peer RX/ACK + CRC integrity verified", smoke_ok=True)
+        _check(ev, "espnow_peer_bidi", True)
+    else:
+        _set_qual(
+            ev,
+            "tx_f_espnow_bidi",
+            QUAL_BLOCKED_NO_PEER,
+            "send-only smoke (no authenticated 2nd ESP-NOW peer RX/ACK); never reported as delivery PASS",
+            smoke_ok=bool(espnow_ok),
+        )
+        if require_espnow_peer:
+            _check(ev, "espnow_peer_bidi", False, "send-only 5/5 is BLOCKED_NO_PEER, not delivery PASS")
+
+    # --- External Calibrated RF Power Meter (TX-B) ---
+    rf_meter_passed = any(
+        m.get("calibrated") == 1 and m.get("within_cap") == 1 and m.get("stop_verified", 1) == 1
+        for m in rf_meters
+    )
+    rf_meter_failed = any(m.get("calibrated") == 1 and (m.get("within_cap") == 0 or m.get("stop_verified") == 0) for m in rf_meters)
+    if rf_meter_failed:
+        _set_qual(ev, "tx_b_calibrated_rf_power", QUAL_FAIL, "external calibrated RF power measurement exceeded cap or stop failed")
+        _check(ev, "calibrated_rf_power_meter", False, "calibrated RF power check failed")
+    elif rf_meter_passed:
+        _set_qual(ev, "tx_b_calibrated_rf_power", QUAL_PASS, "external calibrated RF power & stop verified within approved cap")
+        _check(ev, "calibrated_rf_power_meter", True)
+    else:
+        _set_qual(
+            ev,
+            "tx_b_calibrated_rf_power",
+            QUAL_BLOCKED_NO_INSTRUMENT,
+            "sdr_calibrated=0 (driver readback only; external calibrated RF power meter absent)",
+        )
+        if require_calibrated_rf:
+            _check(ev, "calibrated_rf_power_meter", False, QUAL_BLOCKED_NO_INSTRUMENT)
+
+    # 8. Post-TX / Post-Error passive restoration (UCSI ramp_detected=0, all guard_ok=1, disarmed, rf_owner=IDLE)
     guarded_records = [
         f
         for c, f in records
-        if c in ("UWIFI_ACTIVE", "UBLE_ADV", "UBLE_GATT_SRV", "UWIFI_AP", "UESPNOW", "UCSI")
+        if c in ("UWIFI_ACTIVE", "UWIFI_JOIN", "UBLE_ADV", "UBLE_GATT_SRV", "UBLE_GATT_CLI", "UWIFI_AP", "UESPNOW", "UCSI", "USTATUS")
         and "guard_ok" in f
     ]
     all_guards_ok = all(f.get("guard_ok") == 1 for f in guarded_records)
     csi_clean = bool(ucsis) and all(u.get("ramp_detected", 0) == 0 and u.get("guard_ok", 1) == 1 for u in ucsis)
     final_disarmed = bool(utx_st) and utx_st[-1].get("armed") == 0
+    rf_owner_idle = (not ustatuses) or (str(ustatuses[-1].get("owner", ustatuses[-1].get("rf_owner", ""))) in IDLE_OWNERS)
     _check(
         ev,
         "post_tx_passive_restore",
-        csi_clean and all_guards_ok and final_disarmed,
-        f"csi_clean={csi_clean} all_guards_ok={all_guards_ok} final_disarmed={final_disarmed}",
+        csi_clean and all_guards_ok and final_disarmed and rf_owner_idle,
+        f"csi_clean={csi_clean} all_guards_ok={all_guards_ok} final_disarmed={final_disarmed} rf_owner_idle={rf_owner_idle}",
     )
 
-    # Optional two-board S2 RF proof
+    # Optional two-board S2 RF check (observer only — never substitutes for calibrated RF power meter!)
     if require_two_board or s2_checks:
         s2_ok = bool(s2_checks) and all(
             float(c.get("delta_peak_codes", 0.0)) >= 10.0 and int(c.get("return_to_baseline", 0)) == 1
@@ -287,8 +1340,40 @@ def evaluate_rc1_session(
         )
         _check(ev, "two_board_s2_rf_ok", s2_ok, s2_detail)
 
+    _set_qual(
+        ev,
+        "tx_a_profile_and_gate",
+        QUAL_PASS
+        if ev.checks.get("uinfo_public_unified")
+        and ev.checks.get("boot_disarmed_and_sdr_disabled")
+        and ev.checks.get("disarmed_rejects_all_5")
+        and ev.checks.get("wrong_scope_rejected", True)
+        else QUAL_FAIL,
+        "profile, boot-disarmed, SDR TX disabled, and scope isolation",
+    )
+    _set_qual(
+        ev,
+        "tx_b_driver_power_policy",
+        QUAL_PASS
+        if ev.checks.get("tx_power_contract")
+        and ev.checks.get("power_out_of_cap_wifi_and_ble_rejected", True)
+        and ev.checks.get("power_set_failure_fail_closed", True)
+        else QUAL_FAIL,
+        "driver low-power readback and out-of-cap / fail-closed rejection (uncalibrated)",
+    )
+    _set_qual(
+        ev,
+        "post_tx_passive_restore",
+        QUAL_PASS if ev.checks.get("post_tx_passive_restore") else QUAL_FAIL,
+        "UCSI ramp_detected=0, guard_ok=1, tx_armed=0, rf_owner=IDLE",
+    )
+
     ev.passed = all(ev.checks.values())
+    ev.release_qualified = ev.passed and all(
+        q.get("status") == QUAL_PASS for q in ev.qualifications.values()
+    )
     ev.summary = {
+        "profile_expected": expected_profile,
         "records": len(records),
         "disarmed_rejects": {
             "wifi": rej_wifi,
@@ -297,10 +1382,26 @@ def evaluate_rc1_session(
             "wifi_ap": rej_ap,
             "espnow": rej_espnow,
         },
+        "negative_checks": {
+            "wrong_scope_rejects": wrong_scope_rejects,
+            "wrong_scope_leaks": wrong_scope_leaks,
+            "wifi_out_of_cap_rejected": wifi_pwr_rej,
+            "ble_out_of_cap_rejected": ble_pwr_rej,
+            "power_fail_events": len(power_fail_events),
+            "power_fail_clean_aborts": power_fail_clean_aborts,
+            "mid_op_stop_events": mid_op_stop_events,
+            "mid_op_stop_clean": mid_op_stop_clean,
+        },
         "armed_ok_counts": {
             "ble_gatt_srv": len(gatt_ok),
+            "ble_gatt_cli": sum(1 for c in gatt_clis if c.get("ok") == 1),
             "wifi_ap": len(ap_ok),
             "espnow": len(espnow_ok),
+        },
+        "bidirectional_verified": {
+            "ble_gatt": ev.qualifications["tx_d_ble_gatt_bidi"]["status"] == QUAL_PASS,
+            "wifi": ev.qualifications["tx_c_wifi_bidi"]["status"] == QUAL_PASS,
+            "espnow": ev.qualifications["tx_f_espnow_bidi"]["status"] == QUAL_PASS,
         },
         "ucsi_count": len(ucsis),
         "two_board_checked": bool(require_two_board or s2_checks),
@@ -309,26 +1410,61 @@ def evaluate_rc1_session(
     return ev
 
 
-def _send_and_collect(ser: Any, cmd: str, wait_s: float, out_lines: list[str]) -> list[str]:
-    out_lines.append(f"> {cmd}")
+def _send_and_collect(
+    ser: Any,
+    cmd: str,
+    wait_s: float,
+    out_lines: list[str],
+    *,
+    settle_s: float = 0.05,
+    clock_fn: Callable[[], float] = time.monotonic,
+) -> list[str]:
+    out_lines.append(f"> {_redact_line(cmd)}")
     ser.write((cmd + "\r\n").encode("ascii"))
     ser.flush()
-    deadline = time.monotonic() + wait_s
+    deadline = clock_fn() + wait_s
     got: list[str] = []
-    while time.monotonic() < deadline:
+    quiet_until = 0.0
+    while clock_fn() < deadline:
         raw = ser.readline()
         if not raw:
+            if quiet_until and clock_fn() >= quiet_until:
+                break
             continue
         line = raw.decode("utf-8", errors="replace").strip()
         if not line:
             continue
         got.append(line)
-        out_lines.append(f"  < {line}")
-        if line.startswith(("UINFO ", "UTX_STATUS ", "UTX_POWER ", "UTX_POWER_SET ",
-                            "UTX_POWER_SELFTEST ", "UWIFI_TX_SELFTEST ", "UBLE_GATT_SELFTEST ",
-                            "UTX_ARM ", "UTX_DISARM ", "USDR_TX ", "UWIFI_ACTIVE ",
-                            "UBLE_ADV ", "UBLE_GATT_SRV ", "UWIFI_AP ", "UESPNOW ", "UCSI ")):
-            deadline = min(deadline, time.monotonic() + 0.35)
+        out_lines.append(f"  < {_redact_line(line)}")
+        if line.startswith(
+            (
+                "UINFO ",
+                "FGCAP ",
+                "USTATUS ",
+                "USTOP ",
+                "UMEM ",
+                "UTX_STATUS ",
+                "UTX_POWER ",
+                "UTX_POWER_SET ",
+                "UTX_POWER_SELFTEST ",
+                "UWIFI_TX_SELFTEST ",
+                "UBLE_GATT_SELFTEST ",
+                "UTX_ARM ",
+                "UTX_DISARM ",
+                "USDR_TX ",
+                "UWIFI_ACTIVE ",
+                "UWIFI_JOIN ",
+                "UBLE_ADV ",
+                "UBLE_GATT_SRV ",
+                "UBLE_GATT_CLI ",
+                "UWIFI_AP ",
+                "UESPNOW ",
+                "UCSI ",
+                "UERR ",
+            )
+        ):
+            quiet_until = clock_fn() + settle_s
+            deadline = min(deadline, quiet_until + 0.05)
     return got
 
 
@@ -337,7 +1473,6 @@ def _sync_s2_with_retry(p: Any, *, attempts: int = 3, drain_s: float = 0.25) -> 
     last_exc: Exception | None = None
     for idx in range(attempts):
         try:
-            # On retry (or initial drain), nudge S2 out of any lingering SPEC stream.
             if idx > 0:
                 try:
                     p.ser.write(b"\nSTOP\n")
@@ -393,7 +1528,7 @@ def _drain_and_fetch_uinfo(
         if any(line.startswith("UINFO ") for line in got):
             return True
         if idx + 1 < attempts:
-            time.sleep(0.25)
+            time.sleep(0.05)
     return False
 
 
@@ -464,51 +1599,118 @@ def _run_live_commands(
     out_lines: list[str],
     *,
     s2_port: str | None = None,
+    ble_peer_fn: Callable[[], str] | None = None,
+    wifi_peer_fn: Callable[[], str] | None = None,
+    include_negative_suite: bool = True,
+    expected_profile: str = "public_unified",
 ) -> None:
-    """Execute the full TX-A/B/C/D/F verification sequence on a live S3 port."""
-    _drain_and_fetch_uinfo(ser, out_lines, attempts=3, wait_s=1.5)
-    steps: tuple[tuple[str, float], ...] = (
-        ("UTX_STATUS", 1.5),
-        ("USDR_TX freq=2437 wf=cw gain=0 bursts=10", 2.0),
-        ("UTX_POWER_SELFTEST", 2.5),
-        ("UTX_POWER", 1.5),
-        ("UTX_POWER_SET wifi_qdbm=80", 1.5),
-        ("UWIFI_TX_SELFTEST", 4.0),
-        ("UBLE_GATT_SELFTEST", 4.0),
-        # Disarmed rejects across all 5 TX commands
-        ("UTX_DISARM", 1.0),
-        ("UWIFI_ACTIVE", 2.0),
-        ("UBLE_ADV ms=1000", 2.0),
-        ("UBLE_GATT_SRV ms=1000", 2.0),
-        ("UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=1000", 2.0),
-        ("UESPNOW ch=11 count=1", 2.0),
-        # Armed BLE GATT server
-        ("UTX_ARM scope=ble_gatt ms=10000 confirm=1", 1.5),
-        ("UBLE_GATT_SRV ms=3000", 5.5),
-        ("UTX_DISARM", 1.0),
-        # Armed SoftAP (with optional concurrent S2 SPEC check)
-        ("UTX_ARM scope=wifi_ap ms=15000 confirm=1", 1.5),
+    """Execute the full RC1-1 TX-A/B/C/D/F positive & negative sequence on S3."""
+    _drain_and_fetch_uinfo(ser, out_lines, attempts=3, wait_s=1.0)
+
+    if expected_profile == "rx_only":
+        rx_steps: tuple[tuple[str, float], ...] = (
+            ("UTX_STATUS", 1.0),
+            ("UTX_ARM scope=ble_gatt ms=5000 confirm=1", 1.0),
+            ("UWIFI_ACTIVE", 1.5),
+            ("UBLE_ADV ms=1000", 1.5),
+            ("UBLE_GATT_SRV ms=1000", 1.5),
+            ("UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=1000", 1.5),
+            ("UESPNOW ch=11 count=1", 1.5),
+            ("USDR_TX freq=2437 wf=cw gain=0 bursts=5", 1.5),
+            ("UCSI channel=6 ms=1500", 4.0),
+            ("USTATUS", 1.0),
+            ("UTX_STATUS", 1.0),
+        )
+        for cmd, wait_s in rx_steps:
+            _send_and_collect(ser, cmd, wait_s, out_lines)
+        return
+
+    steps: list[tuple[str, float]] = [
+        ("UTX_STATUS", 1.0),
+        ("USTATUS", 1.0),
+        ("USDR_TX freq=2437 wf=cw gain=0 bursts=10", 1.5),
+        ("UTX_POWER_SELFTEST", 2.0),
+        ("UTX_POWER", 1.0),
+        ("UTX_POWER_SET wifi_qdbm=80", 1.0),
+    ]
+    if include_negative_suite:
+        steps.extend(
+            [
+                ("UTX_POWER_SET wifi_qdbm=4", 1.0),
+                ("UTX_POWER_SET ble_dbm=9", 1.0),
+                ("UTX_POWER_SET ble_dbm=-21", 1.0),
+            ]
+        )
+    steps.extend(
+        [
+            ("UWIFI_TX_SELFTEST", 3.0),
+            ("UBLE_GATT_SELFTEST", 3.0),
+            # Disarmed rejects across all 5 TX commands
+            ("UTX_DISARM", 1.0),
+            ("UWIFI_ACTIVE", 1.5),
+            ("UBLE_ADV ms=1000", 1.5),
+            ("UBLE_GATT_SRV ms=1000", 1.5),
+            ("UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=1000", 1.5),
+            ("UESPNOW ch=11 count=1", 1.5),
+            # Armed BLE GATT server (+ wrong-scope rejection while armed for ble_gatt)
+            ("UTX_ARM scope=ble_gatt ms=10000 confirm=1", 1.0),
+        ]
     )
+    if include_negative_suite:
+        steps.append(("UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=1000", 1.5))
+
     for cmd, wait_s in steps:
         _send_and_collect(ser, cmd, wait_s, out_lines)
 
+    # BLE GATT Server with optional concurrent real BLE Central peer driver
+    if ble_peer_fn is not None:
+        peer_lines: list[str] = []
+
+        def _ble_srv_worker() -> None:
+            _send_and_collect(ser, "UBLE_GATT_SRV ms=8000 auth=enc", 10.5, out_lines)
+
+        t = threading.Thread(target=_ble_srv_worker, daemon=True)
+        t.start()
+        try:
+            peer_lines.append(ble_peer_fn())
+        finally:
+            t.join(timeout=12.0)
+        for pl in peer_lines:
+            out_lines.append(f"  < {_redact_line(pl)}")
+    else:
+        _send_and_collect(ser, "UBLE_GATT_SRV ms=3000", 5.0, out_lines)
+
+    _send_and_collect(ser, "UTX_DISARM", 1.0, out_lines)
+
+    # Armed SoftAP (with optional concurrent S2 SPEC or Wi-Fi socket peer driver)
+    _send_and_collect(ser, "UTX_ARM scope=wifi_ap ms=15000 confirm=1", 1.0, out_lines)
     if s2_port:
         _run_concurrent_s2_ap_check(ser, s2_port, out_lines, freq_mhz=2462)
+    elif wifi_peer_fn is not None:
+        peer_lines_w: list[str] = []
+
+        def _ap_worker_peer() -> None:
+            _send_and_collect(ser, "UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=8000", 10.5, out_lines)
+
+        tw = threading.Thread(target=_ap_worker_peer, daemon=True)
+        tw.start()
+        try:
+            peer_lines_w.append(wifi_peer_fn())
+        finally:
+            tw.join(timeout=12.0)
+        for pl in peer_lines_w:
+            out_lines.append(f"  < {_redact_line(pl)}")
     else:
-        _send_and_collect(
-            ser,
-            "UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=4000",
-            6.5,
-            out_lines,
-        )
+        _send_and_collect(ser, "UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=4000", 6.0, out_lines)
 
     tail_steps: tuple[tuple[str, float], ...] = (
         ("UTX_DISARM", 1.0),
-        ("UTX_ARM scope=espnow ms=10000 confirm=1", 1.5),
-        ("UESPNOW ch=11 count=5", 4.0),
+        ("UTX_ARM scope=espnow ms=10000 confirm=1", 1.0),
+        ("UESPNOW ch=11 count=5", 3.5),
         ("UTX_DISARM", 1.0),
-        ("UCSI channel=6 ms=1500", 5.0),
-        ("UTX_STATUS", 1.5),
+        ("UCSI channel=6 ms=1500", 4.5),
+        ("USTATUS", 1.0),
+        ("UTX_STATUS", 1.0),
     )
     for cmd, wait_s in tail_steps:
         _send_and_collect(ser, cmd, wait_s, out_lines)
@@ -528,6 +1730,23 @@ def _open_serial_with_retry(port: str, baud: int = 115200, timeout: float = 0.2)
     raise last_exc
 
 
+def _default_ble_peer_runner() -> str:
+    import ble_gatt_peer_test as ble_peer  # noqa: E402
+
+    rep = ble_peer.run_live_ble_peer_test(rounds=3, check_stop_rescan=False)
+    return rep.to_transcript_line()
+
+
+def _default_wifi_peer_runner(host: str, port: int, proto: str) -> Callable[[], str]:
+    def _run() -> str:
+        import wifi_softap_peer_test as wifi_peer  # noqa: E402
+
+        rep = wifi_peer.run_wifi_client_exchange(host=host, port=port, proto=proto, packets=5)
+        return rep.to_transcript_line()
+
+    return _run
+
+
 def run_live(
     *,
     flipper_port: str | None,
@@ -539,6 +1758,10 @@ def run_live(
     cdc1_wait_fn: Any = None,
     serial_opener: Any = None,
     sleep_fn: Any = time.sleep,
+    ble_peer_fn: Callable[[], str] | None = None,
+    wifi_peer_fn: Callable[[], str] | None = None,
+    include_negative_suite: bool = True,
+    expected_profile: str = "public_unified",
 ) -> list[str]:
     """Run RC1 TX suite over Flipper dual-CDC bridge or direct S3 port.
 
@@ -552,7 +1775,15 @@ def run_live(
         ser = opener(direct_port, baud=baud)
         try:
             ser.reset_input_buffer()
-            _run_live_commands(ser, out_lines, s2_port=s2_port)
+            _run_live_commands(
+                ser,
+                out_lines,
+                s2_port=s2_port,
+                ble_peer_fn=ble_peer_fn,
+                wifi_peer_fn=wifi_peer_fn,
+                include_negative_suite=include_negative_suite,
+                expected_profile=expected_profile,
+            )
         finally:
             ser.close()
         return out_lines
@@ -577,7 +1808,15 @@ def run_live(
     ser = opener(cdc1, baud=115200)
     try:
         ser.reset_input_buffer()
-        _run_live_commands(ser, out_lines, s2_port=s2_port)
+        _run_live_commands(
+            ser,
+            out_lines,
+            s2_port=s2_port,
+            ble_peer_fn=ble_peer_fn,
+            wifi_peer_fn=wifi_peer_fn,
+            include_negative_suite=include_negative_suite,
+            expected_profile=expected_profile,
+        )
     finally:
         ser.close()
         st2 = None
@@ -596,6 +1835,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--direct-port", default=None, help="Direct S3 UART port (e.g. COM6)")
     ap.add_argument("--s2-port", default=None, help="Optional ESP32-S2 ESP-SDR port (e.g. COM11)")
     ap.add_argument("--baud", type=int, default=115200)
+    ap.add_argument("--profile", choices=("public_unified", "rx_only"), default="public_unified")
+    ap.add_argument("--ble-peer", action="store_true", help="Invoke host BLE GATT Central peer test during UBLE_GATT_SRV")
+    ap.add_argument("--wifi-peer", action="store_true", help="Invoke host Wi-Fi SoftAP/STA socket peer test during UWIFI_AP")
+    ap.add_argument("--wifi-peer-host", default="192.168.4.1", help="Target IP for --wifi-peer (default: 192.168.4.1)")
+    ap.add_argument("--wifi-peer-port", type=int, default=3333, help="Target port for --wifi-peer (default: 3333)")
+    ap.add_argument("--wifi-peer-proto", choices=("udp", "tcp"), default="udp", help="Protocol for --wifi-peer")
+    ap.add_argument("--require-ble-peer", action="store_true", help="Fail suite if BLE GATT bidirectional peer proof is absent/blocked")
+    ap.add_argument("--require-wifi-peer", action="store_true", help="Fail suite if Wi-Fi bidirectional peer proof is absent/blocked")
+    ap.add_argument("--require-espnow-peer", action="store_true", help="Fail suite if ESP-NOW authenticated peer delivery proof is absent/blocked")
+    ap.add_argument("--require-calibrated-rf", action="store_true", help="Fail suite if external calibrated RF power meter proof is absent")
+    ap.add_argument("--require-negative-suite", action="store_true", help="Require full RC1-1 negative suite checks in transcript")
+    ap.add_argument("--mock-serial", action="store_true", help="Run against in-process FakeRadioSerial simulator (no hardware)")
     ap.add_argument("--log", type=Path, action="append", default=[], help="Offline transcript log(s)")
     ap.add_argument("--transcript-out", type=Path, default=None, help="Optional path to save redacted live/input transcript")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report output path")
@@ -606,28 +1857,77 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.dry_run:
-        target = args.direct_port or (f"flipper-bridge={args.port}" if args.port else "none")
-        print(f"[dry-run] RC1 TX suite (target={target}, s2_port={args.s2_port or 'none'})")
-        print("[dry-run] Profile: public_unified (unified-rc1-0, lab_tx=1, sdr_tx=0, auto_tx=0)")
-        print("[dry-run] Checks: UINFO, boot disarmed, USDR_TX build_disabled, UTX_POWER defaults & bad reject,")
-        print("[dry-run]   UWIFI_TX/UBLE_GATT selftests, 5x disarmed rejects, armed ble_gatt/wifi_ap/espnow,")
-        print("[dry-run]   post-TX UCSI passive restore (ramp_detected=0, guard_ok=1).")
-        print("[dry-run] Never calls `power 5v 0`; redacts SSIDs, passwords, and MACs.")
+        target = args.direct_port or (f"flipper-bridge={args.port}" if args.port else ("mock-serial" if args.mock_serial else "none"))
+        print(f"[dry-run] RC1-1 TX suite (profile={args.profile}, target={target}, s2_port={args.s2_port or 'none'})")
+        print(f"[dry-run] Peers: ble_peer={args.ble_peer}, wifi_peer={args.wifi_peer} ({args.wifi_peer_proto}://{args.wifi_peer_host}:{args.wifi_peer_port})")
+        print("[dry-run] Negative checks: disarmed x5, wrong-scope, Wi-Fi/BLE out-of-cap power, power-set fail-closed abort,")
+        print("[dry-run]   unauth BLE peer reject, mid-op expiry/cancel stop, wrong/rx_only profile, post-error UCSI passive restore.")
+        print("[dry-run] Honest statuses: BLOCKED_NO_INSTRUMENT (uncalibrated RF), BLOCKED_NO_PEER (connected=0 / send-only 5/5).")
+        print("[dry-run] Never calls `power 5v 0`; redacts SSIDs, passwords, keys, and MACs.")
         return 0
 
     lines: list[str] = []
     if args.log:
         for log_path in args.log:
             lines.extend(log_path.read_text(encoding="utf-8", errors="replace").splitlines())
+    elif args.mock_serial:
+        sim = FakeRadioSerial(
+            profile=args.profile,
+            ble_peer_connected=args.ble_peer,
+            wifi_peer_connected=args.wifi_peer,
+        )
+        ble_fn = None
+        wifi_fn = None
+        if args.ble_peer:
+            import ble_gatt_peer_test as ble_peer  # noqa: E402
+
+            def _mock_ble() -> str:
+                m = ble_peer.MockBleAdapter()
+                return ble_peer.run_ble_gatt_peer_test_sync(m, rounds=3, on_stop_server=m.stop_advertising).to_transcript_line()
+
+            ble_fn = _mock_ble
+        if args.wifi_peer:
+            import wifi_softap_peer_test as wifi_peer  # noqa: E402
+
+            def _mock_wifi() -> str:
+                with wifi_peer.LocalEchoServer(proto=args.wifi_peer_proto) as srv:
+                    return wifi_peer.run_wifi_client_exchange(
+                        host=srv.host,
+                        port=srv.port,
+                        proto=args.wifi_peer_proto,
+                        packets=5,
+                        verify_stop=True,
+                        on_stop_server=srv.stop,
+                    ).to_transcript_line()
+
+            wifi_fn = _mock_wifi
+        _run_live_commands(
+            sim,
+            lines,
+            ble_peer_fn=ble_fn,
+            wifi_peer_fn=wifi_fn,
+            include_negative_suite=True,
+            expected_profile=args.profile,
+        )
     elif args.port or args.direct_port:
+        ble_fn = _default_ble_peer_runner if args.ble_peer else None
+        wifi_fn = (
+            _default_wifi_peer_runner(args.wifi_peer_host, args.wifi_peer_port, args.wifi_peer_proto)
+            if args.wifi_peer
+            else None
+        )
         lines = run_live(
             flipper_port=args.port,
             direct_port=args.direct_port,
             s2_port=args.s2_port,
             baud=args.baud,
+            ble_peer_fn=ble_fn,
+            wifi_peer_fn=wifi_fn,
+            include_negative_suite=True,
+            expected_profile=args.profile,
         )
     else:
-        raise SystemExit("Specify --dry-run, --log <path>, --port <COM>, or --direct-port <COM>.")
+        raise SystemExit("Specify --dry-run, --mock-serial, --log <path>, --port <COM>, or --direct-port <COM>.")
 
     if args.transcript_out is not None:
         args.transcript_out.parent.mkdir(parents=True, exist_ok=True)
@@ -637,7 +1937,16 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     records = parse_rc1_transcript(lines)
-    ev = evaluate_rc1_session(records, require_two_board=bool(args.s2_port))
+    ev = evaluate_rc1_session(
+        records,
+        expected_profile=args.profile,
+        require_two_board=bool(args.s2_port),
+        require_negative_suite=bool(args.require_negative_suite),
+        require_ble_peer=bool(args.require_ble_peer),
+        require_wifi_peer=bool(args.require_wifi_peer),
+        require_espnow_peer=bool(args.require_espnow_peer),
+        require_calibrated_rf=bool(args.require_calibrated_rf),
+    )
     payload = asdict(ev)
     text = json.dumps(payload, indent=2) + "\n"
     if args.out is not None:
