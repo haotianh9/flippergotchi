@@ -374,11 +374,17 @@ def scan_text_content(
                     "classification": "benign_false_positive",
                     "reason": "synthetic pseudo-PCAP or unit-test RFC 1918 IP",
                 })
-            elif (rel_path.endswith(".md") or is_privacy_doc) and ip in {"192.168.4.1", "192.168.1.1", "10.0.0.1"}:
+            elif (rel_path.endswith((".md", ".py", ".c", ".h")) or is_privacy_doc) and ip == "192.168.4.1":
                 findings.append({
                     "path": rel_path, "line": line_no, "category": "private_ipv4",
                     "classification": "benign_false_positive",
-                    "reason": "standard ESP-IDF SoftAP/documentation default gateway IP",
+                    "reason": "standard ESP-IDF SoftAP default gateway IP (192.168.4.1)",
+                })
+            elif (rel_path.endswith(".md") or is_privacy_doc) and ip in {"192.168.1.1", "10.0.0.1"}:
+                findings.append({
+                    "path": rel_path, "line": line_no, "category": "private_ipv4",
+                    "classification": "benign_false_positive",
+                    "reason": "standard documentation default gateway IP",
                 })
             else:
                 findings.append({
@@ -435,11 +441,28 @@ def scan_text_content(
         # 9. Explicit target/device config key-values
         for m in RX_SSID_BSSID_KV.finditer(line):
             val = m.group("val")
-            if _is_placeholder_value(val) or in_tests or rel_path.startswith("firmware/flipper_app/services/") or rel_path.startswith("tools/"):
+            is_c_var_expr = (
+                rel_path.endswith((".c", ".h"))
+                and '"' not in m.group(0)
+                and "'" not in m.group(0)
+                and re.match(
+                    r"^\s*(?:static\s+)?(?:const\s+)?(?:u?int(?:8|16|32|64)_t|size_t|bool|int)\s+",
+                    line,
+                )
+                is not None
+                and not val[0].isdigit()
+            )
+            if (
+                _is_placeholder_value(val)
+                or in_tests
+                or rel_path.startswith("firmware/flipper_app/services/")
+                or rel_path.startswith("tools/")
+                or is_c_var_expr
+            ):
                 findings.append({
                     "path": rel_path, "line": line_no, "category": "target_config_kv",
                     "classification": "benign_false_positive",
-                    "reason": "code format template, placeholder, or unit test",
+                    "reason": "code format template, C variable expression, placeholder, or unit test",
                 })
             else:
                 findings.append({

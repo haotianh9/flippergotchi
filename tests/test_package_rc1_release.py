@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -219,16 +220,26 @@ class TestPackageRc1Release(unittest.TestCase):
             self.assertEqual(p_exp.returncode, 0, "raw experiment CSVs must remain ignored")
 
     def test_prebuild_input_check_passes_and_rejects_missing_or_untracked(self) -> None:
+        in_ci = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
         res = pkg.validate_unified_build_inputs(
             ROOT / "firmware" / "esp32_firmware" / "unified",
             profile="all",
             require_tracked=False,
-            require_uninitialized_vendor=True,
+            require_uninitialized_vendor=in_ci,
             repo_root=ROOT,
         )
         self.assertTrue(res["ok"])
-        self.assertTrue(res["vendor_submodules"]["all_uninitialized"])
         self.assertEqual(res["vendor_submodules"]["expected_count"], 9)
+        if in_ci or res["vendor_submodules"]["all_uninitialized"]:
+            self.assertTrue(res["vendor_submodules"]["all_uninitialized"])
+            res_strict = pkg.validate_unified_build_inputs(
+                ROOT / "firmware" / "esp32_firmware" / "unified",
+                profile="all",
+                require_tracked=False,
+                require_uninitialized_vendor=True,
+                repo_root=ROOT,
+            )
+            self.assertTrue(res_strict["ok"])
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -252,11 +263,18 @@ class TestPackageRc1Release(unittest.TestCase):
             ok = pkg.validate_unified_build_inputs(proj, profile="public_unified", require_tracked=True, repo_root=repo)
             self.assertTrue(ok["git_tracked_checked"])
 
-        # Initialized vendor submodule must fail when require_uninitialized_vendor=True.
+        # Uninitialized vendor submodule passes, initialized vendor submodule fails when require_uninitialized_vendor=True.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             proj = _make_minimal_project(root)
             (root / ".gitmodules").write_text('[submodule "vendor/esp-sdr"]\n\tpath = vendor/esp-sdr\n', encoding="utf-8")
+            (root / "vendor" / "esp-sdr").mkdir(parents=True)
+            res_uninit = pkg.validate_unified_build_inputs(
+                proj, profile="public_unified", require_tracked=False,
+                require_uninitialized_vendor=True, repo_root=root,
+            )
+            self.assertTrue(res_uninit["ok"])
+            self.assertTrue(res_uninit["vendor_submodules"]["all_uninitialized"])
             (root / "vendor" / "esp-sdr" / ".git").mkdir(parents=True)
             with self.assertRaises(ValueError) as ctx:
                 pkg.validate_unified_build_inputs(

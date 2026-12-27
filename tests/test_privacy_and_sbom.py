@@ -216,6 +216,24 @@ class TestPrivacyScanner(unittest.TestCase):
             self.assertNotIn("PrivateLabSSID", dumped)
             self.assertNotIn("tester@realdomain.org", dumped)
 
+    def test_softap_default_ip_and_c_var_expr_are_benign_while_concrete_ips_flag(self):
+        c_code = "\n".join([
+            "uint32_t target_ip = (peer_ip_nbo != 0U) ? peer_ip_nbo : jc.gw_ip_nbo;",
+            'const char* hint = "IPv4 e.g. 192.168.4.1";',
+        ])
+        clean = privacy.scan_text_content("firmware/esp32_firmware/unified/components/wifi_rx/wifi_rx.c", c_code)
+        self.assertEqual([f for f in clean if f["classification"] == "true_sensitive"], [])
+
+        py_code = 'DEFAULT_SOFTAP_HOST = "192.168.4.1"\n'
+        clean_py = privacy.scan_text_content("tools/wifi_softap_peer_test.py", py_code)
+        self.assertEqual([f for f in clean_py if f["classification"] == "true_sensitive"], [])
+
+        dirty_c = 'const char* target_ip = "192.168.50.10";\n'
+        dirty = privacy.scan_text_content("firmware/esp32_firmware/unified/components/wifi_rx/wifi_rx.c", dirty_c)
+        dirty_cats = {f["category"] for f in dirty if f["classification"] == "true_sensitive"}
+        self.assertIn("private_ipv4", dirty_cats)
+        self.assertIn("target_config_kv", dirty_cats)
+
     def test_real_repo_png_icon_is_benign(self):
         png_path = ROOT / "firmware" / "flipper_app" / "flippergotchi.png"
         res = privacy.inspect_asset_metadata("firmware/flipper_app/flippergotchi.png", png_path.read_bytes())
