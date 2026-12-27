@@ -40,6 +40,8 @@ Milestone 23 **`unified-rc1-0`** 已构建、审计并暂存全部**三个显式
 
 [验证矩阵](docs/flippergotchi_validation_matrix.md)记录正式验收状态，[M23 RC1 报告](experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)、[M22 硬件报告](experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md)和[开发总结](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)提供具体实验依据。
 
+**首发验收更新（2026-12-27）：** 第一次 [S3 CI](https://github.com/haotianh9/flippergotchi/actions/runs/52108215600) 的两个构建均因 Git 缺少自定义分区表 CSV 而失败。10 分钟压力测试全程未授权发射；BLE 实际连接、真实数据交换与独立低功率测量尚未验收。参见 [RC1-1 下一步计划](docs/first_public_release.md)。
+
 ## 构建
 
 首发计划提供一套匹配的 FAP/S3 固件。开发者可以普通方式克隆仓库，无需递归初始化子模块：

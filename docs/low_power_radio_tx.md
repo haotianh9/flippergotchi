@@ -67,3 +67,19 @@ Negative tests include disarmed/wrong scope, invalid policy/profile, expiry/canc
 - [M21](../experiments/sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md): private SDR TX engineering experiments (`unified-r9-3`, historical bench baseline).
 - [M20](../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md): earlier `26,244 B` soak & OFDM MIB E2E selftests.
 - [Espressif ESP32-S3 overview](https://www.espressif.com/en/products/socs/esp32-s3/), [Wi-Fi API](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/network/esp_wifi.html), [BLE controller TX power](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/bluetooth/controller_vhci.html), [ESP wireless TX power guide](https://docs.espressif.com/projects/esp-techpedia/en/latest/esp-friends/advanced-development/performance/modify-tx-power.html). Confirm the exact pinned SDK and physical board before assigning values. These are hardware/API reference facts, not project acceptance or regulatory approval.
+
+
+## 6. M23 source and evidence audit (2026-12-27)
+
+Reviewed at [6828839](https://github.com/haotianh9/flippergotchi/commit/682883978dd423ece70222ed7bc3fed13927e4f6), against the actual M23 report and current sources. This is a read-only engineering audit, not a new experiment or a claim that the fixes below are implemented.
+
+| Work package | Verified progress | Remaining acceptance |
+| --- | --- | --- |
+| TX-A | Three explicit profiles, local symbol checks and disarmed rejection smoke tests | Full dispatch/launch/auto and ongoing operation permission checks; deny unqualified functions. RX-only symbol exclusions are not proof of measured RF silence. |
+| TX-B | Common power configuration/readback; nominal Wi-Fi 2 dBm and BLE -9 dBm | Independent calibrated output and stop evidence not present. Initial SoftAP emission and every connected BLE power state need verified caps; audit ordering, error propagation, cancellation and reset. Do not describe a driver setting as minimum legal power or measured dBm. |
+| TX-C | Active scan and SoftAP start passed; STA code exists | M23 has no attached SoftAP client or accepted normal bidirectional Wi-Fi data exchange; establish owned-link end-to-end acceptance. |
+| TX-D | GATT client/server and BLE security support are compiled; server initialization passed | M23 `connected=0, writes=0, reads=0`. Security enablement alone is insufficient: reviewed GATT characteristics do not establish authenticated access, connection-power failures need to propagate, and long-running tasks need continuous authorization/stop verification. Verify actual paired/authorized peer access, read/write/notification and negative cases before exposing the service. |
+| TX-E | 10-min passive 12/12, 61,312 B minimum heap | Run distinct passive and mixed 60-min endurance suites, >=100 actual transitions, queue/stack/observation/transport and stop checks. Only 1,312 B above the existing minimum; do not relax it. |
+| TX-F | ESP-NOW send smoke and private advanced research retained | Send-only evidence is not delivery; current broadcast test is not a qualified authenticated peer exchange. Optional functions remain individually gated. |
+
+FAP action registry still contains legacy development entries and old auto eligibility, and the M23 eight-action Flipper run did not exercise new GATT/SoftAP/ESP-NOW user actions. Confirm actual release admission and add qualified standard communication UI; hiding menus alone is insufficient. No claim is made that a particular legacy action successfully transmits on the current public-unified image. The primary next work order and RC status are maintained in [first public release](first_public_release.md#3-next-work-order--rc1-1-qualification-2026-12-27), not duplicated here.
