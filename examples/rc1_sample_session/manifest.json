@@ -1,0 +1,44 @@
+{
+  "schema_version": "flippergotchi-example-session-v1",
+  "session_id": "rc1_example_1",
+  "provenance": "synthetic-controlled-source",
+  "hardware_qualification_claim": false,
+  "description": "Sanitized synthetic passive Wi-Fi beacon and CSI summary session fixture for verifying offline FlipperGotchi analysis reproducibility without private maintainer data.",
+  "privacy_policy": "Uses only locally-administered documentation MAC addresses (02:00:00:00:00:01..03) and synthetic lab SSIDs (FG-LAB-EXAMPLE, FG-LAB-REF-CH1, FG-LAB-REF-CH11). Contains zero real captures, credentials, workstation paths, device serials, private IPs, or locations.",
+  "firmware_context": {
+    "target": "esp32s3",
+    "profile": "public_unified",
+    "tx_armed_at_boot": false,
+    "tx_used_in_session": false,
+    "fgcap": "FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE"
+  },
+  "allowed_synthetic_identifiers": {
+    "bssids": [
+      "02:00:00:00:00:01",
+      "02:00:00:00:00:02",
+      "02:00:00:00:00:03"
+    ],
+    "ssids": [
+      "FG-LAB-EXAMPLE",
+      "FG-LAB-REF-CH1",
+      "FG-LAB-REF-CH11"
+    ]
+  },
+  "reproduce_command": "python analysis/analyze_flippergotchi.py examples/rc1_sample_session --json-out <out_dir>/summary.json --md-out <out_dir>/report.md",
+  "artifacts": {
+    "session_log": "logs/session_1.log",
+    "session_jsonl": "telemetry/session_1.jsonl",
+    "window_jsonl": "windows/windows_1.jsonl",
+    "module_jsonl": "modules/module_1.jsonl",
+    "expected_summary_json": "expected_summary.json",
+    "expected_report_md": "expected_report.md"
+  },
+  "checksums_sha256_lf": {
+    "logs/session_1.log": "57c1656dc49e80014f3b355dd3a7c80dc7bbf395ec57f3acf711dc83fe8b7dcb",
+    "telemetry/session_1.jsonl": "c4e7893c216e230af4706e2abcd84dd498df51edacd4ca43059fe2abd64b58fb",
+    "windows/windows_1.jsonl": "c8e10b06ffa72063b6d71880e817997d3ad7c7a3e6ed200d8a27e7f301094657",
+    "modules/module_1.jsonl": "9b2a61311b2aa1b9d78f084d5f0bba8c5433b1cb3f698bfc84f155a139219c08",
+    "expected_summary.json": "ffee6fc22e63054a1c60b608ced891061e1ed8cce15524b3481c8e218bd39c63",
+    "expected_report.md": "82e16d2761dc8c3765ba381fed5c9a9e340d80a810ef013b4abcc047b46ed9b4"
+  }
+}
