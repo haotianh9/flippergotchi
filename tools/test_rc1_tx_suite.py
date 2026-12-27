@@ -54,6 +54,11 @@ QUAL_BLOCKED_NO_PEER = "BLOCKED_NO_PEER"
 QUAL_BLOCKED_NO_INSTRUMENT = "BLOCKED_NO_INSTRUMENT"
 QUAL_BLOCKED_NO_DEPENDENCY = "BLOCKED_NO_DEPENDENCY"
 
+DEFAULT_BLE_PEER_MS = 30000
+DEFAULT_BLE_PEER_LEASE_MS = 45000
+MIN_BLE_PEER_MS = 1000
+MAX_BLE_PEER_MS = 30000
+
 IDLE_OWNERS = frozenset({"IDLE", "none", "NONE"})
 POWER_FAIL_STEPS = frozenset({"tx_power", "ble_power", "ble_conn_power", "wifi_power", "power_set", "power_verify", "tx_power_fault"})
 STOP_REASON_VALID = frozenset({"expired", "manual", "stop", "canceled", "cancelled", "tx_gate", "disarmed", "timeout", "fault", "tx_power_fault", "auth_reject", "auth_timeout", "peer_disconnect", "completed", "build_disabled"})
@@ -227,6 +232,17 @@ class FakeRadioSerial:
         inject_reboot_after_cmds: int | None = None,
         inject_unauth_ble_leak: bool = False,
         inject_obs_drops: int = 0,
+        initial_fault_count: int = 0,
+        initial_uart_overflows: int = 0,
+        initial_uptime_ms: int = 1200,
+        inject_fault_on_cmd: int | None = None,
+        inject_uart_overflow_on_cmd: int | None = None,
+        inject_bridge_glitch_on_first_line: bool = False,
+        inject_pre_rx_junk: list[str] | None = None,
+        inject_uinfo_miss_count: int = 0,
+        ble_window_adapter: Any = None,
+        ble_window_started: threading.Event | None = None,
+        ble_window_done: threading.Event | None = None,
         clock_fn: Callable[[], float] | None = None,
     ) -> None:
         self.profile = profile
@@ -254,7 +270,16 @@ class FakeRadioSerial:
         self.inject_reboot_after_cmds = inject_reboot_after_cmds
         self.inject_unauth_ble_leak = inject_unauth_ble_leak
         self.inject_obs_drops = inject_obs_drops
+        self.initial_uptime_ms = max(0, int(initial_uptime_ms))
+        self.inject_fault_on_cmd = inject_fault_on_cmd
+        self.inject_uart_overflow_on_cmd = inject_uart_overflow_on_cmd
+        self._bridge_glitch_pending = bool(inject_bridge_glitch_on_first_line)
+        self._uinfo_misses_remaining = max(0, int(inject_uinfo_miss_count))
+        self.ble_window_adapter = ble_window_adapter
+        self.ble_window_started = ble_window_started
+        self.ble_window_done = ble_window_done
         self._clock = clock_fn or time.monotonic
+        self._boot_clock_s = self._clock()
 
         self.lab_tx = 0 if profile == "rx_only" else 1
         self.sdr_tx = 1 if profile == "private_lab" else 0
@@ -279,11 +304,14 @@ class FakeRadioSerial:
         self.wifi_leases = 0
         self.sdr_leases = 0
         self.ble_leases = 0
-        self.fault_count = 0
+        self.fault_count = max(0, int(initial_fault_count))
+        self.uart_overflows = max(0, int(initial_uart_overflows))
         self.cmd_count = 0
         self.closed = False
         self.cmds_received: list[str] = []
-        self._rx_queue: list[bytes] = []
+        self._rx_queue: list[bytes] = [
+            (line + "\n").encode("utf-8") for line in (inject_pre_rx_junk or [])
+        ]
 
     def reset_input_buffer(self) -> None:
         self._rx_queue.clear()
@@ -346,8 +374,18 @@ class FakeRadioSerial:
     def _guard_flag(self, cmd: str) -> int:
         return 0 if cmd in self.inject_guard_fail_on else 1
 
+    def _uptime_ms(self) -> int:
+        elapsed_ms = max(0.0, (self._clock() - self._boot_clock_s) * 1000.0)
+        return self.initial_uptime_ms + int(elapsed_ms)
+
     def write(self, data: bytes) -> None:
-        text = data.decode("utf-8", errors="replace").strip()
+        raw_text = data.decode("utf-8", errors="replace")
+        if self._bridge_glitch_pending:
+            self._bridge_glitch_pending = False
+            corrupted = ("xx" + raw_text).strip()
+            self._emit(f"UERR code=EUNKNOWN msg={corrupted or 'xx'}")
+            return
+        text = raw_text.strip()
         if not text:
             return
         self.cmds_received.append(text)
@@ -357,8 +395,16 @@ class FakeRadioSerial:
             self.heap_int_min = min(self.heap_int_min, self.heap_int_free)
         if self.inject_heap_drop_to is not None and self.cmd_count >= 3:
             self.heap_int_min = min(self.heap_int_min, self.inject_heap_drop_to)
+        if self.inject_fault_on_cmd is not None and self.cmd_count == self.inject_fault_on_cmd:
+            self.fault_count += 1
+        if self.inject_uart_overflow_on_cmd is not None and self.cmd_count == self.inject_uart_overflow_on_cmd:
+            self.uart_overflows += 1
         if self.inject_reboot_after_cmds is not None and self.cmd_count == self.inject_reboot_after_cmds:
             self.boot_id = "deadbeef"
+            self.initial_uptime_ms = 500
+            self._boot_clock_s = self._clock()
+            self.fault_count = 0
+            self.uart_overflows = 0
             self._disarm("boot")
         self._handle(text)
 
@@ -368,11 +414,15 @@ class FakeRadioSerial:
         kv = self._parse_kv(parts[1:])
 
         if cmd == "UINFO":
+            if self._uinfo_misses_remaining > 0:
+                self._uinfo_misses_remaining -= 1
+                return
             self._emit(
                 f"UINFO fw={self.fw_version} profile={self.profile} target=esp32s3 idf=v6.1.1 "
                 f"rx_only={1 - self.lab_tx} lab_tx={self.lab_tx} sdr_tx={self.sdr_tx} "
                 f"auto_tx={self.auto_tx} ble=1 gatt={self.lab_tx} wifi_ap={self.lab_tx} "
-                f"espnow={self.lab_tx} boot_id={self.boot_id} guard_ok={self._guard_flag(cmd)}"
+                f"espnow={self.lab_tx} boot_id={self.boot_id} uptime_ms={self._uptime_ms()} "
+                f"guard_ok={self._guard_flag(cmd)}"
             )
             return
 
@@ -406,7 +456,8 @@ class FakeRadioSerial:
                 f"wifi_leases={self.wifi_leases} sdr_leases={self.sdr_leases} ble_leases={self.ble_leases} "
                 f"overlap_rejects=0 fault_count={self.fault_count} cleanup_count=0 "
                 f"tx_armed={1 if self.armed else 0} tx_scope={self._scope_name(self.scope_mask)} "
-                f"uart_overflows=0 obs_drops={self.inject_obs_drops} "
+                f"uart_overflows={self.uart_overflows} obs_drops={self.inject_obs_drops} "
+                f"uptime_ms={self._uptime_ms()} "
                 f"guard_ok={g} guard_b0={g} guard_b1={g} guard_b2={g}"
             )
             return
@@ -674,16 +725,39 @@ class FakeRadioSerial:
                 )
             elif cmd == "UBLE_GATT_SRV":
                 auth_mode = kv.get("auth", "mitm")
-                conn = 1 if self.ble_peer_connected else 0
-                auth = 1 if (conn and self.ble_peer_authenticated and not self.inject_unauth_ble_leak) else 0
-                unauth_rej = 0 if self.inject_unauth_ble_leak else self.ble_unauth_rejects
-                writes = 3 if conn else 0
-                reads = 3 if conn else 0
-                notifies = 3 if conn else 0
-                rx_b = 108 if conn else 0
-                tx_b = 120 if conn else 0
-                integrity_ok = 1 if conn else 0
-                sr = "peer_disconnect" if conn else "completed"
+                if self.ble_window_adapter is not None:
+                    self.ble_window_adapter.advertising = True
+                    if self.ble_window_started is not None:
+                        self.ble_window_started.set()
+                    if self.ble_window_done is not None:
+                        self.ble_window_done.wait(timeout=5.0)
+                    self.ble_window_adapter.stop_advertising()
+                    conn = 1 if self.ble_window_adapter.connect_count >= 1 else 0
+                    auth = 1 if self.ble_window_adapter.auth_connect_count >= 1 else 0
+                    unauth_rej = int(self.ble_window_adapter.unauth_rejects)
+                    writes = int(self.ble_window_adapter.writes)
+                    reads = int(self.ble_window_adapter.reads)
+                    notifies = int(self.ble_window_adapter.notifies)
+                    rx_b = writes * 35
+                    tx_b = (notifies + reads) * 38
+                    integrity_ok = 1 if (auth and writes >= 1 and notifies >= 1 and reads >= 1) else 0
+                    if auth:
+                        sr = "peer_disconnect"
+                    elif unauth_rej > 0:
+                        sr = "auth_reject"
+                    else:
+                        sr = "completed"
+                else:
+                    conn = 1 if self.ble_peer_connected else 0
+                    auth = 1 if (conn and self.ble_peer_authenticated and not self.inject_unauth_ble_leak) else 0
+                    unauth_rej = 0 if self.inject_unauth_ble_leak else self.ble_unauth_rejects
+                    writes = 3 if conn else 0
+                    reads = 3 if conn else 0
+                    notifies = 3 if conn else 0
+                    rx_b = 108 if conn else 0
+                    tx_b = 120 if conn else 0
+                    integrity_ok = 1 if conn else 0
+                    sr = "peer_disconnect" if conn else "completed"
                 self._emit(
                     f"UBLE_GATT_SRV ok=1 connected={conn} authenticated={auth} auth_mode={auth_mode} "
                     f"unauth_rejects={unauth_rej} lease_id={self.lease_id} ms={kv.get('ms', 3000)} "
@@ -1600,11 +1674,16 @@ def _run_live_commands(
     *,
     s2_port: str | None = None,
     ble_peer_fn: Callable[[], str] | None = None,
+    ble_peer_ms: int = DEFAULT_BLE_PEER_MS,
     wifi_peer_fn: Callable[[], str] | None = None,
     include_negative_suite: bool = True,
     expected_profile: str = "public_unified",
 ) -> None:
     """Execute the full RC1-1 TX-A/B/C/D/F positive & negative sequence on S3."""
+    if not (MIN_BLE_PEER_MS <= ble_peer_ms <= MAX_BLE_PEER_MS):
+        raise ValueError(
+            f"ble_peer_ms must be in [{MIN_BLE_PEER_MS}, {MAX_BLE_PEER_MS}], got {ble_peer_ms}"
+        )
     _drain_and_fetch_uinfo(ser, out_lines, attempts=3, wait_s=1.0)
 
     if expected_profile == "rx_only":
@@ -1653,7 +1732,10 @@ def _run_live_commands(
             ("UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=1000", 1.5),
             ("UESPNOW ch=11 count=1", 1.5),
             # Armed BLE GATT server (+ wrong-scope rejection while armed for ble_gatt)
-            ("UTX_ARM scope=ble_gatt ms=10000 confirm=1", 1.0),
+            (
+                f"UTX_ARM scope=ble_gatt ms={min(60000, max(DEFAULT_BLE_PEER_LEASE_MS, ble_peer_ms + 15000)) if ble_peer_fn is not None else 10000} confirm=1",
+                1.0,
+            ),
         ]
     )
     if include_negative_suite:
@@ -1665,16 +1747,17 @@ def _run_live_commands(
     # BLE GATT Server with optional concurrent real BLE Central peer driver
     if ble_peer_fn is not None:
         peer_lines: list[str] = []
+        srv_wait_s = (ble_peer_ms / 1000.0) + 5.0
 
         def _ble_srv_worker() -> None:
-            _send_and_collect(ser, "UBLE_GATT_SRV ms=8000 auth=enc", 10.5, out_lines)
+            _send_and_collect(ser, f"UBLE_GATT_SRV auth=enc ms={ble_peer_ms}", srv_wait_s, out_lines)
 
         t = threading.Thread(target=_ble_srv_worker, daemon=True)
         t.start()
         try:
             peer_lines.append(ble_peer_fn())
         finally:
-            t.join(timeout=12.0)
+            t.join(timeout=srv_wait_s + 5.0)
         for pl in peer_lines:
             out_lines.append(f"  < {_redact_line(pl)}")
     else:
@@ -1759,6 +1842,7 @@ def run_live(
     serial_opener: Any = None,
     sleep_fn: Any = time.sleep,
     ble_peer_fn: Callable[[], str] | None = None,
+    ble_peer_ms: int = DEFAULT_BLE_PEER_MS,
     wifi_peer_fn: Callable[[], str] | None = None,
     include_negative_suite: bool = True,
     expected_profile: str = "public_unified",
@@ -1780,6 +1864,7 @@ def run_live(
                 out_lines,
                 s2_port=s2_port,
                 ble_peer_fn=ble_peer_fn,
+                ble_peer_ms=ble_peer_ms,
                 wifi_peer_fn=wifi_peer_fn,
                 include_negative_suite=include_negative_suite,
                 expected_profile=expected_profile,
@@ -1813,6 +1898,7 @@ def run_live(
             out_lines,
             s2_port=s2_port,
             ble_peer_fn=ble_peer_fn,
+            ble_peer_ms=ble_peer_ms,
             wifi_peer_fn=wifi_peer_fn,
             include_negative_suite=include_negative_suite,
             expected_profile=expected_profile,
@@ -1837,6 +1923,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--profile", choices=("public_unified", "rx_only"), default="public_unified")
     ap.add_argument("--ble-peer", action="store_true", help="Invoke host BLE GATT Central peer test during UBLE_GATT_SRV")
+    ap.add_argument(
+        "--ble-peer-ms",
+        type=int,
+        default=DEFAULT_BLE_PEER_MS,
+        help=f"UBLE_GATT_SRV duration in ms when --ble-peer is enabled ({MIN_BLE_PEER_MS}..{MAX_BLE_PEER_MS}, default: {DEFAULT_BLE_PEER_MS})",
+    )
     ap.add_argument("--wifi-peer", action="store_true", help="Invoke host Wi-Fi SoftAP/STA socket peer test during UWIFI_AP")
     ap.add_argument("--wifi-peer-host", default="192.168.4.1", help="Target IP for --wifi-peer (default: 192.168.4.1)")
     ap.add_argument("--wifi-peer-port", type=int, default=3333, help="Target port for --wifi-peer (default: 3333)")
@@ -1856,10 +1948,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if not (MIN_BLE_PEER_MS <= args.ble_peer_ms <= MAX_BLE_PEER_MS):
+        raise SystemExit(
+            f"--ble-peer-ms must be between {MIN_BLE_PEER_MS} and {MAX_BLE_PEER_MS}, got {args.ble_peer_ms}"
+        )
     if args.dry_run:
         target = args.direct_port or (f"flipper-bridge={args.port}" if args.port else ("mock-serial" if args.mock_serial else "none"))
         print(f"[dry-run] RC1-1 TX suite (profile={args.profile}, target={target}, s2_port={args.s2_port or 'none'})")
-        print(f"[dry-run] Peers: ble_peer={args.ble_peer}, wifi_peer={args.wifi_peer} ({args.wifi_peer_proto}://{args.wifi_peer_host}:{args.wifi_peer_port})")
+        print(
+            f"[dry-run] Peers: ble_peer={args.ble_peer} (ms={args.ble_peer_ms}), "
+            f"wifi_peer={args.wifi_peer} ({args.wifi_peer_proto}://{args.wifi_peer_host}:{args.wifi_peer_port})"
+        )
         print("[dry-run] Negative checks: disarmed x5, wrong-scope, Wi-Fi/BLE out-of-cap power, power-set fail-closed abort,")
         print("[dry-run]   unauth BLE peer reject, mid-op expiry/cancel stop, wrong/rx_only profile, post-error UCSI passive restore.")
         print("[dry-run] Honest statuses: BLOCKED_NO_INSTRUMENT (uncalibrated RF), BLOCKED_NO_PEER (connected=0 / send-only 5/5).")
@@ -1905,6 +2004,7 @@ def main(argv: list[str] | None = None) -> int:
             sim,
             lines,
             ble_peer_fn=ble_fn,
+            ble_peer_ms=args.ble_peer_ms,
             wifi_peer_fn=wifi_fn,
             include_negative_suite=True,
             expected_profile=args.profile,
@@ -1922,6 +2022,7 @@ def main(argv: list[str] | None = None) -> int:
             s2_port=args.s2_port,
             baud=args.baud,
             ble_peer_fn=ble_fn,
+            ble_peer_ms=args.ble_peer_ms,
             wifi_peer_fn=wifi_fn,
             include_negative_suite=True,
             expected_profile=args.profile,
