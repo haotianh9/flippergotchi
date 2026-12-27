@@ -180,6 +180,11 @@ esp_err_t fg_tx_power_apply_ble(int8_t *actual_dbm_out)
     if (req < FG_TX_PWR_BLE_MIN_DBM || req > FG_TX_PWR_BLE_CAP_DBM) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* Controller TX power APIs dereference internal state if BT controller is not enabled. */
+    if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_ENABLED) {
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_apply rejected: bt controller not enabled");
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_power_level_t lvl = dbm_to_esp_lvl(req);
     const esp_ble_power_type_t types[3] = {
         ESP_BLE_PWR_TYPE_DEFAULT,
@@ -254,6 +259,18 @@ esp_err_t fg_tx_power_apply_ble_conn_handle(uint16_t conn_handle, int8_t *actual
 
     if (req < FG_TX_PWR_BLE_MIN_DBM || req > FG_TX_PWR_BLE_CAP_DBM) {
         return ESP_ERR_INVALID_ARG;
+    }
+    /* Reject invalid/reserved HCI connection handles BEFORE touching controller APIs. */
+    if (conn_handle > FG_TX_PWR_BLE_MAX_CONN_HANDLE) {
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_apply_conn rejected invalid handle=%u",
+                 (unsigned)conn_handle);
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Controller TX power APIs dereference internal state if BT controller is not enabled. */
+    if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_ENABLED) {
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_apply_conn(hdl=%u) rejected: bt controller not enabled",
+                 (unsigned)conn_handle);
+        return ESP_ERR_INVALID_STATE;
     }
     esp_power_level_t lvl = dbm_to_esp_lvl(req);
     esp_err_t err = esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_CONN, conn_handle, lvl);
@@ -335,12 +352,30 @@ bool fg_tx_power_selftest(fg_tx_power_selftest_t *out)
         !fg_tx_power_verify_ble_readback(0, 3) &&
         !fg_tx_power_verify_ble_readback(-9, 127);
 
-    /* Calling conn apply while controller is idle or with invalid handle fails closed. */
+    /* Calling conn apply with invalid handle or while controller is idle fails closed cleanly. */
     int8_t dummy = 0;
-    esp_err_t cerr = fg_tx_power_apply_ble_conn_handle(0xFFFFU, &dummy);
-    fg_tx_power_status_t after_fail;
-    fg_tx_power_get_status(&after_fail);
-    out->conn_fail_closed = (cerr != ESP_OK) && !after_fail.ble_applied;
+    esp_err_t cerr_bad = fg_tx_power_apply_ble_conn_handle(0xFFFFU, &dummy);
+    fg_tx_power_status_t after_bad;
+    fg_tx_power_get_status(&after_bad);
+    bool bad_hdl_ok = false;
+    bool idle_ctrl_ok = true;
+#if FG_PWR_BLE_BUILT
+    bad_hdl_ok = (cerr_bad == ESP_ERR_INVALID_ARG) &&
+                 (fg_tx_power_apply_ble_conn_handle(0x0F00U, &dummy) == ESP_ERR_INVALID_ARG) &&
+                 !after_bad.ble_applied;
+    if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_ENABLED) {
+        esp_err_t cerr_idle = fg_tx_power_apply_ble_conn_handle(0U, &dummy);
+        esp_err_t berr_idle = fg_tx_power_apply_ble(&dummy);
+        fg_tx_power_status_t after_idle;
+        fg_tx_power_get_status(&after_idle);
+        idle_ctrl_ok = (cerr_idle == ESP_ERR_INVALID_STATE) &&
+                       (berr_idle == ESP_ERR_INVALID_STATE) &&
+                       !after_idle.ble_applied;
+    }
+#else
+    bad_hdl_ok = (cerr_bad == ESP_ERR_NOT_SUPPORTED) && !after_bad.ble_applied;
+#endif
+    out->conn_fail_closed = bad_hdl_ok && idle_ctrl_ok;
 
     portENTER_CRITICAL(&s_pwr_mux);
     s_pwr = saved;
