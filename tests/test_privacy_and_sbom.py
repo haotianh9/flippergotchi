@@ -219,6 +219,7 @@ class TestPrivacyScanner(unittest.TestCase):
     def test_softap_default_ip_and_c_var_expr_are_benign_while_concrete_ips_flag(self):
         c_code = "\n".join([
             "uint32_t target_ip = (peer_ip_nbo != 0U) ? peer_ip_nbo : jc.gw_ip_nbo;",
+            'sval = (app && app->speed_test_config.target_ip[0]) ? app->speed_test_config.target_ip : "unset";',
             'const char* hint = "IPv4 e.g. 192.168.4.1";',
         ])
         clean = privacy.scan_text_content("firmware/esp32_firmware/unified/components/wifi_rx/wifi_rx.c", c_code)

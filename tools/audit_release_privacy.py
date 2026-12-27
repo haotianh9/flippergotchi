@@ -74,7 +74,7 @@ PLACEHOLDER_EMAIL_DOMAINS = {
 PLACEHOLDER_SECRETS = {
     "password", "passphrase", "yourpassword", "mypassword", "xxxxxxxx",
     "redacted", "changeme", "placeholder", "example", "testpass123",
-    "dummy", "none", "null", "true", "false",
+    "dummy", "none", "null", "unset", "true", "false",
 }
 
 # Files intentionally containing synthetic scanner/crypto test cases or patterns.
