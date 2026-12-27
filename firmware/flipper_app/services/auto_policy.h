@@ -9,9 +9,9 @@
 
 typedef struct {
     uint32_t cycles_started;
-    uint32_t last_cycle_by_action[FlipperGotchiActionKindCount];
+    uint16_t last_cycle_by_action[FlipperGotchiActionKindCount];
     /** Runs that produced nothing trustworthy: timeout, error, failed observation. */
-    uint32_t fault_count[FlipperGotchiActionKindCount];
+    uint8_t fault_count[FlipperGotchiActionKindCount];
 } FlipperGotchiAutoPolicyState;
 
 typedef struct {

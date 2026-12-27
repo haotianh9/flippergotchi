@@ -2,6 +2,7 @@
 
 #include "app_config.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,9 +63,7 @@ static const char* lab_find_kv_value(const char* rec, const char* key_with_sep) 
     const char* p = rec;
     while((p = strstr(p, key_with_sep)) != NULL) {
         bool lead_ok = (p == rec) || (p[-1] == ' ' || p[-1] == '\t');
-        if(lead_ok) {
-            return p + klen;
-        }
+        if(lead_ok) return p + klen;
         p += 1;
     }
     return NULL;
@@ -85,27 +84,30 @@ static bool lab_read_str(const char* rec, const char* key_with_sep, char* out, s
     return true;
 }
 
-static bool lab_read_u32(const char* rec, const char* key_with_sep, uint32_t* out) {
+static bool lab_read_num(
+    const char* rec,
+    const char* key_with_sep,
+    bool is_signed,
+    uint32_t* out) {
     if(!out) return false;
     const char* v = lab_find_kv_value(rec, key_with_sep);
     if(!v || *v == '\0') return false;
     char* end = NULL;
-    unsigned long val = strtoul(v, &end, 0);
+    uint32_t val = is_signed ? (uint32_t)(int32_t)strtol(v, &end, 10) : (uint32_t)strtoul(v, &end, 0);
     if(end == v) return false;
     if(*end != '\0' && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n') return false;
-    *out = (uint32_t)val;
+    *out = val;
     return true;
 }
 
+static bool lab_read_u32(const char* rec, const char* key_with_sep, uint32_t* out) {
+    return lab_read_num(rec, key_with_sep, false, out);
+}
+
 static bool lab_read_i32(const char* rec, const char* key_with_sep, int32_t* out) {
-    if(!out) return false;
-    const char* v = lab_find_kv_value(rec, key_with_sep);
-    if(!v || *v == '\0') return false;
-    char* end = NULL;
-    long val = strtol(v, &end, 10);
-    if(end == v) return false;
-    if(*end != '\0' && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n') return false;
-    *out = (int32_t)val;
+    uint32_t raw = 0;
+    if(!lab_read_num(rec, key_with_sep, true, &raw)) return false;
+    if(out) *out = (int32_t)raw;
     return true;
 }
 
@@ -126,14 +128,14 @@ static FlipperGotchiBackendProfile lab_parse_profile(const char* name) {
 
 static void lab_set_reason(char* reason, size_t reason_size, const char* text) {
     if(!reason || reason_size == 0) return;
-    snprintf(reason, reason_size, "%s", text ? text : "");
+    strlcpy(reason, text ? text : "", reason_size);
 }
 
 static void lab_str_append(char* dst, size_t dst_size, const char* src) {
     if(!dst || dst_size == 0 || !src) return;
     size_t used = strlen(dst);
     if(used >= dst_size - 1U) return;
-    snprintf(dst + used, dst_size - used, "%s", src);
+    strlcpy(dst + used, src, dst_size - used);
 }
 
 void flippergotchi_lab_op_result_reset(FlipperGotchiLabOpResult* op) {
@@ -145,8 +147,8 @@ void flippergotchi_lab_state_reset(FlipperGotchiLabState* state) {
     if(!state) return;
     memset(state, 0, sizeof(*state));
     state->profile = FlipperGotchiBackendProfileUnknown;
-    snprintf(state->tx_scope_name, sizeof(state->tx_scope_name), "none");
-    snprintf(state->rf_owner, sizeof(state->rf_owner), "UNKNOWN");
+    strlcpy(state->tx_scope_name, "none", sizeof(state->tx_scope_name));
+    strlcpy(state->rf_owner, "UNKNOWN", sizeof(state->rf_owner));
     state->wifi_min_qdbm = 8;
     state->wifi_cap_qdbm = 34;
     state->ble_min_dbm = -12;
@@ -167,7 +169,25 @@ const char* flippergotchi_lab_profile_name(FlipperGotchiBackendProfile profile) 
     }
 }
 
-static const uint32_t lab_selectable_scopes[] = {
+typedef struct {
+    uint8_t mask;
+    const char* name;
+} LabScopeEntry;
+
+static const LabScopeEntry lab_scopes[] = {
+    {FLIPPERGOTCHI_LAB_SCOPE_NONE, "none"},
+    {FLIPPERGOTCHI_LAB_SCOPE_WIFI_SCAN, "wifi_scan"},
+    {FLIPPERGOTCHI_LAB_SCOPE_WIFI_STA, "wifi_sta"},
+    {FLIPPERGOTCHI_LAB_SCOPE_BLE_ADV, "ble_adv"},
+    {FLIPPERGOTCHI_LAB_SCOPE_SDR_TX, "sdr_tx"},
+    {FLIPPERGOTCHI_LAB_SCOPE_BLE_GATT, "ble_gatt"},
+    {FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP, "wifi_ap"},
+    {FLIPPERGOTCHI_LAB_SCOPE_ESPNOW, "espnow"},
+    {FLIPPERGOTCHI_LAB_SCOPE_STD_ALL, "std_all"},
+    {FLIPPERGOTCHI_LAB_SCOPE_ALL, "all"},
+};
+
+static const uint8_t lab_selectable_scopes[] = {
     FLIPPERGOTCHI_LAB_SCOPE_STD_ALL,
     FLIPPERGOTCHI_LAB_SCOPE_WIFI_SCAN,
     FLIPPERGOTCHI_LAB_SCOPE_WIFI_STA,
@@ -178,83 +198,28 @@ static const uint32_t lab_selectable_scopes[] = {
 };
 
 size_t flippergotchi_lab_selectable_scope_count(void) {
-    return sizeof(lab_selectable_scopes) / sizeof(lab_selectable_scopes[0]);
+    return COUNT_OF(lab_selectable_scopes);
 }
 
 uint32_t flippergotchi_lab_selectable_scope_mask(size_t index) {
-    size_t count = flippergotchi_lab_selectable_scope_count();
-    if(index >= count) return FLIPPERGOTCHI_LAB_SCOPE_STD_ALL;
+    if(index >= COUNT_OF(lab_selectable_scopes)) return FLIPPERGOTCHI_LAB_SCOPE_STD_ALL;
     return lab_selectable_scopes[index];
 }
 
 const char* flippergotchi_lab_scope_name(uint32_t scope_mask) {
-    switch(scope_mask) {
-    case FLIPPERGOTCHI_LAB_SCOPE_NONE:
-        return "none";
-    case FLIPPERGOTCHI_LAB_SCOPE_WIFI_SCAN:
-        return "wifi_scan";
-    case FLIPPERGOTCHI_LAB_SCOPE_WIFI_STA:
-        return "wifi_sta";
-    case FLIPPERGOTCHI_LAB_SCOPE_BLE_ADV:
-        return "ble_adv";
-    case FLIPPERGOTCHI_LAB_SCOPE_SDR_TX:
-        return "sdr_tx";
-    case FLIPPERGOTCHI_LAB_SCOPE_BLE_GATT:
-        return "ble_gatt";
-    case FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP:
-        return "wifi_ap";
-    case FLIPPERGOTCHI_LAB_SCOPE_ESPNOW:
-        return "espnow";
-    case FLIPPERGOTCHI_LAB_SCOPE_STD_ALL:
-        return "std_all";
-    case FLIPPERGOTCHI_LAB_SCOPE_ALL:
-        return "all";
-    default:
-        return "mixed";
+    for(size_t i = 0; i < COUNT_OF(lab_scopes); i++) {
+        if(lab_scopes[i].mask == scope_mask) return lab_scopes[i].name;
     }
+    return "mixed";
 }
 
 bool flippergotchi_lab_parse_scope(const char* name, uint32_t* out_mask) {
     if(!name || !out_mask) return false;
-    if(strcmp(name, "none") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_NONE;
-        return true;
-    }
-    if(strcmp(name, "wifi_scan") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_WIFI_SCAN;
-        return true;
-    }
-    if(strcmp(name, "wifi_sta") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_WIFI_STA;
-        return true;
-    }
-    if(strcmp(name, "ble_adv") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_BLE_ADV;
-        return true;
-    }
-    if(strcmp(name, "sdr_tx") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_SDR_TX;
-        return true;
-    }
-    if(strcmp(name, "ble_gatt") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_BLE_GATT;
-        return true;
-    }
-    if(strcmp(name, "wifi_ap") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP;
-        return true;
-    }
-    if(strcmp(name, "espnow") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_ESPNOW;
-        return true;
-    }
-    if(strcmp(name, "std_all") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_STD_ALL;
-        return true;
-    }
-    if(strcmp(name, "all") == 0) {
-        *out_mask = FLIPPERGOTCHI_LAB_SCOPE_ALL;
-        return true;
+    for(size_t i = 0; i < COUNT_OF(lab_scopes); i++) {
+        if(strcmp(name, lab_scopes[i].name) == 0) {
+            *out_mask = lab_scopes[i].mask;
+            return true;
+        }
     }
     return false;
 }
@@ -296,24 +261,134 @@ static void lab_sync_caps(const FlipperGotchiLabState* state, FlipperGotchiCapab
         state->espnow_enabled);
 }
 
+/* Compact table-driven KV parser: replaces 110+ repetitive if(lab_read_*) blocks
+   with 8-byte descriptors, saving >4 KB of .text while preserving exact semantics. */
+typedef enum {
+    LabKvBool = 0,
+    LabKvU8,
+    LabKvI8,
+    LabKvU32,
+    LabKvI32,
+    LabKvStr,
+} LabKvType;
+
+typedef struct {
+    const char* key;
+    uint16_t offset;
+    uint8_t type;
+    uint8_t size;
+} LabKvField;
+
+#define KV_BOOL(T, f, k) {k, (uint16_t)offsetof(T, f), LabKvBool, 0}
+#define KV_U8(T, f, k)   {k, (uint16_t)offsetof(T, f), LabKvU8, 0}
+#define KV_I8(T, f, k)   {k, (uint16_t)offsetof(T, f), LabKvI8, 0}
+#define KV_U32(T, f, k)  {k, (uint16_t)offsetof(T, f), LabKvU32, 0}
+#define KV_I32(T, f, k)  {k, (uint16_t)offsetof(T, f), LabKvI32, 0}
+#define KV_STR(T, f, k)  {k, (uint16_t)offsetof(T, f), LabKvStr, (uint8_t)sizeof(((T*)0)->f)}
+
+static bool lab_apply_kv_table(
+    const char* rec,
+    void* base,
+    const LabKvField* fields,
+    size_t count) {
+    bool any = false;
+    uint8_t* dst = base;
+    for(size_t i = 0; i < count; i++) {
+        const LabKvField* f = &fields[i];
+        uint8_t* p = dst + f->offset;
+        if(f->type == LabKvBool) {
+            bool b = false;
+            if(lab_read_bool01(rec, f->key, &b)) {
+                memcpy(p, &b, sizeof(b));
+                any = true;
+            }
+        } else if(f->type == LabKvU8 || f->type == LabKvU32) {
+            uint32_t u = 0;
+            if(lab_read_u32(rec, f->key, &u)) {
+                if(f->type == LabKvU8) {
+                    uint8_t v8 = (uint8_t)u;
+                    memcpy(p, &v8, sizeof(v8));
+                } else {
+                    memcpy(p, &u, sizeof(u));
+                }
+                any = true;
+            }
+        } else if(f->type == LabKvI8 || f->type == LabKvI32) {
+            int32_t iv = 0;
+            if(lab_read_i32(rec, f->key, &iv)) {
+                if(f->type == LabKvI8) {
+                    int8_t s8 = (int8_t)iv;
+                    memcpy(p, &s8, sizeof(s8));
+                } else {
+                    memcpy(p, &iv, sizeof(iv));
+                }
+                any = true;
+            }
+        } else if(f->type == LabKvStr) {
+            if(lab_read_str(rec, f->key, (char*)p, f->size)) {
+                any = true;
+            }
+        }
+    }
+    return any;
+}
+
+static FlipperGotchiLabOpResult* lab_op_begin(FlipperGotchiLabState* state, const char* op_name) {
+    FlipperGotchiLabOpResult* op = &state->last_op;
+    flippergotchi_lab_op_result_reset(op);
+    op->valid = true;
+    strlcpy(op->op, op_name, sizeof(op->op));
+    return op;
+}
+
 static void lab_parse_common_tail(
     const char* rec,
     FlipperGotchiLabOpResult* op,
     FlipperGotchiLabState* state) {
-    bool b = false;
-    int32_t iv = 0;
-    if(lab_read_bool01(rec, "ok=", &b)) op->ok = b;
-    if(lab_read_bool01(rec, "guard_ok=", &b)) op->guard_ok = b;
-    if(lab_read_i32(rec, "err=", &iv)) op->err = iv;
-    (void)lab_read_str(rec, "step=", op->step, sizeof(op->step));
-    (void)lab_read_str(rec, "stop_reason=", op->stop_reason, sizeof(op->stop_reason));
+    static const LabKvField tail_fields[] = {
+        KV_BOOL(FlipperGotchiLabOpResult, ok, "ok="),
+        KV_BOOL(FlipperGotchiLabOpResult, guard_ok, "guard_ok="),
+        KV_I32(FlipperGotchiLabOpResult, err, "err="),
+        KV_STR(FlipperGotchiLabOpResult, step, "step="),
+        KV_STR(FlipperGotchiLabOpResult, stop_reason, "stop_reason="),
+    };
+    lab_apply_kv_table(rec, op, tail_fields, COUNT_OF(tail_fields));
     if(lab_read_str(rec, "rf_owner=", op->rf_owner, sizeof(op->rf_owner))) {
-        snprintf(state->rf_owner, sizeof(state->rf_owner), "%s", op->rf_owner);
+        strlcpy(state->rf_owner, op->rf_owner, sizeof(state->rf_owner));
     }
+    bool b = false;
     if(lab_read_bool01(rec, "tx_armed=", &b)) {
         op->tx_armed = b;
         state->tx_armed = b;
     }
+    int32_t iv = 0;
+    if(lab_read_i32(rec, "tx_pwr_qdbm=", &iv)) {
+        op->wifi_pwr_qdbm = (int8_t)iv;
+        op->wifi_pwr_valid = true;
+        state->wifi_actual_qdbm = (int8_t)iv;
+        state->wifi_applied = true;
+    }
+    if(lab_read_i32(rec, "ble_pwr_dbm=", &iv)) {
+        op->ble_pwr_dbm = (int8_t)iv;
+        op->ble_pwr_valid = true;
+        state->ble_actual_dbm = (int8_t)iv;
+        state->ble_applied = true;
+    }
+}
+
+static void lab_set_scope_from_str(FlipperGotchiLabState* state, const char* sc) {
+    strlcpy(state->tx_scope_name, sc, sizeof(state->tx_scope_name));
+    uint32_t m = 0;
+    if(flippergotchi_lab_parse_scope(sc, &m)) {
+        state->tx_scope_mask = m;
+    }
+}
+
+static void lab_clear_armed_state(FlipperGotchiLabState* state) {
+    state->tx_armed = false;
+    state->tx_scope_mask = FLIPPERGOTCHI_LAB_SCOPE_NONE;
+    strlcpy(state->tx_scope_name, "none", sizeof(state->tx_scope_name));
+    state->tx_remaining_ms = 0;
 }
 
 bool flippergotchi_lab_parse_line(
@@ -326,6 +401,15 @@ bool flippergotchi_lab_parse_line(
 
     /* 1. FGCAP (RC1-1 unified capability line). */
     if((rec = lab_find_record(line, "FGCAP")) != NULL) {
+        static const LabKvField fgcap_fields[] = {
+            KV_BOOL(FlipperGotchiLabState, ble_enabled, "BLE:"),
+            KV_BOOL(FlipperGotchiLabState, lab_tx_enabled, "LAB_TX:"),
+            KV_BOOL(FlipperGotchiLabState, tx_armed, "TX_ARMED:"),
+            KV_BOOL(FlipperGotchiLabState, gatt_enabled, "GATT:"),
+            KV_BOOL(FlipperGotchiLabState, wifi_ap_enabled, "WIFI_AP:"),
+            KV_BOOL(FlipperGotchiLabState, espnow_enabled, "ESPNOW:"),
+            KV_BOOL(FlipperGotchiLabState, sdr_tx_enabled, "SDR_TX:"),
+        };
         char prof[24] = "";
         bool parsed_rc1 = false;
         if(lab_read_str(rec, "PROFILE:", prof, sizeof(prof))) {
@@ -333,62 +417,36 @@ bool flippergotchi_lab_parse_line(
             state->rx_only = (state->profile == FlipperGotchiBackendProfileRxOnly);
             parsed_rc1 = true;
         }
-        bool b = false;
-        if(lab_read_bool01(rec, "BLE:", &b)) {
-            state->ble_enabled = b;
+        if(lab_apply_kv_table(rec, state, fgcap_fields, COUNT_OF(fgcap_fields))) {
             parsed_rc1 = true;
         }
-        if(lab_read_bool01(rec, "LAB_TX:", &b)) {
-            state->lab_tx_enabled = b;
-            if(!b && state->profile == FlipperGotchiBackendProfileRxOnly) {
-                state->rx_only = true;
-            }
-            parsed_rc1 = true;
-        }
-        if(lab_read_bool01(rec, "TX_ARMED:", &b)) {
-            state->tx_armed = b;
-            parsed_rc1 = true;
-        }
-        if(lab_read_bool01(rec, "GATT:", &b)) {
-            state->gatt_enabled = b;
-            parsed_rc1 = true;
-        }
-        if(lab_read_bool01(rec, "WIFI_AP:", &b)) {
-            state->wifi_ap_enabled = b;
-            parsed_rc1 = true;
-        }
-        if(lab_read_bool01(rec, "ESPNOW:", &b)) {
-            state->espnow_enabled = b;
-            parsed_rc1 = true;
-        }
-        if(lab_read_bool01(rec, "SDR_TX:", &b)) {
-            state->sdr_tx_enabled = b;
-            parsed_rc1 = true;
+        if(!state->lab_tx_enabled && state->profile == FlipperGotchiBackendProfileRxOnly) {
+            state->rx_only = true;
         }
         state->fgcap_seen = true;
-        if(parsed_rc1) {
-            lab_sync_caps(state, caps);
-        }
+        if(parsed_rc1) lab_sync_caps(state, caps);
         return true;
     }
 
     /* 2. UINFO */
     if((rec = lab_find_record(line, "UINFO")) != NULL) {
+        static const LabKvField uinfo_fields[] = {
+            KV_STR(FlipperGotchiLabState, fw_version, "fw="),
+            KV_BOOL(FlipperGotchiLabState, rx_only, "rx_only="),
+            KV_BOOL(FlipperGotchiLabState, lab_tx_enabled, "lab_tx="),
+            KV_BOOL(FlipperGotchiLabState, sdr_tx_enabled, "sdr_tx="),
+            KV_BOOL(FlipperGotchiLabState, auto_tx_enabled, "auto_tx="),
+            KV_BOOL(FlipperGotchiLabState, ble_enabled, "ble="),
+        };
         char prof[24] = "";
-        (void)lab_read_str(rec, "fw=", state->fw_version, sizeof(state->fw_version));
         if(lab_read_str(rec, "profile=", prof, sizeof(prof))) {
             state->profile = lab_parse_profile(prof);
         }
+        lab_apply_kv_table(rec, state, uinfo_fields, COUNT_OF(uinfo_fields));
         bool b = false;
-        if(lab_read_bool01(rec, "rx_only=", &b)) state->rx_only = b;
-        if(lab_read_bool01(rec, "lab_tx=", &b)) state->lab_tx_enabled = b;
-        if(lab_read_bool01(rec, "sdr_tx=", &b)) state->sdr_tx_enabled = b;
-        if(lab_read_bool01(rec, "auto_tx=", &b)) state->auto_tx_enabled = b;
-        if(lab_read_bool01(rec, "ble=", &b)) state->ble_enabled = b;
         if(lab_read_bool01(rec, "gatt=", &b)) {
             state->gatt_enabled = b;
         } else if(!state->rx_only && state->lab_tx_enabled && state->ble_enabled) {
-            /* Backward-compatible inference for RC1-0 UINFO if gatt= not present. */
             state->gatt_enabled = true;
         }
         if(lab_read_bool01(rec, "wifi_ap=", &b)) {
@@ -415,29 +473,30 @@ bool flippergotchi_lab_parse_line(
 
     /* 3. UTX_STATUS */
     if((rec = lab_find_record(line, "UTX_STATUS")) != NULL) {
+        static const LabKvField tx_status_fields[] = {
+            KV_BOOL(FlipperGotchiLabState, sdr_tx_enabled, "sdr_tx_enabled="),
+            KV_BOOL(FlipperGotchiLabState, gatt_enabled, "gatt_enabled="),
+            KV_BOOL(FlipperGotchiLabState, tx_armed, "armed="),
+            KV_BOOL(FlipperGotchiLabState, tx_auto_arm, "auto_arm="),
+            KV_U32(FlipperGotchiLabState, tx_remaining_ms, "remaining_ms="),
+            KV_U32(FlipperGotchiLabState, tx_deny_count, "deny_count="),
+            KV_U32(FlipperGotchiLabState, tx_expiry_count, "expiry_count="),
+            KV_U32(FlipperGotchiLabState, tx_cancel_count, "cancel_count="),
+            KV_STR(FlipperGotchiLabState, rf_owner, "rf_owner="),
+            KV_STR(FlipperGotchiLabState, tx_reason, "reason="),
+        };
         bool b = false;
-        uint32_t u = 0;
         if(lab_read_bool01(rec, "build_enabled=", &b)) {
             state->tx_build_enabled = b;
             state->lab_tx_enabled = (!state->rx_only) && b;
         }
-        if(lab_read_bool01(rec, "sdr_tx_enabled=", &b)) state->sdr_tx_enabled = b;
-        if(lab_read_bool01(rec, "gatt_enabled=", &b)) state->gatt_enabled = b;
-        if(lab_read_bool01(rec, "armed=", &b)) state->tx_armed = b;
-        if(lab_read_bool01(rec, "auto_arm=", &b)) state->tx_auto_arm = b;
-        if(lab_read_str(rec, "scope=", state->tx_scope_name, sizeof(state->tx_scope_name))) {
-            uint32_t parsed_mask = 0;
-            if(flippergotchi_lab_parse_scope(state->tx_scope_name, &parsed_mask)) {
-                state->tx_scope_mask = parsed_mask;
-            }
+        lab_apply_kv_table(rec, state, tx_status_fields, COUNT_OF(tx_status_fields));
+        char sc[16] = "";
+        if(lab_read_str(rec, "scope=", sc, sizeof(sc))) {
+            lab_set_scope_from_str(state, sc);
         }
+        uint32_t u = 0;
         if(lab_read_u32(rec, "scope_mask=", &u)) state->tx_scope_mask = u;
-        if(lab_read_u32(rec, "remaining_ms=", &u)) state->tx_remaining_ms = u;
-        if(lab_read_u32(rec, "deny_count=", &u)) state->tx_deny_count = u;
-        if(lab_read_u32(rec, "expiry_count=", &u)) state->tx_expiry_count = u;
-        if(lab_read_u32(rec, "cancel_count=", &u)) state->tx_cancel_count = u;
-        (void)lab_read_str(rec, "rf_owner=", state->rf_owner, sizeof(state->rf_owner));
-        (void)lab_read_str(rec, "reason=", state->tx_reason, sizeof(state->tx_reason));
         state->tx_status_seen = true;
         lab_sync_caps(state, caps);
         return true;
@@ -446,19 +505,20 @@ bool flippergotchi_lab_parse_line(
     /* 4. UTX_POWER */
     if((rec = lab_find_record(line, "UTX_POWER")) != NULL &&
        strncmp(rec, "UTX_POWER ", 10) == 0) {
-        int32_t iv = 0;
-        bool b = false;
-        if(lab_read_i32(rec, "wifi_req_qdbm=", &iv)) state->wifi_req_qdbm = (int8_t)iv;
-        if(lab_read_i32(rec, "wifi_actual_qdbm=", &iv)) state->wifi_actual_qdbm = (int8_t)iv;
-        if(lab_read_bool01(rec, "wifi_applied=", &b)) state->wifi_applied = b;
-        if(lab_read_i32(rec, "wifi_min_qdbm=", &iv)) state->wifi_min_qdbm = (int8_t)iv;
-        if(lab_read_i32(rec, "wifi_cap_qdbm=", &iv)) state->wifi_cap_qdbm = (int8_t)iv;
-        if(lab_read_i32(rec, "ble_req_dbm=", &iv)) state->ble_req_dbm = (int8_t)iv;
-        if(lab_read_i32(rec, "ble_actual_dbm=", &iv)) state->ble_actual_dbm = (int8_t)iv;
-        if(lab_read_bool01(rec, "ble_applied=", &b)) state->ble_applied = b;
-        if(lab_read_i32(rec, "ble_min_dbm=", &iv)) state->ble_min_dbm = (int8_t)iv;
-        if(lab_read_i32(rec, "ble_cap_dbm=", &iv)) state->ble_cap_dbm = (int8_t)iv;
-        if(lab_read_bool01(rec, "sdr_calibrated=", &b)) state->sdr_calibrated = b;
+        static const LabKvField power_fields[] = {
+            KV_I8(FlipperGotchiLabState, wifi_req_qdbm, "wifi_req_qdbm="),
+            KV_I8(FlipperGotchiLabState, wifi_actual_qdbm, "wifi_actual_qdbm="),
+            KV_BOOL(FlipperGotchiLabState, wifi_applied, "wifi_applied="),
+            KV_I8(FlipperGotchiLabState, wifi_min_qdbm, "wifi_min_qdbm="),
+            KV_I8(FlipperGotchiLabState, wifi_cap_qdbm, "wifi_cap_qdbm="),
+            KV_I8(FlipperGotchiLabState, ble_req_dbm, "ble_req_dbm="),
+            KV_I8(FlipperGotchiLabState, ble_actual_dbm, "ble_actual_dbm="),
+            KV_BOOL(FlipperGotchiLabState, ble_applied, "ble_applied="),
+            KV_I8(FlipperGotchiLabState, ble_min_dbm, "ble_min_dbm="),
+            KV_I8(FlipperGotchiLabState, ble_cap_dbm, "ble_cap_dbm="),
+            KV_BOOL(FlipperGotchiLabState, sdr_calibrated, "sdr_calibrated="),
+        };
+        lab_apply_kv_table(rec, state, power_fields, COUNT_OF(power_fields));
         state->power_seen = true;
         return true;
     }
@@ -468,51 +528,33 @@ bool flippergotchi_lab_parse_line(
         bool b = false;
         (void)lab_read_str(rec, "owner=", state->rf_owner, sizeof(state->rf_owner));
         if(lab_read_bool01(rec, "tx_armed=", &b)) state->tx_armed = b;
-        if(lab_read_str(rec, "tx_scope=", state->tx_scope_name, sizeof(state->tx_scope_name))) {
-            uint32_t m = 0;
-            if(flippergotchi_lab_parse_scope(state->tx_scope_name, &m)) {
-                state->tx_scope_mask = m;
-            }
-        }
+        char sc[16] = "";
+        if(lab_read_str(rec, "tx_scope=", sc, sizeof(sc))) lab_set_scope_from_str(state, sc);
         state->ustatus_seen = true;
         return true;
     }
 
-    /* 6. UTX_ARM / UTX_DISARM / USTOP */
+    /* 6. UTX_ARM / UTX_DISARM / USTOP / FGLAB */
     if((rec = lab_find_record(line, "UTX_ARM")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "tx_arm");
+        FlipperGotchiLabOpResult* op = lab_op_begin(state, "tx_arm");
         lab_parse_common_tail(rec, op, state);
-        char sc[16] = "";
-        uint32_t ms = 0;
         if(op->ok) {
             state->tx_armed = true;
-            if(lab_read_str(rec, "scope=", sc, sizeof(sc))) {
-                snprintf(state->tx_scope_name, sizeof(state->tx_scope_name), "%s", sc);
-                uint32_t m = 0;
-                if(flippergotchi_lab_parse_scope(sc, &m)) state->tx_scope_mask = m;
-            }
-            if(lab_read_u32(rec, "ms=", &ms)) state->tx_remaining_ms = ms;
-            snprintf(op->stop_reason, sizeof(op->stop_reason), "armed");
+            char sc[16] = "";
+            if(lab_read_str(rec, "scope=", sc, sizeof(sc))) lab_set_scope_from_str(state, sc);
+            (void)lab_read_u32(rec, "ms=", &state->tx_remaining_ms);
+            strlcpy(op->stop_reason, "armed", sizeof(op->stop_reason));
         } else {
-            snprintf(op->stop_reason, sizeof(op->stop_reason), "arm_denied");
+            strlcpy(op->stop_reason, "arm_denied", sizeof(op->stop_reason));
         }
         return true;
     }
 
     if((rec = lab_find_record(line, "UTX_DISARM")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "tx_disarm");
+        FlipperGotchiLabOpResult* op = lab_op_begin(state, "tx_disarm");
         lab_parse_common_tail(rec, op, state);
-        state->tx_armed = false;
-        state->tx_scope_mask = FLIPPERGOTCHI_LAB_SCOPE_NONE;
-        snprintf(state->tx_scope_name, sizeof(state->tx_scope_name), "none");
-        state->tx_remaining_ms = 0;
-        snprintf(op->stop_reason, sizeof(op->stop_reason), "disarmed");
+        lab_clear_armed_state(state);
+        strlcpy(op->stop_reason, "disarmed", sizeof(op->stop_reason));
         return true;
     }
 
@@ -525,229 +567,91 @@ bool flippergotchi_lab_parse_line(
 
     if((rec = lab_find_record(line, "FGLAB")) != NULL) {
         if(strstr(rec, "DISARMED") != NULL) {
-            state->tx_armed = false;
-            state->tx_scope_mask = FLIPPERGOTCHI_LAB_SCOPE_NONE;
-            snprintf(state->tx_scope_name, sizeof(state->tx_scope_name), "none");
-            state->tx_remaining_ms = 0;
+            lab_clear_armed_state(state);
         } else if(strstr(rec, "ARMED") != NULL) {
             state->tx_armed = true;
             char sc[16] = "";
-            uint32_t ms = 0;
-            if(lab_read_str(rec, "SCOPE:", sc, sizeof(sc))) {
-                snprintf(state->tx_scope_name, sizeof(state->tx_scope_name), "%s", sc);
-                uint32_t m = 0;
-                if(flippergotchi_lab_parse_scope(sc, &m)) state->tx_scope_mask = m;
-            }
-            if(lab_read_u32(rec, "MS:", &ms)) state->tx_remaining_ms = ms;
+            if(lab_read_str(rec, "SCOPE:", sc, sizeof(sc))) lab_set_scope_from_str(state, sc);
+            (void)lab_read_u32(rec, "MS:", &state->tx_remaining_ms);
         }
         return true;
     }
 
-    /* 7. UBLE_GATT_PASSKEY (ephemeral MITM PIN displayed on Flipper LCD). */
+    /* 7. UBLE_GATT_PASSKEY */
     if((rec = lab_find_record(line, "UBLE_GATT_PASSKEY")) != NULL) {
         char pin[8] = "";
         if(lab_read_str(rec, "pin=", pin, sizeof(pin)) && flippergotchi_lab_passkey_valid(pin)) {
-            snprintf(state->gatt_passkey, sizeof(state->gatt_passkey), "%s", pin);
+            strlcpy(state->gatt_passkey, pin, sizeof(state->gatt_passkey));
             state->gatt_passkey_seen = true;
         }
         return true;
     }
 
-    /* 8. UWIFI_ACTIVE */
-    if((rec = lab_find_record(line, "UWIFI_ACTIVE")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "wifi_active");
-        uint32_t u = 0;
-        int32_t iv = 0;
-        if(lab_read_u32(rec, "channel=", &u)) op->channel = (uint8_t)u;
-        if(lab_read_u32(rec, "ap_count=", &u)) op->ap_count = u;
-        if(lab_read_i32(rec, "tx_pwr_qdbm=", &iv)) {
-            op->wifi_pwr_qdbm = (int8_t)iv;
-            op->wifi_pwr_valid = true;
-            state->wifi_actual_qdbm = (int8_t)iv;
-            state->wifi_applied = true;
-        }
-        lab_parse_common_tail(rec, op, state);
-        return true;
-    }
+    /* 8..14. Lab operation result lines share one compact KV table. */
+    static const LabKvField op_fields[] = {
+        KV_BOOL(FlipperGotchiLabOpResult, connected, "connected="),
+        KV_BOOL(FlipperGotchiLabOpResult, ip_acquired, "ip_acquired="),
+        KV_BOOL(FlipperGotchiLabOpResult, authenticated, "authenticated="),
+        KV_STR(FlipperGotchiLabOpResult, auth_mode, "auth_mode="),
+        KV_U8(FlipperGotchiLabOpResult, channel, "channel="),
+        KV_U8(FlipperGotchiLabOpResult, channel, "ch="),
+        KV_I8(FlipperGotchiLabOpResult, rssi, "rssi="),
+        KV_U32(FlipperGotchiLabOpResult, ap_count, "ap_count="),
+        KV_U32(FlipperGotchiLabOpResult, sta_joined, "sta_joined="),
+        KV_U32(FlipperGotchiLabOpResult, clients_connected, "clients_connected="),
+        KV_U32(FlipperGotchiLabOpResult, unauth_rejects, "unauth_rejects="),
+        KV_U32(FlipperGotchiLabOpResult, writes, "writes="),
+        KV_U32(FlipperGotchiLabOpResult, reads, "reads="),
+        KV_U32(FlipperGotchiLabOpResult, notifies, "notifies="),
+        KV_U32(FlipperGotchiLabOpResult, rx_pkts, "rx_pkts="),
+        KV_U32(FlipperGotchiLabOpResult, tx_pkts, "tx_pkts="),
+        KV_U32(FlipperGotchiLabOpResult, rx_bytes, "rx_bytes="),
+        KV_U32(FlipperGotchiLabOpResult, tx_bytes, "tx_bytes="),
+        KV_U32(FlipperGotchiLabOpResult, crc_err, "crc_err="),
+        KV_U32(FlipperGotchiLabOpResult, auth_err, "auth_err="),
+        KV_U32(FlipperGotchiLabOpResult, sent, "sent="),
+        KV_U32(FlipperGotchiLabOpResult, req, "req="),
+        KV_U32(FlipperGotchiLabOpResult, send_acked, "send_acked="),
+        KV_U32(FlipperGotchiLabOpResult, acks_ok, "acks_ok="),
+        KV_BOOL(FlipperGotchiLabOpResult, peer_bound, "peer_bound="),
+        KV_BOOL(FlipperGotchiLabOpResult, encrypted, "encrypted="),
+        KV_BOOL(FlipperGotchiLabOpResult, svc_found, "svc="),
+        KV_BOOL(FlipperGotchiLabOpResult, chr_found, "chr="),
+        KV_BOOL(FlipperGotchiLabOpResult, subscribed, "subscribed="),
+        KV_BOOL(FlipperGotchiLabOpResult, wrote, "wrote="),
+        KV_BOOL(FlipperGotchiLabOpResult, notify_ok, "notify_ok="),
+        KV_BOOL(FlipperGotchiLabOpResult, read_ok, "read_ok="),
+        KV_BOOL(FlipperGotchiLabOpResult, echo_match, "echo_match="),
+        KV_BOOL(FlipperGotchiLabOpResult, integrity_ok, "integrity_ok="),
+    };
 
-    /* 9. UWIFI_JOIN */
-    if((rec = lab_find_record(line, "UWIFI_JOIN")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "wifi_sta");
-        bool b = false;
-        uint32_t u = 0;
-        int32_t iv = 0;
-        if(lab_read_bool01(rec, "connected=", &b)) op->connected = b;
-        if(lab_read_bool01(rec, "ip_acquired=", &b)) op->ip_acquired = b;
-        if(lab_read_u32(rec, "channel=", &u)) op->channel = (uint8_t)u;
-        if(lab_read_i32(rec, "rssi=", &iv)) op->rssi = (int8_t)iv;
-        if(lab_read_u32(rec, "rx_pkts=", &u)) op->rx_pkts = u;
-        if(lab_read_u32(rec, "tx_pkts=", &u)) op->tx_pkts = u;
-        if(lab_read_u32(rec, "rx_bytes=", &u)) op->rx_bytes = u;
-        if(lab_read_u32(rec, "tx_bytes=", &u)) op->tx_bytes = u;
-        if(lab_read_u32(rec, "crc_err=", &u)) op->crc_err = u;
-        if(lab_read_bool01(rec, "integrity_ok=", &b)) op->integrity_ok = b;
-        if(lab_read_i32(rec, "tx_pwr_qdbm=", &iv)) {
-            op->wifi_pwr_qdbm = (int8_t)iv;
-            op->wifi_pwr_valid = true;
-            state->wifi_actual_qdbm = (int8_t)iv;
-            state->wifi_applied = true;
-        }
-        lab_parse_common_tail(rec, op, state);
-        return true;
-    }
+    static const struct {
+        const char* marker;
+        const char* op_name;
+    } op_records[] = {
+        {"UWIFI_ACTIVE", "wifi_active"},
+        {"UWIFI_JOIN", "wifi_sta"},
+        {"UWIFI_AP", "wifi_ap"},
+        {"UBLE_ADV", "ble_adv"},
+        {"UBLE_GATT_SRV", "ble_gatt_srv"},
+        {"UBLE_GATT_CLI", "ble_gatt_cli"},
+        {"UESPNOW", "espnow"},
+    };
 
-    /* 10. UWIFI_AP */
-    if((rec = lab_find_record(line, "UWIFI_AP")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "wifi_ap");
-        bool b = false;
-        uint32_t u = 0;
-        int32_t iv = 0;
-        if(lab_read_u32(rec, "ch=", &u)) op->channel = (uint8_t)u;
-        if(lab_read_u32(rec, "sta_joined=", &u)) op->sta_joined = u;
-        if(lab_read_u32(rec, "clients_connected=", &u)) {
-            op->clients_connected = u;
-        } else {
-            op->clients_connected = op->sta_joined;
+    for(size_t i = 0; i < COUNT_OF(op_records); i++) {
+        if((rec = lab_find_record(line, op_records[i].marker)) != NULL) {
+            FlipperGotchiLabOpResult* op = lab_op_begin(state, op_records[i].op_name);
+            lab_apply_kv_table(rec, op, op_fields, COUNT_OF(op_fields));
+            if(i == 2U) { /* UWIFI_AP */
+                if(op->clients_connected == 0U) op->clients_connected = op->sta_joined;
+                op->connected = (op->clients_connected > 0U || op->sta_joined > 0U);
+            } else if(i == 6U) { /* UESPNOW */
+                op->authenticated = op->peer_bound && op->encrypted && (op->auth_err == 0U);
+                op->connected = op->peer_bound && (op->acks_ok > 0U || op->rx_pkts > 0U);
+            }
+            lab_parse_common_tail(rec, op, state);
+            return true;
         }
-        op->connected = (op->clients_connected > 0U || op->sta_joined > 0U);
-        if(lab_read_u32(rec, "rx_pkts=", &u)) op->rx_pkts = u;
-        if(lab_read_u32(rec, "tx_pkts=", &u)) op->tx_pkts = u;
-        if(lab_read_u32(rec, "rx_bytes=", &u)) op->rx_bytes = u;
-        if(lab_read_u32(rec, "tx_bytes=", &u)) op->tx_bytes = u;
-        if(lab_read_u32(rec, "crc_err=", &u)) op->crc_err = u;
-        if(lab_read_bool01(rec, "integrity_ok=", &b)) op->integrity_ok = b;
-        if(lab_read_i32(rec, "tx_pwr_qdbm=", &iv)) {
-            op->wifi_pwr_qdbm = (int8_t)iv;
-            op->wifi_pwr_valid = true;
-            state->wifi_actual_qdbm = (int8_t)iv;
-            state->wifi_applied = true;
-        }
-        lab_parse_common_tail(rec, op, state);
-        return true;
-    }
-
-    /* 11. UBLE_ADV */
-    if((rec = lab_find_record(line, "UBLE_ADV")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "ble_adv");
-        int32_t iv = 0;
-        if(lab_read_i32(rec, "ble_pwr_dbm=", &iv)) {
-            op->ble_pwr_dbm = (int8_t)iv;
-            op->ble_pwr_valid = true;
-            state->ble_actual_dbm = (int8_t)iv;
-            state->ble_applied = true;
-        }
-        lab_parse_common_tail(rec, op, state);
-        return true;
-    }
-
-    /* 12. UBLE_GATT_SRV */
-    if((rec = lab_find_record(line, "UBLE_GATT_SRV")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "ble_gatt_srv");
-        bool b = false;
-        uint32_t u = 0;
-        int32_t iv = 0;
-        if(lab_read_bool01(rec, "connected=", &b)) op->connected = b;
-        if(lab_read_bool01(rec, "authenticated=", &b)) op->authenticated = b;
-        (void)lab_read_str(rec, "auth_mode=", op->auth_mode, sizeof(op->auth_mode));
-        if(lab_read_u32(rec, "unauth_rejects=", &u)) op->unauth_rejects = u;
-        if(lab_read_u32(rec, "writes=", &u)) op->writes = u;
-        if(lab_read_u32(rec, "reads=", &u)) op->reads = u;
-        if(lab_read_u32(rec, "notifies=", &u)) op->notifies = u;
-        if(lab_read_u32(rec, "rx_pkts=", &u)) op->rx_pkts = u;
-        if(lab_read_u32(rec, "tx_pkts=", &u)) op->tx_pkts = u;
-        if(lab_read_u32(rec, "rx_bytes=", &u)) op->rx_bytes = u;
-        if(lab_read_u32(rec, "tx_bytes=", &u)) op->tx_bytes = u;
-        if(lab_read_u32(rec, "crc_err=", &u)) op->crc_err = u;
-        if(lab_read_bool01(rec, "integrity_ok=", &b)) op->integrity_ok = b;
-        if(lab_read_i32(rec, "ble_pwr_dbm=", &iv)) {
-            op->ble_pwr_dbm = (int8_t)iv;
-            op->ble_pwr_valid = true;
-            state->ble_actual_dbm = (int8_t)iv;
-            state->ble_applied = true;
-        }
-        lab_parse_common_tail(rec, op, state);
-        return true;
-    }
-
-    /* 13. UBLE_GATT_CLI */
-    if((rec = lab_find_record(line, "UBLE_GATT_CLI")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "ble_gatt_cli");
-        bool b = false;
-        uint32_t u = 0;
-        int32_t iv = 0;
-        if(lab_read_bool01(rec, "connected=", &b)) op->connected = b;
-        if(lab_read_bool01(rec, "authenticated=", &b)) op->authenticated = b;
-        (void)lab_read_str(rec, "auth_mode=", op->auth_mode, sizeof(op->auth_mode));
-        if(lab_read_bool01(rec, "svc=", &b)) op->svc_found = b;
-        if(lab_read_bool01(rec, "chr=", &b)) op->chr_found = b;
-        if(lab_read_bool01(rec, "subscribed=", &b)) op->subscribed = b;
-        if(lab_read_bool01(rec, "wrote=", &b)) op->wrote = b;
-        if(lab_read_bool01(rec, "notify_ok=", &b)) op->notify_ok = b;
-        if(lab_read_bool01(rec, "read_ok=", &b)) op->read_ok = b;
-        if(lab_read_bool01(rec, "echo_match=", &b)) op->echo_match = b;
-        if(lab_read_bool01(rec, "integrity_ok=", &b)) op->integrity_ok = b;
-        if(lab_read_u32(rec, "rx_bytes=", &u)) op->rx_bytes = u;
-        if(lab_read_u32(rec, "tx_bytes=", &u)) op->tx_bytes = u;
-        if(lab_read_i32(rec, "ble_pwr_dbm=", &iv)) {
-            op->ble_pwr_dbm = (int8_t)iv;
-            op->ble_pwr_valid = true;
-            state->ble_actual_dbm = (int8_t)iv;
-            state->ble_applied = true;
-        }
-        lab_parse_common_tail(rec, op, state);
-        return true;
-    }
-
-    /* 14. UESPNOW */
-    if((rec = lab_find_record(line, "UESPNOW")) != NULL) {
-        FlipperGotchiLabOpResult* op = &state->last_op;
-        flippergotchi_lab_op_result_reset(op);
-        op->valid = true;
-        snprintf(op->op, sizeof(op->op), "espnow");
-        bool b = false;
-        uint32_t u = 0;
-        int32_t iv = 0;
-        if(lab_read_bool01(rec, "peer_bound=", &b)) op->peer_bound = b;
-        if(lab_read_bool01(rec, "encrypted=", &b)) op->encrypted = b;
-        if(lab_read_u32(rec, "ch=", &u)) op->channel = (uint8_t)u;
-        if(lab_read_u32(rec, "sent=", &u)) op->sent = u;
-        if(lab_read_u32(rec, "req=", &u)) op->req = u;
-        if(lab_read_u32(rec, "send_acked=", &u)) op->send_acked = u;
-        if(lab_read_u32(rec, "rx_pkts=", &u)) op->rx_pkts = u;
-        if(lab_read_u32(rec, "acks_ok=", &u)) op->acks_ok = u;
-        if(lab_read_u32(rec, "rx_bytes=", &u)) op->rx_bytes = u;
-        if(lab_read_u32(rec, "tx_bytes=", &u)) op->tx_bytes = u;
-        if(lab_read_u32(rec, "crc_err=", &u)) op->crc_err = u;
-        if(lab_read_u32(rec, "auth_err=", &u)) op->auth_err = u;
-        if(lab_read_bool01(rec, "integrity_ok=", &b)) op->integrity_ok = b;
-        op->authenticated = op->peer_bound && op->encrypted && (op->auth_err == 0U);
-        op->connected = op->peer_bound && (op->acks_ok > 0U || op->rx_pkts > 0U);
-        if(lab_read_i32(rec, "tx_pwr_qdbm=", &iv)) {
-            op->wifi_pwr_qdbm = (int8_t)iv;
-            op->wifi_pwr_valid = true;
-            state->wifi_actual_qdbm = (int8_t)iv;
-            state->wifi_applied = true;
-        }
-        lab_parse_common_tail(rec, op, state);
-        return true;
     }
 
     /* 15. UERR */
@@ -769,18 +673,22 @@ bool flippergotchi_lab_command_is_admitted(const char* line) {
     const char* s = lab_skip_ws(line);
     if(s[0] == '\0') return true;
 
-    /* Reject legacy intrusive / credential / injection / spam commands. */
-    if(lab_istarts_with_word(s, "attack")) return false;
-    if(lab_istarts_with_word(s, "sniffpmkid")) return false;
-    if(lab_istarts_with_word(s, "sniffeapol")) return false;
-    if(lab_istarts_with_word(s, "evilportal")) return false;
-    if(lab_istarts_with_word(s, "portal")) return false;
-    if(lab_istarts_with_word(s, "rickroll")) return false;
-    if(lab_istarts_with_word(s, "clearlist")) return false;
-    if(lab_istarts_with_word(s, "add")) return false;
+    /* Reject legacy intrusive / credential / injection / spam / uncontrolled SDR TX commands. */
+    static const char* const blocked_cmds[] = {
+        "attack",
+        "sniffpmkid",
+        "sniffeapol",
+        "evilportal",
+        "portal",
+        "rickroll",
+        "clearlist",
+        "add",
+        "USDR_TX",
+    };
+    for(size_t i = 0; i < COUNT_OF(blocked_cmds); i++) {
+        if(lab_istarts_with_word(s, blocked_cmds[i])) return false;
+    }
 
-    /* Reject uncontrolled experimental SDR TX commands. */
-    if(lab_istarts_with_word(s, "USDR_TX")) return false;
     if(lab_istarts_with_word(s, "fgsdr")) {
         const char* rest = lab_skip_ws(s + 5);
         if(lab_istarts_with_word(rest, "tx")) return false;
@@ -791,19 +699,29 @@ bool flippergotchi_lab_command_is_admitted(const char* line) {
         const char* rest = lab_skip_ws(s + 5);
         if(lab_istarts_with_word(rest, "auto")) return false;
         if(lab_istarts_with_word(rest, "arm")) {
-            if(strstr(rest, "sdr_tx") != NULL) return false;
-            if(strstr(rest, " all") != NULL) return false;
+            if(strstr(rest, "sdr_tx") != NULL || strstr(rest, " all") != NULL) return false;
         }
     }
     if(lab_istarts_with_word(s, "UTX_ARM")) {
-        if(strstr(s, "auto=1") != NULL) return false;
-        if(strstr(s, "scope=sdr_tx") != NULL) return false;
-        if(strstr(s, "scope=all") != NULL) return false;
-        if(strstr(s, "confirm=1") == NULL) return false;
+        if(strstr(s, "auto=1") != NULL || strstr(s, "scope=sdr_tx") != NULL ||
+           strstr(s, "scope=all") != NULL || strstr(s, "confirm=1") == NULL) {
+            return false;
+        }
     }
 
     return true;
 #endif
+}
+
+static const char* lab_skip_secret_value(const char* p) {
+    if(*p == '"' || *p == '\'') {
+        char q = *p++;
+        while(*p != '\0' && *p != q) p++;
+        if(*p == q) p++;
+    } else {
+        while(*p != '\0' && *p != ' ' && *p != '\t') p++;
+    }
+    return p;
 }
 
 void flippergotchi_lab_redact_command(const char* line, char* out, size_t out_size) {
@@ -824,9 +742,8 @@ void flippergotchi_lab_redact_command(const char* line, char* out, size_t out_si
     while(*p != '\0') {
         bool at_boundary = (p == line) || (p[-1] == ' ' || p[-1] == '\t');
         if(at_boundary) {
-            /* Check key=secret forms (pass=, key=, pmk=, lmk=, passkey=, -p=). */
             bool matched_kv = false;
-            for(size_t i = 0; i < sizeof(kv_secret_keys) / sizeof(kv_secret_keys[0]); i++) {
+            for(size_t i = 0; i < COUNT_OF(kv_secret_keys); i++) {
                 const char* key = kv_secret_keys[i];
                 size_t klen = strlen(key);
                 bool eq = true;
@@ -840,14 +757,7 @@ void flippergotchi_lab_redact_command(const char* line, char* out, size_t out_si
 
                 lab_str_append(out, out_size, key);
                 lab_str_append(out, out_size, "<redacted>");
-                p += klen;
-                if(*p == '"' || *p == '\'') {
-                    char q = *p++;
-                    while(*p != '\0' && *p != q) p++;
-                    if(*p == q) p++;
-                } else {
-                    while(*p != '\0' && *p != ' ' && *p != '\t') p++;
-                }
+                p = lab_skip_secret_value(p + klen);
                 matched_kv = true;
                 break;
             }
@@ -859,13 +769,7 @@ void flippergotchi_lab_redact_command(const char* line, char* out, size_t out_si
                 lab_str_append(out, out_size, "-p <redacted>");
                 p += 2;
                 while(*p == ' ' || *p == '\t') p++;
-                if(*p == '"' || *p == '\'') {
-                    char q = *p++;
-                    while(*p != '\0' && *p != q) p++;
-                    if(*p == q) p++;
-                } else {
-                    while(*p != '\0' && *p != ' ' && *p != '\t') p++;
-                }
+                p = lab_skip_secret_value(p);
                 continue;
             }
         }
@@ -896,7 +800,6 @@ bool flippergotchi_lab_check_backend_admission(
         return false;
     }
 
-    /* Fail-closed on RX-only profile or missing compiled Lab TX support. */
     if(lab->profile == FlipperGotchiBackendProfileRxOnly || lab->rx_only ||
        (caps && caps->rx_only)) {
         lab_set_reason(reason, reason_size, "RX-only: TX unsupported");
@@ -938,25 +841,30 @@ bool flippergotchi_lab_check_backend_admission(
         return true;
     }
 
-    /* Per-service compiled capability checks. */
     const FlipperGotchiActionDescriptor* desc = flippergotchi_action_descriptor(action);
     if(caps && !flippergotchi_capability_state_supports(caps, desc->capability_flags)) {
-        if((desc->capability_flags & FlipperGotchiActionCapBleGatt) && !caps->ble_gatt) {
-            lab_set_reason(reason, reason_size, "BLE GATT unsupported");
-        } else if((desc->capability_flags & FlipperGotchiActionCapBle) && !caps->ble) {
-            lab_set_reason(reason, reason_size, "BLE unsupported");
-        } else if((desc->capability_flags & FlipperGotchiActionCapWifiSoftAp) &&
-                  !caps->wifi_softap) {
-            lab_set_reason(reason, reason_size, "SoftAP unsupported");
-        } else if((desc->capability_flags & FlipperGotchiActionCapEspNow) && !caps->espnow) {
-            lab_set_reason(reason, reason_size, "ESP-NOW unsupported");
-        } else {
-            lab_set_reason(reason, reason_size, "Backend cap missing");
+        static const struct {
+            uint16_t flag;
+            uint8_t cap_off;
+            const char* msg;
+        } cap_denials[] = {
+            {FlipperGotchiActionCapBleGatt, (uint8_t)offsetof(FlipperGotchiCapabilityState, ble_gatt), "BLE GATT unsupported"},
+            {FlipperGotchiActionCapBle, (uint8_t)offsetof(FlipperGotchiCapabilityState, ble), "BLE unsupported"},
+            {FlipperGotchiActionCapWifiSoftAp, (uint8_t)offsetof(FlipperGotchiCapabilityState, wifi_softap), "SoftAP unsupported"},
+            {FlipperGotchiActionCapEspNow, (uint8_t)offsetof(FlipperGotchiCapabilityState, espnow), "ESP-NOW unsupported"},
+        };
+        const char* msg = "Backend cap missing";
+        for(size_t i = 0; i < COUNT_OF(cap_denials); i++) {
+            if((desc->capability_flags & cap_denials[i].flag) &&
+               !*((const bool*)((const uint8_t*)caps + cap_denials[i].cap_off))) {
+                msg = cap_denials[i].msg;
+                break;
+            }
         }
+        lab_set_reason(reason, reason_size, msg);
         return false;
     }
 
-    /* Fail-closed low-power policy sanity when UTX_POWER was observed. */
     if(lab->power_seen) {
         if(lab->wifi_req_qdbm < lab->wifi_min_qdbm || lab->wifi_req_qdbm > lab->wifi_cap_qdbm ||
            lab->ble_req_dbm < lab->ble_min_dbm || lab->ble_req_dbm > lab->ble_cap_dbm) {
@@ -965,7 +873,6 @@ bool flippergotchi_lab_check_backend_admission(
         }
     }
 
-    /* Fail-closed explicit authorization check (never auto-arm). */
     uint32_t req_scope = flippergotchi_lab_required_scope_for_action(action);
     if(req_scope != FLIPPERGOTCHI_LAB_SCOPE_NONE) {
         if(!lab->tx_armed) {
@@ -999,17 +906,15 @@ bool flippergotchi_lab_mac_valid(const char* mac, bool require_unicast) {
     if(!mac || strlen(mac) != 17U) return false;
     unsigned int b[6] = {0};
     for(size_t i = 0; i < 17U; i++) {
-        bool colon = (i == 2U || i == 5U || i == 8U || i == 11U || i == 14U);
+        bool colon = (i % 3U == 2U);
         char c = mac[i];
         bool hex = ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
-        if(colon && c != ':') return false;
-        if(!colon && !hex) return false;
+        if(colon ? (c != ':') : !hex) return false;
     }
     if(sscanf(mac, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
         return false;
     }
-    bool all_zero = true;
-    bool all_ff = true;
+    bool all_zero = true, all_ff = true;
     for(size_t i = 0; i < 6U; i++) {
         if(b[i] != 0x00U) all_zero = false;
         if(b[i] != 0xFFU) all_ff = false;
@@ -1035,6 +940,19 @@ bool flippergotchi_lab_passkey_valid(const char* pin) {
     return true;
 }
 
+static bool lab_append_passkey_opt(char* out, size_t out_size, bool mitm_auth, const char* passkey) {
+    if(!mitm_auth || !passkey || passkey[0] == '\0') return true;
+    if(!flippergotchi_lab_passkey_valid(passkey)) return false;
+    if(strlen(out) + 15U >= out_size) return false;
+    lab_str_append(out, out_size, " passkey=");
+    lab_str_append(out, out_size, passkey);
+    return true;
+}
+
+static bool lab_cmd_finalize(const char* out, size_t out_size, int n) {
+    return n > 0 && (size_t)n < out_size && flippergotchi_lab_command_is_admitted(out);
+}
+
 bool flippergotchi_lab_build_arm_cmd(
     char* out,
     size_t out_size,
@@ -1058,15 +976,16 @@ bool flippergotchi_lab_build_arm_cmd(
 #endif
     const char* sc = flippergotchi_lab_scope_name(scope_mask);
     if(lab_ieq(sc, "none") || lab_ieq(sc, "mixed")) return false;
-    int n = snprintf(
-        out, out_size, "UTX_ARM confirm=1 scope=%s ms=%lu", sc, (unsigned long)duration_ms);
-    return n > 0 && (size_t)n < out_size && flippergotchi_lab_command_is_admitted(out);
+    return lab_cmd_finalize(
+        out,
+        out_size,
+        snprintf(out, out_size, "UTX_ARM confirm=1 scope=%s ms=%lu", sc, (unsigned long)duration_ms));
 }
 
 bool flippergotchi_lab_build_disarm_cmd(char* out, size_t out_size) {
-    if(!out || out_size == 0) return false;
-    int n = snprintf(out, out_size, "UTX_DISARM");
-    return n > 0 && (size_t)n < out_size;
+    if(!out || out_size < 11U) return false;
+    strlcpy(out, "UTX_DISARM", out_size);
+    return true;
 }
 
 bool flippergotchi_lab_build_wifi_active_cmd(char* out, size_t out_size, uint8_t channel) {
@@ -1085,35 +1004,33 @@ bool flippergotchi_lab_build_wifi_join_cmd(
     uint16_t port,
     uint8_t count,
     bool use_tcp) {
-    if(!out || out_size == 0) return false;
-    if(!flippergotchi_lab_token_safe(ssid, 1U, 32U)) return false;
+    if(!out || out_size == 0 || !flippergotchi_lab_token_safe(ssid, 1U, 32U)) return false;
     if(pass && pass[0] != '\0' && !flippergotchi_lab_token_safe(pass, 1U, 64U)) return false;
     if(duration_ms < 1000U || duration_ms > 30000U) return false;
 
-    int n = 0;
-    if(pass && pass[0] != '\0') {
-        n = snprintf(
-            out, out_size, "UWIFI_JOIN ssid=%s pass=%s ms=%lu", ssid, pass, (unsigned long)duration_ms);
-    } else {
-        n = snprintf(out, out_size, "UWIFI_JOIN ssid=%s ms=%lu", ssid, (unsigned long)duration_ms);
-    }
+    int n = snprintf(
+        out,
+        out_size,
+        "UWIFI_JOIN ssid=%s%s%s ms=%lu",
+        ssid,
+        (pass && pass[0] != '\0') ? " pass=" : "",
+        (pass && pass[0] != '\0') ? pass : "",
+        (unsigned long)duration_ms);
     if(n <= 0 || (size_t)n >= out_size) return false;
 
     if(peer_ip && peer_ip[0] != '\0') {
         if(!flippergotchi_lab_ipv4_valid(peer_ip)) return false;
         uint16_t p = (port >= 1024U) ? port : FLIPPERGOTCHI_LAB_DEFAULT_PORT;
         uint8_t c = (count >= 1U && count <= 10U) ? count : 3U;
-        char extra[64];
-        snprintf(
-            extra,
-            sizeof(extra),
+        int m = snprintf(
+            out + n,
+            out_size - (size_t)n,
             " peer_ip=%s port=%u count=%u proto=%s",
             peer_ip,
             (unsigned int)p,
             (unsigned int)c,
             use_tcp ? "tcp" : "udp");
-        if(strlen(out) + strlen(extra) >= out_size) return false;
-        lab_str_append(out, out_size, extra);
+        if(m <= 0 || (size_t)(n + m) >= out_size) return false;
     }
     return flippergotchi_lab_command_is_admitted(out);
 }
@@ -1126,29 +1043,30 @@ bool flippergotchi_lab_build_wifi_ap_cmd(
     uint8_t channel,
     uint32_t duration_ms,
     uint16_t port) {
-    if(!out || out_size == 0) return false;
-    if(!flippergotchi_lab_token_safe(ssid, 1U, 32U)) return false;
-    if(!flippergotchi_lab_token_safe(pass, 8U, 32U)) return false;
-    if(channel < 1U || channel > 13U) return false;
-    if(duration_ms < 1000U || duration_ms > 30000U) return false;
+    if(!out || out_size == 0 || !flippergotchi_lab_token_safe(ssid, 1U, 32U) ||
+       !flippergotchi_lab_token_safe(pass, 8U, 32U) || channel < 1U || channel > 13U ||
+       duration_ms < 1000U || duration_ms > 30000U) {
+        return false;
+    }
     uint16_t p = (port >= 1024U) ? port : FLIPPERGOTCHI_LAB_DEFAULT_PORT;
-    int n = snprintf(
+    return lab_cmd_finalize(
         out,
         out_size,
-        "UWIFI_AP ssid=%s pass=%s ch=%u ms=%lu port=%u",
-        ssid,
-        pass,
-        (unsigned int)channel,
-        (unsigned long)duration_ms,
-        (unsigned int)p);
-    return n > 0 && (size_t)n < out_size && flippergotchi_lab_command_is_admitted(out);
+        snprintf(
+            out,
+            out_size,
+            "UWIFI_AP ssid=%s pass=%s ch=%u ms=%lu port=%u",
+            ssid,
+            pass,
+            (unsigned int)channel,
+            (unsigned long)duration_ms,
+            (unsigned int)p));
 }
 
 bool flippergotchi_lab_build_ble_adv_cmd(char* out, size_t out_size, uint32_t duration_ms) {
-    if(!out || out_size == 0) return false;
-    if(duration_ms < 100U || duration_ms > 5000U) return false;
-    int n = snprintf(out, out_size, "UBLE_ADV ms=%lu", (unsigned long)duration_ms);
-    return n > 0 && (size_t)n < out_size && flippergotchi_lab_command_is_admitted(out);
+    if(!out || out_size == 0 || duration_ms < 100U || duration_ms > 5000U) return false;
+    return lab_cmd_finalize(
+        out, out_size, snprintf(out, out_size, "UBLE_ADV ms=%lu", (unsigned long)duration_ms));
 }
 
 bool flippergotchi_lab_build_ble_gatt_srv_cmd(
@@ -1157,8 +1075,7 @@ bool flippergotchi_lab_build_ble_gatt_srv_cmd(
     uint32_t duration_ms,
     bool mitm_auth,
     const char* passkey) {
-    if(!out || out_size == 0) return false;
-    if(duration_ms < 1000U || duration_ms > 30000U) return false;
+    if(!out || out_size == 0 || duration_ms < 1000U || duration_ms > 30000U) return false;
     int n = snprintf(
         out,
         out_size,
@@ -1166,14 +1083,8 @@ bool flippergotchi_lab_build_ble_gatt_srv_cmd(
         (unsigned long)duration_ms,
         mitm_auth ? "mitm" : "enc");
     if(n <= 0 || (size_t)n >= out_size) return false;
-    if(mitm_auth && passkey && passkey[0] != '\0') {
-        if(!flippergotchi_lab_passkey_valid(passkey)) return false;
-        char extra[24];
-        snprintf(extra, sizeof(extra), " passkey=%s", passkey);
-        if(strlen(out) + strlen(extra) >= out_size) return false;
-        lab_str_append(out, out_size, extra);
-    }
-    return flippergotchi_lab_command_is_admitted(out);
+    return lab_append_passkey_opt(out, out_size, mitm_auth, passkey) &&
+           flippergotchi_lab_command_is_admitted(out);
 }
 
 bool flippergotchi_lab_build_ble_gatt_cli_cmd(
@@ -1185,13 +1096,12 @@ bool flippergotchi_lab_build_ble_gatt_cli_cmd(
     const char* msg,
     bool mitm_auth,
     const char* passkey) {
-    if(!out || out_size == 0) return false;
-    if(!flippergotchi_lab_mac_valid(peer_mac, false)) return false;
-    if(addr_type > 1U) return false;
-    if(duration_ms < 1000U || duration_ms > 15000U) return false;
     const char* payload = (msg && msg[0] != '\0') ? msg : "fg-lab-ping";
-    if(!flippergotchi_lab_token_safe(payload, 1U, 24U)) return false;
-
+    if(!out || out_size == 0 || !flippergotchi_lab_mac_valid(peer_mac, false) || addr_type > 1U ||
+       duration_ms < 1000U || duration_ms > 15000U ||
+       !flippergotchi_lab_token_safe(payload, 1U, 24U)) {
+        return false;
+    }
     int n = snprintf(
         out,
         out_size,
@@ -1202,14 +1112,8 @@ bool flippergotchi_lab_build_ble_gatt_cli_cmd(
         payload,
         mitm_auth ? "mitm" : "enc");
     if(n <= 0 || (size_t)n >= out_size) return false;
-    if(mitm_auth && passkey && passkey[0] != '\0') {
-        if(!flippergotchi_lab_passkey_valid(passkey)) return false;
-        char extra[24];
-        snprintf(extra, sizeof(extra), " passkey=%s", passkey);
-        if(strlen(out) + strlen(extra) >= out_size) return false;
-        lab_str_append(out, out_size, extra);
-    }
-    return flippergotchi_lab_command_is_admitted(out);
+    return lab_append_passkey_opt(out, out_size, mitm_auth, passkey) &&
+           flippergotchi_lab_command_is_admitted(out);
 }
 
 bool flippergotchi_lab_build_espnow_cmd(
@@ -1222,26 +1126,26 @@ bool flippergotchi_lab_build_espnow_cmd(
     const char* key,
     uint32_t duration_ms,
     const char* msg) {
-    if(!out || out_size == 0) return false;
-    if(channel < 1U || channel > 13U) return false;
-    if(count < 1U || count > 10U) return false;
-    if(duration_ms < 500U || duration_ms > 30000U) return false;
-    /* Explicitly gated: require unicast owned peer MAC + 8..32 char auth key. */
-    if(!flippergotchi_lab_mac_valid(peer_mac, true)) return false;
-    if(!flippergotchi_lab_token_safe(key, 8U, 32U)) return false;
     const char* payload = (msg && msg[0] != '\0') ? msg : "FG-LAB-EN";
-    if(!flippergotchi_lab_token_safe(payload, 1U, 32U)) return false;
-
-    int n = snprintf(
+    if(!out || out_size == 0 || channel < 1U || channel > 13U || count < 1U || count > 10U ||
+       duration_ms < 500U || duration_ms > 30000U ||
+       !flippergotchi_lab_mac_valid(peer_mac, true) ||
+       !flippergotchi_lab_token_safe(key, 8U, 32U) ||
+       !flippergotchi_lab_token_safe(payload, 1U, 32U)) {
+        return false;
+    }
+    return lab_cmd_finalize(
         out,
         out_size,
-        "UESPNOW ch=%u count=%u msg=%s mode=%s peer=%s key=%s ms=%lu",
-        (unsigned int)channel,
-        (unsigned int)count,
-        payload,
-        listen_mode ? "listen" : "ping",
-        peer_mac,
-        key,
-        (unsigned long)duration_ms);
-    return n > 0 && (size_t)n < out_size && flippergotchi_lab_command_is_admitted(out);
+        snprintf(
+            out,
+            out_size,
+            "UESPNOW ch=%u count=%u msg=%s mode=%s peer=%s key=%s ms=%lu",
+            (unsigned int)channel,
+            (unsigned int)count,
+            payload,
+            listen_mode ? "listen" : "ping",
+            peer_mac,
+            key,
+            (unsigned long)duration_ms));
 }

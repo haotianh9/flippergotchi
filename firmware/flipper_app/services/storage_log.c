@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define FLIPPERGOTCHI_LOG_PATH_SIZE (128)
+#define FLIPPERGOTCHI_LOG_PATH_SIZE (80)
 
 struct FlipperGotchiStorageLog {
     Storage* storage;
@@ -19,14 +19,9 @@ FlipperGotchiStorageLog* flippergotchi_storage_log_alloc(Storage* storage) {
     if(!log) return NULL;
 
     log->storage = storage;
-    log->file = storage_file_alloc(storage);
+    log->file = NULL;
     log->path[0] = '\0';
     log->bytes_written = 0;
-
-    if(!log->file) {
-        free(log);
-        return NULL;
-    }
 
     return log;
 }
@@ -35,11 +30,6 @@ void flippergotchi_storage_log_free(FlipperGotchiStorageLog* log) {
     if(!log) return;
 
     flippergotchi_storage_log_close(log);
-
-    if(log->file) {
-        storage_file_free(log->file);
-    }
-
     free(log);
 }
 
@@ -192,10 +182,18 @@ bool flippergotchi_storage_log_open_at(
         return false;
     }
 
+    log->file = storage_file_alloc(log->storage);
+    if(!log->file) {
+        log->path[0] = '\0';
+        return false;
+    }
+
     bool opened = storage_file_open(log->file, log->path, FSAM_WRITE, FSOM_CREATE_ALWAYS);
     if(opened) {
         log->bytes_written = 0;
     } else {
+        storage_file_free(log->file);
+        log->file = NULL;
         log->path[0] = '\0';
     }
     return opened;
@@ -205,7 +203,7 @@ size_t flippergotchi_storage_log_write(
     FlipperGotchiStorageLog* log,
     const uint8_t* data,
     size_t len) {
-    if(!log || !data || !storage_file_is_open(log->file)) return 0;
+    if(!log || !data || !log->file || !storage_file_is_open(log->file)) return 0;
 
     size_t written = storage_file_write(log->file, data, len);
     log->bytes_written += written;
@@ -213,10 +211,14 @@ size_t flippergotchi_storage_log_write(
 }
 
 void flippergotchi_storage_log_close(FlipperGotchiStorageLog* log) {
-    if(!log || !log->file || !storage_file_is_open(log->file)) return;
+    if(!log || !log->file) return;
 
-    storage_file_sync(log->file);
-    storage_file_close(log->file);
+    if(storage_file_is_open(log->file)) {
+        storage_file_sync(log->file);
+        storage_file_close(log->file);
+    }
+    storage_file_free(log->file);
+    log->file = NULL;
 }
 
 bool flippergotchi_storage_log_is_open(const FlipperGotchiStorageLog* log) {

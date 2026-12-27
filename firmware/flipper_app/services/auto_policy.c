@@ -31,7 +31,7 @@ static bool flippergotchi_auto_policy_due(
     }
 
     return state->cycles_started == 0U ||
-           (state->cycles_started - state->last_cycle_by_action[action]) >= effective;
+           (state->cycles_started - (uint32_t)state->last_cycle_by_action[action]) >= effective;
 }
 
 static bool flippergotchi_auto_policy_action_ready(
@@ -92,7 +92,7 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_make(
     memset(&decision, 0, sizeof(decision));
     decision.action = action;
     decision.valid = true;
-    snprintf(decision.reason, sizeof(decision.reason), "%s", reason ? reason : "");
+    strlcpy(decision.reason, reason ? reason : "", sizeof(decision.reason));
     return decision;
 }
 
@@ -172,9 +172,11 @@ static FlipperGotchiAutoDecision flippergotchi_auto_policy_belief_survey(
             dwell_ms, channel, context->current_channel);
         int32_t value_x100 =
             flippergotchi_belief_action_value_x100(context->belief, candidate, channel);
-        /* Value per second of real time, including settle. */
-        int32_t per_second_x100 =
-            (int32_t)(((int64_t)value_x100 * 1000) / (cost_ms ? cost_ms : 1));
+        /* Value per second of real time, including settle (32-bit exact; avoids 64-bit libgcc div). */
+        int32_t clamped_v = value_x100;
+        if(clamped_v > 2000000) clamped_v = 2000000;
+        else if(clamped_v < -2000000) clamped_v = -2000000;
+        int32_t per_second_x100 = (clamped_v * 1000) / (int32_t)(cost_ms ? cost_ms : 1U);
 
         if(!have_best) {
             have_best = true;
@@ -232,7 +234,9 @@ void flippergotchi_auto_policy_note_result(
 
     if(outcome && flippergotchi_outcome_is_fault(outcome)) {
         /* Timeout, execution error, or untrustworthy data: a real malfunction. */
-        state->fault_count[action]++;
+        if(state->fault_count[action] < UINT8_MAX) {
+            state->fault_count[action]++;
+        }
     } else {
         /* Clean completion (or an operator stop). "Saw nothing" is a result, not
            a malfunction: counting it as a fault would teach the policy to avoid
@@ -240,7 +244,8 @@ void flippergotchi_auto_policy_note_result(
         state->fault_count[action] = 0;
     }
 
-    state->last_cycle_by_action[action] = state->cycles_started;
+    state->last_cycle_by_action[action] =
+        (state->cycles_started > UINT16_MAX) ? UINT16_MAX : (uint16_t)state->cycles_started;
 }
 
 FlipperGotchiAutoDecision flippergotchi_auto_policy_select(

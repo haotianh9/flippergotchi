@@ -4,6 +4,7 @@
 
 #include "action_outcome.h"
 #include "action_registry.h"
+#include "app_config.h"
 
 /**
  * Compact agent Belief State.
@@ -32,8 +33,10 @@ typedef enum {
     FlipperGotchiObsClassPacket,
     FlipperGotchiObsClassCsi,
     FlipperGotchiObsClassRouter,
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
     FlipperGotchiObsClassEapol,
     FlipperGotchiObsClassDeauth,
+#endif
     FlipperGotchiObsClassCount,
 } FlipperGotchiObservationClass;
 
@@ -62,31 +65,24 @@ typedef enum {
 typedef struct {
     /** Effective observation time actually spent here, in ms. */
     uint32_t exposure_ms;
-    /** Number of observations of this class on this channel. */
-    uint32_t visit_count;
     /** EWMA of observed events per second, x100. */
     int32_t rate_x100;
     /** EWMA of |sample - rate|, x100. An uncertainty proxy, not a variance. */
     int32_t spread_x100;
-    /** Observation state of the most recent run. */
-    FlipperGotchiObservationOutcome observation_state;
-    /** True once any usable observation has been recorded here. Sticky. */
-    bool measured;
-    /**
-     * True once the rate has been seeded by a real event-bearing sample.
-     *
-     * Separate from `measured`: a cell can have several count-only observations
-     * (no event counter wired for that instrument) before the first sample that
-     * carries a count, and seeding on the literal first observation would make
-     * that sample fold into an EWMA from zero instead of becoming the estimate.
-     */
-    bool rate_seeded;
-    /** New entities (BSSIDs) first seen at this cell, cumulative. */
-    uint32_t novelty_count;
     /** EWMA of mission-projected reward, x100. This is the planner's value signal. */
     int32_t score_x100;
+    /** Number of observations of this class on this channel. */
+    uint16_t visit_count;
+    /** New entities (BSSIDs) first seen at this cell, cumulative. */
+    uint16_t novelty_count;
+    /** Observation state of the most recent run. */
+    uint8_t observation_state;
+    /** True once any usable observation has been recorded here. Sticky. */
+    bool measured : 1;
+    /** True once the rate has been seeded by a real event-bearing sample. */
+    bool rate_seeded : 1;
     /** True once score_x100 has been seeded. */
-    bool score_seeded;
+    bool score_seeded : 1;
 } FlipperGotchiBeliefCell;
 
 typedef struct {

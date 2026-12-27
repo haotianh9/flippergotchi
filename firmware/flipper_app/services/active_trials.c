@@ -17,7 +17,7 @@ static void flippergotchi_active_trials_reason(
     size_t reason_size,
     const char* text) {
     if(reason_size == 0) return;
-    snprintf(reason, reason_size, "%s", text ? text : "");
+    strlcpy(reason, text ? text : "", reason_size);
 }
 
 static bool flippergotchi_active_trials_parse_bssid(const char* value, uint8_t out[6]) {
@@ -260,8 +260,8 @@ bool flippergotchi_targeted_beacon_sniffer_build_plan(
             return false;
         }
         plan->channel = target.channel;
-        snprintf(plan->ssid, sizeof(plan->ssid), "%s", target.ssid);
-        snprintf(plan->bssid, sizeof(plan->bssid), "%s", target.bssid);
+        strlcpy(plan->ssid, target.ssid, sizeof(plan->ssid));
+        strlcpy(plan->bssid, target.bssid, sizeof(plan->bssid));
     } else {
         plan->channel =
             (fallback_channel >= 1 && fallback_channel <= 14) ? fallback_channel :
@@ -270,11 +270,7 @@ bool flippergotchi_targeted_beacon_sniffer_build_plan(
         plan->bssid[0] = '\0';
     }
     snprintf(plan->channel_command, sizeof(plan->channel_command), "channel -s %u", plan->channel);
-    snprintf(
-        plan->sniff_command,
-        sizeof(plan->sniff_command),
-        "%s",
-        FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_COMMAND);
+    strlcpy(plan->sniff_command, FLIPPERGOTCHI_TARGETED_BEACON_SNIFFER_COMMAND, sizeof(plan->sniff_command));
     flippergotchi_active_trials_reason(reason, reason_size, "ready");
     return true;
 }
@@ -440,6 +436,7 @@ bool flippergotchi_eapol_deauth_build_plan(
 #endif
 }
 
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
 void flippergotchi_active_trials_write_log(
     FlipperGotchiStorageLog* log,
     const FlipperGotchiActiveTrialPlan* plan,
@@ -472,6 +469,7 @@ void flippergotchi_active_trials_write_log(
     if(to_write >= sizeof(line)) to_write = sizeof(line) - 1;
     flippergotchi_storage_log_write(log, (const uint8_t*)line, to_write);
 }
+#endif
 
 void flippergotchi_targeted_beacon_sniffer_write_log(
     FlipperGotchiStorageLog* log,
@@ -511,6 +509,7 @@ void flippergotchi_targeted_beacon_sniffer_write_log(
     flippergotchi_storage_log_write(log, (const uint8_t*)line, to_write);
 }
 
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
 void flippergotchi_eapol_capture_write_log(
     FlipperGotchiStorageLog* log,
     const FlipperGotchiEapolCapturePlan* plan,
@@ -554,3 +553,4 @@ void flippergotchi_eapol_capture_write_log(
     if(to_write >= sizeof(line)) to_write = sizeof(line) - 1;
     flippergotchi_storage_log_write(log, (const uint8_t*)line, to_write);
 }
+#endif
