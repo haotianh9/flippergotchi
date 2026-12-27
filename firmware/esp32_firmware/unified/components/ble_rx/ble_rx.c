@@ -36,8 +36,8 @@ typedef struct {
 } ble_rx_accum_t;
 
 static ble_rx_accum_t *s_ble = NULL;
-SemaphoreHandle_t fg_ble_sync_sem = NULL;
-static StaticSemaphore_t s_sync_buf;
+static SemaphoreHandle_t volatile s_ble_sync_sem = NULL;
+static SemaphoreHandle_t volatile s_ble_host_exit_sem = NULL;
 uint8_t fg_ble_own_addr_type = 0U;
 
 static uint32_t hash_addr(const uint8_t addr[6])
@@ -86,8 +86,9 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
 void fg_ble_on_sync_cb(void)
 {
     (void)ble_hs_id_infer_auto(0, &fg_ble_own_addr_type);
-    if (fg_ble_sync_sem != NULL) {
-        xSemaphoreGive(fg_ble_sync_sem);
+    SemaphoreHandle_t sem = s_ble_sync_sem;
+    if (sem != NULL) {
+        xSemaphoreGive(sem);
     }
 }
 
@@ -95,15 +96,65 @@ void fg_ble_host_task(void *param)
 {
     (void)param;
     nimble_port_run();
+    /*
+     * Signal host-task exit right before nimble_port_freertos_deinit() because
+     * ESP-IDF's nimble_port_freertos_deinit() -> esp_nimble_disable() calls
+     * vTaskDelete(host_task_h) on itself and never returns. Because nimble_host
+     * runs on Core 0 at priority (configMAX_PRIORITIES - 4) = 21 while app_main
+     * runs on Core 0 at priority 1, xSemaphoreGive() cannot preempt nimble_host
+     * before host_task_h is cleared and vTaskDelete(self) switches it out.
+     */
+    SemaphoreHandle_t exit_sem = s_ble_host_exit_sem;
+    s_ble_host_exit_sem = NULL;
+    if (exit_sem != NULL) {
+        xSemaphoreGive(exit_sem);
+    }
     nimble_port_freertos_deinit();
 }
 
-void fg_ble_prepare_sync_sem(void)
+bool fg_ble_host_start_and_sync(StaticSemaphore_t *sync_buf,
+                                StaticSemaphore_t *exit_buf,
+                                SemaphoreHandle_t *exit_sem_out,
+                                uint32_t sync_timeout_ms)
 {
-    if (fg_ble_sync_sem == NULL) {
-        fg_ble_sync_sem = xSemaphoreCreateBinaryStatic(&s_sync_buf);
+    SemaphoreHandle_t sync_sem = xSemaphoreCreateBinaryStatic(sync_buf);
+    SemaphoreHandle_t exit_sem = xSemaphoreCreateBinaryStatic(exit_buf);
+    if (exit_sem_out != NULL) {
+        *exit_sem_out = exit_sem;
     }
-    (void)xSemaphoreTake(fg_ble_sync_sem, 0);
+    s_ble_sync_sem = sync_sem;
+    s_ble_host_exit_sem = exit_sem;
+    ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
+    nimble_port_freertos_init(fg_ble_host_task);
+
+    bool synced = (xSemaphoreTake(sync_sem, pdMS_TO_TICKS(sync_timeout_ms)) == pdTRUE);
+    s_ble_sync_sem = NULL;
+    return synced;
+}
+
+void fg_ble_host_stop_and_deinit(SemaphoreHandle_t exit_sem)
+{
+    if (exit_sem != NULL) {
+        int stop_rc = nimble_port_stop();
+        TickType_t wait_ticks = (stop_rc == 0) ? pdMS_TO_TICKS(3000) : pdMS_TO_TICKS(200);
+        bool exited = (xSemaphoreTake(exit_sem, wait_ticks) == pdTRUE);
+        s_ble_host_exit_sem = NULL;
+        s_ble_sync_sem = NULL;
+        if (!exited) {
+            /* Fallback if nimble_port_stop() failed or timed out so nimble_port_deinit()
+             * never tears down eventq/mempools while the host task is still live. */
+            nimble_port_freertos_deinit();
+        }
+        /* Yield so IDLE0 runs prvCheckTasksWaitingTermination() to reap nimble_host TCB/stack. */
+        vTaskDelay(pdMS_TO_TICKS(2));
+    } else {
+        s_ble_host_exit_sem = NULL;
+        s_ble_sync_sem = NULL;
+    }
+    ble_hs_cfg.sync_cb = NULL;
+    (void)nimble_port_deinit();
+    /* Yield so IDLE0 reaps btController TCB/stack torn down inside nimble_port_deinit(). */
+    vTaskDelay(pdMS_TO_TICKS(2));
 }
 
 bool ble_rx_is_enabled(void)
@@ -135,8 +186,6 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     }
     out->lease_id = lease_id;
 
-    fg_ble_prepare_sync_sem();
-
     ble_rx_accum_t accum;
     memset(&accum, 0, sizeof(accum));
     portMUX_INITIALIZE(&accum.mux);
@@ -153,13 +202,11 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
         return res;
     }
 
-    ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
-    nimble_port_freertos_init(fg_ble_host_task);
-
-    if (xSemaphoreTake(fg_ble_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+    StaticSemaphore_t sync_buf;
+    StaticSemaphore_t exit_buf;
+    SemaphoreHandle_t host_exit_sem = NULL;
+    if (!fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U)) {
+        fg_ble_host_stop_and_deinit(host_exit_sem);
         s_ble = NULL;
         out->guard = radio_hal_check_guard(true);
         out->step = "ble_sync_timeout";
@@ -177,9 +224,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     int64_t t0 = esp_timer_get_time();
     int rc = ble_gap_disc(fg_ble_own_addr_type, (int32_t)duration_ms, &params, gap_event_cb, NULL);
     if (rc != 0) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+        fg_ble_host_stop_and_deinit(host_exit_sem);
         s_ble = NULL;
         out->guard = radio_hal_check_guard(true);
         out->step = "ble_gap_disc";
@@ -192,9 +237,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     (void)ble_gap_disc_cancel();
     out->capture_us = esp_timer_get_time() - t0;
 
-    (void)nimble_port_stop();
-    vTaskDelay(pdMS_TO_TICKS(10));
-    (void)nimble_port_deinit();
+    fg_ble_host_stop_and_deinit(host_exit_sem);
     s_ble = NULL;
 
     out->adv_count = accum.adv_count;
@@ -248,8 +291,6 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     }
     out->lease_id = lease_id;
 
-    fg_ble_prepare_sync_sem();
-
     esp_err_t res = nimble_port_init();
     if (res != ESP_OK) {
         out->step = "nimble_init";
@@ -260,13 +301,11 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         return res;
     }
 
-    ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
-    nimble_port_freertos_init(fg_ble_host_task);
-
-    if (xSemaphoreTake(fg_ble_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+    StaticSemaphore_t sync_buf;
+    StaticSemaphore_t exit_buf;
+    SemaphoreHandle_t host_exit_sem = NULL;
+    if (!fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U)) {
+        fg_ble_host_stop_and_deinit(host_exit_sem);
         out->guard = radio_hal_check_guard(true);
         out->step = "ble_sync_timeout";
         out->stop_reason = "timeout";
@@ -279,9 +318,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     int8_t actual_pwr = 0;
     esp_err_t perr = fg_tx_power_apply_ble(&actual_pwr);
     if (perr != ESP_OK) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+        fg_ble_host_stop_and_deinit(host_exit_sem);
         out->guard = radio_hal_check_guard(true);
         out->step = "tx_power";
         out->stop_reason = "tx_power_fault";
@@ -294,9 +331,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
 
     const char *gate_reason = NULL;
     if (!fg_tx_gate_poll_active(FG_TX_SCOPE_BLE_ADV, &gate_reason)) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+        fg_ble_host_stop_and_deinit(host_exit_sem);
         out->guard = radio_hal_check_guard(true);
         out->step = "tx_gate";
         out->stop_reason = gate_reason ? gate_reason : "tx_gate";
@@ -315,9 +350,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
 
     int rc = ble_gap_adv_set_fields(&fields);
     if (rc != 0) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+        fg_ble_host_stop_and_deinit(host_exit_sem);
         out->guard = radio_hal_check_guard(true);
         out->step = "adv_set_fields";
         out->stop_reason = "fault";
@@ -336,9 +369,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     rc = ble_gap_adv_start(fg_ble_own_addr_type, NULL, (int32_t)duration_ms,
                            &adv_params, NULL, NULL);
     if (rc != 0) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+        fg_ble_host_stop_and_deinit(host_exit_sem);
         out->guard = radio_hal_check_guard(true);
         out->step = "adv_start";
         out->stop_reason = "fault";
@@ -366,9 +397,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     (void)ble_gap_adv_stop();
     out->elapsed_us = esp_timer_get_time() - t0;
 
-    (void)nimble_port_stop();
-    vTaskDelay(pdMS_TO_TICKS(10));
-    (void)nimble_port_deinit();
+    fg_ble_host_stop_and_deinit(host_exit_sem);
 
     out->guard = radio_hal_check_guard(true);
     out->step = final_step;

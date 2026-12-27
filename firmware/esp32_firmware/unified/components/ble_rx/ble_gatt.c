@@ -47,14 +47,17 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 
-/* Shared NimBLE sync helpers from ble_rx.c. */
-extern SemaphoreHandle_t fg_ble_sync_sem;
+/* Shared NimBLE host lifecycle helpers from ble_rx.c (stack StaticSemaphore_t, 0 B .bss). */
 extern uint8_t fg_ble_own_addr_type;
-extern void fg_ble_on_sync_cb(void);
-extern void fg_ble_host_task(void *param);
-extern void fg_ble_prepare_sync_sem(void);
+extern bool fg_ble_host_start_and_sync(StaticSemaphore_t *sync_buf,
+                                       StaticSemaphore_t *exit_buf,
+                                       SemaphoreHandle_t *exit_sem_out,
+                                       uint32_t sync_timeout_ms);
+extern void fg_ble_host_stop_and_deinit(SemaphoreHandle_t exit_sem);
 
 #define FG_GATT_ECHO_MAX           64U
+#define FG_GATT_SRV_MIN_MS         1000U
+#define FG_GATT_SRV_MAX_MS         45000U  /* Strictly inside UTX_ARM 60000 ms cap. */
 #define FG_GATT_AUTH_TIMEOUT_US    8000000LL
 #define FG_GATT_ADV_RESTART_MIN_US 500000LL
 #define FG_GATT_POLL_STEP_MS       25U
@@ -629,14 +632,14 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
         return false;
     }
 
-    fg_ble_prepare_sync_sem();
     if (nimble_port_init() == ESP_OK) {
         out->init_ok = true;
         configure_nimble_sm(true, false);
         out->svcs_ok = (register_fg_gatt_svcs(true) == 0);
-        ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
-        nimble_port_freertos_init(fg_ble_host_task);
-        if (xSemaphoreTake(fg_ble_sync_sem, pdMS_TO_TICKS(3000)) == pdTRUE) {
+        StaticSemaphore_t sync_buf;
+        StaticSemaphore_t exit_buf;
+        SemaphoreHandle_t host_exit_sem = NULL;
+        if (fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U)) {
             enabled_invalid_ok =
                 (fg_tx_power_apply_ble_conn_handle(0xFFFFU, &dummy) == ESP_ERR_INVALID_ARG);
             int8_t pwr = 0;
@@ -645,9 +648,7 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
                 out->ble_pwr_dbm = pwr;
             }
         }
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+        fg_ble_host_stop_and_deinit(host_exit_sem);
     }
 
     out->pwr_fail_closed_ok = idle_invalid_ok && idle_state_ok && enabled_invalid_ok;
@@ -674,7 +675,7 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
     out->step = "validate";
     out->stop_reason = "fault";
 
-    if (duration_ms < 1000U || duration_ms > 30000U ||
+    if (duration_ms < FG_GATT_SRV_MIN_MS || duration_ms > FG_GATT_SRV_MAX_MS ||
         (passkey_provided && passkey > 999999U)) {
         out->err = ESP_ERR_INVALID_ARG;
         return out->err;
@@ -707,27 +708,24 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
     srv.pwr_err = ESP_OK;
     s_srv = &srv;
 
-    fg_ble_prepare_sync_sem();
+    StaticSemaphore_t sync_buf;
+    StaticSemaphore_t exit_buf;
+    SemaphoreHandle_t host_exit_sem = NULL;
     esp_err_t first_err = nimble_port_init();
     const char *first_step = "nimble_init";
     const char *stop_reason = "fault";
-    bool started = false;
+    bool nimble_inited = (first_err == ESP_OK);
     int64_t t0 = esp_timer_get_time();
 
-    if (first_err == ESP_OK) {
+    if (nimble_inited) {
         configure_nimble_sm(require_mitm, false);
         if (register_fg_gatt_svcs(require_mitm) != 0) {
             first_err = ESP_FAIL;
             first_step = "gatt_svcs";
             stop_reason = "fault";
-            (void)nimble_port_deinit();
-            goto done;
+            goto teardown;
         }
-        ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
-        nimble_port_freertos_init(fg_ble_host_task);
-        started = true;
-
-        if (xSemaphoreTake(fg_ble_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
+        if (!fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U)) {
             first_err = ESP_ERR_TIMEOUT;
             first_step = "ble_sync_timeout";
             stop_reason = "timeout";
@@ -863,12 +861,9 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
     }
 
 teardown:
-    if (started) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+    if (nimble_inited) {
+        fg_ble_host_stop_and_deinit(host_exit_sem);
     }
-done:
     s_srv = NULL;
     out->elapsed_us = esp_timer_get_time() - t0;
     out->connected = srv.ever_connected;
@@ -1246,20 +1241,18 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
     cli.notify_sem = xSemaphoreCreateBinaryStatic(&cli_notify_buf);
     s_cli = &cli;
 
-    fg_ble_prepare_sync_sem();
+    StaticSemaphore_t sync_buf;
+    StaticSemaphore_t exit_buf;
+    SemaphoreHandle_t host_exit_sem = NULL;
     esp_err_t first_err = nimble_port_init();
     const char *first_step = "nimble_init";
     const char *stop_reason = "fault";
-    bool started = false;
+    bool nimble_inited = (first_err == ESP_OK);
     int64_t t0 = esp_timer_get_time();
 
-    if (first_err == ESP_OK) {
+    if (nimble_inited) {
         configure_nimble_sm(require_mitm, true);
-        ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
-        nimble_port_freertos_init(fg_ble_host_task);
-        started = true;
-
-        if (xSemaphoreTake(fg_ble_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
+        if (!fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U)) {
             first_err = ESP_ERR_TIMEOUT;
             first_step = "ble_sync_timeout";
             stop_reason = "timeout";
@@ -1457,10 +1450,8 @@ disc:
     }
 
 teardown:
-    if (started) {
-        (void)nimble_port_stop();
-        vTaskDelay(pdMS_TO_TICKS(10));
-        (void)nimble_port_deinit();
+    if (nimble_inited) {
+        fg_ble_host_stop_and_deinit(host_exit_sem);
     }
     s_cli = NULL;
     out->elapsed_us = esp_timer_get_time() - t0;
