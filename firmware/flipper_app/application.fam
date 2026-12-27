@@ -1,4 +1,11 @@
 # For details & more options, see documentation/AppManifests.md in firmware repo
+#
+# Build profiles (see services/app_config.h):
+#   Public release (fail-closed default): ufbt
+#     Sets FLIPPERGOTCHI_PUBLIC_RELEASE=1 (excludes intrusive/credential actions
+#     and experimental SDR TX; enforces zero-TX passive automation).
+#   Internal dev profile:                 ufbt --extra-define=FLIPPERGOTCHI_PROFILE_DEV=1
+#     Sets FLIPPERGOTCHI_PUBLIC_RELEASE=0 (retains legacy dev/research actions).
 
 App(
     appid="flippergotchi",  # Must be unique
@@ -11,6 +18,6 @@ App(
     fap_version="1.0",
     sources=["flippergotchi.c", "services/*.c"],
     fap_icon="flippergotchi.png",  # 10x10 1-bit PNG
-    fap_description="Modular UART learning app for passive and active Marauder workflows",
+    fap_description="Unified passive RF measurement and low-power Wi-Fi/BLE lab app",
     fap_icon_assets="images",  # Image assets to compile for this application
 )

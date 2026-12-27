@@ -48,6 +48,17 @@ FlipperGotchiActionOutcome flippergotchi_action_outcome_from_signals(
                                   FlipperGotchiObservationValid :
                                   FlipperGotchiObservationEmpty;
         break;
+    case FlipperGotchiActionKindLabTxStatus:
+    case FlipperGotchiActionKindWifiLabSta:
+    case FlipperGotchiActionKindWifiLabSoftAp:
+    case FlipperGotchiActionKindBleLabAdv:
+    case FlipperGotchiActionKindBleLabGattServer:
+    case FlipperGotchiActionKindBleLabGattClient:
+    case FlipperGotchiActionKindEspNowPeer:
+        outcome.observation = (signals->telemetry_events > signals->event_snapshot) ?
+                                  FlipperGotchiObservationValid :
+                                  FlipperGotchiObservationEmpty;
+        break;
     default:
         break;
     }

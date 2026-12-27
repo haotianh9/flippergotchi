@@ -38,13 +38,23 @@ static bool flippergotchi_auto_policy_action_ready(
     const FlipperGotchiAutoPolicyContext* context,
     FlipperGotchiActionKind action) {
     if(!context) return false;
+    if(!flippergotchi_action_is_admitted(action)) return false;
     const FlipperGotchiActionDescriptor* descriptor = flippergotchi_action_descriptor(action);
 
     /* One authoritative gate: the registry, not the menu category or action name.
-       Active Deauth is auto-eligible here; the allowlist/bounds checks below keep
-       it owned-network-only and bounded. */
+       In FLIPPERGOTCHI_PUBLIC_RELEASE, all RF-transmitting actions are excluded
+       from auto_policy both statically (auto_eligible=false) and at runtime below. */
     if(!descriptor->auto_eligible) return false;
     if(!descriptor->runnable) return false;
+
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    /* RC1 / TX-A fail-closed runtime guard: passive automation (Auto / Bench / Walk)
+       can NEVER select any RF-transmitting or non-passive action in public release. */
+    if(descriptor->transport_kind != FlipperGotchiActionTransportPassive ||
+       flippergotchi_action_transport_transmits_rf(descriptor->transport_kind)) {
+        return false;
+    }
+#endif
 
     /* Walk Survey's authoritative passive gate: a passive survey may use only
        passive-transport instruments. This is evaluated before every other
@@ -218,7 +228,7 @@ void flippergotchi_auto_policy_note_result(
     FlipperGotchiAutoPolicyState* state,
     FlipperGotchiActionKind action,
     const FlipperGotchiActionOutcome* outcome) {
-    if(!state || action >= FlipperGotchiActionKindCount) return;
+    if(!state || !flippergotchi_action_is_admitted(action)) return;
 
     if(outcome && flippergotchi_outcome_is_fault(outcome)) {
         /* Timeout, execution error, or untrustworthy data: a real malfunction. */
@@ -242,74 +252,99 @@ FlipperGotchiAutoDecision flippergotchi_auto_policy_select(
 
     state->cycles_started++;
 
+    FlipperGotchiAutoDecision decision = invalid;
     if(!context->has_channel_candidates) {
-        return flippergotchi_auto_policy_make(
+        decision = flippergotchi_auto_policy_make(
             FlipperGotchiActionKindApScan, "bootstrap: no channel candidates");
     }
-
-    if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
-                              context, FlipperGotchiActionKindRouterLinkCheck) &&
-       flippergotchi_auto_policy_due(
-           state,
-           FlipperGotchiActionKindRouterLinkCheck,
-           FLIPPERGOTCHI_AUTO_ROUTER_LINK_INTERVAL)) {
-        return flippergotchi_auto_policy_make(
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
+    else if(
+        !benchmark_mode &&
+        flippergotchi_auto_policy_action_ready(context, FlipperGotchiActionKindRouterLinkCheck) &&
+        flippergotchi_auto_policy_due(
+            state,
+            FlipperGotchiActionKindRouterLinkCheck,
+            FLIPPERGOTCHI_AUTO_ROUTER_LINK_INTERVAL)) {
+        decision = flippergotchi_auto_policy_make(
             FlipperGotchiActionKindRouterLinkCheck,
             "router: selected profile and WiFi session available");
     }
-
-    if(flippergotchi_auto_policy_action_ready(context, FlipperGotchiActionKindPassiveCsiSummary) &&
-       flippergotchi_auto_policy_due(
-           state,
-           FlipperGotchiActionKindPassiveCsiSummary,
-           FLIPPERGOTCHI_AUTO_PASSIVE_CSI_INTERVAL)) {
-        return flippergotchi_auto_policy_make(
+#endif
+    else if(
+        flippergotchi_auto_policy_action_ready(
+            context, FlipperGotchiActionKindPassiveCsiSummary) &&
+        flippergotchi_auto_policy_due(
+            state,
+            FlipperGotchiActionKindPassiveCsiSummary,
+            FLIPPERGOTCHI_AUTO_PASSIVE_CSI_INTERVAL)) {
+        decision = flippergotchi_auto_policy_make(
             FlipperGotchiActionKindPassiveCsiSummary,
             "csi: periodic passive CSI summary on discovered channels");
     }
-
-    if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
-                              context, FlipperGotchiActionKindRouterCsiSummary) &&
-       flippergotchi_auto_policy_due(
-           state,
-           FlipperGotchiActionKindRouterCsiSummary,
-           FLIPPERGOTCHI_AUTO_ROUTER_CSI_INTERVAL)) {
-        return flippergotchi_auto_policy_make(
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
+    else if(
+        !benchmark_mode &&
+        flippergotchi_auto_policy_action_ready(context, FlipperGotchiActionKindRouterCsiSummary) &&
+        flippergotchi_auto_policy_due(
+            state,
+            FlipperGotchiActionKindRouterCsiSummary,
+            FLIPPERGOTCHI_AUTO_ROUTER_CSI_INTERVAL)) {
+        decision = flippergotchi_auto_policy_make(
             FlipperGotchiActionKindRouterCsiSummary,
             "router-csi: session healthy and router sensing enabled");
     }
-
-    if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
-                              context, FlipperGotchiActionKindTargetedBeaconSniffer) &&
-       flippergotchi_auto_policy_due(
-           state,
-           FlipperGotchiActionKindTargetedBeaconSniffer,
-           FLIPPERGOTCHI_AUTO_TARGETED_BEACON_SNIFFER_INTERVAL)) {
-        return flippergotchi_auto_policy_make(
+#endif
+    else if(
+        !benchmark_mode &&
+        flippergotchi_auto_policy_action_ready(
+            context, FlipperGotchiActionKindTargetedBeaconSniffer) &&
+        flippergotchi_auto_policy_due(
+            state,
+            FlipperGotchiActionKindTargetedBeaconSniffer,
+            FLIPPERGOTCHI_AUTO_TARGETED_BEACON_SNIFFER_INTERVAL)) {
+        decision = flippergotchi_auto_policy_make(
             FlipperGotchiActionKindTargetedBeaconSniffer,
             "discovery: channel-locked beacon dwell on configured/fallback channel");
     }
-
-    if(!benchmark_mode && flippergotchi_auto_policy_action_ready(
-                              context, FlipperGotchiActionKindActiveDeauthTrial) &&
-       flippergotchi_auto_policy_due(
-           state,
-           FlipperGotchiActionKindActiveDeauthTrial,
-           FLIPPERGOTCHI_AUTO_ACTIVE_DEAUTH_INTERVAL)) {
-        return flippergotchi_auto_policy_make(
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
+    else if(
+        !benchmark_mode &&
+        flippergotchi_auto_policy_action_ready(
+            context, FlipperGotchiActionKindActiveDeauthTrial) &&
+        flippergotchi_auto_policy_due(
+            state,
+            FlipperGotchiActionKindActiveDeauthTrial,
+            FLIPPERGOTCHI_AUTO_ACTIVE_DEAUTH_INTERVAL)) {
+        decision = flippergotchi_auto_policy_make(
             FlipperGotchiActionKindActiveDeauthTrial,
             "active: deauth configured, allowlisted, and auto-eligible");
     }
-
-    if(flippergotchi_auto_policy_action_ready(context, FlipperGotchiActionKindPacketSniffer) &&
-       flippergotchi_auto_policy_due(
-           state,
-           FlipperGotchiActionKindPacketSniffer,
-           FLIPPERGOTCHI_AUTO_PACKET_SNIFFER_INTERVAL)) {
-        return flippergotchi_auto_policy_make(
+#endif
+    else if(
+        flippergotchi_auto_policy_action_ready(context, FlipperGotchiActionKindPacketSniffer) &&
+        flippergotchi_auto_policy_due(
+            state,
+            FlipperGotchiActionKindPacketSniffer,
+            FLIPPERGOTCHI_AUTO_PACKET_SNIFFER_INTERVAL)) {
+        decision = flippergotchi_auto_policy_make(
             FlipperGotchiActionKindPacketSniffer,
             "discovery: periodic packet sniffer coverage");
+    } else {
+        decision = flippergotchi_auto_policy_belief_survey(state, context, benchmark_mode);
     }
 
-    return flippergotchi_auto_policy_belief_survey(state, context, benchmark_mode);
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    /* Final fail-closed release invariant: never emit a non-admitted or TX decision. */
+    if(decision.valid) {
+        const FlipperGotchiActionDescriptor* chosen =
+            flippergotchi_action_descriptor(decision.action);
+        if(!flippergotchi_action_is_admitted(decision.action) ||
+           chosen->transport_kind != FlipperGotchiActionTransportPassive ||
+           flippergotchi_action_transport_transmits_rf(chosen->transport_kind)) {
+            return invalid;
+        }
+    }
+#endif
+
+    return decision;
 }

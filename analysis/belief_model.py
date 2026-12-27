@@ -66,8 +66,15 @@ ACTION_CLASS = {
     "NRScan": APSCAN,  # manual passive 5G NR cell scan: neutral belief class
     "ESPBoot": APSCAN,  # utility: enter ESP32 ROM download mode
     "ESPPwr": APSCAN,  # utility: cycle ESP32 5V OTG rail
+    "LabStat": APSCAN,  # utility: query backend capability, TX power, and gate status
     "LabArm": APSCAN,  # utility: arm fail-closed Lab TX safety gate (30s)
     "LabDisarm": APSCAN,  # utility: disarm fail-closed Lab TX safety gate
+    "LabSTA": APSCAN,  # manual bounded standard Wi-Fi STA lab exchange
+    "LabAP": APSCAN,  # manual bounded standard Wi-Fi SoftAP lab exchange
+    "BLEAdv": APSCAN,  # manual bounded standard BLE advertising lab
+    "GattSrv": APSCAN,  # manual bounded authenticated BLE GATT server lab
+    "GattCli": APSCAN,  # manual bounded authenticated BLE GATT client lab
+    "LabESPNow": APSCAN,  # manual gated authenticated ESP-NOW peer lab
     "SDRTx": APSCAN,  # active contained-lab SDR DAC TX trial
     "R9Sched": APSCAN,  # on-device R9 cross-radio multi-service scheduler run
     "APScan": APSCAN,
