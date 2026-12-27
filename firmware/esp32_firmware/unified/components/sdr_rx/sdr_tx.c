@@ -401,8 +401,10 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
         out->bursts_requested = params->bursts;
     }
 
+    fg_tx_gate_clear_cancel();
     if (!fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)) {
         out->step = "tx_gate";
+        out->stop_reason = "tx_gate";
         out->err = ESP_ERR_INVALID_STATE;
         out->guard = radio_hal_check_guard(true);
         return out->err;
@@ -411,6 +413,7 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
     esp_err_t verr = ESP_ERR_INVALID_ARG;
     if (!validate_params(params, &vstep, &verr)) {
         out->step = vstep;
+        out->stop_reason = "fault";
         out->err = verr;
         out->guard = radio_hal_check_guard(true);
         return out->err;
@@ -420,6 +423,7 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
     esp_err_t err = radio_hal_acquire(RADIO_OWNER_SDR_TX, &lease_id, "SDR_TX");
     if (err != ESP_OK) {
         out->step = "hal_acquire";
+        out->stop_reason = "fault";
         out->err = err;
         out->guard = radio_hal_check_guard(true);
         return err;
@@ -430,6 +434,7 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
     uint32_t crc = 0U;
     if (!fill_waveform((uint32_t *)RADIO_HAL_DUMP_BANK0_ADDR, params, &crc)) {
         out->step = "oom";
+        out->stop_reason = "fault";
         out->err = ESP_ERR_NO_MEM;
         out->guard = radio_hal_check_guard(false);
         radio_hal_seed_guard_canaries(true);
@@ -455,6 +460,7 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
     bool tx_enabled = false;
     bool ok = false;
     const char *step = "ok";
+    const char *stop_reason = "completed";
     esp_err_t first_err = ESP_OK;
     int64_t t_tx0 = 0;
 
@@ -464,14 +470,17 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
     out->pll_ok = rfpll_in_window();
     if (!out->pll_ok) {
         step = "pll_unlock";
+        stop_reason = "fault";
         first_err = ESP_ERR_INVALID_STATE;
         fg_tx_gate_disarm("pll_unlock");
         goto teardown;
     }
 
-    /* Enable low-power TX front-end strictly behind the safety gate. */
-    if (!fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)) {
-        step = "tx_gate";
+    /* Enable low-power TX front-end strictly behind the safety gate + cancel poll. */
+    const char *gate_reason = NULL;
+    if (!fg_tx_gate_poll_active(FG_TX_SCOPE_SDR_TX, &gate_reason)) {
+        step = gate_reason ? gate_reason : "tx_gate";
+        stop_reason = step;
         first_err = ESP_ERR_INVALID_STATE;
         goto teardown;
     }
@@ -493,8 +502,9 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
     t_tx0 = esp_timer_get_time();
 
     for (uint32_t b = 0U; b < params->bursts; b++) {
-        if (!fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)) {
-            step = "tx_gate";
+        if (!fg_tx_gate_poll_active(FG_TX_SCOPE_SDR_TX, &gate_reason)) {
+            step = gate_reason ? gate_reason : "tx_gate";
+            stop_reason = step;
             first_err = ESP_ERR_INVALID_STATE;
             break;
         }
@@ -510,6 +520,7 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
         }
         if (!done) {
             step = "dac_timeout";
+            stop_reason = "timeout";
             first_err = ESP_ERR_TIMEOUT;
             break;
         }
@@ -544,10 +555,13 @@ teardown:
     radio_hal_seed_guard_canaries(true);
     out->guard = g;
     out->step = step;
+    out->stop_reason = stop_reason;
     out->err = first_err;
     out->ok = ok && g.all_ok;
 
-    if (!out->ok && strcmp(step, "tx_gate") != 0 && strcmp(step, "pll_unlock") != 0) {
+    if (!out->ok && strcmp(step, "tx_gate") != 0 && strcmp(step, "pll_unlock") != 0 &&
+        strcmp(step, "expired") != 0 && strcmp(step, "cancelled") != 0 &&
+        strcmp(step, "disarmed") != 0) {
         fg_tx_gate_disarm("sdr_tx_fault");
     }
     (void)radio_hal_release(RADIO_OWNER_SDR_TX, out->ok, step);

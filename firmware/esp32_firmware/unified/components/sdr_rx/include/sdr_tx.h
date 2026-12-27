@@ -76,6 +76,7 @@ typedef struct {
     int64_t tx_us;
     radio_guard_status_t guard;
     const char *step;
+    const char *stop_reason;
     esp_err_t err;
 } sdr_tx_result_t;
 
@@ -131,6 +132,7 @@ static inline esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_
         out->bursts_requested = params->bursts;
     }
     out->step = "build_disabled";
+    out->stop_reason = "build_disabled";
     out->err = ESP_ERR_NOT_SUPPORTED;
     out->guard = radio_hal_check_guard(true);
     return out->err;

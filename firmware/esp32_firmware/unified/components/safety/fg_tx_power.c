@@ -1,6 +1,7 @@
 /*
  * FlipperGotchi Radio OS — Common low-power TX control & readback implementation.
  * Zero heap allocation; protected by FreeRTOS critical section.
+ * Strictly fail-closed on every set/readback/cap violation.
  *
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
  */
@@ -49,6 +50,10 @@ static esp_power_level_t dbm_to_esp_lvl(int8_t dbm)
 static int8_t esp_lvl_to_dbm(esp_power_level_t lvl)
 {
     switch (lvl) {
+    case ESP_PWR_LVL_N24: return -24;
+    case ESP_PWR_LVL_N21: return -21;
+    case ESP_PWR_LVL_N18: return -18;
+    case ESP_PWR_LVL_N15: return -15;
     case ESP_PWR_LVL_N12: return -12;
     case ESP_PWR_LVL_N9:  return -9;
     case ESP_PWR_LVL_N6:  return -6;
@@ -57,10 +62,38 @@ static int8_t esp_lvl_to_dbm(esp_power_level_t lvl)
     case ESP_PWR_LVL_P3:  return 3;
     case ESP_PWR_LVL_P6:  return 6;
     case ESP_PWR_LVL_P9:  return 9;
-    default:              return 127; /* unknown -> fail closed */
+    case ESP_PWR_LVL_P12: return 12;
+    case ESP_PWR_LVL_P15: return 15;
+    case ESP_PWR_LVL_P18: return 18;
+    case ESP_PWR_LVL_P20: return 20;
+    default:              return 127; /* ESP_PWR_LVL_INVALID or unknown -> fail closed */
     }
 }
 #endif
+
+bool fg_tx_power_verify_wifi_readback(int8_t req_qdbm, int8_t got_qdbm)
+{
+    if (req_qdbm < FG_TX_PWR_WIFI_MIN_QDBM || req_qdbm > FG_TX_PWR_WIFI_CAP_QDBM) {
+        return false;
+    }
+    if (got_qdbm < FG_TX_PWR_WIFI_MIN_QDBM || got_qdbm > FG_TX_PWR_WIFI_CAP_QDBM) {
+        return false;
+    }
+    /* ESP32-S3 maps requested quarter-dBm down to quantized step; actual must never exceed req. */
+    return (got_qdbm <= req_qdbm);
+}
+
+bool fg_tx_power_verify_ble_readback(int8_t req_dbm, int8_t got_dbm)
+{
+    if (req_dbm < FG_TX_PWR_BLE_MIN_DBM || req_dbm > FG_TX_PWR_BLE_CAP_DBM) {
+        return false;
+    }
+    if (got_dbm < -24 || got_dbm > FG_TX_PWR_BLE_CAP_DBM) {
+        return false;
+    }
+    /* Controller quantizes in 3 dBm steps downwards; readback must never exceed requested level. */
+    return (got_dbm <= req_dbm);
+}
 
 esp_err_t fg_tx_power_set_wifi_qdbm(int8_t qdbm)
 {
@@ -69,6 +102,7 @@ esp_err_t fg_tx_power_set_wifi_qdbm(int8_t qdbm)
     }
     portENTER_CRITICAL(&s_pwr_mux);
     s_pwr.wifi_req_qdbm = qdbm;
+    s_pwr.wifi_applied = false;
     portEXIT_CRITICAL(&s_pwr_mux);
     return ESP_OK;
 }
@@ -80,6 +114,7 @@ esp_err_t fg_tx_power_set_ble_dbm(int8_t dbm)
     }
     portENTER_CRITICAL(&s_pwr_mux);
     s_pwr.ble_req_dbm = dbm;
+    s_pwr.ble_applied = false;
     portEXIT_CRITICAL(&s_pwr_mux);
     return ESP_OK;
 }
@@ -100,6 +135,7 @@ esp_err_t fg_tx_power_apply_wifi(int8_t *actual_qdbm_out)
 #if FG_PWR_TX_BUILT
     portENTER_CRITICAL(&s_pwr_mux);
     int8_t req = s_pwr.wifi_req_qdbm;
+    s_pwr.wifi_applied = false;
     portEXIT_CRITICAL(&s_pwr_mux);
 
     if (req < FG_TX_PWR_WIFI_MIN_QDBM || req > FG_TX_PWR_WIFI_CAP_QDBM) {
@@ -114,7 +150,9 @@ esp_err_t fg_tx_power_apply_wifi(int8_t *actual_qdbm_out)
     if (err != ESP_OK) {
         return err;
     }
-    if (got > FG_TX_PWR_WIFI_CAP_QDBM) {
+    if (!fg_tx_power_verify_wifi_readback(req, got)) {
+        ESP_LOGW("fg_tx_pwr", "wifi_tx_power readback violated cap/req: req=%d got=%d",
+                 (int)req, (int)got);
         return ESP_FAIL;
     }
     portENTER_CRITICAL(&s_pwr_mux);
@@ -136,6 +174,7 @@ esp_err_t fg_tx_power_apply_ble(int8_t *actual_dbm_out)
 #if FG_PWR_BLE_BUILT
     portENTER_CRITICAL(&s_pwr_mux);
     int8_t req = s_pwr.ble_req_dbm;
+    s_pwr.ble_applied = false;
     portEXIT_CRITICAL(&s_pwr_mux);
 
     if (req < FG_TX_PWR_BLE_MIN_DBM || req > FG_TX_PWR_BLE_CAP_DBM) {
@@ -155,18 +194,42 @@ esp_err_t fg_tx_power_apply_ble(int8_t *actual_dbm_out)
             return err;
         }
     }
-    int8_t adv_dbm = 0;
+    /* Also cap initiating state (Central connection creation packets) before connect. */
+    esp_err_t init_err = esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_INIT, 0U, lvl);
+    if (init_err != ESP_OK) {
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_set_enhanced(INIT) failed: %d", (int)init_err);
+        return init_err;
+    }
+
+    int8_t adv_dbm = 127;
     for (int i = 0; i < 3; i++) {
         esp_power_level_t got_lvl = esp_ble_tx_power_get(types[i]);
+        if (got_lvl == ESP_PWR_LVL_INVALID) {
+            ESP_LOGW("fg_tx_pwr", "ble_tx_power_get(%s) invalid", names[i]);
+            return ESP_FAIL;
+        }
         int8_t got_dbm = esp_lvl_to_dbm(got_lvl);
-        if (got_dbm > FG_TX_PWR_BLE_CAP_DBM) {
-            ESP_LOGW("fg_tx_pwr", "ble_tx_power_get(%s) out of cap: %d", names[i], (int)got_dbm);
+        if (!fg_tx_power_verify_ble_readback(req, got_dbm)) {
+            ESP_LOGW("fg_tx_pwr", "ble_tx_power_get(%s) out of cap/req: req=%d got=%d",
+                     names[i], (int)req, (int)got_dbm);
             return ESP_FAIL;
         }
         if (types[i] == ESP_BLE_PWR_TYPE_ADV) {
             adv_dbm = got_dbm;
         }
     }
+    esp_power_level_t init_lvl = esp_ble_tx_power_get_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_INIT, 0U);
+    if (init_lvl == ESP_PWR_LVL_INVALID) {
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_get_enhanced(INIT) invalid");
+        return ESP_FAIL;
+    }
+    int8_t init_dbm = esp_lvl_to_dbm(init_lvl);
+    if (!fg_tx_power_verify_ble_readback(req, init_dbm)) {
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_get_enhanced(INIT) out of cap/req: req=%d got=%d",
+                 (int)req, (int)init_dbm);
+        return ESP_FAIL;
+    }
+
     portENTER_CRITICAL(&s_pwr_mux);
     s_pwr.ble_actual_dbm = adv_dbm;
     s_pwr.ble_applied = true;
@@ -181,27 +244,44 @@ esp_err_t fg_tx_power_apply_ble(int8_t *actual_dbm_out)
 #endif
 }
 
-esp_err_t fg_tx_power_apply_ble_conn(int8_t *actual_dbm_out)
+esp_err_t fg_tx_power_apply_ble_conn_handle(uint16_t conn_handle, int8_t *actual_dbm_out)
 {
 #if FG_PWR_BLE_BUILT
     portENTER_CRITICAL(&s_pwr_mux);
     int8_t req = s_pwr.ble_req_dbm;
+    s_pwr.ble_applied = false;
     portEXIT_CRITICAL(&s_pwr_mux);
 
     if (req < FG_TX_PWR_BLE_MIN_DBM || req > FG_TX_PWR_BLE_CAP_DBM) {
         return ESP_ERR_INVALID_ARG;
     }
     esp_power_level_t lvl = dbm_to_esp_lvl(req);
-    esp_err_t err = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_CONN_HDL0, lvl);
+    esp_err_t err = esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_CONN, conn_handle, lvl);
     if (err != ESP_OK) {
-        ESP_LOGW("fg_tx_pwr", "ble_tx_power_set(CONN_HDL0) failed: %d", (int)err);
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_set_enhanced(CONN hdl=%u) failed: %d",
+                 (unsigned)conn_handle, (int)err);
         return err;
     }
-    esp_power_level_t got_lvl = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_CONN_HDL0);
-    int8_t got_dbm = esp_lvl_to_dbm(got_lvl);
-    if (got_dbm > FG_TX_PWR_BLE_CAP_DBM) {
-        ESP_LOGW("fg_tx_pwr", "ble_tx_power_get(CONN_HDL0) out of cap: %d", (int)got_dbm);
+    esp_power_level_t got_lvl = esp_ble_tx_power_get_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_CONN, conn_handle);
+    if (got_lvl == ESP_PWR_LVL_INVALID) {
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_get_enhanced(CONN hdl=%u) invalid",
+                 (unsigned)conn_handle);
         return ESP_FAIL;
+    }
+    int8_t got_dbm = esp_lvl_to_dbm(got_lvl);
+    if (!fg_tx_power_verify_ble_readback(req, got_dbm)) {
+        ESP_LOGW("fg_tx_pwr", "ble_tx_power_get_enhanced(CONN hdl=%u) out of cap/req: req=%d got=%d",
+                 (unsigned)conn_handle, (int)req, (int)got_dbm);
+        return ESP_FAIL;
+    }
+    /* Also keep legacy CONN_HDL0 synced when conn_handle == 0. */
+    if (conn_handle == 0U) {
+        esp_power_level_t h0_lvl = esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_CONN_HDL0);
+        if (h0_lvl == ESP_PWR_LVL_INVALID ||
+            !fg_tx_power_verify_ble_readback(req, esp_lvl_to_dbm(h0_lvl))) {
+            ESP_LOGW("fg_tx_pwr", "ble_tx_power_get(CONN_HDL0) mismatch/invalid");
+            return ESP_FAIL;
+        }
     }
     portENTER_CRITICAL(&s_pwr_mux);
     s_pwr.ble_actual_dbm = got_dbm;
@@ -212,9 +292,15 @@ esp_err_t fg_tx_power_apply_ble_conn(int8_t *actual_dbm_out)
     }
     return ESP_OK;
 #else
+    (void)conn_handle;
     (void)actual_dbm_out;
     return ESP_ERR_NOT_SUPPORTED;
 #endif
+}
+
+esp_err_t fg_tx_power_apply_ble_conn(int8_t *actual_dbm_out)
+{
+    return fg_tx_power_apply_ble_conn_handle(0U, actual_dbm_out);
 }
 
 bool fg_tx_power_selftest(fg_tx_power_selftest_t *out)
@@ -238,11 +324,30 @@ bool fg_tx_power_selftest(fg_tx_power_selftest_t *out)
     out->ble_low_rejected   = (fg_tx_power_set_ble_dbm(-21) == ESP_ERR_INVALID_ARG);
     out->sdr_uncalibrated_ok = !saved.sdr_calibrated;
 
+    /* Readback verification rejects cap exceedance, over-request drift, and invalid levels. */
+    out->cap_exceed_rejected =
+        fg_tx_power_verify_wifi_readback(8, 8) &&
+        !fg_tx_power_verify_wifi_readback(8, 20) &&
+        !fg_tx_power_verify_wifi_readback(34, 44) &&
+        !fg_tx_power_verify_wifi_readback(8, 4) &&
+        fg_tx_power_verify_ble_readback(-9, -9) &&
+        !fg_tx_power_verify_ble_readback(-9, 0) &&
+        !fg_tx_power_verify_ble_readback(0, 3) &&
+        !fg_tx_power_verify_ble_readback(-9, 127);
+
+    /* Calling conn apply while controller is idle or with invalid handle fails closed. */
+    int8_t dummy = 0;
+    esp_err_t cerr = fg_tx_power_apply_ble_conn_handle(0xFFFFU, &dummy);
+    fg_tx_power_status_t after_fail;
+    fg_tx_power_get_status(&after_fail);
+    out->conn_fail_closed = (cerr != ESP_OK) && !after_fail.ble_applied;
+
     portENTER_CRITICAL(&s_pwr_mux);
     s_pwr = saved;
     portEXIT_CRITICAL(&s_pwr_mux);
 
     out->ok = out->defaults_ok && out->wifi_high_rejected && out->wifi_low_rejected &&
-              out->ble_high_rejected && out->ble_low_rejected && out->sdr_uncalibrated_ok;
+              out->ble_high_rejected && out->ble_low_rejected && out->sdr_uncalibrated_ok &&
+              out->cap_exceed_rejected && out->conn_fail_closed;
     return out->ok;
 }

@@ -35,7 +35,7 @@ typedef struct {
     uint32_t rssi_count;
 } ble_rx_accum_t;
 
-static ble_rx_accum_t s_ble = {.mux = portMUX_INITIALIZER_UNLOCKED};
+static ble_rx_accum_t *s_ble = NULL;
 SemaphoreHandle_t fg_ble_sync_sem = NULL;
 static StaticSemaphore_t s_sync_buf;
 uint8_t fg_ble_own_addr_type = 0U;
@@ -52,22 +52,26 @@ static uint32_t hash_addr(const uint8_t addr[6])
 
 static void record_adv(const uint8_t addr[6], int8_t rssi)
 {
+    ble_rx_accum_t *ble = s_ble;
+    if (ble == NULL) {
+        return;
+    }
     uint32_t h = hash_addr(addr);
-    portENTER_CRITICAL(&s_ble.mux);
-    s_ble.adv_count++;
+    portENTER_CRITICAL(&ble->mux);
+    ble->adv_count++;
     for (uint32_t i = 0U; i < BLE_RX_HASH_SLOTS; i++) {
-        if (s_ble.hashes[i] == h) break;
-        if (s_ble.hashes[i] == 0U) {
-            s_ble.hashes[i] = h;
-            s_ble.uniq_count++;
+        if (ble->hashes[i] == h) break;
+        if (ble->hashes[i] == 0U) {
+            ble->hashes[i] = h;
+            ble->uniq_count++;
             break;
         }
     }
-    if (rssi < s_ble.rssi_min) s_ble.rssi_min = rssi;
-    if (rssi > s_ble.rssi_max) s_ble.rssi_max = rssi;
-    s_ble.rssi_sum += rssi;
-    s_ble.rssi_count++;
-    portEXIT_CRITICAL(&s_ble.mux);
+    if (rssi < ble->rssi_min) ble->rssi_min = rssi;
+    if (rssi > ble->rssi_max) ble->rssi_max = rssi;
+    ble->rssi_sum += rssi;
+    ble->rssi_count++;
+    portEXIT_CRITICAL(&ble->mux);
 }
 
 static int gap_event_cb(struct ble_gap_event *event, void *arg)
@@ -133,18 +137,16 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
 
     fg_ble_prepare_sync_sem();
 
-    portENTER_CRITICAL(&s_ble.mux);
-    memset(s_ble.hashes, 0, sizeof(s_ble.hashes));
-    s_ble.adv_count = 0U;
-    s_ble.uniq_count = 0U;
-    s_ble.rssi_min = 127;
-    s_ble.rssi_max = -128;
-    s_ble.rssi_sum = 0;
-    s_ble.rssi_count = 0U;
-    portEXIT_CRITICAL(&s_ble.mux);
+    ble_rx_accum_t accum;
+    memset(&accum, 0, sizeof(accum));
+    portMUX_INITIALIZE(&accum.mux);
+    accum.rssi_min = 127;
+    accum.rssi_max = -128;
+    s_ble = &accum;
 
     esp_err_t res = nimble_port_init();
     if (res != ESP_OK) {
+        s_ble = NULL;
         out->step = "nimble_init";
         out->err = res;
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
@@ -158,6 +160,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
         (void)nimble_port_stop();
         vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
+        s_ble = NULL;
         out->guard = radio_hal_check_guard(true);
         out->step = "ble_sync_timeout";
         out->err = ESP_ERR_TIMEOUT;
@@ -177,6 +180,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
         (void)nimble_port_stop();
         vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
+        s_ble = NULL;
         out->guard = radio_hal_check_guard(true);
         out->step = "ble_gap_disc";
         out->err = ESP_FAIL;
@@ -191,15 +195,14 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     (void)nimble_port_stop();
     vTaskDelay(pdMS_TO_TICKS(10));
     (void)nimble_port_deinit();
+    s_ble = NULL;
 
-    portENTER_CRITICAL(&s_ble.mux);
-    out->adv_count = s_ble.adv_count;
-    out->unique_addr_count = s_ble.uniq_count;
-    out->rssi_min = (s_ble.rssi_count > 0U) ? s_ble.rssi_min : 0;
-    out->rssi_max = (s_ble.rssi_count > 0U) ? s_ble.rssi_max : 0;
-    out->rssi_sum = s_ble.rssi_sum;
-    out->rssi_count = s_ble.rssi_count;
-    portEXIT_CRITICAL(&s_ble.mux);
+    out->adv_count = accum.adv_count;
+    out->unique_addr_count = accum.uniq_count;
+    out->rssi_min = (accum.rssi_count > 0U) ? accum.rssi_min : 0;
+    out->rssi_max = (accum.rssi_count > 0U) ? accum.rssi_max : 0;
+    out->rssi_sum = accum.rssi_sum;
+    out->rssi_count = accum.rssi_count;
 
     out->guard = radio_hal_check_guard(true);
     out->step = "ok";
@@ -220,13 +223,16 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     out->enabled = true;
     out->duration_ms = duration_ms;
     out->step = "validate";
+    out->stop_reason = "fault";
 
     if (duration_ms < 100U || duration_ms > 5000U) {
         out->err = ESP_ERR_INVALID_ARG;
         return out->err;
     }
+    fg_tx_gate_clear_cancel();
     if (!fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV)) {
         out->step = "tx_gate";
+        out->stop_reason = "tx_gate";
         out->err = ESP_ERR_INVALID_STATE;
         out->guard = radio_hal_check_guard(true);
         return out->err;
@@ -236,6 +242,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     esp_err_t err = radio_hal_acquire(RADIO_OWNER_BLE_RX, &lease_id, "UBLE_ADV");
     if (err != ESP_OK) {
         out->step = "hal_acquire";
+        out->stop_reason = "fault";
         out->err = err;
         return err;
     }
@@ -246,6 +253,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     esp_err_t res = nimble_port_init();
     if (res != ESP_OK) {
         out->step = "nimble_init";
+        out->stop_reason = "fault";
         out->err = res;
         fg_tx_gate_disarm("fault");
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
@@ -261,6 +269,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         (void)nimble_port_deinit();
         out->guard = radio_hal_check_guard(true);
         out->step = "ble_sync_timeout";
+        out->stop_reason = "timeout";
         out->err = ESP_ERR_TIMEOUT;
         fg_tx_gate_disarm("fault");
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
@@ -275,19 +284,22 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         (void)nimble_port_deinit();
         out->guard = radio_hal_check_guard(true);
         out->step = "tx_power";
+        out->stop_reason = "tx_power_fault";
         out->err = perr;
-        fg_tx_gate_disarm("fault");
+        fg_tx_gate_disarm("tx_power_fault");
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
         return out->err;
     }
     out->ble_pwr_dbm = actual_pwr;
 
-    if (!fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV)) {
+    const char *gate_reason = NULL;
+    if (!fg_tx_gate_poll_active(FG_TX_SCOPE_BLE_ADV, &gate_reason)) {
         (void)nimble_port_stop();
         vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
         out->guard = radio_hal_check_guard(true);
         out->step = "tx_gate";
+        out->stop_reason = gate_reason ? gate_reason : "tx_gate";
         out->err = ESP_ERR_INVALID_STATE;
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
         return out->err;
@@ -308,6 +320,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         (void)nimble_port_deinit();
         out->guard = radio_hal_check_guard(true);
         out->step = "adv_set_fields";
+        out->stop_reason = "fault";
         out->err = ESP_FAIL;
         fg_tx_gate_disarm("fault");
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
@@ -328,13 +341,28 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         (void)nimble_port_deinit();
         out->guard = radio_hal_check_guard(true);
         out->step = "adv_start";
+        out->stop_reason = "fault";
         out->err = ESP_FAIL;
         fg_tx_gate_disarm("fault");
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
         return out->err;
     }
 
-    vTaskDelay(pdMS_TO_TICKS(duration_ms + 50U));
+    /* Continuously verify TX authorization, lease expiry, and cancel requests. */
+    const char *stop_reason = "completed";
+    const char *final_step = "ok";
+    esp_err_t final_err = ESP_OK;
+    int64_t deadline_us = t0 + (int64_t)duration_ms * 1000LL;
+    while (esp_timer_get_time() < deadline_us) {
+        if (!fg_tx_gate_poll_active(FG_TX_SCOPE_BLE_ADV, &gate_reason)) {
+            stop_reason = gate_reason ? gate_reason : "disarmed";
+            final_step = stop_reason;
+            final_err = ESP_ERR_INVALID_STATE;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+
     (void)ble_gap_adv_stop();
     out->elapsed_us = esp_timer_get_time() - t0;
 
@@ -343,11 +371,12 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     (void)nimble_port_deinit();
 
     out->guard = radio_hal_check_guard(true);
-    out->step = "ok";
-    out->err = ESP_OK;
-    out->ok = true;
-    (void)radio_hal_release(RADIO_OWNER_BLE_RX, true, "ok");
-    return ESP_OK;
+    out->step = final_step;
+    out->stop_reason = stop_reason;
+    out->err = final_err;
+    out->ok = (final_err == ESP_OK);
+    (void)radio_hal_release(RADIO_OWNER_BLE_RX, out->ok, final_step);
+    return final_err;
 }
 
 #else
@@ -359,6 +388,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         out->enabled = true;
         out->duration_ms = duration_ms;
         out->step = "tx_disabled";
+        out->stop_reason = "build_disabled";
         out->err = ESP_ERR_NOT_SUPPORTED;
         out->guard = radio_hal_check_guard(true);
     }
@@ -394,6 +424,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         out->enabled = false;
         out->duration_ms = duration_ms;
         out->step = "ble_disabled_mem_guard";
+        out->stop_reason = "build_disabled";
         out->err = ESP_ERR_NOT_SUPPORTED;
         out->guard = radio_hal_check_guard(true);
     }

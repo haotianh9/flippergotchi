@@ -3,7 +3,8 @@
  *
  * Wi-Fi uses quarter-dBm units (MIN=8 [2.0 dBm], DEFAULT=8, CAP=34 [8.5 dBm]).
  * BLE uses dBm units (MIN=-12, DEFAULT=-9, CAP=0), mapped to ESP_PWR_LVL_N12..N0.
- * Fail-closed: if readback exceeds CAP, apply returns ESP_FAIL.
+ * Fail-closed: if set fails or readback exceeds CAP or requested setting,
+ * apply clears applied state and returns error immediately.
  * sdr_calibrated is always false (SDR gain steps are uncalibrated DAC indices).
  *
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
@@ -45,15 +46,21 @@ typedef struct {
     bool ble_high_rejected;
     bool ble_low_rejected;
     bool sdr_uncalibrated_ok;
+    bool cap_exceed_rejected;
+    bool conn_fail_closed;
 } fg_tx_power_selftest_t;
 
 esp_err_t fg_tx_power_set_wifi_qdbm(int8_t qdbm);
 esp_err_t fg_tx_power_set_ble_dbm(int8_t dbm);
 void fg_tx_power_get_status(fg_tx_power_status_t *out);
 
+bool fg_tx_power_verify_wifi_readback(int8_t req_qdbm, int8_t got_qdbm);
+bool fg_tx_power_verify_ble_readback(int8_t req_dbm, int8_t got_dbm);
+
 esp_err_t fg_tx_power_apply_wifi(int8_t *actual_qdbm_out);
 esp_err_t fg_tx_power_apply_ble(int8_t *actual_dbm_out);
 esp_err_t fg_tx_power_apply_ble_conn(int8_t *actual_dbm_out);
+esp_err_t fg_tx_power_apply_ble_conn_handle(uint16_t conn_handle, int8_t *actual_dbm_out);
 
 bool fg_tx_power_selftest(fg_tx_power_selftest_t *out);
 
