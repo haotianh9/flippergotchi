@@ -35,7 +35,7 @@ typedef struct {
     uint32_t rssi_count;
 } ble_rx_accum_t;
 
-static ble_rx_accum_t s_ble = {.mux = portMUX_INITIALIZER_UNLOCKED};
+static ble_rx_accum_t *s_ble = NULL;
 SemaphoreHandle_t fg_ble_sync_sem = NULL;
 static StaticSemaphore_t s_sync_buf;
 uint8_t fg_ble_own_addr_type = 0U;
@@ -52,22 +52,26 @@ static uint32_t hash_addr(const uint8_t addr[6])
 
 static void record_adv(const uint8_t addr[6], int8_t rssi)
 {
+    ble_rx_accum_t *ble = s_ble;
+    if (ble == NULL) {
+        return;
+    }
     uint32_t h = hash_addr(addr);
-    portENTER_CRITICAL(&s_ble.mux);
-    s_ble.adv_count++;
+    portENTER_CRITICAL(&ble->mux);
+    ble->adv_count++;
     for (uint32_t i = 0U; i < BLE_RX_HASH_SLOTS; i++) {
-        if (s_ble.hashes[i] == h) break;
-        if (s_ble.hashes[i] == 0U) {
-            s_ble.hashes[i] = h;
-            s_ble.uniq_count++;
+        if (ble->hashes[i] == h) break;
+        if (ble->hashes[i] == 0U) {
+            ble->hashes[i] = h;
+            ble->uniq_count++;
             break;
         }
     }
-    if (rssi < s_ble.rssi_min) s_ble.rssi_min = rssi;
-    if (rssi > s_ble.rssi_max) s_ble.rssi_max = rssi;
-    s_ble.rssi_sum += rssi;
-    s_ble.rssi_count++;
-    portEXIT_CRITICAL(&s_ble.mux);
+    if (rssi < ble->rssi_min) ble->rssi_min = rssi;
+    if (rssi > ble->rssi_max) ble->rssi_max = rssi;
+    ble->rssi_sum += rssi;
+    ble->rssi_count++;
+    portEXIT_CRITICAL(&ble->mux);
 }
 
 static int gap_event_cb(struct ble_gap_event *event, void *arg)
@@ -133,18 +137,16 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
 
     fg_ble_prepare_sync_sem();
 
-    portENTER_CRITICAL(&s_ble.mux);
-    memset(s_ble.hashes, 0, sizeof(s_ble.hashes));
-    s_ble.adv_count = 0U;
-    s_ble.uniq_count = 0U;
-    s_ble.rssi_min = 127;
-    s_ble.rssi_max = -128;
-    s_ble.rssi_sum = 0;
-    s_ble.rssi_count = 0U;
-    portEXIT_CRITICAL(&s_ble.mux);
+    ble_rx_accum_t accum;
+    memset(&accum, 0, sizeof(accum));
+    portMUX_INITIALIZE(&accum.mux);
+    accum.rssi_min = 127;
+    accum.rssi_max = -128;
+    s_ble = &accum;
 
     esp_err_t res = nimble_port_init();
     if (res != ESP_OK) {
+        s_ble = NULL;
         out->step = "nimble_init";
         out->err = res;
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
@@ -158,6 +160,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
         (void)nimble_port_stop();
         vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
+        s_ble = NULL;
         out->guard = radio_hal_check_guard(true);
         out->step = "ble_sync_timeout";
         out->err = ESP_ERR_TIMEOUT;
@@ -177,6 +180,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
         (void)nimble_port_stop();
         vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
+        s_ble = NULL;
         out->guard = radio_hal_check_guard(true);
         out->step = "ble_gap_disc";
         out->err = ESP_FAIL;
@@ -191,15 +195,14 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     (void)nimble_port_stop();
     vTaskDelay(pdMS_TO_TICKS(10));
     (void)nimble_port_deinit();
+    s_ble = NULL;
 
-    portENTER_CRITICAL(&s_ble.mux);
-    out->adv_count = s_ble.adv_count;
-    out->unique_addr_count = s_ble.uniq_count;
-    out->rssi_min = (s_ble.rssi_count > 0U) ? s_ble.rssi_min : 0;
-    out->rssi_max = (s_ble.rssi_count > 0U) ? s_ble.rssi_max : 0;
-    out->rssi_sum = s_ble.rssi_sum;
-    out->rssi_count = s_ble.rssi_count;
-    portEXIT_CRITICAL(&s_ble.mux);
+    out->adv_count = accum.adv_count;
+    out->unique_addr_count = accum.uniq_count;
+    out->rssi_min = (accum.rssi_count > 0U) ? accum.rssi_min : 0;
+    out->rssi_max = (accum.rssi_count > 0U) ? accum.rssi_max : 0;
+    out->rssi_sum = accum.rssi_sum;
+    out->rssi_count = accum.rssi_count;
 
     out->guard = radio_hal_check_guard(true);
     out->step = "ok";

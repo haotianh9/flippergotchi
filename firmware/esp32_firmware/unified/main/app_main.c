@@ -57,11 +57,13 @@
 #define CONSOLE_UART UART_NUM_0
 #define CONSOLE_BAUD 115200
 #define LINE_MAX_LEN 256U
+#define POLL_LINE_LEN 32U
 
 static uint32_t s_boot_id;
 static uint32_t s_uart_overflows;
-static char s_poll_line[LINE_MAX_LEN];
+static char s_poll_line[POLL_LINE_LEN];
 static size_t s_poll_pos;
+static bool s_poll_discard;
 
 static void uart_write_all(const void *data, size_t len, void *ctx)
 {
@@ -89,20 +91,27 @@ static bool uart_poll_stop(void *ctx)
             continue;
         }
         if (ch == '\n') {
+            bool disc = s_poll_discard;
             s_poll_line[s_poll_pos] = '\0';
             s_poll_pos = 0U;
-            if (strcmp(s_poll_line, "stopscan") == 0 ||
-                strcmp(s_poll_line, "csi -stop") == 0 ||
-                strcmp(s_poll_line, "fgradio stop") == 0 ||
-                strcmp(s_poll_line, "STOP") == 0) {
+            s_poll_discard = false;
+            if (!disc &&
+                (strcmp(s_poll_line, "stopscan") == 0 ||
+                 strcmp(s_poll_line, "csi -stop") == 0 ||
+                 strcmp(s_poll_line, "fgradio stop") == 0 ||
+                 strcmp(s_poll_line, "STOP") == 0)) {
                 return true;
             }
+            continue;
+        }
+        if (s_poll_discard) {
             continue;
         }
         if (s_poll_pos + 1U < sizeof(s_poll_line)) {
             s_poll_line[s_poll_pos++] = (char)ch;
         } else {
             s_poll_pos = 0U;
+            s_poll_discard = true;
             s_uart_overflows++;
         }
     }
@@ -118,8 +127,13 @@ static bool uart_poll_tx_cancel(void *ctx, const char **reason_out)
             continue;
         }
         if (ch == '\n') {
+            bool disc = s_poll_discard;
             s_poll_line[s_poll_pos] = '\0';
             s_poll_pos = 0U;
+            s_poll_discard = false;
+            if (disc) {
+                continue;
+            }
             char *p = s_poll_line;
             while (*p == ' ' || *p == '\t') p++;
             size_t n = strlen(p);
@@ -136,10 +150,14 @@ static bool uart_poll_tx_cancel(void *ctx, const char **reason_out)
             }
             continue;
         }
+        if (s_poll_discard) {
+            continue;
+        }
         if (s_poll_pos + 1U < sizeof(s_poll_line)) {
             s_poll_line[s_poll_pos++] = (char)ch;
         } else {
             s_poll_pos = 0U;
+            s_poll_discard = true;
             s_uart_overflows++;
         }
     }
