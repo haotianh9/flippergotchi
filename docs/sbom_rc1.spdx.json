@@ -1,0 +1,928 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "FlipperGotchi-unified-rc1-1-SBOM",
+  "documentNamespace": "https://github.com/haotianh9/flippergotchi/spdx/unified-rc1-1",
+  "creationInfo": {
+    "created": "2026-12-27T00:00:00Z",
+    "creators": [
+      "Tool: FlipperGotchi-generate_release_sbom.py-1.0",
+      "Person: Haotian Hang"
+    ],
+    "licenseListVersion": "3.25",
+    "comment": "Machine-readable SPDX 2.3 SBOM for FlipperGotchi 1.0.0-alpha.1 (unified-rc1-1). Records pinned SDK/toolchain/library inputs and open licensing gates (see THIRD_PARTY_NOTICES.md). Not a legal clearance certificate."
+  },
+  "documentDescribes": [
+    "SPDXRef-FlipperGotchi-S3-PublicUnified",
+    "SPDXRef-FlipperGotchi-S3-RxOnly",
+    "SPDXRef-FlipperGotchi-FlipperFAP-Release",
+    "SPDXRef-FlipperGotchi-HostTools"
+  ],
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "name": "flippergotchi-s3-public-unified",
+      "versionInfo": "1.0.0-alpha.1+unified-rc1-1",
+      "downloadLocation": "https://github.com/haotianh9/flippergotchi",
+      "filesAnalyzed": false,
+      "supplier": "Person: Haotian Hang",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "LicenseRef-MITNC-1.0",
+      "copyrightText": "Copyright (c) 2026 Haotian Hang",
+      "comment": "Primary ESP32-S3 unified firmware (public_unified profile, boots DISARMED, FG_LAB_TX_ENABLE=y, FG_LAB_SDR_TX_ENABLE=n, source commit 98fb62aa6d013327a3e38c8cce539f27adba461a). All linked ESP-IDF v6.1.1 libraries are permissive (Apache-2.0/MIT/BSD/GCC-exception-3.1); distribution clearance gated on sdr_rx provenance review.",
+      "licenseComments": "NOASSERTION pending Maintainer Licensing Decision Gate (THIRD_PARTY_NOTICES.md): sdr_rx.c acknowledges hardware register/ROM findings from esp-sdr (GPL-3.0-or-later) and NoModem (AGPL-3.0-or-later). If sdr_rx is determined to be a copyleft derivative, LicenseRef-MITNC-1.0 Section 2 is incompatible and requires relicensing or omission."
+    },
+    {
+      "SPDXID": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "name": "flippergotchi-s3-rx-only",
+      "versionInfo": "1.0.0-alpha.1+unified-rc1-1",
+      "downloadLocation": "https://github.com/haotianh9/flippergotchi",
+      "filesAnalyzed": false,
+      "supplier": "Person: Haotian Hang",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "LicenseRef-MITNC-1.0",
+      "copyrightText": "Copyright (c) 2026 Haotian Hang",
+      "comment": "Optional compile-time receive-only ESP32-S3 unified firmware (rx_only profile, 0 TX symbols enforced by no_tx.cmake, source commit 98fb62aa6d013327a3e38c8cce539f27adba461a).",
+      "licenseComments": "NOASSERTION pending the same sdr_rx provenance review as public_unified (sdr_rx.c is compiled in rx_only for passive spectrum/IQ capture)."
+    },
+    {
+      "SPDXID": "SPDXRef-FlipperGotchi-FlipperFAP-Release",
+      "name": "flippergotchi-fap-release",
+      "versionInfo": "1.0.0-alpha.1+unified-rc1-1",
+      "downloadLocation": "https://github.com/haotianh9/flippergotchi",
+      "filesAnalyzed": false,
+      "supplier": "Person: Haotian Hang",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "LicenseRef-MITNC-1.0",
+      "copyrightText": "Copyright (c) 2026 Haotian Hang",
+      "comment": "Flipper Zero external application (flippergotchi.fap, release profile, Target f7, API 87.1, source commit 98fb62aa6d013327a3e38c8cce539f27adba461a). Relocatable ARM ELF dynamically resolving 148 Furi/HAL/GUI/Storage symbols against GPL-3.0 Flipper firmware.",
+      "licenseComments": "CRITICAL COMPATIBILITY GATE (THIRD_PARTY_NOTICES.md): Flipper Zero Firmware SDK is GPL-3.0-or-later with no linking exception. Dynamic in-address-space linkage against GPL-3.0 Furi APIs is widely interpreted as creating a combined/derivative work incompatible with LicenseRef-MITNC-1.0 Section 2 (GPL-3.0 sections 7 & 10). Owner must elect GPL-3.0-or-later for firmware/flipper_app/ or omit prebuilt FAP until legal clearance."
+    },
+    {
+      "SPDXID": "SPDXRef-FlipperGotchi-HostTools",
+      "name": "flippergotchi-host-tools",
+      "versionInfo": "1.0.0-alpha.1+unified-rc1-1",
+      "downloadLocation": "https://github.com/haotianh9/flippergotchi",
+      "filesAnalyzed": false,
+      "supplier": "Person: Haotian Hang",
+      "licenseConcluded": "LicenseRef-MITNC-1.0",
+      "licenseDeclared": "LicenseRef-MITNC-1.0",
+      "copyrightText": "Copyright (c) 2026 Haotian Hang",
+      "comment": "Original host Python CLI tools, analysis suite, and regression tests (tools/, analysis/, tests/, source commit 98fb62aa6d013327a3e38c8cce539f27adba461a). Uses permissive runtime dependencies (Python stdlib + pyserial BSD-3-Clause); external GPL tools (esptool, ufbt, tshark) are separate optional CLI executables."
+    },
+    {
+      "SPDXID": "SPDXRef-FG-S3-CleanRoom-Core",
+      "name": "flippergotchi-s3-core-components",
+      "versionInfo": "unified-rc1-1",
+      "downloadLocation": "https://github.com/haotianh9/flippergotchi",
+      "filesAnalyzed": false,
+      "supplier": "Person: Haotian Hang",
+      "licenseConcluded": "LicenseRef-MITNC-1.0",
+      "licenseDeclared": "LicenseRef-MITNC-1.0",
+      "copyrightText": "Copyright (c) 2026 Haotian Hang",
+      "comment": "Original FlipperGotchi S3 components: main/app_main.c, radio_hal, radio_kernel, observation, dsp, safety (fg_tx_gate/fg_tx_power), wifi_rx, ble_rx, flipper_compat, cell_abi, cell_pss (3GPP TS 36.211/36.212), nr_sync (3GPP TS 38.211/38.212)."
+    },
+    {
+      "SPDXID": "SPDXRef-FG-S3-SDR-Adapter",
+      "name": "flippergotchi-s3-sdr-rx-adapter",
+      "versionInfo": "unified-rc1-1",
+      "downloadLocation": "https://github.com/haotianh9/flippergotchi",
+      "filesAnalyzed": false,
+      "supplier": "Person: Haotian Hang",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "LicenseRef-MITNC-1.0",
+      "copyrightText": "Copyright (c) 2026 Haotian Hang",
+      "comment": "components/sdr_rx/{sdr_rx.c,include/sdr_rx.h,radio_guard.ld}. Uses ESP32-S3 MAC dump registers and ROM/librftest symbols documented by ESPARGOS/esp-sdr (GPL-3.0-or-later) and NoModem (AGPL-3.0-or-later). sdr_tx.c is compile-time disabled in public_unified and rx_only.",
+      "licenseComments": "RED-GATE provenance review open; see THIRD_PARTY_NOTICES.md."
+    },
+    {
+      "SPDXID": "SPDXRef-ESP-IDF",
+      "name": "esp-idf",
+      "versionInfo": "6.1.1",
+      "downloadLocation": "https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright (c) Espressif Systems (Shanghai) CO LTD",
+      "comment": "Pinned ESP-IDF v6.1.1 (commit 051e4c4eb20346e043cdd47bc388fde75ff8af63) core drivers, HAL, SOC, NVS, bootloader_support, esp_event, esp_timer, esp_netif, esp_wifi/esp_phy wrappers.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:github/espressif/esp-idf@v6.1.1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Apache-Mynewt-NimBLE",
+      "name": "apache-mynewt-nimble",
+      "versionInfo": "1.6.0",
+      "downloadLocation": "https://github.com/espressif/esp-nimble/tree/544bb668add673bc8ab66877773cfa86067df1ea",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright (c) The Apache Software Foundation; Espressif Systems",
+      "comment": "BLE 5.0 host stack (Observer-only in rx_only; Observer+Broadcaster+Peripheral+Central+GATT+Security in public_unified).",
+      "externalRefs": [
+        {
+          "referenceCategory": "SECURITY",
+          "referenceType": "cpe23Type",
+          "referenceLocator": "cpe:2.3:a:apache:nimble:1.6.0:*:*:*:*:*:*:*"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-lwIP",
+      "name": "lwip",
+      "versionInfo": "2.2.0",
+      "downloadLocation": "https://github.com/espressif/esp-lwip/tree/c6f2f878e7b0f86033214b85547d579be43351e3",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright (c) 2001-2004 Swedish Institute of Computer Science; lwIP Project",
+      "comment": "Lightweight TCP/IP stack in ESP-IDF build_components (used for local SoftAP/STA lab socket exchange).",
+      "externalRefs": [
+        {
+          "referenceCategory": "SECURITY",
+          "referenceType": "cpe23Type",
+          "referenceLocator": "cpe:2.3:a:lwip_project:lwip:2.2.0:*:*:*:*:*:*:*"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-MbedTLS",
+      "name": "mbedtls",
+      "versionInfo": "4.1.1",
+      "downloadLocation": "https://github.com/Mbed-TLS/mbedtls/tree/ce3f3485a121c100f58f36d700cb35b060f6e866",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0 OR GPL-2.0-or-later",
+      "copyrightText": "Copyright (c) The Mbed TLS Contributors",
+      "comment": "Dual-licensed Apache-2.0 OR GPL-2.0-or-later; Apache-2.0 option elected for FlipperGotchi S3 distribution.",
+      "externalRefs": [
+        {
+          "referenceCategory": "SECURITY",
+          "referenceType": "cpe23Type",
+          "referenceLocator": "cpe:2.3:a:trustedfirmware:mbed_tls:4.1.1:*:*:*:*:*:*:*"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-TF-PSA-Crypto",
+      "name": "tf-psa-crypto",
+      "versionInfo": "1.1.1",
+      "downloadLocation": "https://github.com/Mbed-TLS/TF-PSA-Crypto",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0 OR GPL-2.0-or-later",
+      "copyrightText": "Copyright (c) The Mbed TLS Contributors",
+      "comment": "PSA Cryptography library (libtfpsacrypto.a) bundled inside Mbed TLS 4.1.1; Apache-2.0 option elected.",
+      "externalRefs": [
+        {
+          "referenceCategory": "SECURITY",
+          "referenceType": "cpe23Type",
+          "referenceLocator": "cpe:2.3:a:trustedfirmware:tf-psa-crypto:1.1.1:*:*:*:*:*:*:*"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-FreeRTOS-Kernel",
+      "name": "freertos-kernel",
+      "versionInfo": "10.5.1",
+      "downloadLocation": "https://github.com/FreeRTOS/FreeRTOS-Kernel",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) Amazon.com, Inc. or its affiliates",
+      "comment": "FreeRTOS SMP kernel with Espressif dual-core ESP32-S3 port.",
+      "externalRefs": [
+        {
+          "referenceCategory": "SECURITY",
+          "referenceType": "cpe23Type",
+          "referenceLocator": "cpe:2.3:o:amazon:freertos:10.5.1:*:*:*:*:*:*:*"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-wpa-supplicant",
+      "name": "wpa_supplicant",
+      "versionInfo": "2.10",
+      "downloadLocation": "https://w1.fi/wpa_supplicant/",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright (c) 2002-2022 Jouni Malinen and contributors",
+      "comment": "Espressif fork of wpa_supplicant 2.10 (BSD-only since Feb 2012; linked as libwpa_supplicant.a).",
+      "externalRefs": [
+        {
+          "referenceCategory": "SECURITY",
+          "referenceType": "cpe23Type",
+          "referenceLocator": "cpe:2.3:a:w1.fi:wpa_supplicant:2.10:*:*:*:*:*:*:*"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-picolibc",
+      "name": "picolibc",
+      "versionInfo": "1.8.10",
+      "downloadLocation": "https://keithp.com/git/picolibc",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright (c) 2019 Keith Packard; The Newlib Project",
+      "comment": "Active C standard library in ESP-IDF v6.1.1 RC1 builds (CONFIG_LIBC_PICOLIBC=y)."
+    },
+    {
+      "SPDXID": "SPDXRef-newlib",
+      "name": "newlib",
+      "versionInfo": "4.5.0",
+      "downloadLocation": "https://sourceware.org/newlib/",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright (c) Red Hat Incorporated and contributors",
+      "comment": "Alternative C library shipped in ESP-IDF esp_libc (inactive when CONFIG_LIBC_PICOLIBC=y; listed for completeness).",
+      "externalRefs": [
+        {
+          "referenceCategory": "SECURITY",
+          "referenceType": "cpe23Type",
+          "referenceLocator": "cpe:2.3:a:newlib_project:newlib:4.5.0:*:*:*:*:*:*:*"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-TLSF",
+      "name": "tlsf",
+      "versionInfo": "2867f688",
+      "downloadLocation": "https://github.com/espressif/tlsf/tree/2867f6883a12920b1969ff9624c0ab0e4185c2ce",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright (c) 2006-2016 Matthew Conte",
+      "comment": "Two-Level Segregated Fit heap allocator linked via libheap.a."
+    },
+    {
+      "SPDXID": "SPDXRef-ESP-WiFi-Lib",
+      "name": "esp32-wifi-lib",
+      "versionInfo": "ec08f0ce",
+      "downloadLocation": "https://github.com/espressif/esp32-wifi-lib/tree/ec08f0cee472c46e9e9c2c5f8180f74653e8c2dd",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright (c) Espressif Systems (Shanghai) CO LTD",
+      "comment": "Precompiled ESP32-S3 Wi-Fi archives (libcore.a, libespnow.a, libmesh.a, libnet80211.a, libpp.a, libsmartconfig.a, libwapi.a)."
+    },
+    {
+      "SPDXID": "SPDXRef-ESP-PHY-Lib",
+      "name": "esp-phy-lib",
+      "versionInfo": "20f1db05",
+      "downloadLocation": "https://github.com/espressif/esp-phy-lib/tree/20f1db053a0e6cb9f1c09d255c43bf42483041d0",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright (c) Espressif Systems (Shanghai) CO LTD",
+      "comment": "Precompiled ESP32-S3 PHY/RF calibration archives (libphy.a, libbtbb.a, libbttestmode.a, librftest.a)."
+    },
+    {
+      "SPDXID": "SPDXRef-ESP-Coex-Lib",
+      "name": "esp-coex-lib",
+      "versionInfo": "c758e7b5",
+      "downloadLocation": "https://github.com/espressif/esp-coex-lib/tree/c758e7b56e0fa22177a0539796e1df59978dc322",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright (c) Espressif Systems (Shanghai) CO LTD",
+      "comment": "Precompiled ESP32-S3 Wi-Fi/BLE coexistence archive (libcoexist.a)."
+    },
+    {
+      "SPDXID": "SPDXRef-ESP-BT-Controller-Lib",
+      "name": "esp32c3-bt-lib",
+      "versionInfo": "0a08c4b3",
+      "downloadLocation": "https://github.com/espressif/esp32c3-bt-lib/tree/0a08c4b32f3666003080b662a1a61794da24ff0f",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright (c) 2021 Espressif Systems (Shanghai) CO LTD",
+      "comment": "Precompiled ESP32-S3 BLE link-layer controller archive (libbtdm_app.a)."
+    },
+    {
+      "SPDXID": "SPDXRef-ESP-ROM-Headers",
+      "name": "esp-rom-headers",
+      "versionInfo": "6.1.1",
+      "downloadLocation": "https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63/components/esp_rom",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright (c) 2010-2025 Espressif Systems (Shanghai) CO LTD",
+      "comment": "ESP32-S3 ROM header declarations and linker scripts referencing on-chip mask ROM symbols."
+    },
+    {
+      "SPDXID": "SPDXRef-Xtensa-HAL",
+      "name": "xtensa-hal",
+      "versionInfo": "6.1.1",
+      "downloadLocation": "https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63/components/xtensa",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "MIT AND Apache-2.0",
+      "licenseDeclared": "MIT AND Apache-2.0",
+      "copyrightText": "Copyright (c) 2015-2019 Cadence Design Systems, Inc.; Espressif Systems",
+      "comment": "Xtensa LX7 architecture HAL headers and libxt_hal.a."
+    },
+    {
+      "SPDXID": "SPDXRef-libgcc-Xtensa",
+      "name": "xtensa-esp-elf-libgcc",
+      "versionInfo": "esp-15.2.0_20251204",
+      "downloadLocation": "https://github.com/espressif/crosstool-NG/releases/tag/esp-15.2.0_20251204",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "licenseDeclared": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "copyrightText": "Copyright (c) Free Software Foundation, Inc.",
+      "comment": "GCC runtime support library (libgcc.a); GCC Runtime Library Exception 3.1 permits linking into non-GPL firmware."
+    },
+    {
+      "SPDXID": "SPDXRef-micro-ecc",
+      "name": "micro-ecc",
+      "versionInfo": "1.1",
+      "downloadLocation": "https://github.com/kmackay/micro-ecc/tree/24c60e243580c7868f4334a1ba3123481fe1aa48",
+      "filesAnalyzed": false,
+      "supplier": "Person: Kenneth MacKay",
+      "licenseConcluded": "BSD-2-Clause",
+      "licenseDeclared": "BSD-2-Clause",
+      "copyrightText": "Copyright (c) 2014 Kenneth MacKay",
+      "comment": "ESP-IDF bootloader subproject component (ECDSA support if enabled in bootloader)."
+    },
+    {
+      "SPDXID": "SPDXRef-FlipperZero-SDK",
+      "name": "flipperzero-firmware-sdk",
+      "versionInfo": "1.4.3-api-87.1",
+      "downloadLocation": "https://github.com/flipperdevices/flipperzero-firmware/releases/tag/1.4.3",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Flipper Devices Inc.",
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseDeclared": "GPL-3.0-or-later",
+      "copyrightText": "Copyright (c) Flipper Devices Inc. and contributors",
+      "comment": "Flipper Zero target f7 (release channel) SDK headers and api_symbols.csv (API 87.1); vendor reference pin e459e2d939db7f292d7dcfe6935b8fb2641409e3. GPL-3.0-or-later with no linking exception.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:github/flipperdevices/flipperzero-firmware@1.4.3"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-uFBT",
+      "name": "ufbt",
+      "versionInfo": "0.2.6",
+      "downloadLocation": "https://pypi.org/project/ufbt/0.2.6/",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Flipper Devices Inc.",
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseDeclared": "GPL-3.0-or-later",
+      "copyrightText": "Copyright (c) Flipper Devices Inc.",
+      "comment": "Micro Flipper Build Tool used to compile flippergotchi.fap (build tool only; not linked into output).",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/ufbt@0.2.6"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Python-Runtime",
+      "name": "python",
+      "versionInfo": "3.13",
+      "downloadLocation": "https://www.python.org/downloads/",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Python Software Foundation",
+      "licenseConcluded": "PSF-2.0",
+      "licenseDeclared": "PSF-2.0",
+      "copyrightText": "Copyright (c) Python Software Foundation",
+      "comment": "Host Python interpreter required to run tools/, analysis/, and tests/."
+    },
+    {
+      "SPDXID": "SPDXRef-PyPI-pyserial",
+      "name": "pyserial",
+      "versionInfo": "3.5",
+      "downloadLocation": "https://pypi.org/project/pyserial/3.5/",
+      "filesAnalyzed": false,
+      "supplier": "Person: Chris Liechti",
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright (c) 2001-2020 Chris Liechti",
+      "comment": "Host serial/USB-CDC communication library used by live runner, stream capture, and bridge tools.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pyserial@3.5"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-PyPI-esptool",
+      "name": "esptool",
+      "versionInfo": "5.2.0",
+      "downloadLocation": "https://pypi.org/project/esptool/5.2.0/",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Espressif Systems (Shanghai) CO LTD",
+      "licenseConcluded": "GPL-2.0-or-later",
+      "licenseDeclared": "GPL-2.0-or-later",
+      "copyrightText": "Copyright (c) Espressif Systems (Shanghai) CO LTD and contributors",
+      "comment": "External standalone flashing CLI invoked as a separate process; NOT bundled inside FlipperGotchi source archives.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/esptool@5.2.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-PyPI-PyYAML",
+      "name": "PyYAML",
+      "versionInfo": "6.0.3",
+      "downloadLocation": "https://pypi.org/project/PyYAML/6.0.3/",
+      "filesAnalyzed": false,
+      "supplier": "Organization: YAML Project",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2017-2021 Ingy dot Net; 2006-2016 Kirill Simonov",
+      "comment": "Optional YAML parser available in host/IDF environment.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pyyaml@6.0.3"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-PyPI-bleak",
+      "name": "bleak",
+      "versionInfo": "0.22+",
+      "downloadLocation": "https://pypi.org/project/bleak/",
+      "filesAnalyzed": false,
+      "supplier": "Person: Henrik Blidh",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) Henrik Blidh",
+      "comment": "Optional cross-platform BLE GATT Central driver used by tools/ble_gatt_peer_test.py.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/bleak"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-PyPI-cryptography",
+      "name": "cryptography",
+      "versionInfo": "48.0.0",
+      "downloadLocation": "https://pypi.org/project/cryptography/48.0.0/",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Python Cryptographic Authority",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0 OR BSD-3-Clause",
+      "copyrightText": "Copyright (c) Individual contributors / PyCA",
+      "comment": "Optional benchmark dependency in analysis/bench_pmk.py.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/cryptography@48.0.0"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-PyPI-pyshark",
+      "name": "pyshark",
+      "versionInfo": "0.6+",
+      "downloadLocation": "https://pypi.org/project/pyshark/",
+      "filesAnalyzed": false,
+      "supplier": "Person: KimiNewt",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2013 KimiNewt",
+      "comment": "Optional offline PCAP inspector in analysis/inspect_wireshark.py (invokes external tshark / GPL-2.0-or-later).",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pyshark"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-PyPI-passlib",
+      "name": "passlib",
+      "versionInfo": "1.7.4",
+      "downloadLocation": "https://pypi.org/project/passlib/",
+      "filesAnalyzed": false,
+      "supplier": "Organization: Assurance Technologies, LLC",
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright (c) 2008-2020 Assurance Technologies, LLC",
+      "comment": "Optional PBKDF2 benchmark dependency in analysis/bench_pmk.py.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/passlib"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Ref-ESP-SDR",
+      "name": "esp-sdr",
+      "versionInfo": "3ab3b65bb62f2d9427ee33c2c3b627427e729294",
+      "downloadLocation": "https://github.com/ESPARGOS/esp-sdr/tree/3ab3b65bb62f2d9427ee33c2c3b627427e729294",
+      "filesAnalyzed": false,
+      "supplier": "Organization: ESPARGOS",
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseDeclared": "GPL-3.0-or-later",
+      "copyrightText": "Copyright (c) ESPARGOS contributors",
+      "comment": "REFERENCE ONLY (uninitialized submodule). Hardware register/ROM findings acknowledged in sdr_rx.c; RED-GATE provenance review required before public S3 distribution."
+    },
+    {
+      "SPDXID": "SPDXRef-Ref-NoModem",
+      "name": "NoModem",
+      "versionInfo": "c47d28d62d4e1b0a96826e987c8fd857d81acecb",
+      "downloadLocation": "https://github.com/jonathanmuller/NoModem/tree/c47d28d62d4e1b0a96826e987c8fd857d81acecb",
+      "filesAnalyzed": false,
+      "supplier": "Person: Jonathan Muller",
+      "licenseConcluded": "AGPL-3.0-or-later",
+      "licenseDeclared": "AGPL-3.0-or-later",
+      "copyrightText": "Copyright (c) Jonathan Muller",
+      "comment": "REFERENCE ONLY (uninitialized submodule). Hardware register/ROM findings acknowledged in sdr_rx.c; NOT linked. RED-GATE provenance review required."
+    },
+    {
+      "SPDXID": "SPDXRef-Ref-FlipperWiFiMarauder",
+      "name": "flipperzero-wifi-marauder",
+      "versionInfo": "13e93181f0d515fcb858cdec555cedc5364c45ea",
+      "downloadLocation": "https://github.com/0xchocolate/flipperzero-wifi-marauder/tree/13e93181f0d515fcb858cdec555cedc5364c45ea",
+      "filesAnalyzed": false,
+      "supplier": "Person: 0xchocolate",
+      "licenseConcluded": "GPL-3.0-or-later",
+      "licenseDeclared": "GPL-3.0-or-later",
+      "copyrightText": "Copyright (c) 0xchocolate and contributors",
+      "comment": "REFERENCE ONLY (uninitialized submodule). Historical UI/workflow inspiration; verify no copied code snippets remain in firmware/flipper_app/."
+    },
+    {
+      "SPDXID": "SPDXRef-Ref-ESP32Marauder",
+      "name": "ESP32Marauder",
+      "versionInfo": "d9197cf063cede379104ca8673c2d952d66575a3",
+      "downloadLocation": "https://github.com/justcallmekoko/ESP32Marauder/tree/d9197cf063cede379104ca8673c2d952d66575a3",
+      "filesAnalyzed": false,
+      "supplier": "Person: justcallmekoko",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) justcallmekoko",
+      "comment": "REFERENCE ONLY (uninitialized submodule). Legacy S2 command/behavior baseline; NOT linked into RC1-1 S3 unified firmware."
+    },
+    {
+      "SPDXID": "SPDXRef-Ref-newmodem",
+      "name": "newmodem",
+      "versionInfo": "68d3b533c653906fca58b8353e505f27dad5e092",
+      "downloadLocation": "https://github.com/HeroesLament/newmodem/tree/68d3b533c653906fca58b8353e505f27dad5e092",
+      "filesAnalyzed": false,
+      "supplier": "Person: HeroesLament",
+      "licenseConcluded": "MIT OR Apache-2.0",
+      "licenseDeclared": "MIT OR Apache-2.0",
+      "copyrightText": "Copyright (c) HeroesLament",
+      "comment": "REFERENCE ONLY (uninitialized submodule). 5G NR research reference; no Rust nrwave code linked in RC1-1."
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-HostTools"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-FlipperFAP-Release"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-S3-RxOnly"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-S3-PublicUnified"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-FG-S3-CleanRoom-Core"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-FG-S3-SDR-Adapter"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-FG-S3-CleanRoom-Core"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-FG-S3-SDR-Adapter"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-IDF"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-IDF"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Apache-Mynewt-NimBLE"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Apache-Mynewt-NimBLE"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-lwIP"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-lwIP"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-MbedTLS"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-MbedTLS"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-TF-PSA-Crypto"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-TF-PSA-Crypto"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-FreeRTOS-Kernel"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-FreeRTOS-Kernel"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-wpa-supplicant"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-wpa-supplicant"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-picolibc"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-picolibc"
+    },
+    {
+      "spdxElementId": "SPDXRef-newlib",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-S3-PublicUnified"
+    },
+    {
+      "spdxElementId": "SPDXRef-newlib",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-S3-RxOnly"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-TLSF"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-TLSF"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-WiFi-Lib"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-WiFi-Lib"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-PHY-Lib"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-PHY-Lib"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-Coex-Lib"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-Coex-Lib"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-BT-Controller-Lib"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-BT-Controller-Lib"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-ROM-Headers"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-ESP-ROM-Headers"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Xtensa-HAL"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-Xtensa-HAL"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-libgcc-Xtensa"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-RxOnly",
+      "relationshipType": "STATIC_LINK",
+      "relatedSpdxElement": "SPDXRef-libgcc-Xtensa"
+    },
+    {
+      "spdxElementId": "SPDXRef-micro-ecc",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-S3-PublicUnified"
+    },
+    {
+      "spdxElementId": "SPDXRef-micro-ecc",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-S3-RxOnly"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-FlipperFAP-Release",
+      "relationshipType": "DYNAMIC_LINK",
+      "relatedSpdxElement": "SPDXRef-FlipperZero-SDK"
+    },
+    {
+      "spdxElementId": "SPDXRef-uFBT",
+      "relationshipType": "BUILD_TOOL_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-FlipperFAP-Release"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-HostTools",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Python-Runtime"
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-HostTools",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-PyPI-pyserial"
+    },
+    {
+      "spdxElementId": "SPDXRef-PyPI-esptool",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-HostTools"
+    },
+    {
+      "spdxElementId": "SPDXRef-PyPI-PyYAML",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-HostTools"
+    },
+    {
+      "spdxElementId": "SPDXRef-PyPI-bleak",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-HostTools"
+    },
+    {
+      "spdxElementId": "SPDXRef-PyPI-cryptography",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-HostTools"
+    },
+    {
+      "spdxElementId": "SPDXRef-PyPI-pyshark",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-HostTools"
+    },
+    {
+      "spdxElementId": "SPDXRef-PyPI-passlib",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-FlipperGotchi-HostTools"
+    },
+    {
+      "spdxElementId": "SPDXRef-FG-S3-SDR-Adapter",
+      "relationshipType": "OTHER",
+      "relatedSpdxElement": "SPDXRef-Ref-ESP-SDR",
+      "comment": "Acknowledged hardware register/ROM findings reference (not linked); provenance review open."
+    },
+    {
+      "spdxElementId": "SPDXRef-FG-S3-SDR-Adapter",
+      "relationshipType": "OTHER",
+      "relatedSpdxElement": "SPDXRef-Ref-NoModem",
+      "comment": "Acknowledged hardware register/ROM findings reference (not linked); provenance review open."
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-FlipperFAP-Release",
+      "relationshipType": "OTHER",
+      "relatedSpdxElement": "SPDXRef-Ref-FlipperWiFiMarauder",
+      "comment": "Historical UI/workflow inspiration reference (not linked); verify zero copied code."
+    },
+    {
+      "spdxElementId": "SPDXRef-FlipperGotchi-S3-PublicUnified",
+      "relationshipType": "OTHER",
+      "relatedSpdxElement": "SPDXRef-Ref-ESP32Marauder",
+      "comment": "Historical S2 command/behavior baseline reference (not linked)."
+    },
+    {
+      "spdxElementId": "SPDXRef-FG-S3-CleanRoom-Core",
+      "relationshipType": "OTHER",
+      "relatedSpdxElement": "SPDXRef-Ref-newmodem",
+      "comment": "5G NR study reference (not linked)."
+    }
+  ],
+  "hasExtractedLicensingInfos": [
+    {
+      "licenseId": "LicenseRef-MITNC-1.0",
+      "name": "FlipperGotchi Source-Available License (MITNC-1.0; custom)",
+      "extractedText": "Custom non-OSI source-available license with Section 2 Excluded Party (Anthropic, PBC and affiliates) clause; scoped strictly to rights-cleared original FlipperGotchi material per Section 0. Canonical full text in repository root LICENSE (SHA-256: 6f9d422c274566ffd8395ada2b72d86a3c05d56c5158d18a7fb5de918cbb986a).",
+      "seeAlsos": [
+        "https://github.com/haotianh9/flippergotchi/blob/master/LICENSE"
+      ],
+      "comment": "Non-OSI source-available license; incompatible with GPL-3.0/AGPL-3.0 combined works."
+    }
+  ]
+}

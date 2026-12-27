@@ -1,106 +1,237 @@
-# Publication privacy — same-repository review
+# Publication Privacy, Metadata, and Git-History Audit (RC6)
 
-Status: initial audit and current-tree cleanup, **not cleared for public visibility**. Preserve this repository, its useful non-sensitive engineering history and scientific summaries. Do not create a replacement repository by default. Keep original raw research data locally at existing gitignored paths or in a protected local archive, not a public Git branch. Only Git's publication surface is being sanitized.
+> **RC6 GO/NO-GO STATUS (2026-12-27, HEAD `98fb62a`): NO-GO — Repository MUST remain Private.**
+>
+> Public visibility is blocked until the repository owner completes:
+> 1. Redacting the **2 real hardware MAC leaks** remaining in the current tree (`docs/rf_characterization_campaign.md:226` and `docs/sdr_lte_integration_plan.md:571`),
+> 2. Completing the **Credential-Rotation Checklist** (§4),
+> 3. Executing a **verified offline backup** + approved **`git-filter-repo` history rewrite** (§6),
+> 4. Completing the **GitHub-side Actions logs/artifacts/issues/cache cleanup** (§5), and
+> 5. Re-running `python tools/audit_release_privacy.py --history --fail-on-any-sensitive` on a fresh clean clone of the rewritten remote with `0` true-sensitive findings.
 
-## Verified findings
+Preserve this repository, its non-sensitive engineering history, and its scientific summaries. Do **not** create a replacement repository by default, and do **not** run destructive Git history rewrites without first completing and verifying an encrypted/protected offline backup. Keep all original raw research data locally in gitignored paths (`private/`, `experiments/`, `learning/`, `pentest/`) and protected offline storage — never in a public Git branch.
 
-- Pre-cleanup tree: 165 tracked experiment/learning `.log` or `.ndjson` files (about 3.04 MB), despite ignore rules. Sample logs include network identifiers. Remove the raw copies from the public-facing tree; retain reviewed aggregate results and manifests. The separately documented synthetic known-answer fixture is not classified as a real capture.
-- 19 private agent memory files and one temporary evidence map were tracked. Samples contain network identifier patterns and private workstation paths. They are outside the public product.
-- At review time one branch (`master`), no tags, no releases, no pull requests and two issues were visible. Issue text/comments were sampled by identifier-pattern checks; this does not prove clearance. The Actions artifact endpoint reported 216 artifacts. Review all available runs/logs and retained artifacts, including earlier builds, separately.
-- Original historical blobs still exist after a normal cleanup commit. Credential-only current-tree CI does not scan all history, file formats, network identifiers, personal data or GitHub-side surfaces. Do not mark RC6 complete.
+---
 
-## Second current-tree cleanup and deletion scope (2026-12-26)
+## 1. Reproducible RC6 Audit Summary (Read-Only Scan at `98fb62a`)
 
-A further tree inspection found 136 raw `start_debug.txt` files, two exported `active_targets.txt` files and one `router_speed_test.txt` file. The target exports contain actual primary/secondary SSID/BSSID fields and the speed-test export contains a real local target address. These are private operational data, not public examples. This cleanup removes all 139 copies from current HEAD and prevents accidental re-addition; manifests and scientific summaries are retained. The deleted bytes remain in old Git objects until the verified history rewrite.
+Audited read-only via `python tools/audit_release_privacy.py --history` (and cross-checked against `tools/audit_public_release.py` and `tools/check_no_secrets.py`). Raw secret/identifier values are **never** printed or written into reports.
 
-Permanent removal scope includes all real raw captures (including debug output, packet/handshake material, raw IQ), actual profile/target/speed-test exports, private agent diaries/temporary evidence maps, and legacy scratch `out/`/temporary capture artifacts. Preserve synthetic fixtures only when independently identified as synthetic. For useful source/docs/JSON/SVG reports, remove actual identifiers, credentials, private paths and identifying metadata rather than deleting numerical evidence; keep standard example identifiers and generic field names distinct. The expanded scanner emits only categories, counts and optional current path indices to CI; the local JSON inventory supplies paths for private review. It does not publish matched values.
+### 1.1 Current Working Tree (`854` tracked files)
 
-## Confirmed credential and default-target exposure
+| Check Surface | Count | True Sensitive | Benign False Positive | Disposition |
+| --- | ---: | ---: | ---: | --- |
+| Tracked file paths | 854 | 0 | 0 | Clean — zero tracked raw logs, config exports, memory files, or `.un~` files at HEAD |
+| Text content (UTF-8 + UTF-16LE) | 852 | **2** | 219 | **ACTION REQUIRED:** 2 real ESP32-S3 hardware MAC occurrences (see §1.2) |
+| Correlated historical private seeds | 852 | 0 | 0 | Clean — zero historical SSIDs, BSSIDs, target configs, or plaintext credentials survive in HEAD |
+| Binary / image / SVG / PCAP / PDF metadata | 20 | 0 | 20 | Clean (see §1.3) |
 
-A documented earlier experiment confirms a plaintext Wi-Fi profile was once committed. This is a genuine credential exposure, not a regex-only candidate. The affected credential must be treated as compromised and rotated if still in use, including any reuse elsewhere. Do not copy its value, structure, captured proof or real network identifiers into public notes.
+### 1.2 Current-Tree Findings Requiring Cleanup Before Public Release
 
-The Flipper app had actual maintainer target SSIDs/BSSIDs as compile-time defaults. These defaults are now empty; users must configure authorized targets locally. The previous synthetic handshake fixture also reused a real AP identifier; it was replaced with a fully fictional known-answer dataset. The original fixture and source/configuration values must be purged from reachable history, not merely overwritten. Personal operational details have been removed from the corresponding learning data pack.
+| File & Line | Category | Classification | Recommended Fix |
+| --- | --- | --- | --- |
+| `docs/rf_characterization_campaign.md:226` | `real_hardware_mac` | **True sensitive** (real Espressif-OUI S3 hardware MAC) | Replace concrete NIC octets with redacted notation (e.g., `1c:db:d4:xx:xx:xx` or `[board-mac-redacted]`) |
+| `docs/sdr_lte_integration_plan.md:571` | `real_hardware_mac` | **True sensitive** (same real Espressif-OUI S3 hardware MAC) | Replace concrete NIC octets with redacted notation |
 
-## Expanded inventory (after debug/config removal)
+**Benign false positives explicitly classified in the current tree (`219` total):**
+- **Dev-bench directory convention (`C:\fg\...`, 204 hits across 42 files):** Non-personal root bench path used by maintainer build docs; contains no Windows username (`C:\Users\...`), though RC2/RC5 clean builds and public quickstart must never require it.
+- **RFC 7042 / documentation / broadcast / null MACs:** `02:00:00:00:00:01`, `02:00:00:00:00:aa`, `02:11:22:33:44:55`, `aa:bb:cc:dd:ee:ff`, `aa:bb:cc:dd:ee:01/02`, `00:00:00:00:00:00`, `ff:ff:ff:ff:ff:ff`.
+- **Synthetic pseudo-PCAP IPs (`10.70.1.1`, `10.70.6.1`, `10.70.255.1`):** Hardcoded synthetic IPv4 headers in `analysis/export_wireshark.py` and `.workbuddy-ai/skills/analyze-logs/SKILL.md`.
+- **Code format templates & scanner fixtures:** Format strings (`primary_ssid=%s`, `target_ip=%s`) in Flipper services, placeholder email `test@example.invalid`, and intentional scanner unit tests in `tests/`.
+- **Legal copyright & repository URL attribution:** Maintainer name in `LICENSE` (`Copyright (c) 2026 Haotian Hang`) and public repository owner slug `haotianh9`.
+- **Two UTF-16LE JSON summaries previously skipped as binary:** `learning/evidence/manual_reconnect_primary_2026-06-17/raw_pcap_summary.json` and `learning/notes/c1_rf_discovery/data/raw_80211/raw_2026-06-08/pcap_summary.json` were decoded as UTF-16LE and verified to contain only aggregate packet-type counters and a legacy repo-relative filename — zero sensitive identifiers.
 
-The private history inventory at the bilingual README cleanup commit found 463 distinct path candidates: 254 raw-evidence paths, 175 debug/config exports, 20 agent records, 13 scratch/build paths and one secret-file-name candidate. It examined 2,392 reachable blobs, of which 2,278 were text and 114 were binary or undecodable. The 518 historical text candidates are **not all confirmed secrets**; match classes include ordinary source fields, examples and actual identifiers. The profile format and source-default correlation are now checked separately. Do not copy any matched credential or identifying value into the inventory.
+### 1.3 Current-Tree Binary, Image, SVG, PCAP, and PDF Metadata Audit (`20` assets)
 
-Nine JSON/Markdown/LaTeX analysis reports with actual AP tables were converted to report-local ordinal labels while preserving numerical measurements. These labels are not cross-report identity keys. This is a privacy transformation of derived reports, not a rewrite of raw measurements.
+| Asset(s) | Format | Metadata Inspected | Classification | Notes |
+| --- | --- | --- | --- | --- |
+| `firmware/flipper_app/flippergotchi.png` (220 B) | PNG (10x10 1-bit) | Chunks: `IHDR`, `gAMA`, `eXIf` (56 B), `IDAT`, `IEND`. Parsed TIFF/ExifIFD tags: `PixelXDimension=10` (`0xA002`), `PixelYDimension=10` (`0xA003`) only. | **Benign clean** | Zero camera/software/author/GPS/timestamp tags. Stripping `eXIf` is optional hygiene. |
+| `tests/fixtures/minimal_run/raw_frames/session_901.pcap` (71 B) | PCAP (802.11) | Single synthetic beacon frame: MAC `02:00:00:00:00:01`, SSID `FG-TEST`. | **Benign clean** | Deterministic synthetic fixture. |
+| `experiments/sdr_integration/reports/**/*.svg` (18 files) | SVG | Scanned for `<metadata>`, `<desc>`, comments, Inkscape/Sodipodi export paths, workstation paths. | **Benign clean** | Zero metadata elements or paths across all 18 figures. |
+| Tracked `.pdf` / `.jpg` / `.jpeg` files (0 files) | PDF / JPEG | `docs/flippergotchi_report.pdf` is gitignored; `tools/audit_release_privacy.py` inspects PDF `/Info` + XMP and JPEG EXIF/COM/XMP automatically if any are added later. | **None tracked** | Keep generated PDFs untracked or scrub `/Author`/`/Creator` before publishing. |
 
-## Measured first private CI audit (2026-12-26)
+---
 
-The first cleanup removed all 165 tracked experiment/learning log files and all 19 private memory files plus the temporary map from current HEAD. Read-back confirmed zero of those paths remained; the synthetic fixture was retained. The [first cleanup CI](https://github.com/haotianh9/flippergotchi/actions/runs/51990160511) passed repository integrity, Markdown links, existing credential checks, both FAP builds and 258 regression tests.
+## 2. Reachable Git-History Audit (`201` commits, `2,640` blobs, `1,766` unique paths)
 
-The full-history triage in that private CI reported:
+Earlier audits reported **463** historical path candidates, **518–550** historical text candidates, and **114** historical binary/undecodable objects. The expanded single-pass audit at `98fb62a` reconciles every single category and uncovers **two additional critical history surfaces** (Vim `.un~` binary undo files and **5 commit messages** carrying exposed values):
 
-| Surface | Count |
-| --- | ---: |
-| Current tracked paths | 966 |
-| Current path candidates | 2 |
-| Current text files with at least one candidate pattern | 90 |
-| Current other files not content-reviewed by text scanner | 21 |
-| Historical unique path candidates | 279 |
-| Historical raw-evidence paths | 254 |
-| Historical private-agent paths | 20 |
-| Historical secret-file-name candidates | 5 |
-| Historical reachable blobs | 2,366 |
-| Historical text blobs inspected | 2,252 |
-| Historical text blobs with at least one candidate pattern | 417 |
-| Historical binary/undecodable blobs | 114 |
+### 2.1 Historical Path Candidates (`465` total = `463` prior + `2` newly found `.un~` files)
 
-The two current path candidates were the Wi-Fi profile **source implementation** (.c and .h), not actual saved profile files. The path classifier was corrected to avoid this false positive; rerun before claiming updated counts. Other pattern hits can include deliberately synthetic data, source field names, example paths and actual identifying information. Neither all 90 nor all 417 are proven sensitive or proven harmless. Manually classify them; do not dump matched text into CI logs. The 279 historical candidates are from the pre-correction path classifier, not an exact deletion list. Historical path aliases and binary contents remain in scope. Audit counts are a snapshot, not permanent truth.
+| Category | Count | Scope / Examples | History-Rewrite Action |
+| --- | ---: | --- | --- |
+| `raw_evidence` | 254 | Raw `.log`, `.ndjson`, `.jsonl`, `.pcap`, `.hc22000` under `experiments/`, `learning/`, `pentest/` (excluding exempt synthetic fixture `selfcheck.hc22000`) | **PURGE** via `git-filter-repo --invert-paths` |
+| `private_debug_or_config` | 175 | `start_debug.txt` (136+), `active_targets.txt` (real primary/secondary SSID/BSSID), `router_speed_test.txt` (real local IP) | **PURGE** via `git-filter-repo --invert-paths` |
+| `private_agent_record` | 20 | `.workbuddy-ai/memory/*` (19 files) + `.workbuddy-ai/tmp_*` (1 temporary map) | **PURGE** via `git-filter-repo --invert-paths` |
+| `private_scratch_or_build` | 13 | Legacy `out/*` scratch capture logs | **PURGE** via `git-filter-repo --invert-paths` |
+| `secret_file_candidate` | 1 | `experiments/flipper_sd/devrun_2026-10-17_101533_Auto/flippergotchi/wifi_profiles.txt` (confirmed plaintext Wi-Fi passphrase!) | **PURGE** + **ROTATE CREDENTIAL** |
+| `editor_undo_artifact` *(new)* | 2 | `..gitignore.un~`, `.README.md.un~` (binary Vim persistent undo files in early history) | **PURGE** via `git-filter-repo --invert-paths` |
 
-**Current decision: NO-GO for public visibility.** The current-tree cleanup is real, but historical blobs, local backup/rewriting, content and metadata review, Actions artifact/log cleanup and license clearance are unfinished. Keep the existing repository private while those gates are closed.
+### 2.2 Complete Breakdown of the `114` Historical Binary / Non-UTF8 Objects
 
-## Local preservation before sync or history rewrite
+| Object Type | Count | Classification | Action |
+| --- | ---: | --- | --- |
+| Raw serial `.log` blobs (non-UTF8 bytes) | 82 | **True sensitive** (raw capture logs) | **PURGE** (covered by `raw_evidence` path purge) |
+| Raw serial `.log` blobs (embedded NUL bytes) | 26 | **True sensitive** (raw capture logs) | **PURGE** (covered by `raw_evidence` path purge) |
+| Binary Vim undo files (`..gitignore.un~`, `.README.md.un~`) | 2 | **True sensitive** (editor history artifact) | **PURGE** (add to `git-filter-repo` path purge list) |
+| UTF-16LE JSON summaries (`raw_pcap_summary.json`, `pcap_summary.json`) | 2 | **Benign** (decoded as UTF-16LE; aggregate counts only) | Retain (optionally re-encode as UTF-8) |
+| `firmware/flipper_app/flippergotchi.png` | 1 | **Benign** (10x10 icon; EXIF has dimensions only) | Retain |
+| `tests/fixtures/minimal_run/raw_frames/session_901.pcap` | 1 | **Benign** (synthetic fixture: `02:00:00:00:00:01`, `FG-TEST`) | Retain |
+| **Total reconciled** | **114** | **110 purge / 4 benign** | — |
 
-The owner's explicit requirement is to **retain all original information locally**. Removing a tracked path from Git is not permission to delete the local research archive, and a normal pull may delete a formerly tracked file. Preserve first, then synchronize. Do not push an archive branch, backup bundle, private report, or recovered configuration to GitHub.
+### 2.3 Historical Text Blobs, Commit Messages, Author Metadata, and Refs
 
-- Existing raw run paths under `experiments/`, `learning/`, `pentest/` and local capture/work directories can remain in the checkout when ignored and untracked. This preserves existing analysis workflows.
-- The new root `private/` is ignored. Use it for original unredacted reports, personal learning notes, local configuration copies and recovered historical data. Keep tracked public reports separate; avoid copying private originals over them.
-- Use protected, preferably encrypted local storage for the independent backup. Old exposed credentials are historical evidence, not operational credentials; rotate them and do not reactivate them. Do not publish backup contents or its private manifest.
+- **Historical text blobs (`2,526` UTF-8 + `2` UTF-16LE):** `356` blobs contain **true-sensitive** matches (`297` additional blobs match only benign false positives such as doc MACs or `C:\fg\`). True-sensitive classes across history include `7` plaintext Wi-Fi profile credential hits, `219` historical configured-target hits (early `app_config.h` compile-time defaults and target exports), `189` private SSID value hits, `144` captured MAC hits, `55` workstation user-path hits, `14` `FLIP_*` device-name hits, and `2` real WPA handshake records.
+- **CRITICAL — 5 Historical Commit Messages Contain Exposed Values:**
+  Commit-message correlation identified **5 commits** whose commit messages themselves contain exposed target/MAC/credential values:
+  - `c53df16ab5` (2026-10-17) — **`historical_plaintext_profile_credential_match`**
+  - `f86a47a254` (2026-10-17) — `historical_configured_target_match`, `historical_private_value_match`
+  - `116b5fd452` (2026-10-18) — `historical_configured_target_match`, `historical_private_value_match`
+  - `6c71f1b770` (2026-10-18) — `historical_capture_mac_match`, `historical_configured_target_match`, `historical_private_value_match`, `mac_like`
+  - `751caa9979` (2026-10-18) — `historical_capture_mac_match`, `historical_configured_target_match`, `historical_private_value_match`, `mac_like`
+  > Because these values appear in commit messages, `--invert-paths` alone is **insufficient** — the rewrite MUST include `--replace-message` (and `--replace-text` for historical `app_config.h` defaults and surviving docs/reports)!
+- **Commit Author Email Metadata (`201` commits):** `158` commits use placeholder/local addresses (`FlipperGotchi Developer <flippergotchi@example.com>`, `FlipperGotchi <dev@flippergotchi.local>`), while **`43` commits** carry a personal `gmail.com` email address (`36` under `Hang Haotian`, `7` under `Haotian Hang`). Decide before rewriting whether to map personal email addresses to GitHub's noreply address via `git-filter-repo --mailmap`.
+- **Non-Standard Local Ref:** `refs/codex/turn-diffs/checkpoints/...` was observed in the local repository's refs. Confirm `git ls-remote origin` contains **only** intended public refs (`refs/heads/master` and intended release tags) and never push local tool checkpoint refs.
 
-[Local preservation tool](../tools/preserve_private_evidence.py) is read-only with respect to the repository during backup. It creates a Git bundle of all locally reachable refs/HEAD, verifies an independent mirror and its refs, and copies local evidence directories plus modified/untracked non-ignored files with SHA-256 verification. It never pushes, deletes or prints file contents. Include any evidence outside the default roots explicitly; review symlinks, nested repositories, external storage and unreachable local objects separately. Keep the backup outside the checkout; the tool does not provide encryption itself.
+---
 
-Before the first pull containing privacy cleanup, obtain the script via the private GitHub file page or `git fetch origin` and extract it without changing the working tree. Run it from a full authenticated checkout, with a new destination on protected storage:
+## 3. Historical Cleanup Milestones Preserved
+
+- **First cleanup (2026-12-26, [CI run 51990160511](https://github.com/haotianh9/flippergotchi/actions/runs/51990160511)):** Removed 165 tracked `.log`/`.ndjson` files (~3.04 MB), 19 `.workbuddy-ai/memory/` files, and 1 temporary evidence map from HEAD; replaced real AP identifier in `selfcheck.hc22000` with a fictional known-answer fixture; cleared compile-time target SSID/BSSID defaults in `app_config.h`.
+- **Second cleanup (2026-12-26):** Removed 136 `start_debug.txt` files, 2 `active_targets.txt` files, and 1 `router_speed_test.txt` file (139 files total) from HEAD; anonymized AP tables across 9 JSON/Markdown/LaTeX analysis reports to report-local ordinal labels while preserving numerical measurements.
+- **Why RC6 remains NO-GO:** Normal `git rm` and `.gitignore` updates leave all deleted bytes, historical `app_config.h` defaults, `wifi_profiles.txt`, `.un~` files, and the 5 commit messages fully reachable in Git history and GitHub Actions artifacts.
+
+---
+
+## 4. Credential-Rotation Checklist
+
+Complete every applicable item before flipping repository visibility:
+
+- [ ] **Rotate the historically exposed Wi-Fi passphrase** committed in `experiments/flipper_sd/devrun_2026-10-17_101533_Auto/flippergotchi/wifi_profiles.txt` (and referenced in commit `c53df16ab5`). Treat it as permanently compromised even after history rewriting.
+- [ ] **Audit password reuse:** Verify the exposed Wi-Fi passphrase is not reused on any router admin portal, SSH key, email, GitHub, or cloud account; rotate anywhere reused.
+- [ ] **Update local device configs:** Re-provision Flipper SD `wifi_profiles.txt` and `active_targets.txt` with rotated credentials (kept strictly outside Git and gitignored).
+- [ ] **Review GitHub tokens / SSH keys / Actions secrets:** Confirm zero PATs (`ghp_`, `github_pat_`), AWS keys (`AKIA`), or private keys ever appeared in commits, `.env` files, or Actions logs (current scanner confirmed `0` in HEAD and history).
+- [ ] **Record completion date privately** (never copy rotated or legacy secret values into repository files or commit messages).
+
+---
+
+## 5. GitHub-Side Cleanup Checklist (Actions, Artifacts, Issues, Caches)
+
+Changing a private GitHub repository to public immediately exposes its historical GitHub Actions workflow runs, logs, retained artifacts, issues, comments, and PRs. Complete all checks below **before** changing visibility:
+
+- [ ] **Audit and delete historical GitHub Actions runs & logs:** Prior inspection observed **216 retained Actions artifacts** and historical CI runs (some pre-dating privacy cleanup). List and delete all pre-rewrite runs/artifacts:
+  ```powershell
+  # Inspect retained artifacts and runs (requires authenticated `gh` CLI)
+  gh api --paginate repos/haotianh9/flippergotchi/actions/artifacts --jq '.artifacts[] | [.id, .name, .created_at]'
+  gh api --paginate repos/haotianh9/flippergotchi/actions/runs --jq '.workflow_runs[] | [.id, .head_sha, .created_at, .name]'
+  # Delete pre-rewrite runs (deleting a run also removes its logs; delete any remaining artifacts separately):
+  # gh api -X DELETE repos/haotianh9/flippergotchi/actions/runs/<RUN_ID>
+  # gh api -X DELETE repos/haotianh9/flippergotchi/actions/artifacts/<ARTIFACT_ID>
+  ```
+- [ ] **Audit Issues, Pull Requests, and Edit Histories:** Review all open and closed issues (2 issues were visible at initial review), PRs, discussions, and comment edit histories for real SSIDs, BSSIDs/MACs, workstation paths, or pasted raw logs. Edit or delete sensitive comments (note: GitHub retains comment edit history unless deleted by repo admin via comment edit-history deletion!).
+- [ ] **Audit Releases, Tags, Branches, Wiki, Deployments, Packages, and LFS:** Confirm `git ls-remote origin` lists only intended clean branches/tags (`refs/heads/master`), zero stale `swarm-*` / `codex` / backup refs, and zero pre-rewrite draft releases or LFS objects.
+- [ ] **Request GitHub Support Cache Purge:** After force-pushing rewritten history, old unreachable commit SHAs can remain accessible via direct URL or cached views until garbage-collected. Contact GitHub Support per [GitHub sensitive-data removal docs](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository) to purge cached views/objects referencing pre-rewrite commits (especially `c53df16ab5` and commits touching `wifi_profiles.txt` / `app_config.h`).
+- [ ] **Verify Repository Visibility Consequences:** Review [GitHub visibility settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility) before the final RC9 flip.
+
+---
+
+## 6. Owner-Executed Offline Backup & `git-filter-repo` Runbook
+
+> **STRICT RULE:** Automated agents MUST NOT execute history rewrites, force pushes, or visibility changes. The repository owner executes this runbook on an authenticated local workstation after reviewing every input file.
+
+### Phase 1 — Verified Independent Offline Backup (Zero Data Loss)
+
+[Local preservation tool](../tools/preserve_private_evidence.py) is read-only with respect to the repository. Run it from a full checkout to a **new directory outside the checkout on encrypted / access-controlled storage**:
 
 ```powershell
+# 1. Create verified Git bundle + mirror + SHA-256 worktree archive outside checkout
 python tools/preserve_private_evidence.py --repo . backup --destination "D:/private-backups/flippergotchi-pre-public"
-```
 
-If the script is not yet in the local checkout, download it to a temporary directory and substitute that script path in the command. Do not pull first just to obtain it. After verification and normal sync, restore missing raw paths from the backup only where they are untracked and ignored:
-
-```powershell
-python tools/preserve_private_evidence.py --repo . restore-raw --backup "D:/private-backups/flippergotchi-pre-public"
-```
-
-Restore-raw does not restore credential/target configuration files into live paths and never overwrites existing local files. If an earlier cleanup was already pulled, recover the most recent available versions of historical private files in bulk, including old configuration and work-memory files, into ignored `private/recovered-history/`. The optional flag also restores missing ignored raw evidence at its original paths (after restoring the live worktree backup):
-
-```powershell
+# 2. (Optional) Recover all historical private files into ignored private/recovered-history/
 python tools/preserve_private_evidence.py --repo . recover-history --backup "D:/private-backups/flippergotchi-pre-public" --restore-original-raw
 ```
 
-All original committed versions remain in the independent recovery mirror. Historical configuration copies are archived, not automatically installed on the device. To recover a pre-cleanup file or report without reintroducing old Git objects into the clean repository, read it directly from the recovery mirror into an ignored location:
+Verify the backup directory contains `history.bundle`, `recovery.git`, `worktree/`, and `backup-manifest.json` (`"verified": true`) before touching any Git refs. Never push `history.bundle` or `recovery.git` to GitHub.
+
+### Phase 2 — Clean Remaining Current-Tree Findings
+
+1. Redact the 2 hardware MAC lines (`docs/rf_characterization_campaign.md:226` and `docs/sdr_lte_integration_plan.md:571`) and commit cleanly.
+2. Verify current tree is 100% clean:
+   ```powershell
+   python tools/audit_release_privacy.py --fail-on-current-sensitive
+   ```
+
+### Phase 3 — Disposable Mirror Rewrite with `git-filter-repo` (`>= 2.47`)
+
+Prepare three local private rule files **outside the repository** (e.g., in `D:/private-backups/filter-rules/`, never committed):
+
+1. `purge-paths.txt` (generated from `python tools/audit_release_privacy.py --history --out tmp/rc6_inventory.json`):
+   - All `465` historical path candidates: all `raw_evidence` (254), `private_debug_or_config` (175), `private_agent_record` (20), `private_scratch_or_build` (13), `secret_file_candidate` (`wifi_profiles.txt`, 1), and `editor_undo_artifact` (`..gitignore.un~`, `.README.md.un~`, 2).
+   - Ensure the synthetic fixtures (`tests/fixtures/**` and `learning/notes/c2_owned_link/data/handshake_audit/selfcheck.hc22000`) are **excluded** from `purge-paths.txt`.
+2. `replace-strings.txt` (for `--replace-text` and `--replace-message`):
+   - Exact literal replacement rules (`<exposed-value>==>[REDACTED]`) covering:
+     * Exposed Wi-Fi passphrase from `wifi_profiles.txt` / commit `c53df16ab5`
+     * Real primary/secondary SSIDs and BSSIDs from historical `app_config.h` and commits `116b5fd452`, `6c71f1b770`, `751caa9979`, `f86a47a254`
+     * Real S3 hardware MAC and real `FLIP_*` device names
+     * Concrete workstation user paths (`C:\Users\<user>` -> `C:\Users\<user-redacted>`, Dropbox absolute prefixes)
+3. *(Optional)* `mailmap.txt` (for `--mailmap`):
+   - Maps personal `gmail.com` author/committer emails on the `43` commits to `Haotian Hang <haotianh9@users.noreply.github.com>` (or GitHub numeric noreply email).
+
+Execute on a **fresh disposable bare mirror** first (never on your only working copy!):
 
 ```powershell
-python tools/preserve_private_evidence.py --repo . recover-file --backup "D:/private-backups/flippergotchi-pre-public" --ref <old-commit> --path <repo-relative-file>
+# Clone fresh bare mirror from the verified offline bundle or origin
+git clone --mirror "D:/private-backups/flippergotchi-pre-public/history.bundle" "D:/tmp/fg-rewrite.git"
+cd "D:/tmp/fg-rewrite.git"
+
+# Remove any non-public local tool refs before rewriting
+git for-each-ref --format="%(refname)" refs/codex/ | ForEach-Object { git update-ref -d $_ }
+
+# Run git-filter-repo (version >= 2.47)
+git filter-repo --sensitive-data-removal `
+  --invert-paths --paths-from-file "D:/private-backups/filter-rules/purge-paths.txt" `
+  --replace-text "D:/private-backups/filter-rules/replace-strings.txt" `
+  --replace-message "D:/private-backups/filter-rules/replace-strings.txt" `
+  --mailmap "D:/private-backups/filter-rules/mailmap.txt"
 ```
 
-The destination is under `private/recovered/<commit>/`, not the original tracked public path. The historical mirror remains a private backup, not another public repository. Verify local evidence coverage before any history rewrite. The current connected GitHub session cannot verify files or backups on the owner's workstation.
+### Phase 4 — Verify Rewritten Mirror Locally Before Pushing
 
-## Publication decision and sequence
+```powershell
+# Clone the rewritten mirror into a clean test worktree
+git clone "D:/tmp/fg-rewrite.git" "D:/tmp/fg-verify"
+cd "D:/tmp/fg-verify"
 
-1. On the authenticated local checkout, follow the local preservation procedure above and make a verified backup of the full reachable Git history and original local evidence to encrypted/access-controlled storage outside the checkout. Verify restoration on a separate local copy. Do not push an archive branch/tag back to this repo. Rotate actual exposed credentials or tokens if found.
-2. Run `python tools/audit_public_release.py --history --out tmp/publication_privacy_inventory.json` in a full clone. This is a non-destructive triage tool; candidate counts and paths (local JSON only) are not a complete privacy/security audit. Use additional redacted secret scanning (e.g. Gitleaks), review manifests, free-text notes and author/commit metadata, media/figure metadata and binary artifacts. Replace identifiable fields with explicitly synthetic or privacy-preserving values; never mislabel modified data as raw measurement. Keep scientific summaries where rights and privacy permit.
-3. Check all remote refs and path aliases, not just HEAD. Use a fresh local mirror and `git-filter-repo --sensitive-data-removal` (version >=2.47) with an exact reviewed path/removal and replacement specification. The private memory directory, temporary evidence map, real raw logs and any additional sensitive files across history must be included. Review a dry-run/disposable rewrite; do not indiscriminately drop all experiment directories or all JSON/figures. Rebuild historical documentation links that require correction. A normal `git rm` and `.gitignore` do not purge old objects.
-4. Compare the cleaned candidate tree and retained history, verify source/build/test integrity and private backup, then update the original remote through a controlled history rewrite. Freeze concurrent pushes, check remote HEAD/refs before updating, and have all local clones re-clone or rebase onto clean history (never merge old history). Record the commit mapping privately; old public references may need updating. GitHub Support may need to remove cached objects/refs that still expose non-rotatable sensitive data; do not assume force-push itself is sufficient.
-5. Inspect and, when needed, remove historical Actions runs/logs/artifacts and sensitive issue/comment content. Review forks, deployments, LFS, archived refs and cached pages. GitHub makes Actions history and logs visible when a repo goes public. The connector currently supports repository/commit reads and ordinary Git writes, not full local object-store rewriting and verified off-repository backups or complete Actions deletion. Perform the missing operations in the authorized local environment before changing visibility.
-6. Re-run the history and current-tree audit on a clean clone of the rewritten remote, review all remaining candidate matches manually, verify build and documentation, complete [licensing review](../THIRD_PARTY_NOTICES.md) and record explicit release approval. Only then change the existing repo to public.
+# 1. Full privacy, metadata & history audit MUST return 0 and CANDIDATE-CLEAN
+python tools/audit_release_privacy.py --history --fail-on-any-sensitive
 
-Official procedures: [GitHub sensitive-data removal](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository), [repository visibility consequences](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility).
+# 2. Existing repository integrity, link, secret, and unit-test checks MUST pass
+python tools/check_no_secrets.py
+python tools/check_doc_links.py
+python tools/check_reward_parity.py
+python -m unittest discover -s tests -p "test_*.py" -v
 
-## Prevention
+# 3. Verify commit-message & author hygiene
+git log --all --format="%an <%ae>" | Sort-Object -Unique
+git for-each-ref
+```
 
-Keep raw and private data outside Git; use session summaries and deterministic synthetic examples in public. New CI must not publish sensitive candidate strings, even when it fails. Add pre-commit/push protection and enforce a clean path inventory for the eventual release. Current audit output intentionally shows counts, not network identifiers, credentials or private path contents. Review results on a private workstation.
+### Phase 5 — Controlled Remote Update & Post-Rewrite Verification
 
-**Release criterion:** no unreviewed sensitive material in the intended public surface; independent history, asset and metadata review complete. A green build, a clear HEAD or a custom license change alone is insufficient.
+1. Freeze all concurrent pushes/branches on `origin`.
+2. Push rewritten `master` (and verified tags only) from `D:/tmp/fg-rewrite.git` with `--force-with-lease` / controlled mirror update; delete any obsolete remote branches.
+3. Complete §5 (delete pre-rewrite Actions runs/artifacts, scrub issue history, request GitHub Support unreachable-object cache purge).
+4. Re-clone fresh from `origin` into a brand-new directory (never merge old local history into rewritten history!) and re-run `python tools/audit_release_privacy.py --history --fail-on-any-sensitive`.
+5. Restore local ignored raw evidence into your working checkout from your protected offline backup using:
+   ```powershell
+   python tools/preserve_private_evidence.py --repo . restore-raw --backup "D:/private-backups/flippergotchi-pre-public"
+   ```
+6. Complete [RC7 licensing sign-off](../THIRD_PARTY_NOTICES.md) and record RC9 approval in [docs/first_public_release.md](first_public_release.md) before changing repository visibility to Public.
+
+---
+
+## 7. Ongoing Prevention Controls
+
+- Keep raw captures, device configs (`wifi_profiles*.txt`, `active_targets.txt`, `router_speed_test.txt`), editor undo files (`*.un~`), generated PDFs, and `private/` strictly gitignored.
+- Run `python tools/audit_release_privacy.py --fail-on-current-sensitive` alongside `python tools/check_no_secrets.py` before every release candidate freeze.
+- Never print raw matched candidate values in CI logs; always review detailed JSON inventories strictly on a private workstation.
