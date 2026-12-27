@@ -1,13 +1,8 @@
 # Publication Privacy, Metadata, and Git-History Audit (RC6)
 
-> **RC6 GO/NO-GO STATUS (2026-12-27, HEAD `98fb62a`): NO-GO — Repository MUST remain Private.**
+> **RC6 GO/NO-GO STATUS (2026-12-28, reviewed at `db62c2c`): NO-GO — Repository MUST remain Private.**
 >
-> Public visibility is blocked until the repository owner completes:
-> 1. Redacting the **2 real hardware MAC leaks** remaining in the current tree (`docs/rf_characterization_campaign.md:226` and `docs/sdr_lte_integration_plan.md:571`),
-> 2. Completing the **Credential-Rotation Checklist** (§4),
-> 3. Executing a **verified offline backup** + approved **`git-filter-repo` history rewrite** (§6),
-> 4. Completing the **GitHub-side Actions logs/artifacts/issues/cache cleanup** (§5), and
-> 5. Re-running `python tools/audit_release_privacy.py --history --fail-on-any-sensitive` on a fresh clean clone of the rewritten remote with `0` true-sensitive findings.
+> M24 reports current-tree/draft privacy checks with zero true-sensitive findings, a verified offline Git mirror and bundle, and a disposable history rewrite with zero effective sensitive findings at its tested snapshot. See the [M24 report, section 9.4](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md#94-rc6-verified-offline-backup--disposable-git-filter-repo-dry-run). The prior two MAC findings and 854-path snapshot below are historical. The dry-run included 526 paths (61 legacy aliases); latest master includes further files. Reverify the exact final refs/tree and rules, all local ignored/untracked original-data backup/restore coverage, credential rotation and owner-only live history/remote cleanup before publication. Git mirror verification alone is not proof of backup of ignored raw data. Reconcile the staged draft's source pointer and package provenance after rewriting; re-audit a fresh clone before visibility changes.
 
 Preserve this repository, its non-sensitive engineering history, and its scientific summaries. Do **not** create a replacement repository by default, and do **not** run destructive Git history rewrites without first completing and verifying an encrypted/protected offline backup. Keep all original raw research data locally in gitignored paths (`private/`, `experiments/`, `learning/`, `pentest/`) and protected offline storage — never in a public Git branch.
 
@@ -155,7 +150,7 @@ Verify the backup directory contains `history.bundle`, `recovery.git`, `worktree
 
 ### Phase 2 — Clean Remaining Current-Tree Findings
 
-1. Redact the 2 hardware MAC lines (`docs/rf_characterization_campaign.md:226` and `docs/sdr_lte_integration_plan.md:571`) and commit cleanly.
+1. The two hardware MAC findings at the earlier audit snapshot were reported fixed in M24. Recheck the latest candidate and all subsequent changes; redact only actual residual findings.
 2. Verify current tree is 100% clean:
    ```powershell
    python tools/audit_release_privacy.py --fail-on-current-sensitive
