@@ -158,6 +158,11 @@ bool flippergotchi_active_trials_build_plan(
 
     memset(plan, 0, sizeof(FlipperGotchiActiveTrialPlan));
 
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    UNUSED(targets_config);
+    flippergotchi_active_trials_reason(reason, reason_size, "excluded in public release");
+    return false;
+#else
     FlipperGotchiConfiguredTarget target;
     if(!flippergotchi_active_trials_select_target(
            targets_config, &target, false, false, true)) {
@@ -177,12 +182,18 @@ bool flippergotchi_active_trials_build_plan(
         plan->bssid);
     flippergotchi_active_trials_reason(reason, reason_size, "ready");
     return true;
+#endif
 }
 
 bool flippergotchi_active_trials_target_configured(
     const FlipperGotchiActiveTargetsConfig* targets_config,
     char* reason,
     size_t reason_size) {
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    UNUSED(targets_config);
+    flippergotchi_active_trials_reason(reason, reason_size, "excluded in public release");
+    return false;
+#else
     if(!flippergotchi_active_trials_select_target(
            targets_config, NULL, false, false, true)) {
         flippergotchi_active_trials_reason(reason, reason_size, "configure owned lab target");
@@ -191,6 +202,7 @@ bool flippergotchi_active_trials_target_configured(
 
     flippergotchi_active_trials_reason(reason, reason_size, "ready");
     return true;
+#endif
 }
 
 bool flippergotchi_targeted_beacon_sniffer_target_configured(
@@ -279,6 +291,12 @@ bool flippergotchi_eapol_manual_build_plan(
     }
 
     memset(plan, 0, sizeof(FlipperGotchiEapolCapturePlan));
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    UNUSED(targets_config);
+    UNUSED(fallback_channel);
+    flippergotchi_active_trials_reason(reason, reason_size, "excluded in public release");
+    return false;
+#else
     if(!FLIPPERGOTCHI_EAPOL_CAPTURE_MANUAL_COMMAND[0]) {
         flippergotchi_active_trials_reason(reason, reason_size, "configure manual EAPOL command");
         return false;
@@ -332,12 +350,18 @@ bool flippergotchi_eapol_manual_build_plan(
     flippergotchi_active_trials_reason(
         reason, reason_size, have_target ? "ready-targeted" : "ready-fallback");
     return true;
+#endif
 }
 
 bool flippergotchi_eapol_deauth_target_configured(
     const FlipperGotchiActiveTargetsConfig* targets_config,
     char* reason,
     size_t reason_size) {
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    UNUSED(targets_config);
+    flippergotchi_active_trials_reason(reason, reason_size, "excluded in public release");
+    return false;
+#else
     if(!FLIPPERGOTCHI_EAPOL_CAPTURE_DEAUTH_COMMAND[0]) {
         flippergotchi_active_trials_reason(reason, reason_size, "configure deauth EAPOL command");
         return false;
@@ -351,6 +375,7 @@ bool flippergotchi_eapol_deauth_target_configured(
 
     flippergotchi_active_trials_reason(reason, reason_size, "ready");
     return true;
+#endif
 }
 
 bool flippergotchi_eapol_deauth_build_plan(
@@ -364,6 +389,11 @@ bool flippergotchi_eapol_deauth_build_plan(
     }
 
     memset(plan, 0, sizeof(FlipperGotchiEapolCapturePlan));
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    UNUSED(targets_config);
+    flippergotchi_active_trials_reason(reason, reason_size, "excluded in public release");
+    return false;
+#else
     if(!flippergotchi_eapol_deauth_target_configured(targets_config, reason, reason_size)) {
         return false;
     }
@@ -407,6 +437,7 @@ bool flippergotchi_eapol_deauth_build_plan(
         plan->channel);
     flippergotchi_active_trials_reason(reason, reason_size, "ready");
     return true;
+#endif
 }
 
 void flippergotchi_active_trials_write_log(

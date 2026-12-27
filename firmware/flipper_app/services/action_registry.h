@@ -34,6 +34,14 @@ typedef enum {
     FlipperGotchiActionCapSdr = 1U << 4,
     /** Unified Radio OS: passive BLE observer advertised `FGCAP ... BLE:1`. */
     FlipperGotchiActionCapBle = 1U << 5,
+    /** Unified Radio OS RC1: S3 standard low-power Lab TX compiled (not rx_only). */
+    FlipperGotchiActionCapLabTx = 1U << 6,
+    /** Unified Radio OS RC1: BLE GATT server/client compiled on S3 backend. */
+    FlipperGotchiActionCapBleGatt = 1U << 7,
+    /** Unified Radio OS RC1: Wi-Fi SoftAP lab service compiled on S3 backend. */
+    FlipperGotchiActionCapWifiSoftAp = 1U << 8,
+    /** Unified Radio OS RC1: optional ESP-NOW peer exchange compiled on S3 backend. */
+    FlipperGotchiActionCapEspNow = 1U << 9,
 } FlipperGotchiActionCapabilityFlags;
 
 typedef enum {
@@ -76,10 +84,18 @@ typedef enum {
     /** Utility actions to enter ESP32 ROM download mode and cycle 5V OTG. */
     FlipperGotchiActionKindEspBootloader,
     FlipperGotchiActionKindEspPowerCycle,
-    /** Utility actions to arm/disarm the Lab TX fail-closed safety gate. */
+    /** Utility actions to arm/disarm/inspect the Lab TX fail-closed safety gate. */
+    FlipperGotchiActionKindLabTxStatus,
     FlipperGotchiActionKindLabTxArm,
     FlipperGotchiActionKindLabTxDisarm,
-    /** Contained-lab SDR DAC TX trial (requires armed fg_tx_gate sdr_tx scope). */
+    /** Qualified S3 standard low-power Wi-Fi / BLE / optional ESP-NOW lab actions. */
+    FlipperGotchiActionKindWifiLabSta,
+    FlipperGotchiActionKindWifiLabSoftAp,
+    FlipperGotchiActionKindBleLabAdv,
+    FlipperGotchiActionKindBleLabGattServer,
+    FlipperGotchiActionKindBleLabGattClient,
+    FlipperGotchiActionKindEspNowPeer,
+    /** Contained-lab SDR DAC TX trial (dev profile only; excluded in public release). */
     FlipperGotchiActionKindSdrTxTrial,
     /** On-device R9 cross-radio multi-service scheduler run. */
     FlipperGotchiActionKindR9Sched,
@@ -127,6 +143,19 @@ typedef struct {
 
 const FlipperGotchiActionDescriptor*
     flippergotchi_action_descriptor(FlipperGotchiActionKind kind);
+
+/** True only when `kind` is valid and admitted in the compiled FAP build profile. */
+bool flippergotchi_action_is_admitted(FlipperGotchiActionKind kind);
+
+/** True for legacy intrusive, credential-oriented, or uncontrolled experimental
+ *  TX actions excluded from the public release FAP profile. */
+bool flippergotchi_action_is_excluded_in_release(FlipperGotchiActionKind kind);
+
+/** True for S3 standard low-power Lab TX actions (Wi-Fi/BLE/ESP-NOW). */
+bool flippergotchi_action_is_standard_lab_tx(FlipperGotchiActionKind kind);
+
+/** Build profile identifier ("public_release" or "dev"). */
+const char* flippergotchi_build_profile_name(void);
 
 const char* flippergotchi_action_name(FlipperGotchiActionKind kind);
 

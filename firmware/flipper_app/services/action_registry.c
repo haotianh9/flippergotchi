@@ -417,7 +417,11 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .runnable = true,
         .requires_profile = true,
         .requires_router_session = true,
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+        .auto_eligible = false,
+#else
         .auto_eligible = true,
+#endif
         .requires_allowlist = false,
         .writes_windows = false,
         .uses_scheduler = false,
@@ -462,7 +466,11 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .runnable = true,
         .requires_profile = true,
         .requires_router_session = true,
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+        .auto_eligible = false,
+#else
         .auto_eligible = true,
+#endif
         .requires_allowlist = false,
         .writes_windows = false,
         .uses_scheduler = false,
@@ -519,6 +527,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
     {
         .kind = FlipperGotchiActionKindEapolCaptureManual,
         .name = "EAPOL Capture Manual",
@@ -585,6 +594,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+#endif
     /* Phase 4: Owned-Link autonomous mission. Router transport only — it tends
        the OWNER's own access point (connect, maintain link, router CSI). It never
        injects frames at third parties, so it cannot widen what the operator may
@@ -611,12 +621,8 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
-    /* Phase 5: Protocol-Lab autonomous mission. A CLOSED loop for an AUTHORISED
-       lab target only. It captures EAPOL passively and verifies the evidence; it
-       NEVER transmits deauth. Deauth stays a separate, manual, allowlist-gated
-       action and is never reached from this loop. requires_allowlist gates the
-       target; an explicit authorisation flag (set by a manual capture or config)
-       gates the loop itself. */
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
+    /* Phase 5: Protocol-Lab autonomous mission (dev profile only). */
     {
         .kind = FlipperGotchiActionKindProtocolLabAgent,
         .name = "Protocol Lab Agent",
@@ -639,6 +645,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+#endif
     {
         .kind = FlipperGotchiActionKindEspBootloader,
         .name = "ESP32 Bootloader",
@@ -671,6 +678,28 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .output_kind = FlipperGotchiActionOutputNone,
         .risk_level = FlipperGotchiActionRiskLow,
         .dwell_ms = FLIPPERGOTCHI_ESP_POWER_CYCLE_DWELL_MS,
+        .capability_flags = FlipperGotchiActionCapNone,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = false,
+        .requires_router_session = false,
+        .auto_eligible = false,
+        .requires_allowlist = false,
+        .writes_windows = false,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
+    {
+        .kind = FlipperGotchiActionKindLabTxStatus,
+        .name = "Lab TX Status",
+        .short_name = "LabStat",
+        .strategy = "lab-tx-status",
+        .command = "UTX_STATUS",
+        .transport_kind = FlipperGotchiActionTransportUtility,
+        .output_kind = FlipperGotchiActionOutputTelemetry,
+        .risk_level = FlipperGotchiActionRiskLow,
+        .dwell_ms = FLIPPERGOTCHI_LAB_TX_STATUS_DWELL_MS,
         .capability_flags = FlipperGotchiActionCapNone,
         .manual_allowed = true,
         .runnable = true,
@@ -728,6 +757,141 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_logs = false,
     },
     {
+        .kind = FlipperGotchiActionKindWifiLabSta,
+        .name = "STA Link Exchange",
+        .short_name = "LabSTA",
+        .strategy = "wifi-lab-sta-exchange",
+        .command = "UWIFI_JOIN",
+        .transport_kind = FlipperGotchiActionTransportActive,
+        .output_kind = FlipperGotchiActionOutputTelemetry,
+        .risk_level = FlipperGotchiActionRiskLow,
+        .dwell_ms = FLIPPERGOTCHI_WIFI_LAB_STA_DWELL_MS,
+        .capability_flags = FlipperGotchiActionCapLabTx,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = true,
+        .requires_router_session = false,
+        .auto_eligible = false,
+        .requires_allowlist = false,
+        .writes_windows = false,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
+    {
+        .kind = FlipperGotchiActionKindWifiLabSoftAp,
+        .name = "SoftAP Lab",
+        .short_name = "LabAP",
+        .strategy = "wifi-lab-softap-exchange",
+        .command = "UWIFI_AP",
+        .transport_kind = FlipperGotchiActionTransportActive,
+        .output_kind = FlipperGotchiActionOutputTelemetry,
+        .risk_level = FlipperGotchiActionRiskMedium,
+        .dwell_ms = FLIPPERGOTCHI_WIFI_LAB_SOFTAP_DWELL_MS,
+        .capability_flags = FlipperGotchiActionCapLabTx | FlipperGotchiActionCapWifiSoftAp,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = true,
+        .requires_router_session = false,
+        .auto_eligible = false,
+        .requires_allowlist = false,
+        .writes_windows = false,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
+    {
+        .kind = FlipperGotchiActionKindBleLabAdv,
+        .name = "BLE Advertising",
+        .short_name = "BLEAdv",
+        .strategy = "ble-lab-adv",
+        .command = "UBLE_ADV",
+        .transport_kind = FlipperGotchiActionTransportActive,
+        .output_kind = FlipperGotchiActionOutputTelemetry,
+        .risk_level = FlipperGotchiActionRiskLow,
+        .dwell_ms = FLIPPERGOTCHI_BLE_LAB_ADV_DWELL_MS,
+        .capability_flags = FlipperGotchiActionCapBle | FlipperGotchiActionCapLabTx,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = false,
+        .requires_router_session = false,
+        .auto_eligible = false,
+        .requires_allowlist = false,
+        .writes_windows = false,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
+    {
+        .kind = FlipperGotchiActionKindBleLabGattServer,
+        .name = "BLE GATT Server",
+        .short_name = "GattSrv",
+        .strategy = "ble-lab-gatt-server",
+        .command = "UBLE_GATT_SRV",
+        .transport_kind = FlipperGotchiActionTransportActive,
+        .output_kind = FlipperGotchiActionOutputTelemetry,
+        .risk_level = FlipperGotchiActionRiskLow,
+        .dwell_ms = FLIPPERGOTCHI_BLE_LAB_GATT_SRV_DWELL_MS,
+        .capability_flags = FlipperGotchiActionCapBle | FlipperGotchiActionCapLabTx |
+                            FlipperGotchiActionCapBleGatt,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = false,
+        .requires_router_session = false,
+        .auto_eligible = false,
+        .requires_allowlist = false,
+        .writes_windows = false,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
+    {
+        .kind = FlipperGotchiActionKindBleLabGattClient,
+        .name = "BLE GATT Client",
+        .short_name = "GattCli",
+        .strategy = "ble-lab-gatt-client",
+        .command = "UBLE_GATT_CLI",
+        .transport_kind = FlipperGotchiActionTransportActive,
+        .output_kind = FlipperGotchiActionOutputTelemetry,
+        .risk_level = FlipperGotchiActionRiskLow,
+        .dwell_ms = FLIPPERGOTCHI_BLE_LAB_GATT_CLI_DWELL_MS,
+        .capability_flags = FlipperGotchiActionCapBle | FlipperGotchiActionCapLabTx |
+                            FlipperGotchiActionCapBleGatt,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = false,
+        .requires_router_session = false,
+        .auto_eligible = false,
+        .requires_allowlist = false,
+        .writes_windows = false,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
+    {
+        .kind = FlipperGotchiActionKindEspNowPeer,
+        .name = "ESP-NOW Peer",
+        .short_name = "LabESPNow",
+        .strategy = "espnow-lab-peer",
+        .command = "UESPNOW",
+        .transport_kind = FlipperGotchiActionTransportActive,
+        .output_kind = FlipperGotchiActionOutputTelemetry,
+        .risk_level = FlipperGotchiActionRiskMedium,
+        .dwell_ms = FLIPPERGOTCHI_ESPNOW_PEER_DWELL_MS,
+        .capability_flags = FlipperGotchiActionCapLabTx | FlipperGotchiActionCapEspNow,
+        .manual_allowed = true,
+        .runnable = true,
+        .requires_profile = false,
+        .requires_router_session = false,
+        .auto_eligible = false,
+        .requires_allowlist = false,
+        .writes_windows = false,
+        .uses_scheduler = false,
+        .opens_profiles = false,
+        .opens_logs = false,
+    },
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
+    {
         .kind = FlipperGotchiActionKindSdrTxTrial,
         .name = "SDR TX Trial",
         .short_name = "SDRTx",
@@ -749,6 +913,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+#endif
     {
         .kind = FlipperGotchiActionKindR9Sched,
         .name = "R9 Cross-Radio",
@@ -851,14 +1016,89 @@ static const char* flippergotchi_action_risk_names[] = {
     "low", "medium", "high",
 };
 
+/* Fail-closed sentinel returned for out-of-range or profile-excluded actions. */
+static const char flippergotchi_denied_short_name[] = "Denied";
+static const FlipperGotchiActionDescriptor flippergotchi_denied_descriptor = {
+    .kind = FlipperGotchiActionKindCount,
+    .name = "Unavailable",
+    .short_name = flippergotchi_denied_short_name,
+    .strategy = "denied",
+    .command = "",
+    .transport_kind = FlipperGotchiActionTransportUtility,
+    .output_kind = FlipperGotchiActionOutputNone,
+    .risk_level = FlipperGotchiActionRiskHigh,
+    .dwell_ms = 0,
+    .capability_flags = FlipperGotchiActionCapNone,
+    .manual_allowed = false,
+    .runnable = false,
+    .requires_profile = false,
+    .requires_router_session = false,
+    .requires_allowlist = false,
+    .auto_eligible = false,
+    .writes_windows = false,
+    .uses_scheduler = false,
+    .opens_profiles = false,
+    .opens_logs = false,
+};
+
 static bool flippergotchi_action_kind_valid(FlipperGotchiActionKind kind) {
     return kind < FlipperGotchiActionKindCount;
 }
 
+bool flippergotchi_action_is_excluded_in_release(FlipperGotchiActionKind kind) {
+    switch(kind) {
+    case FlipperGotchiActionKindEapolCaptureManual:
+    case FlipperGotchiActionKindEapolCaptureDeauthLab:
+    case FlipperGotchiActionKindActiveDeauthTrial:
+    case FlipperGotchiActionKindProtocolLabAgent:
+    case FlipperGotchiActionKindSdrTxTrial:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool flippergotchi_action_is_standard_lab_tx(FlipperGotchiActionKind kind) {
+    switch(kind) {
+    case FlipperGotchiActionKindActiveScan:
+    case FlipperGotchiActionKindDirectedActiveScan:
+    case FlipperGotchiActionKindWifiLabSta:
+    case FlipperGotchiActionKindWifiLabSoftAp:
+    case FlipperGotchiActionKindBleLabAdv:
+    case FlipperGotchiActionKindBleLabGattServer:
+    case FlipperGotchiActionKindBleLabGattClient:
+    case FlipperGotchiActionKindEspNowPeer:
+        return true;
+    default:
+        return false;
+    }
+}
+
+const char* flippergotchi_build_profile_name(void) {
+    return FLIPPERGOTCHI_PROFILE_NAME;
+}
+
+bool flippergotchi_action_is_admitted(FlipperGotchiActionKind kind) {
+    if(!flippergotchi_action_kind_valid(kind)) {
+        return false;
+    }
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    if(flippergotchi_action_is_excluded_in_release(kind)) {
+        return false;
+    }
+#endif
+    for(size_t i = 0; i < COUNT_OF(flippergotchi_actions); i++) {
+        if(flippergotchi_actions[i].kind == kind) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const FlipperGotchiActionDescriptor*
     flippergotchi_action_descriptor(FlipperGotchiActionKind kind) {
-    if(!flippergotchi_action_kind_valid(kind)) {
-        kind = FlipperGotchiActionKindAutoAgent;
+    if(!flippergotchi_action_is_admitted(kind)) {
+        return &flippergotchi_denied_descriptor;
     }
 
     for(size_t i = 0; i < COUNT_OF(flippergotchi_actions); i++) {
@@ -867,7 +1107,7 @@ const FlipperGotchiActionDescriptor*
         }
     }
 
-    return &flippergotchi_actions[0];
+    return &flippergotchi_denied_descriptor;
 }
 
 const char* flippergotchi_action_name(FlipperGotchiActionKind kind) {

@@ -38,9 +38,18 @@ FlipperGotchiObservationClass flippergotchi_observation_class_for_action(
         return FlipperGotchiObsClassEapol;
     case FlipperGotchiActionKindActiveDeauthTrial:
         return FlipperGotchiObsClassDeauth;
-    /* Utilities never observe the channel, so they get no cell. */
+    /* Utilities and manual standard-lab services never enter Survey belief. */
     case FlipperGotchiActionKindAutoAgent:
     case FlipperGotchiActionKindSchedulerBenchmark:
+    case FlipperGotchiActionKindLabTxStatus:
+    case FlipperGotchiActionKindLabTxArm:
+    case FlipperGotchiActionKindLabTxDisarm:
+    case FlipperGotchiActionKindWifiLabSta:
+    case FlipperGotchiActionKindWifiLabSoftAp:
+    case FlipperGotchiActionKindBleLabAdv:
+    case FlipperGotchiActionKindBleLabGattServer:
+    case FlipperGotchiActionKindBleLabGattClient:
+    case FlipperGotchiActionKindEspNowPeer:
     case FlipperGotchiActionKindWiFiProfiles:
     case FlipperGotchiActionKindLogsSession:
     case FlipperGotchiActionKindHelp:

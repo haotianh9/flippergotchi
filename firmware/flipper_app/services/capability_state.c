@@ -11,6 +11,11 @@ void flippergotchi_capability_state_reset(FlipperGotchiCapabilityState* state) {
     state->raw_csi = false;
     state->sdr = false;
     state->ble = false;
+    state->rx_only = false;
+    state->lab_tx = false;
+    state->ble_gatt = false;
+    state->wifi_softap = false;
+    state->espnow = false;
 }
 
 void flippergotchi_capability_state_update_sdr(
@@ -27,6 +32,23 @@ void flippergotchi_capability_state_update_ble(
     if(!state) return;
     state->seen = true;
     state->ble = ble;
+}
+
+void flippergotchi_capability_state_update_lab(
+    FlipperGotchiCapabilityState* state,
+    bool rx_only,
+    bool lab_tx,
+    bool ble_gatt,
+    bool wifi_softap,
+    bool espnow) {
+    if(!state) return;
+    state->seen = true;
+    state->rx_only = rx_only;
+    /* Fail-closed: rx_only overrides any TX capability flag. */
+    state->lab_tx = (!rx_only) && lab_tx;
+    state->ble_gatt = state->lab_tx && ble_gatt;
+    state->wifi_softap = state->lab_tx && wifi_softap;
+    state->espnow = state->lab_tx && espnow;
 }
 
 void flippergotchi_capability_state_update_from_telemetry(
@@ -56,6 +78,21 @@ bool flippergotchi_capability_state_supports(
     if((capability_flags & FlipperGotchiActionCapRawCsi) && !state->raw_csi) return false;
     if((capability_flags & FlipperGotchiActionCapSdr) && !state->sdr) return false;
     if((capability_flags & FlipperGotchiActionCapBle) && !state->ble) return false;
+    if((capability_flags & FlipperGotchiActionCapLabTx) && (state->rx_only || !state->lab_tx)) {
+        return false;
+    }
+    if((capability_flags & FlipperGotchiActionCapBleGatt) &&
+       (state->rx_only || !state->lab_tx || !state->ble_gatt)) {
+        return false;
+    }
+    if((capability_flags & FlipperGotchiActionCapWifiSoftAp) &&
+       (state->rx_only || !state->lab_tx || !state->wifi_softap)) {
+        return false;
+    }
+    if((capability_flags & FlipperGotchiActionCapEspNow) &&
+       (state->rx_only || !state->lab_tx || !state->espnow)) {
+        return false;
+    }
 
     return true;
 }
