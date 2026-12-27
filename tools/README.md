@@ -34,13 +34,14 @@ All commands below run from the repository root unless noted. Flashing and live 
 pwsh tools/build_unified_s3.ps1 -Ble
 ```
 
-## Packaging, Deployment & Flashing (8)
+## Packaging, Deployment & Flashing (9)
 
 | Script | Role |
 | --- | --- |
 | `package_esp_flasher_bundle.py` | Create an ESP Flasher bundle for FlipperGotchi v0.8/v1.0 Wi-Fi firmware |
 | `package_espsdr_flash_bundle.py` | Stage an ESP-SDR (ESP32-S2) flash bundle from an ESP-IDF build directory |
-| `package_unified_s3_flash_bundle.py` | Package Flipper Zero ESP Flasher bundles for ESP32-S3 images (`flippergotchi_s3_unified`, optional `espsdr`) |
+| `package_unified_s3_flash_bundle.py` | Package Flipper Zero ESP Flasher bundles for ESP32-S3 images (auto-detects `FW_VERSION` & profile) |
+| `package_rc1_release.py` | Cross-platform RC1+ release packager (`manifest.json`, `SHA256SUMS.txt`, linker margins, optional `--fap`; no `esp_sdr` bundle) |
 | `push_flippergotchi_fap.py` | Push the built `flippergotchi.fap` onto Flipper SD storage over USB |
 | `push_v08_release_to_flipper.py` | Copy the v0.8/v1.0 FAP and ESP Flasher bundle onto Flipper storage |
 | `push_unified_s3_to_flipper.py` | Push `flippergotchi.fap` and Unified S3 flash bundle to Flipper SD with MD5 verification |
@@ -76,7 +77,7 @@ python tools/run_flippergotchi_action.py --port COM5 --action APScan
 python tools/export_walk_survey.py --port COM5 --session 524
 ```
 
-## SDR, RF Benchmark & Unified S3 Test Drivers (18)
+## SDR, RF Benchmark & Unified S3 Test Drivers (19)
 
 | Script | Role |
 | --- | --- |
@@ -98,6 +99,7 @@ python tools/export_walk_survey.py --port COM5 --session 524
 | `test_sdr_tx_trial.py` | Host runner, two-board S2 RF verifier, and 11-check grader for fail-closed S3 SDR DAC TX (`2437 MHz gain=0` open-bench safe) |
 | `test_ota_cell_loopback.py` | Two-board 2.4 GHz ISM bench RF loopback decoder for S3 `lte_cell`/`nr_ssb` TX → S2 `CAP16` RX (CFO sweep + clean-room detectors) |
 | `run_r9_ab_stats.py` | Statistical multi-block R9 scheduler A/B runner (bootstrap 95% CI + exact paired permutation tests, sanitized aggregates) |
+| `test_rc1_tx_suite.py` | Host runner, optional S2 `SPEC` RF verifier, and offline grader for Unified S3 RC1 `public_unified` TX-A/B/C/D/F contracts (redacts secrets/MACs) |
 
 ```powershell
 # Grade Unified S3 Radio OS live over CH343 or Flipper dual-CDC bridge
@@ -121,7 +123,7 @@ python -B tools/test_unified_r7.py --port COM6 --cell
 | `verify_walk_manifest.py` | Verify a portable Walk Survey export bundle |
 | `make_test_fixture.py` | Regenerate the synthetic, credential-free fixture under `tests/fixtures/minimal_run/` |
 
-*(8 integrity/fixture scripts total; 4 + 7 + 8 + 11 + 18 + 8 + 1 preservation = 57 scripts.)*
+*(8 integrity/fixture scripts total; 4 + 7 + 9 + 11 + 19 + 8 + 1 preservation = 59 scripts.)*
 
 ```powershell
 python tools/check_doc_links.py

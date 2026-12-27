@@ -1,7 +1,8 @@
 /*
  * FlipperGotchi Radio OS — Fail-closed TX safety gate.
  *
- * Boots strictly DISARMED (armed=0, scope=none). Standard public-IDF Wi-Fi/BLE
+ * Boots strictly DISARMED (armed=0, scope=none) unless CONFIG_FG_LAB_TX_AUTO_ARM
+ * is enabled (private_lab bench profile only). Standard public-IDF Wi-Fi/BLE
  * TX and bounded S3 SDR DAC TX MUST call fg_tx_gate_check(scope) before
  * transmitting. Raw 802.11 injection remains forbidden in every build profile.
  *
@@ -23,7 +24,11 @@ extern "C" {
 #define FG_TX_SCOPE_WIFI_STA  (1U << 1)
 #define FG_TX_SCOPE_BLE_ADV   (1U << 2)
 #define FG_TX_SCOPE_SDR_TX    (1U << 3)
-#define FG_TX_SCOPE_ALL       0xFU
+#define FG_TX_SCOPE_BLE_GATT  (1U << 4)
+#define FG_TX_SCOPE_WIFI_AP   (1U << 5)
+#define FG_TX_SCOPE_ESPNOW    (1U << 6)
+#define FG_TX_SCOPE_STD_ALL   0x77U
+#define FG_TX_SCOPE_ALL       0x7FU
 
 #define FG_TX_ARM_MIN_MS      1000U
 #define FG_TX_ARM_MAX_MS      60000U
@@ -50,6 +55,7 @@ typedef struct {
     bool bad_args_rejected;
     bool wrong_scope_rejected;
     bool sdr_scope_ok;
+    bool ext_scopes_ok;
     bool expiry_ok;
     bool manual_disarm_ok;
     bool fault_disarm_ok;

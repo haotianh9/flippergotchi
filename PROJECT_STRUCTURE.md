@@ -14,7 +14,7 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 Unified Radio OS (12 components incl. `safety/` + clean-room `sdr_tx.{h,c}` + `lte_cell`/`nr_ssb` + `fgradio sched`; Field explicit-arm & Lab auto-arm profiles) — **`unified-r9-4` (`a675c273...`, `866,272 B`) live** (`heap_int_min=59,960 B`, `AUTO_ARM_PRESERVED: True`, `2472 MHz` S3→S2 `+21/+51/+47` codes, `N=5` A/B 15/15, `r9` 14/14, `r7` 14/14, 6/6 native incl. `R9Sched`/`SDRTx`) |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 Unified Radio OS (12 components incl. `safety/` + `fg_tx_power` + `ble_gatt` + clean-room `sdr_tx.{h,c}` + `lte_cell`/`nr_ssb` + `fgradio sched`; 3 explicit profiles: `public_unified`, `rx_only`, `private_lab`) — **`unified-rc1-0` `public_unified` (`8c7a2eb7...`, `910,416 B`) live** (`12/12` 10-min soak `61,312 B`, `10/10` S3 TX checks, `r9` 14/14, `r7` 14/14, 8/8 native Flipper) |
 
 Start with the [firmware index](firmware/README.md), [ESP32 firmware index](firmware/esp32_firmware/README.md), and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP
@@ -28,9 +28,9 @@ stable for existing scripts, CI and reproducible experiments; new tools should r
 
 | Purpose | Existing entry points |
 | --- | --- |
-| Build and package reference images | `build_v08_release.ps1`, `build_espsdr_s2.ps1`, `build_espsdr_s3.ps1`, `build_espsdr_flipper.ps1`, `build_rf_benchmark.ps1`, `build_unified_s3.ps1`, `package_unified_s3_flash_bundle.py`, `push_unified_s3_to_flipper.py`, `flash_s3_via_flipper.py`, packaging helpers |
+| Build and package reference images | `build_v08_release.ps1`, `build_espsdr_s2.ps1`, `build_espsdr_s3.ps1`, `build_espsdr_flipper.ps1`, `build_rf_benchmark.ps1`, `build_unified_s3.ps1`, `package_rc1_release.py`, `package_unified_s3_flash_bundle.py`, `push_unified_s3_to_flipper.py`, `flash_s3_via_flipper.py`, packaging helpers |
 | Device lifecycle and retrieval | `run_flippergotchi_action.py`, `pull_flippergotchi_logs.ps1`, `listen_flippergotchi_stream.py`, archive/export helpers |
-| SDR and RF reference measurements | `espsdr_probe.py`, `flipper_sdr_bridge.py`, `flipper_sdr_uart_soak.py`, `rf_benchmark_runner.py`, `rf_benchmark_manifest.py`, `run_s2_e14_noise_snr.py`, `run_paired_cap16_benchmark.py`, `run_paired_e05.py`, `run_paired_sdr_sweeps.py`, `run_paired_e10_csi.py`, `test_unified_r2.py`, `test_unified_r7.py` |
+| SDR and RF reference measurements | `espsdr_probe.py`, `flipper_sdr_bridge.py`, `flipper_sdr_uart_soak.py`, `rf_benchmark_runner.py`, `rf_benchmark_manifest.py`, `run_s2_e14_noise_snr.py`, `run_paired_cap16_benchmark.py`, `run_paired_e05.py`, `run_paired_sdr_sweeps.py`, `run_paired_e10_csi.py`, `test_unified_r2.py`, `test_unified_r7.py`, `test_unified_r9.py`, `test_rc1_tx_suite.py` |
 | Reproducibility and experiments | `run_ab_trials.py`, `run_packet_repeatability.py`, `export_walk_survey.py`, `report_walk_bundle.py` |
 | Integrity | `check_doc_links.py`, `check_reward_parity.py`, `check_no_secrets.py`, `clean_workspace.py`, manifest verification helpers |
 

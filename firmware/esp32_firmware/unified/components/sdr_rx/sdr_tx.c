@@ -348,6 +348,7 @@ static bool validate_params(const sdr_tx_params_t *p, const char **step_out, esp
     return true;
 }
 
+#if FG_SDR_TX_COMPILED
 static bool is_wifi_channel_mhz(uint32_t mhz)
 {
     return (mhz >= 2412U && mhz <= 2472U && ((mhz - 2412U) % 5U == 0U)) || (mhz == 2484U);
@@ -400,12 +401,6 @@ esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
         out->bursts_requested = params->bursts;
     }
 
-#if !FG_SDR_TX_COMPILED
-    out->step = "build_disabled";
-    out->err = ESP_ERR_NOT_SUPPORTED;
-    out->guard = radio_hal_check_guard(true);
-    return out->err;
-#else
     if (!fg_tx_gate_check(FG_TX_SCOPE_SDR_TX)) {
         out->step = "tx_gate";
         out->err = ESP_ERR_INVALID_STATE;
@@ -557,8 +552,8 @@ teardown:
     }
     (void)radio_hal_release(RADIO_OWNER_SDR_TX, out->ok, step);
     return first_err;
-#endif
 }
+#endif /* FG_SDR_TX_COMPILED */
 
 bool sdr_tx_selftest(sdr_tx_selftest_t *out)
 {

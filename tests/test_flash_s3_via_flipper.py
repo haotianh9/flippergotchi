@@ -302,9 +302,18 @@ class FlashS3ViaFlipperTest(unittest.TestCase):
             (bdir / "partition_table" / "partition-table.bin").write_bytes(b"part")
             (bdir / "unified_r2.bin").write_bytes(b"app")
             (bdir / "config" / "sdkconfig.json").write_text(
-                json.dumps({"FG_ENABLE_BLE_RX": True, "FG_LAB_TX_ENABLE": True}),
+                json.dumps(
+                    {
+                        "FG_ENABLE_BLE_RX": True,
+                        "FG_LAB_TX_ENABLE": True,
+                        "FG_LAB_SDR_TX_ENABLE": True,
+                        "FG_LAB_TX_AUTO_ARM": True,
+                    }
+                ),
                 encoding="utf-8",
             )
+            app_main = root / "app_main.c"
+            app_main.write_text('#define FW_VERSION "unified-rc1-0"\n', encoding="utf-8")
             fap = root / "flippergotchi.fap"
             fap.write_bytes(b"fap-bytes")
             out_dir = root / "bundle"
@@ -315,12 +324,13 @@ class FlashS3ViaFlipperTest(unittest.TestCase):
                 title="Test Bundle",
                 app_filename="unified_r2.bin",
                 fap_path=fap,
+                app_main_path=app_main,
             )
             manifest_path = out_dir / "manifest.json"
             self.assertTrue(manifest_path.exists())
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            self.assertIn("unified-r9-4", data["firmware_version"])
-            self.assertEqual(data["profile"], "ble_lab_tx")
+            self.assertIn("unified-rc1-0", data["firmware_version"])
+            self.assertEqual(data["profile"], "private_lab")
             self.assertIn("git_head", data)
             self.assertIn("esp_sdr_pin", data)
             for fname, offset in (

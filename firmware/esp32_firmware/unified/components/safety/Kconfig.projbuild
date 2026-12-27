@@ -1,17 +1,18 @@
 menu "FlipperGotchi Safety"
     config FG_LAB_TX_ENABLE
-        bool "Enable fail-closed TX gate (strictly RX-only at boot; TX only when armed+commanded)"
-        default y
+        bool "Enable fail-closed TX gate (strictly RX-only at boot unless AUTO_ARM)"
+        default n
         help
-            Compiles the fail-closed runtime arming gate (fg_tx_gate) and standard
-            public ESP-IDF lab TX services (active Wi-Fi scan, STA join, and
-            non-connectable BLE test beacon). Boots strictly RX-only (armed=0,
-            scope=none). Raw 802.11 injection remains forbidden in all profiles.
+            Compiles the fail-closed runtime arming gate (fg_tx_gate), low-power
+            control (fg_tx_power), and standard public ESP-IDF TX services
+            (active Wi-Fi scan, STA join, SoftAP, ESP-NOW, BLE beacon & GATT).
+            Boots strictly RX-only (armed=0, scope=none) unless FG_LAB_TX_AUTO_ARM
+            is enabled. Raw 802.11 injection remains forbidden in all profiles.
 
     config FG_LAB_SDR_TX_ENABLE
         bool "Enable fail-closed ESP32-S3 SDR DAC TX (1842-2700 MHz only)"
         depends on FG_LAB_TX_ENABLE
-        default y
+        default n
         help
             Compiles the clean-room, bounded ESP32-S3 DAC TX adapter (sdr_tx)
             gated by FG_TX_SCOPE_SDR_TX, hardware PLL lock check, ISM/shielded
@@ -19,13 +20,12 @@ menu "FlipperGotchi Safety"
             4 GHz / 5 GHz bands are physically unsupported by ESP32-S3 silicon.
 
     config FG_LAB_TX_AUTO_ARM
-        bool "Auto-arm TX gate at boot in lab builds"
+        bool "Auto-arm TX gate at boot in private lab builds"
         depends on FG_LAB_TX_ENABLE
         default n
         help
-            When enabled (lab bench builds only), fg_tx_gate_init() boots with
-            TX gate armed across all scopes (auto_arm_active=1) so authorized
-            bench TX commands run without explicit arming. Routine "stop" calls
-            preserve lab auto-arm; manual/fault disarm always closes the gate.
-            Leave disabled (default n) for field builds so boot is DISARMED.
+            When enabled (private_lab bench builds only), fg_tx_gate_init() boots
+            with TX gate armed across compiled scopes (auto_arm_active=1). Routine
+            "stop" calls preserve lab auto-arm; manual/fault disarm always closes
+            the gate. Leave disabled (default n) for public_unified and rx_only.
 endmenu

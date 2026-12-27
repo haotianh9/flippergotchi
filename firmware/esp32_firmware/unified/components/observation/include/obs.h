@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define OBS_RING_CAP 16U
+#define OBS_RING_CAP 4U
 
 typedef enum {
     OBS_SRC_WIFI_RX  = 1,

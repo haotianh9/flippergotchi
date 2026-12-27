@@ -1,7 +1,7 @@
 # First public release — S3 Unified RC1
 
 **Proposed distribution:** FlipperGotchi v1.0.0-alpha.1 (GitHub pre-release).
-**Status:** preparation only, 2026-12-26; repository remains private. Baseline: [91f30ad](https://github.com/haotianh9/flippergotchi/commit/91f30adefdd56efa4e8eccf25de7c188ad7495e4).
+**Status:** Milestone 23 `unified-rc1-0` validated on live S3/Flipper (2026-12-27); repository remains private pending remaining release gates (60-min soak, 2nd BLE peer, blank-board install, history/license review). Baseline: [91f30ad](https://github.com/haotianh9/flippergotchi/commit/91f30adefdd56efa4e8eccf25de7c188ad7495e4).
 
 This document owns the first-release scope, work order and go/no-go gates. The [Radio OS roadmap](sdr_lte_integration_plan.md) continues to own long-term R0–R10 engineering goals; the [validation matrix](flippergotchi_validation_matrix.md) owns existing hardware evidence. The first release is not completion of the research project.
 
@@ -62,16 +62,18 @@ Cellular: synthetic selftests and explicit limitations may be documented after p
 4. **Review distribution (RC6/RC7).** Audit current source, history and release assets; complete third-party notices and SBOM. Preserve this repository and sanitize its full reachable history before making it public; use a separate snapshot only if clearance cannot be achieved and the owner changes that decision.
 5. **RC freeze and release (RC9).** Freeze candidate, verify all mandatory gates and exact hashes, privately stage assets; maintainer decides go/no-go. Do not make optional or advanced protocols a moving release-critical target; include only verified capabilities.
 
-## 4. Current gaps at the baseline
+## 4. Current status at Milestone 23 (`unified-rc1-0`, 2026-12-27)
 
-- `unified-r9-3` is the latest private baseline, with short SDR TX hardware experiments and 14/14 + 14/14 engineering regressions. [M21](../experiments/sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md) reports boot auto-arm in the lab build and an explicit-arm sibling with TX compiled in. Neither is a qualified low-power public artifact. The current standard Wi-Fi and BLE code lacks verified common per-service power caps; BLE connected roles remain open. R9-3 symbol guard and boot/profile labels need alignment with the revised scope. Independent output/containment measurement remains open; a gain index is not calibrated dBm.
-- M20 605.87 s soak: zero net heap loss, zero reboots and guard/command errors; 11/12 checks because low-watermark was 26,244 B versus 60,000 B requirement. No 60-minute gate yet. See [M20](../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md).
-- Current CI builds FAP dev/release channels and repository integrity tests; no pinned S3 public-build job. Windows build helper has maintainer-specific default paths.
-- Current package manifest can report r9-1 for r9-2. Runtime cellular capability flag and implemented experimental scan/selftests need unambiguous definitions.
-- Four-wire PC bridge update is proven; untethered update and blank-board/new-user recovery are not proven by this result.
-- 30-min legacy Walk lost 135,889 UART bytes; shorter unified Walk passes do not settle portable reliability. R9 hardware scheduler A/B is short and not a field efficacy study.
-- Indoor LTE and NR sweeps detected 0/9 each. Do not require an OTA cell decode to release an alpha with normal Wi-Fi/BLE communication.
-- No GitHub Release at baseline; no final public artifacts, privacy/history clearance, complete licenses or independent onboarding test.
+- **Three explicit profiles built, audited, and staged** ([RC1 report](../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)):
+  - `public_unified` (`910,416 B`, `8c7a2eb7ff69266ac2fe1289adbb790bb50680d65362438378fe83437e6945c0`, `PASS [PUBLIC_UNIFIED]`, `sdr_tx_run` absent, boots `DISARMED`) — **flashed & tested live**
+  - `rx_only` (`804,448 B`, `d373139f096ee6287b2459eb1fd7ccba8893f1b76b56be4847b92b8e025acc47`, `PASS [RX_ONLY]`, `0` TX symbols)
+  - `private_lab` (`911,968 B`, `b69fd14600f2852ed167b91620cf2003ef00c18f4f3eb9ec7c92586f9cda9d69`, `PASS [PRIVATE_LAB]`, bench only)
+- **RC1 / RC2 progress:** `esp32s3-unified-build` CI job (`v6.1.1`, matrix `[public_unified, rx_only]`) added to `.github/workflows/build.yml`; `tools/package_rc1_release.py` auto-generates `manifest.json` + `SHA256SUMS.txt` + linker margins (no `esp_sdr` bundle); `tools/package_unified_s3_flash_bundle.py` auto-detects `FW_VERSION` & profile.
+- **RC3 10-min fresh-boot soak on `8c7a2eb7...`:** **`12/12 PASSED`** (`608.886 s`, `15` cycles, `0 B` delta `126,396 -> 126,396`, **`heap_int_min_floor=61,312 B >= 60,000 B`**, `bss_margin=57,296 B`, `0` reboots/ramp/guard/cmd fails). **60-min continuous soak remains open.**
+- **TX-A/B/C/D/F live suite (`tools/test_rc1_tx_suite.py`):** **`10/10` S3 checks PASS** (`UTX_POWER` driver readback `wifi=8` / `2.0 dBm`, `ble=-9 dBm`, `sdr_calibrated=0`, `USDR_TX` `build_disabled`, `5/5` disarmed rejects, `UBLE_GATT_SELFTEST` + `UBLE_GATT_SRV`, `UBLE_ADV`, `UWIFI_AP ch=11`, `UESPNOW 5/5`, `UCSI ramp_detected=0`); `r9` **14/14**, `r7` **14/14**, **8/8 native Flipper actions** (`0` drops/parse errors).
+- **Honest open gaps (repo remains private):** `sdr_calibrated=0` (driver readback only, not externally calibrated RF power); `two_board_s2_rf_ok` ambient CH11 `delta=-2.0` (busy beacons masked `2.0 dBm` SoftAP); OTA BLE peer GATT Write/Read awaits a second BLE peer; 60-min soak, blank-board/independent install, privacy history rewrite, and §8.13 licensing/provenance clearance (RC6/RC7) remain open.
+- Indoor LTE and NR sweeps detected 0/9 each (do not require OTA cell decode for alpha). Four-wire PC bridge update is proven; untethered update and blank-board/new-user recovery remain open.
+- No GitHub Release published yet.
 
 ## 5. Proposed release assets and version identity
 
@@ -93,9 +95,9 @@ Current [LICENSE](../LICENSE) is a custom source-available license with an exclu
 
 | Record | Current status |
 | --- | --- |
-| RC candidate commit and exact artifact identities | Pending |
-| Public scope / supported board and host | Proposed, not qualified |
-| RC1–RC8 evidence and optional features included/omitted | Pending |
+| RC candidate commit and exact artifact identities | `unified-rc1-0` staged (`public_unified` `8c7a2eb7...`, `rx_only` `d373139f...`, `private_lab` `b69fd146...`, FAP `ce5fd66d...`); not tagged |
+| Public scope / supported board and host | `public_unified` & `rx_only` CI + 10-min `12/12` soak + `10/10` S3 TX proven; 60-min soak & 2nd BLE peer open |
+| RC1–RC8 evidence and optional features included/omitted | RC1/RC2/RC3-10min validated ([RC1 report](../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)); RC4/RC5/RC8 partial |
 | Privacy/history and license sign-off | Initial audit and current-tree cleanup done; history rewrite, remaining candidate review, component licensing and artifact clearance pending (RC6/RC7 NO-GO) |
 | Independent installation and rollback evidence | Pending |
 | Maintainer approval to publish | Pending |

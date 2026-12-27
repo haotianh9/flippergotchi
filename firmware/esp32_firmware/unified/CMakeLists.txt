@@ -1,7 +1,10 @@
 # FlipperGotchi Radio OS — Unified ESP32-S3 Firmware (ESP-IDF 6.1.1)
-# Fail-closed TX gate: boots strictly RX-only (armed=0, scope=none).
-# Raw 802.11 injection, BLE ext adv/connect, and upstream ungated DAC symbols
-# are strictly forbidden in ALL build profiles.
+# Profiles (enforced post-build by no_tx.cmake):
+#   rx_only        : FG_LAB_TX=0, FG_LAB_SDR_TX=0 (zero TX symbols)
+#   public_unified : FG_LAB_TX=1, FG_LAB_SDR_TX=0 (low-power public-IDF TX, boot DISARMED)
+#   private_lab    : FG_LAB_TX=1, FG_LAB_SDR_TX=1 (bench + bounded SDR DAC TX, AUTO_ARM)
+# Raw 802.11 injection, BLE ext adv, and upstream ungated DAC symbols are
+# strictly forbidden in ALL build profiles.
 cmake_minimum_required(VERSION 3.22)
 
 # Keep configure offline/deterministic; no remote component manager fetches.
@@ -23,7 +26,7 @@ else()
     set(_fg_lab_sdr_tx 0)
 endif()
 
-# Post-build guard: enforces profile TX policy & mandatory fg_tx_gate symbols.
+# Post-build guard: enforces profile TX policy & mandatory fg_tx_gate/power symbols.
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DELF=$<TARGET_FILE:${CMAKE_PROJECT_NAME}.elf>
             -DFG_LAB_TX=${_fg_lab_tx}

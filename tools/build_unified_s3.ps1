@@ -1,15 +1,16 @@
 # Build FlipperGotchi Radio OS unified ESP32-S3 firmware (ESP-IDF 6.1.1).
 # Build only; flashing requires explicit operator approval and an idle COM port.
-# Profiles:
-#   default        : Field RX-only (no BLE)
-#   -Ble           : Field RX-only 4-service BLE
-#   -LabTx         : Lab TX-gated (no BLE; public-IDF Wi-Fi only)
-#   -Ble -LabTx    : Lab TX-gated 4-service BLE + public-IDF Wi-Fi/BLE beacon
+# Profiles (-Profile preferred):
+#   public_unified : Primary RC1 candidate (public-IDF Wi-Fi + BLE GATT/Sec, boot DISARMED, no SDR TX)
+#   rx_only        : Compile-time receive-only (0 TX symbols linked)
+#   private_lab    : Bench profile (public-IDF + bounded SDR DAC TX, AUTO_ARM)
 param(
     [string]$ProjectDir = "",
-    [string]$BuildDir   = "C:\fg\b_unified_s3",
-    [string]$IdfDir     = "C:\fg\esp-idf",
-    [string]$ToolsPath  = "C:\fg\espressif",
+    [string]$BuildDir   = "",
+    [string]$IdfDir     = "",
+    [string]$ToolsPath  = "",
+    [ValidateSet("", "public_unified", "rx_only", "private_lab")]
+    [string]$Profile    = "",
     [switch]$Ble,
     [switch]$LabTx
 )
@@ -18,16 +19,32 @@ $ErrorActionPreference = "Stop"
 if (-not $ProjectDir) {
     $ProjectDir = Join-Path (Split-Path $PSScriptRoot -Parent) "firmware\esp32_firmware\unified"
 }
+if (-not $IdfDir) {
+    if ($env:IDF_PATH) { $IdfDir = $env:IDF_PATH } else { $IdfDir = "C:\fg\esp-idf" }
+}
+if (-not $ToolsPath) {
+    if ($env:IDF_TOOLS_PATH) { $ToolsPath = $env:IDF_TOOLS_PATH } else { $ToolsPath = "C:\fg\espressif" }
+}
+if (-not $BuildDir) {
+    $BuildDir = Join-Path (Split-Path $IdfDir -Parent) "b_unified_s3"
+}
 if (-not (Test-Path "$ProjectDir\CMakeLists.txt")) { throw "unified project missing: $ProjectDir" }
 if (-not (Test-Path "$IdfDir\export.bat"))          { throw "ESP-IDF 6.1.1 missing: $IdfDir" }
 
-$defaults = "sdkconfig.defaults"
-if ($Ble -and $LabTx) {
+if ($Profile -eq "public_unified") {
+    $defaults = "sdkconfig.defaults;sdkconfig.defaults.public"
+} elseif ($Profile -eq "rx_only") {
+    $defaults = "sdkconfig.defaults;sdkconfig.defaults.rx_only"
+} elseif ($Profile -eq "private_lab") {
+    $defaults = "sdkconfig.defaults;sdkconfig.defaults.ble.lab"
+} elseif ($Ble -and $LabTx) {
     $defaults = "sdkconfig.defaults;sdkconfig.defaults.ble.lab"
 } elseif ($Ble) {
     $defaults = "sdkconfig.defaults;sdkconfig.defaults.ble"
 } elseif ($LabTx) {
     $defaults = "sdkconfig.defaults;sdkconfig.defaults.lab"
+} else {
+    $defaults = "sdkconfig.defaults;sdkconfig.defaults.rx_only"
 }
 
 $env:IDF_TOOLS_PATH = $ToolsPath

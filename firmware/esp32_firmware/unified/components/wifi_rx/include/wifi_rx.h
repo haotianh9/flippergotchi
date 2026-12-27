@@ -75,6 +75,7 @@ typedef struct {
     uint32_t lease_id;
     uint8_t channel;
     uint32_t ap_count;
+    int8_t tx_pwr_qdbm;
     int64_t elapsed_us;
     radio_guard_status_t guard;
     const char *step;
@@ -87,17 +88,60 @@ typedef struct {
     uint32_t lease_id;
     uint8_t channel;
     int8_t rssi;
+    int8_t tx_pwr_qdbm;
     int64_t elapsed_us;
     radio_guard_status_t guard;
     const char *step;
     esp_err_t err;
 } wifi_lab_join_result_t;
 
+typedef struct {
+    bool ok;
+    uint32_t lease_id;
+    uint8_t channel;
+    uint32_t duration_ms;
+    uint32_t sta_joined;
+    int8_t tx_pwr_qdbm;
+    int64_t elapsed_us;
+    radio_guard_status_t guard;
+    const char *step;
+    esp_err_t err;
+} wifi_lab_ap_result_t;
+
+typedef struct {
+    bool ok;
+    uint32_t lease_id;
+    uint8_t channel;
+    uint32_t sent;
+    uint32_t requested;
+    int8_t tx_pwr_qdbm;
+    int64_t elapsed_us;
+    radio_guard_status_t guard;
+    const char *step;
+    esp_err_t err;
+} wifi_lab_espnow_result_t;
+
+typedef struct {
+    bool ok;
+    bool tx_built;
+    bool ap_disarmed_rejected;
+    bool espnow_disarmed_rejected;
+    bool bad_pass_rejected;
+    bool bad_ch_rejected;
+    bool bad_count_rejected;
+} wifi_lab_tx_selftest_t;
+
 esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
                                uint32_t max_results, uint32_t *out_count,
                                wifi_lab_scan_result_t *out);
 esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
                             uint32_t timeout_ms, wifi_lab_join_result_t *out);
+esp_err_t wifi_lab_softap_run(const char *ssid, const char *pass,
+                              uint8_t channel, uint32_t duration_ms,
+                              wifi_lab_ap_result_t *out);
+esp_err_t wifi_lab_espnow_ping(uint8_t channel, uint32_t count, const char *msg,
+                               wifi_lab_espnow_result_t *out);
+bool wifi_lab_tx_selftest(wifi_lab_tx_selftest_t *out);
 
 #ifdef __cplusplus
 }

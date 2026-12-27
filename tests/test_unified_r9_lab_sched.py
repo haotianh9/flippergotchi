@@ -1,4 +1,4 @@
-"""Offline contract and safety tests for unified-r9-4 (low-RAM + cell/SSB TX + fgradio sched)."""
+"""Offline contract and safety tests for unified-rc1-0 (3 profiles + TX-A/B/C/D/F)."""
 
 from __future__ import annotations
 
@@ -25,13 +25,17 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         self.assertIn("config FG_LAB_SDR_TX_ENABLE", kcfg)
         self.assertIn("config FG_LAB_TX_AUTO_ARM", kcfg)
         self.assertIn("depends on FG_LAB_TX_ENABLE", kcfg)
-        self.assertEqual(len(re.findall(r"^\s*default y\s*$", kcfg, re.MULTILINE)), 2)
-        self.assertEqual(len(re.findall(r"^\s*default n\s*$", kcfg, re.MULTILINE)), 1)
+        self.assertEqual(len(re.findall(r"^\s*default y\s*$", kcfg, re.MULTILINE)), 0)
+        self.assertEqual(len(re.findall(r"^\s*default n\s*$", kcfg, re.MULTILINE)), 3)
         for sym in (
             "FG_TX_SCOPE_WIFI_SCAN",
             "FG_TX_SCOPE_WIFI_STA",
             "FG_TX_SCOPE_BLE_ADV",
             "FG_TX_SCOPE_SDR_TX",
+            "FG_TX_SCOPE_BLE_GATT",
+            "FG_TX_SCOPE_WIFI_AP",
+            "FG_TX_SCOPE_ESPNOW",
+            "FG_TX_SCOPE_STD_ALL",
             "FG_TX_SCOPE_ALL",
             "fg_tx_gate_arm",
             "fg_tx_gate_set_lab_auto",
@@ -51,22 +55,61 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         self.assertIn("FG_LAB_AUTO_ARM_BUILT", c)
         self.assertIn('strcmp(reason, "stop") == 0', c)
         self.assertIn('"lab_auto"', c)
+        self.assertIn('"ble_gatt"', c)
+        self.assertIn('"wifi_ap"', c)
+        self.assertIn('"espnow"', c)
+        self.assertIn("ext_scopes_ok", c)
         self.assertIn("FG_TX_ARM_MIN_MS", c)
         self.assertIn("FG_TX_ARM_MAX_MS", c)
         self.assertIn("expired", c)
         self.assertIn('"sdr_tx"', c)
         self.assertIn("sdr_scope_ok", c)
 
+    def test_tx_power_and_rc1_ble_gatt_and_wifi_tx_contracts(self) -> None:
+        pwr_h = (SAFETY / "include" / "fg_tx_power.h").read_text(encoding="utf-8")
+        pwr_c = (SAFETY / "fg_tx_power.c").read_text(encoding="utf-8")
+        gatt_c = (UNIFIED / "components" / "ble_rx" / "ble_gatt.c").read_text(encoding="utf-8")
+        wifi_c = (UNIFIED / "components" / "wifi_rx" / "wifi_rx.c").read_text(encoding="utf-8")
+
+        for sym in (
+            "FG_TX_PWR_WIFI_MIN_QDBM      8",
+            "FG_TX_PWR_WIFI_CAP_QDBM      34",
+            "FG_TX_PWR_BLE_MIN_DBM        (-12)",
+            "FG_TX_PWR_BLE_DEFAULT_DBM    (-9)",
+            "FG_TX_PWR_BLE_CAP_DBM        0",
+            "fg_tx_power_apply_wifi",
+            "fg_tx_power_apply_ble",
+            "fg_tx_power_apply_ble_conn",
+            "fg_tx_power_selftest",
+        ):
+            self.assertIn(sym, pwr_h)
+        self.assertIn("esp_wifi_get_max_tx_power", pwr_c)
+        self.assertIn("esp_ble_tx_power_get", pwr_c)
+        self.assertIn("ESP_BLE_PWR_TYPE_CONN_HDL0", pwr_c)
+        self.assertIn("fg_tx_power_apply_ble_conn", gatt_c)
+        self.assertIn("sdr_calibrated = false", pwr_c)
+        self.assertIn("FG_TX_SCOPE_BLE_GATT", gatt_c)
+        self.assertIn("ble_gap_adv_rsp_set_fields", gatt_c)
+        self.assertIn("ble_gap_adv_start rc=%d", gatt_c)
+        self.assertIn("BLE_GAP_ADV_ITVL_MS(100)", gatt_c)
+        self.assertIn("fg_tx_power_apply_ble", gatt_c)
+        self.assertIn("FG-GATT-LAB", gatt_c)
+        self.assertIn("FG_TX_SCOPE_WIFI_AP", wifi_c)
+        self.assertIn("beacon_interval = 100U", wifi_c)
+        self.assertIn("FG_TX_SCOPE_ESPNOW", wifi_c)
+        self.assertIn("fg_tx_power_apply_wifi", wifi_c)
+        self.assertIn("wifi_lab_tx_selftest", wifi_c)
+
     def test_no_tx_cmake_field_and_lab_profiles(self) -> None:
         cmake = (UNIFIED / "no_tx.cmake").read_text(encoding="utf-8")
         top_cmake = (UNIFIED / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("-DFG_LAB_TX=${_fg_lab_tx}", top_cmake)
         self.assertIn("-DFG_LAB_SDR_TX=${_fg_lab_sdr_tx}", top_cmake)
-        for always in ("esp_sdr_dac_", "esp_sdr_tx_", "esp_wifi_80211_tx", "ble_gap_ext_adv_start", "ble_gap_connect"):
+        for always in ("esp_sdr_dac_", "esp_sdr_tx_", "esp_wifi_80211_tx", "ble_gap_ext_adv_start"):
             self.assertIn(always, cmake)
-        for mode in ("no_tx: PASS (", "no_tx: PASS [LAB]", "no_tx: PASS [LAB+SDR_TX]"):
+        for mode in ("no_tx: PASS [RX_ONLY]", "no_tx: PASS [PUBLIC_UNIFIED]", "no_tx: PASS [PRIVATE_LAB]"):
             self.assertIn(mode, cmake)
-        for sym in ("fg_tx_gate_arm", "fg_tx_gate_check", "sdr_tx_run", "force_tx_gain", "rom_pbus_xpd_tx_on"):
+        for sym in ("fg_tx_gate_arm", "fg_tx_gate_check", "fg_tx_power_apply_wifi", "fg_tx_power_apply_ble", "sdr_tx_run", "force_tx_gain", "rom_pbus_xpd_tx_on", "esp_now_send"):
             self.assertIn(sym, cmake)
 
     def test_sdr_tx_cleanroom_bounds_and_radio_hal_owner(self) -> None:
@@ -111,49 +154,88 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
     def test_lab_sdkconfig_overlays_and_build_script(self) -> None:
         base = (UNIFIED / "sdkconfig.defaults").read_text(encoding="utf-8")
         ble = (UNIFIED / "sdkconfig.defaults.ble").read_text(encoding="utf-8")
+        pub = (UNIFIED / "sdkconfig.defaults.public").read_text(encoding="utf-8")
+        rxo = (UNIFIED / "sdkconfig.defaults.rx_only").read_text(encoding="utf-8")
         lab = (UNIFIED / "sdkconfig.defaults.lab").read_text(encoding="utf-8")
         ble_lab = (UNIFIED / "sdkconfig.defaults.ble.lab").read_text(encoding="utf-8")
         ps1 = (ROOT / "tools" / "build_unified_s3.ps1").read_text(encoding="utf-8")
 
-        for cfg in (base, ble, lab, ble_lab):
-            self.assertIn("CONFIG_FG_LAB_TX_ENABLE=y", cfg)
-            self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE=y", cfg)
+        self.assertNotIn("CONFIG_FG_LAB_TX_ENABLE=y", base)
+        self.assertNotIn("CONFIG_FG_LAB_SDR_TX_ENABLE=y", base)
         for line in (
-            "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4",
-            "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=6",
-            "CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=6",
+            "CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144",
+            "CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560",
+            "CONFIG_ESP_IPC_TASK_STACK_SIZE=1024",
+            "CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2048",
+            "CONFIG_LWIP_MAX_SOCKETS=4",
+            "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3",
+            "CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=5",
+            "CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=4",
             "CONFIG_ESP_WIFI_RX_MGMT_BUF_NUM_DEF=3",
+            "CONFIG_ESP_WIFI_MGMT_SBUF_NUM=8",
+            "CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM=2",
+            "CONFIG_ESP_WIFI_NVS_ENABLED=n",
+            "CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n",
+            "CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=n",
+            "CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n",
+            "CONFIG_LWIP_IPV6=n",
         ):
             self.assertIn(line, base)
-        for cfg in (ble, ble_lab):
+        for cfg in (ble, pub, rxo, ble_lab):
             for line in (
+                "CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=3584",
                 "CONFIG_BT_CTRL_BLE_SCAN_DUPL=n",
-                "CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=20",
+                "CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50",
                 "CONFIG_BT_CTRL_BLE_ADV_REPORT_DISCARD_THRSHOLD=5",
                 "CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=8",
-                "CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=4",
+                "CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=2",
+                "CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=12",
+                "CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=16",
             ):
                 self.assertIn(line, cfg)
-        for cfg in (base, ble):
-            self.assertNotIn("CONFIG_FG_LAB_TX_AUTO_ARM=y", cfg)
-        for cfg in (lab, ble_lab):
-            self.assertIn("CONFIG_FG_LAB_TX_AUTO_ARM=y", cfg)
         for line in (
-            "CONFIG_BT_ENABLED=y",
-            "CONFIG_BT_NIMBLE_ENABLED=y",
-            "CONFIG_BT_NIMBLE_ROLE_OBSERVER=y",
-            "CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y",
-            "CONFIG_BT_NIMBLE_ROLE_CENTRAL=n",
-            "CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n",
-            "CONFIG_BT_NIMBLE_SECURITY_ENABLE=n",
-            "CONFIG_BT_NIMBLE_GATT_CLIENT=n",
-            "CONFIG_BT_NIMBLE_GATT_SERVER=n",
-            "CONFIG_FG_ENABLE_BLE_RX=y",
+            "CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y",
+            "CONFIG_BT_NIMBLE_ROLE_CENTRAL=y",
+            "CONFIG_BT_NIMBLE_GATT_SERVER=y",
+            "CONFIG_BT_NIMBLE_GATT_CLIENT=y",
+            "CONFIG_BT_NIMBLE_SECURITY_ENABLE=y",
+            "CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1",
+            "CONFIG_BT_NIMBLE_MAX_BONDS=2",
+            "CONFIG_BT_NIMBLE_MAX_CCCDS=4",
+            "CONFIG_BT_NIMBLE_NVS_PERSIST=n",
+            "CONFIG_BT_CTRL_BLE_MAX_ACT=2",
             "CONFIG_FG_LAB_TX_ENABLE=y",
+            "CONFIG_FG_LAB_SDR_TX_ENABLE=n",
+            "CONFIG_FG_LAB_TX_AUTO_ARM=n",
+        ):
+            self.assertIn(line, pub)
+        for line in (
+            "CONFIG_BT_NIMBLE_ROLE_OBSERVER=y",
+            "CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n",
+            "CONFIG_BT_NIMBLE_GATT_SERVER=n",
+            "CONFIG_FG_LAB_TX_ENABLE=n",
+            "CONFIG_FG_LAB_SDR_TX_ENABLE=n",
+            "CONFIG_FG_LAB_TX_AUTO_ARM=n",
+        ):
+            self.assertIn(line, rxo)
+        self.assertIn("CONFIG_FG_LAB_TX_ENABLE=y", lab)
+        self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE=y", lab)
+        self.assertIn("CONFIG_FG_LAB_TX_AUTO_ARM=y", lab)
+        for line in (
+            "CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y",
+            "CONFIG_BT_NIMBLE_ROLE_CENTRAL=y",
+            "CONFIG_BT_NIMBLE_GATT_SERVER=y",
+            "CONFIG_BT_NIMBLE_GATT_CLIENT=y",
+            "CONFIG_BT_NIMBLE_SECURITY_ENABLE=y",
+            "CONFIG_FG_LAB_TX_ENABLE=y",
+            "CONFIG_FG_LAB_SDR_TX_ENABLE=y",
+            "CONFIG_FG_LAB_TX_AUTO_ARM=y",
         ):
             self.assertIn(line, ble_lab)
-        self.assertIn("[switch]$Ble", ps1)
-        self.assertIn("[switch]$LabTx", ps1)
+        self.assertIn("public_unified", ps1)
+        self.assertIn("rx_only", ps1)
+        self.assertIn("private_lab", ps1)
+        self.assertIn("[string]$Profile", ps1)
 
     def test_wifi_and_ble_lab_tx_strictly_gated(self) -> None:
         wifi_c = (UNIFIED / "components" / "wifi_rx" / "wifi_rx.c").read_text(encoding="utf-8")
@@ -198,7 +280,20 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         # Keep FGCAP backward-compatible.
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE", fc_c)
 
-        self.assertIn("fw=unified-r9-4", main_c)
+        self.assertIn('#define FW_VERSION "unified-rc1-0"', main_c)
+        self.assertIn("profile=%s", main_c)
+        for cmd in (
+            '"UTX_POWER"',
+            '"UTX_POWER_SET"',
+            '"UTX_POWER_SELFTEST"',
+            '"UBLE_GATT_SELFTEST"',
+            '"UBLE_GATT_SRV"',
+            '"UBLE_GATT_CLI"',
+            '"UWIFI_TX_SELFTEST"',
+            '"UWIFI_AP"',
+            '"UESPNOW"',
+        ):
+            self.assertIn(cmd, main_c)
         self.assertIn("waveforms=cw,twotone,bpsk,lte_pss,nr_pss,lte_cell,nr_ssb", main_c)
         self.assertIn("fc_sched_run_bridge", main_c)
         self.assertIn("sched_run_fn", fc_c)

@@ -43,6 +43,9 @@
 #include "fg_nr_sync.h"
 #include "fg_phy_abi.h"
 #include "fg_tx_gate.h"
+#include "fg_tx_power.h"
+
+#define FW_VERSION "unified-rc1-0"
 #include "flipper_compat.h"
 #include "obs.h"
 #include "radio_hal.h"
@@ -218,14 +221,24 @@ static void print_sdr_result(const sdr_rx_result_t *r)
            r->guard.all_ok ? 1 : 0, r->step ? r->step : "?", (int)r->err);
 }
 
+static const char *profile_name(void)
+{
+    bool lab_tx = fg_tx_gate_is_build_enabled();
+    bool sdr_tx = fg_tx_gate_is_sdr_tx_enabled();
+    if (lab_tx && sdr_tx) return "private_lab";
+    if (lab_tx)           return "public_unified";
+    return "rx_only";
+}
+
 static void cmd_uinfo(void)
 {
     bool lab_tx = fg_tx_gate_is_build_enabled();
     bool sdr_tx = fg_tx_gate_is_sdr_tx_enabled();
     bool auto_tx = fg_tx_gate_is_auto_arm_enabled();
-    replyf("UINFO fw=unified-r9-4 target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d ble=%d"
+    replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d ble=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
+           profile_name(),
            esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
            sdr_tx ? 1 : 0, auto_tx ? 1 : 0, ble_rx_is_enabled() ? 1 : 0,
            (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
@@ -1718,10 +1731,10 @@ static void cmd_utx_selftest(void)
     fg_tx_gate_selftest_t st;
     (void)fg_tx_gate_selftest(&st);
     replyf("UTX_SELFTEST ok=%d boot_disarmed=%d bad_args=%d wrong_scope=%d sdr_scope=%d"
-           " expiry=%d manual_disarm=%d fault_disarm=%d\n",
+           " ext_scopes=%d expiry=%d manual_disarm=%d fault_disarm=%d\n",
            st.ok ? 1 : 0, st.boot_disarmed_ok ? 1 : 0,
            st.bad_args_rejected ? 1 : 0, st.wrong_scope_rejected ? 1 : 0,
-           st.sdr_scope_ok ? 1 : 0,
+           st.sdr_scope_ok ? 1 : 0, st.ext_scopes_ok ? 1 : 0,
            st.expiry_ok ? 1 : 0, st.manual_disarm_ok ? 1 : 0,
            st.fault_disarm_ok ? 1 : 0);
 }
@@ -1840,9 +1853,9 @@ static void cmd_uwifi_active(char *args)
     wifi_lab_scan_result_t r;
     (void)wifi_lab_active_scan((uint8_t)channel, NULL, 0U, NULL, &r);
     replyf("UWIFI_ACTIVE ok=%d lease_id=%" PRIu32 " channel=%u ap_count=%" PRIu32
-           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           " tx_pwr_qdbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
            r.ok ? 1 : 0, r.lease_id, (unsigned)r.channel, r.ap_count,
-           r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+           (int)r.tx_pwr_qdbm, r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
 }
 
 static void cmd_uwifi_join(char *args)
@@ -1866,9 +1879,9 @@ static void cmd_uwifi_join(char *args)
     (void)wifi_lab_sta_join(ssid, pass, ms, &r);
     /* Never echo SSID/passphrase in reply log. */
     replyf("UWIFI_JOIN ok=%d connected=%d lease_id=%" PRIu32 " channel=%u rssi=%d"
-           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           " tx_pwr_qdbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
            r.ok ? 1 : 0, r.connected ? 1 : 0, r.lease_id, (unsigned)r.channel,
-           (int)r.rssi, r.elapsed_us, r.guard.all_ok ? 1 : 0,
+           (int)r.rssi, (int)r.tx_pwr_qdbm, r.elapsed_us, r.guard.all_ok ? 1 : 0,
            r.step ? r.step : "?", (int)r.err);
 }
 
@@ -1888,9 +1901,225 @@ static void cmd_uble_adv(char *args)
     ble_lab_adv_result_t r;
     (void)ble_lab_adv_run(ms, &r);
     replyf("UBLE_ADV ok=%d enabled=%d lease_id=%" PRIu32 " ms=%" PRIu32
-           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           " ble_pwr_dbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
            r.ok ? 1 : 0, r.enabled ? 1 : 0, r.lease_id, r.duration_ms,
+           (int)r.ble_pwr_dbm, r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+}
+
+static void cmd_utx_power(void)
+{
+    fg_tx_power_status_t st;
+    fg_tx_power_get_status(&st);
+    replyf("UTX_POWER wifi_req_qdbm=%d wifi_actual_qdbm=%d wifi_applied=%d"
+           " wifi_min_qdbm=%d wifi_cap_qdbm=%d"
+           " ble_req_dbm=%d ble_actual_dbm=%d ble_applied=%d"
+           " ble_min_dbm=%d ble_cap_dbm=%d sdr_calibrated=%d\n",
+           (int)st.wifi_req_qdbm, (int)st.wifi_actual_qdbm, st.wifi_applied ? 1 : 0,
+           (int)FG_TX_PWR_WIFI_MIN_QDBM, (int)FG_TX_PWR_WIFI_CAP_QDBM,
+           (int)st.ble_req_dbm, (int)st.ble_actual_dbm, st.ble_applied ? 1 : 0,
+           (int)FG_TX_PWR_BLE_MIN_DBM, (int)FG_TX_PWR_BLE_CAP_DBM,
+           st.sdr_calibrated ? 1 : 0);
+}
+
+static void cmd_utx_power_set(char *args)
+{
+    bool set_wifi = false;
+    bool set_ble = false;
+    int32_t wifi_q = 0;
+    int32_t ble_d = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_i32_kv(tok, "wifi_qdbm", &wifi_q)) { set_wifi = true; continue; }
+        if (parse_i32_kv(tok, "ble_dbm", &ble_d)) { set_ble = true; continue; }
+        replyf("UERR code=EINVAL msg=bad_utx_power_arg:%s\n", tok);
+        return;
+    }
+    if (!set_wifi && !set_ble) {
+        replyf("UERR code=EINVAL msg=utx_power_arg_required\n");
+        return;
+    }
+    esp_err_t err = ESP_OK;
+    if (set_wifi) {
+        if (wifi_q < FG_TX_PWR_WIFI_MIN_QDBM || wifi_q > FG_TX_PWR_WIFI_CAP_QDBM) {
+            replyf("UTX_POWER_SET ok=0 err=%d step=wifi_range\n", (int)ESP_ERR_INVALID_ARG);
+            return;
+        }
+        err = fg_tx_power_set_wifi_qdbm((int8_t)wifi_q);
+        if (err != ESP_OK) {
+            replyf("UTX_POWER_SET ok=0 err=%d step=wifi_set\n", (int)err);
+            return;
+        }
+    }
+    if (set_ble) {
+        if (ble_d < FG_TX_PWR_BLE_MIN_DBM || ble_d > FG_TX_PWR_BLE_CAP_DBM) {
+            replyf("UTX_POWER_SET ok=0 err=%d step=ble_range\n", (int)ESP_ERR_INVALID_ARG);
+            return;
+        }
+        err = fg_tx_power_set_ble_dbm((int8_t)ble_d);
+        if (err != ESP_OK) {
+            replyf("UTX_POWER_SET ok=0 err=%d step=ble_set\n", (int)err);
+            return;
+        }
+    }
+    fg_tx_power_status_t st;
+    fg_tx_power_get_status(&st);
+    replyf("UTX_POWER_SET ok=1 wifi_req_qdbm=%d ble_req_dbm=%d sdr_calibrated=0\n",
+           (int)st.wifi_req_qdbm, (int)st.ble_req_dbm);
+}
+
+static void cmd_utx_power_selftest(void)
+{
+    fg_tx_power_selftest_t st;
+    (void)fg_tx_power_selftest(&st);
+    replyf("UTX_POWER_SELFTEST ok=%d defaults=%d wifi_high=%d wifi_low=%d"
+           " ble_high=%d ble_low=%d sdr_uncal=%d sdr_calibrated=0\n",
+           st.ok ? 1 : 0, st.defaults_ok ? 1 : 0,
+           st.wifi_high_rejected ? 1 : 0, st.wifi_low_rejected ? 1 : 0,
+           st.ble_high_rejected ? 1 : 0, st.ble_low_rejected ? 1 : 0,
+           st.sdr_uncalibrated_ok ? 1 : 0);
+}
+
+static void cmd_uble_gatt_selftest(void)
+{
+    ble_gatt_selftest_t st;
+    (void)ble_gatt_selftest(&st);
+    replyf("UBLE_GATT_SELFTEST ok=%d built=%d init=%d svcs=%d power=%d"
+           " ble_pwr_dbm=%d guard_ok=%d\n",
+           st.ok ? 1 : 0, st.gatt_built ? 1 : 0, st.init_ok ? 1 : 0,
+           st.svcs_ok ? 1 : 0, st.power_ok ? 1 : 0,
+           (int)st.ble_pwr_dbm, st.guard.all_ok ? 1 : 0);
+}
+
+static void cmd_uble_gatt_srv(char *args)
+{
+    uint32_t ms = 3000U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        replyf("UERR code=EINVAL msg=bad_uble_gatt_srv_arg:%s\n", tok);
+        return;
+    }
+    ble_gatt_srv_result_t r;
+    (void)ble_gatt_server_run(ms, &r);
+    replyf("UBLE_GATT_SRV ok=%d connected=%d lease_id=%" PRIu32 " ms=%" PRIu32
+           " writes=%" PRIu32 " reads=%" PRIu32 " ble_pwr_dbm=%d"
+           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           r.ok ? 1 : 0, r.connected ? 1 : 0, r.lease_id, r.duration_ms,
+           r.writes, r.reads, (int)r.ble_pwr_dbm,
            r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+}
+
+static bool parse_mac_str(const char *s, uint8_t out[6])
+{
+    unsigned int b[6];
+    if (s == NULL || sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x",
+                            &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+        return false;
+    }
+    if (strlen(s) != 17U) {
+        return false;
+    }
+    /* NimBLE ble_addr_t.val is little-endian. */
+    for (int i = 0; i < 6; i++) {
+        out[5 - i] = (uint8_t)b[i];
+    }
+    return true;
+}
+
+static void cmd_uble_gatt_cli(char *args)
+{
+    const char *addr_str = NULL;
+    const char *msg = "ping";
+    uint32_t ms = 5000U;
+    uint32_t addr_type = 0U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_str_kv(tok, "addr", &addr_str)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        if (parse_u32_kv(tok, "addr_type", &addr_type)) continue;
+        if (parse_str_kv(tok, "msg", &msg)) continue;
+        replyf("UERR code=EINVAL msg=bad_uble_gatt_cli_arg\n");
+        return;
+    }
+    uint8_t addr[6];
+    if (addr_str == NULL || !parse_mac_str(addr_str, addr) || addr_type > 1U) {
+        replyf("UERR code=EINVAL msg=bad_uble_gatt_addr\n");
+        return;
+    }
+    ble_gatt_cli_result_t r;
+    (void)ble_gatt_client_ping(addr, (uint8_t)addr_type, ms, msg, &r);
+    /* Never echo peer MAC address. */
+    replyf("UBLE_GATT_CLI ok=%d connected=%d svc=%d chr=%d wrote=%d read_ok=%d"
+           " echo_match=%d read_len=%" PRIu32 " ble_pwr_dbm=%d"
+           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           r.ok ? 1 : 0, r.connected ? 1 : 0, r.svc_found ? 1 : 0, r.chr_found ? 1 : 0,
+           r.wrote ? 1 : 0, r.read_ok ? 1 : 0, r.echo_match ? 1 : 0,
+           r.read_len, (int)r.ble_pwr_dbm,
+           r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+}
+
+static void cmd_uwifi_tx_selftest(void)
+{
+    wifi_lab_tx_selftest_t st;
+    (void)wifi_lab_tx_selftest(&st);
+    replyf("UWIFI_TX_SELFTEST ok=%d built=%d ap_disarmed=%d espnow_disarmed=%d"
+           " bad_pass=%d bad_ch=%d bad_count=%d\n",
+           st.ok ? 1 : 0, st.tx_built ? 1 : 0,
+           st.ap_disarmed_rejected ? 1 : 0, st.espnow_disarmed_rejected ? 1 : 0,
+           st.bad_pass_rejected ? 1 : 0, st.bad_ch_rejected ? 1 : 0,
+           st.bad_count_rejected ? 1 : 0);
+}
+
+static void cmd_uwifi_ap(char *args)
+{
+    const char *ssid = NULL;
+    const char *pass = NULL;
+    uint32_t ch = 13U;
+    uint32_t ms = 4000U;
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_str_kv(tok, "ssid", &ssid)) continue;
+        if (parse_str_kv(tok, "pass", &pass)) continue;
+        if (parse_u32_kv(tok, "ch", &ch)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
+        replyf("UERR code=EINVAL msg=bad_uwifi_ap_arg\n");
+        return;
+    }
+    if (ssid == NULL || pass == NULL || ch < 1U || ch > 13U || ms < 1000U || ms > 30000U) {
+        replyf("UERR code=EINVAL msg=uwifi_ap_range\n");
+        return;
+    }
+    wifi_lab_ap_result_t r;
+    (void)wifi_lab_softap_run(ssid, pass, (uint8_t)ch, ms, &r);
+    /* Never echo SSID or passphrase. */
+    replyf("UWIFI_AP ok=%d lease_id=%" PRIu32 " ch=%u ms=%" PRIu32
+           " sta_joined=%" PRIu32 " tx_pwr_qdbm=%d elapsed_us=%" PRId64
+           " guard_ok=%d step=%s err=%d\n",
+           r.ok ? 1 : 0, r.lease_id, (unsigned)r.channel, r.duration_ms,
+           r.sta_joined, (int)r.tx_pwr_qdbm, r.elapsed_us,
+           r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+}
+
+static void cmd_uespnow(char *args)
+{
+    uint32_t ch = 13U;
+    uint32_t count = 5U;
+    const char *msg = "FG-ESPNOW-PING";
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "ch", &ch)) continue;
+        if (parse_u32_kv(tok, "count", &count)) continue;
+        if (parse_str_kv(tok, "msg", &msg)) continue;
+        replyf("UERR code=EINVAL msg=bad_uespnow_arg\n");
+        return;
+    }
+    wifi_lab_espnow_result_t r;
+    (void)wifi_lab_espnow_ping((uint8_t)ch, count, msg, &r);
+    replyf("UESPNOW ok=%d lease_id=%" PRIu32 " ch=%u sent=%" PRIu32 " req=%" PRIu32
+           " tx_pwr_qdbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           r.ok ? 1 : 0, r.lease_id, (unsigned)r.channel, r.sent, r.requested,
+           (int)r.tx_pwr_qdbm, r.elapsed_us, r.guard.all_ok ? 1 : 0,
+           r.step ? r.step : "?", (int)r.err);
 }
 
 static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
@@ -2155,12 +2384,30 @@ static void handle_line(char *line)
         cmd_utx_disarm();
     } else if (strcmp(line, "UTX_SELFTEST") == 0) {
         cmd_utx_selftest();
+    } else if (strcmp(line, "UTX_POWER") == 0) {
+        cmd_utx_power();
+    } else if (strcmp(line, "UTX_POWER_SET") == 0) {
+        cmd_utx_power_set(args);
+    } else if (strcmp(line, "UTX_POWER_SELFTEST") == 0) {
+        cmd_utx_power_selftest();
     } else if (strcmp(line, "UWIFI_ACTIVE") == 0) {
         cmd_uwifi_active(args);
     } else if (strcmp(line, "UWIFI_JOIN") == 0) {
         cmd_uwifi_join(args);
+    } else if (strcmp(line, "UWIFI_TX_SELFTEST") == 0) {
+        cmd_uwifi_tx_selftest();
+    } else if (strcmp(line, "UWIFI_AP") == 0) {
+        cmd_uwifi_ap(args);
+    } else if (strcmp(line, "UESPNOW") == 0) {
+        cmd_uespnow(args);
     } else if (strcmp(line, "UBLE_ADV") == 0) {
         cmd_uble_adv(args);
+    } else if (strcmp(line, "UBLE_GATT_SELFTEST") == 0) {
+        cmd_uble_gatt_selftest();
+    } else if (strcmp(line, "UBLE_GATT_SRV") == 0) {
+        cmd_uble_gatt_srv(args);
+    } else if (strcmp(line, "UBLE_GATT_CLI") == 0) {
+        cmd_uble_gatt_cli(args);
     } else if (strcmp(line, "USDR_TX_CAPS") == 0) {
         cmd_usdr_tx_caps();
     } else if (strcmp(line, "USDR_TX_SELFTEST") == 0) {

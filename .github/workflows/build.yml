@@ -45,6 +45,7 @@ jobs:
           python -B tools/test_sdr_tx_trial.py --dry-run
           python -B tools/run_r9_ab_stats.py --dry-run --blocks 5
           python -B tools/test_ota_cell_loopback.py --dry-run
+          python -B tools/test_rc1_tx_suite.py --dry-run
 
   ufbt-build:
     runs-on: ubuntu-latest
@@ -72,3 +73,41 @@ jobs:
         with:
           name: ${{ github.event.repository.name }}-${{ steps.build-app.outputs.suffix }}
           path: ${{ steps.build-app.outputs.fap-artifacts }}
+
+  esp32s3-unified-build:
+    runs-on: ubuntu-latest
+    name: "esp-idf v6.1.1: S3 unified (${{ matrix.profile }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: public_unified
+            defaults: "sdkconfig.defaults;sdkconfig.defaults.public"
+          - profile: rx_only
+            defaults: "sdkconfig.defaults;sdkconfig.defaults.rx_only"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Build ESP32-S3 Unified Radio OS (${{ matrix.profile }})
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.1.1
+          target: esp32s3
+          path: firmware/esp32_firmware/unified
+          command: idf.py -B build_${{ matrix.profile }} -DSDKCONFIG_DEFAULTS="${{ matrix.defaults }}" build
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Package RC1 release bundle (${{ matrix.profile }})
+        run: |
+          python -B tools/package_rc1_release.py \
+            --build-dir firmware/esp32_firmware/unified/build_${{ matrix.profile }} \
+            --out-dir dist/s3_unified_${{ matrix.profile }}
+      - name: Upload S3 unified artifacts (${{ matrix.profile }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: flippergotchi-s3-unified-${{ matrix.profile }}
+          path: dist/s3_unified_${{ matrix.profile }}

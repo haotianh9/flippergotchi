@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fgflipper  # noqa: E402
+import package_rc1_release as rc1_pkg  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FAP_PATH = ROOT / "firmware" / "flipper_app" / "dist" / "flippergotchi.fap"
@@ -31,42 +32,32 @@ BUNDLE_NAMES = (
 )
 
 
-def _detect_firmware_version(build_dir: Path, fallback: str) -> str:
-    cfg = build_dir / "config" / "sdkconfig.json"
-    if cfg.exists():
-        try:
-            data = json.loads(cfg.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("FG_LAB_TX_ENABLE"):
-                return f"{fallback} (lab_tx=1)"
-        except (OSError, json.JSONDecodeError):
-            pass
-    return fallback
+def _detect_firmware_version(
+    build_dir: Path,
+    fallback: str | None = None,
+    *,
+    app_main_path: Path | None = None,
+) -> str:
+    base = fallback if fallback is not None else rc1_pkg.detect_fw_version(app_main_path)
+    flags = rc1_pkg.parse_sdkconfig_flags(build_dir)
+    if flags.get("FG_LAB_TX_ENABLE"):
+        return f"{base} (lab_tx=1)"
+    return base
 
 
 def _detect_profile(build_dir: Path) -> str:
-    cfg = build_dir / "config" / "sdkconfig.json"
-    if cfg.exists():
-        try:
-            data = json.loads(cfg.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                ble = bool(data.get("FG_ENABLE_BLE_RX"))
-                lab = bool(data.get("FG_LAB_TX_ENABLE"))
-                if ble and lab:
-                    return "ble_lab_tx"
-                if ble:
-                    return "ble_field_rx"
-                if lab:
-                    return "core_lab_tx"
-                return "core_field_rx"
-        except (OSError, json.JSONDecodeError):
-            pass
     name = build_dir.name.lower()
-    if "lab" in name:
-        return "ble_lab_tx"
-    if "ble" in name:
-        return "ble_field_rx"
     if "espsdr" in name or "build-s3" in name:
         return "standalone_espsdr"
+    if (build_dir / "sdkconfig").exists() or (build_dir / "config" / "sdkconfig.json").exists():
+        flags = rc1_pkg.parse_sdkconfig_flags(build_dir)
+        return rc1_pkg.classify_profile(flags, build_dir=build_dir)
+    if "lab" in name:
+        return "private_lab"
+    if "rx_only" in name:
+        return "rx_only"
+    if "public" in name or "ble" in name:
+        return "public_unified"
     return "unified_s3"
 
 
@@ -104,9 +95,10 @@ def stage_s3_bundle(
     app_filename: str,
     notes: list[str] | None = None,
     *,
-    firmware_version: str = "unified-r9-4",
+    firmware_version: str | None = None,
     profile: str | None = None,
     fap_path: Path | None = None,
+    app_main_path: Path | None = None,
 ) -> dict[str, dict[str, object]]:
     """Copy bootloader, partitions, and app into a Flipper ESP Flasher bundle."""
     build_dir = build_dir.resolve()
@@ -135,7 +127,9 @@ def stage_s3_bundle(
     git_head = fgflipper.git_revision(ROOT)
     esp_sdr_pin = fgflipper.git_revision(ROOT / "vendor" / "esp-sdr")
     resolved_profile = profile or _detect_profile(build_dir)
-    resolved_version = _detect_firmware_version(build_dir, firmware_version)
+    resolved_version = _detect_firmware_version(
+        build_dir, firmware_version, app_main_path=app_main_path
+    )
     fap_candidate = fap_path if fap_path is not None else DEFAULT_FAP_PATH
     flipper_fap_meta: dict[str, object] | None = None
     if fap_candidate.exists():

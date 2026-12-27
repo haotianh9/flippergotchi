@@ -34,11 +34,11 @@
 
 计划支持的系统由 Flipper Zero、microSD 卡、经过验收的 ESP32-S3 开发板、GPIO UART 连接及用于安装的电脑组成。候选版完成验收后，请按[快速入门](docs/quickstart.md)确认硬件要求、接线、兼容版本并完成首次测量。已有开发用户请参阅[硬件开发与恢复指南](docs/current_hardware_development_guide.md)。安装 FAP 不会自动更新 ESP32 固件。
 
-## 开发验证（2026-12-26）
+## 开发验证（2026-12-27）
 
-最新单固件 `unified-r9-3` 私有实验室版通过了两套各 14 项工程回归及短时 SDR 发射实机试验。其自动授权与未校准发射功率尚不能满足公开低功率验收。10 分钟多服务压力测试没有净堆内存损失或非预期重启，但内部可用内存最低值未达到验收门槛（26,244 B，要求 60,000 B）。LTE/NR 合成 OFDM 信号自测通过；室内环境扫频未检测到有效小区。上述结果不能替代公开统一固件候选版的验收。
+Milestone 23 **`unified-rc1-0`** 已构建、审计并暂存全部**三个显式配置文件**（`public_unified` `910,416 B` `8c7a2eb7...`，启动默认 `DISARMED` 且不含 `sdr_tx_run`；编译期只收 `rx_only` `804,448 B` `d373139f...`，含 `0` 个发射符号；实验台 `private_lab` `911,968 B` `b69fd146...`），配套 FAP（`CE5FD66D...`，`141,816 B`）并新增 `esp32s3-unified-build` CI（ESP-IDF `v6.1.1`）。在 `public_unified` 实机上：连续 10 分钟 RC3/R8 压力测试通过 **`12/12`**（`608.886 s`，`15` 轮，`0 B` 净堆内存变化 `126,396 -> 126,396`，**内部可用堆最低值 `61,312 B >= 60,000 B`**，`.bss` 余量 `57,296 B`）；**`tools/test_rc1_tx_suite.py` 的 `10/10` 项 S3 检查全部通过**（`UTX_POWER` 回读 `2.0 dBm` / `-9 dBm`，`USDR_TX` `build_disabled`，`5/5` 未授权拒绝，`UBLE_GATT_SELFTEST`/`SRV`，`UBLE_ADV`，`UWIFI_AP ch=11`，`UESPNOW 5/5`，`UCSI ramp_detected=0`）；**`r9` 14/14**、**`r7` 14/14** 及 **8/8 原生 Flipper 动作**全部通过（`0` 丢包/解析错误）。仓库目前仍为私有预发布阶段，尚待完成：`sdr_calibrated=0`（仅驱动回读、未外部校准射频功率）、`two_board_s2_rf_ok` CH11 环境信标掩盖（`delta=-2.0`）、第二块 BLE 设备对端 GATT 读写验证、60 分钟长时压测、空白板安装与历史/许可证审查。
 
-[验证矩阵](docs/flippergotchi_validation_matrix.md)记录正式验收状态，[M21 硬件报告](experiments/sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md)和[M20 压力测试](experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md)提供具体实验依据，[开发总结](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)记录统一架构的发展过程。
+[验证矩阵](docs/flippergotchi_validation_matrix.md)记录正式验收状态，[M23 RC1 报告](experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)、[M22 硬件报告](experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md)和[开发总结](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)提供具体实验依据。
 
 ## 构建
 

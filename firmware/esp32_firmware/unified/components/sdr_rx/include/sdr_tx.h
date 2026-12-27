@@ -111,7 +111,31 @@ static inline int16_t sdr_tx_unpack_q(uint32_t word)
 const char *sdr_tx_waveform_name(sdr_tx_waveform_t wf);
 bool sdr_tx_parse_waveform(const char *name, sdr_tx_waveform_t *out);
 
+#if defined(CONFIG_FG_LAB_TX_ENABLE) && CONFIG_FG_LAB_TX_ENABLE && \
+    defined(CONFIG_FG_LAB_SDR_TX_ENABLE) && CONFIG_FG_LAB_SDR_TX_ENABLE
 esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out);
+#else
+#include <string.h>
+static inline esp_err_t sdr_tx_run(const sdr_tx_params_t *params, sdr_tx_result_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+    if (params != NULL) {
+        out->freq_mhz = params->freq_mhz;
+        out->waveform = params->waveform;
+        out->gain_step = params->gain_step;
+        out->rate_msps = params->rate_msps;
+        out->samples = params->samples;
+        out->bursts_requested = params->bursts;
+    }
+    out->step = "build_disabled";
+    out->err = ESP_ERR_NOT_SUPPORTED;
+    out->guard = radio_hal_check_guard(true);
+    return out->err;
+}
+#endif
 bool sdr_tx_selftest(sdr_tx_selftest_t *out);
 
 #ifdef __cplusplus

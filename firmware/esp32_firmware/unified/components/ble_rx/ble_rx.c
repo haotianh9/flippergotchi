@@ -1,8 +1,7 @@
 /*
- * FlipperGotchi Radio OS — R5b passive observer-only BLE 5.0 scanner.
- * Uses NimBLE passive GAP discovery only (zero advertising, zero connect, zero TX).
- * Never logs or retains peer MAC addresses or advertisement payloads; keeps only
- * aggregate counts, bounded FNV-1a address hashes, and RSSI statistics.
+ * FlipperGotchi Radio OS — R5b passive observer-only BLE 5.0 scanner +
+ * gated non-connectable BLE test beacon.
+ * Never logs or retains peer MAC addresses or advertisement payloads.
  *
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
  */
@@ -11,6 +10,7 @@
 #include <string.h>
 #include "esp_timer.h"
 #include "fg_tx_gate.h"
+#include "fg_tx_power.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -36,9 +36,9 @@ typedef struct {
 } ble_rx_accum_t;
 
 static ble_rx_accum_t s_ble = {.mux = portMUX_INITIALIZER_UNLOCKED};
-static SemaphoreHandle_t s_sync_sem;
+SemaphoreHandle_t fg_ble_sync_sem = NULL;
 static StaticSemaphore_t s_sync_buf;
-static uint8_t s_own_addr_type;
+uint8_t fg_ble_own_addr_type = 0U;
 
 static uint32_t hash_addr(const uint8_t addr[6])
 {
@@ -79,19 +79,27 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     return 0;
 }
 
-static void on_sync_cb(void)
+void fg_ble_on_sync_cb(void)
 {
-    (void)ble_hs_id_infer_auto(0, &s_own_addr_type);
-    if (s_sync_sem != NULL) {
-        xSemaphoreGive(s_sync_sem);
+    (void)ble_hs_id_infer_auto(0, &fg_ble_own_addr_type);
+    if (fg_ble_sync_sem != NULL) {
+        xSemaphoreGive(fg_ble_sync_sem);
     }
 }
 
-static void nimble_host_task(void *param)
+void fg_ble_host_task(void *param)
 {
     (void)param;
     nimble_port_run();
     nimble_port_freertos_deinit();
+}
+
+void fg_ble_prepare_sync_sem(void)
+{
+    if (fg_ble_sync_sem == NULL) {
+        fg_ble_sync_sem = xSemaphoreCreateBinaryStatic(&s_sync_buf);
+    }
+    (void)xSemaphoreTake(fg_ble_sync_sem, 0);
 }
 
 bool ble_rx_is_enabled(void)
@@ -123,10 +131,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     }
     out->lease_id = lease_id;
 
-    if (s_sync_sem == NULL) {
-        s_sync_sem = xSemaphoreCreateBinaryStatic(&s_sync_buf);
-    }
-    (void)xSemaphoreTake(s_sync_sem, 0);
+    fg_ble_prepare_sync_sem();
 
     portENTER_CRITICAL(&s_ble.mux);
     memset(s_ble.hashes, 0, sizeof(s_ble.hashes));
@@ -146,10 +151,10 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
         return res;
     }
 
-    ble_hs_cfg.sync_cb = on_sync_cb;
-    nimble_port_freertos_init(nimble_host_task);
+    ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
+    nimble_port_freertos_init(fg_ble_host_task);
 
-    if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
+    if (xSemaphoreTake(fg_ble_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
         (void)nimble_port_stop();
         vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
@@ -167,7 +172,7 @@ esp_err_t ble_rx_run(uint32_t duration_ms, ble_rx_result_t *out)
     params.window = 0x30;
 
     int64_t t0 = esp_timer_get_time();
-    int rc = ble_gap_disc(s_own_addr_type, (int32_t)duration_ms, &params, gap_event_cb, NULL);
+    int rc = ble_gap_disc(fg_ble_own_addr_type, (int32_t)duration_ms, &params, gap_event_cb, NULL);
     if (rc != 0) {
         (void)nimble_port_stop();
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -236,10 +241,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     }
     out->lease_id = lease_id;
 
-    if (s_sync_sem == NULL) {
-        s_sync_sem = xSemaphoreCreateBinaryStatic(&s_sync_buf);
-    }
-    (void)xSemaphoreTake(s_sync_sem, 0);
+    fg_ble_prepare_sync_sem();
 
     esp_err_t res = nimble_port_init();
     if (res != ESP_OK) {
@@ -250,10 +252,10 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         return res;
     }
 
-    ble_hs_cfg.sync_cb = on_sync_cb;
-    nimble_port_freertos_init(nimble_host_task);
+    ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
+    nimble_port_freertos_init(fg_ble_host_task);
 
-    if (xSemaphoreTake(s_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
+    if (xSemaphoreTake(fg_ble_sync_sem, pdMS_TO_TICKS(3000)) != pdTRUE) {
         (void)nimble_port_stop();
         vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
@@ -264,6 +266,21 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
         (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
         return out->err;
     }
+
+    int8_t actual_pwr = 0;
+    esp_err_t perr = fg_tx_power_apply_ble(&actual_pwr);
+    if (perr != ESP_OK) {
+        (void)nimble_port_stop();
+        vTaskDelay(pdMS_TO_TICKS(10));
+        (void)nimble_port_deinit();
+        out->guard = radio_hal_check_guard(true);
+        out->step = "tx_power";
+        out->err = perr;
+        fg_tx_gate_disarm("fault");
+        (void)radio_hal_release(RADIO_OWNER_BLE_RX, false, out->step);
+        return out->err;
+    }
+    out->ble_pwr_dbm = actual_pwr;
 
     if (!fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV)) {
         (void)nimble_port_stop();
@@ -303,7 +320,7 @@ esp_err_t ble_lab_adv_run(uint32_t duration_ms, ble_lab_adv_result_t *out)
     adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
 
     int64_t t0 = esp_timer_get_time();
-    rc = ble_gap_adv_start(s_own_addr_type, NULL, (int32_t)duration_ms,
+    rc = ble_gap_adv_start(fg_ble_own_addr_type, NULL, (int32_t)duration_ms,
                            &adv_params, NULL, NULL);
     if (rc != 0) {
         (void)nimble_port_stop();

@@ -1,5 +1,5 @@
 /*
- * FlipperGotchi Radio OS — Lab-only fail-closed TX safety gate implementation.
+ * FlipperGotchi Radio OS — Fail-closed TX safety gate implementation.
  * Zero heap allocation; protected by FreeRTOS critical section.
  *
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
@@ -38,6 +38,14 @@ static fg_tx_gate_state_t s_gate = {
     .last_reason = "boot",
 };
 
+static uint32_t built_scope_mask(void)
+{
+    if (!fg_tx_gate_is_build_enabled()) {
+        return FG_TX_SCOPE_NONE;
+    }
+    return fg_tx_gate_is_sdr_tx_enabled() ? FG_TX_SCOPE_ALL : FG_TX_SCOPE_STD_ALL;
+}
+
 void fg_tx_gate_init(void)
 {
     portENTER_CRITICAL(&s_gate_mux);
@@ -45,7 +53,7 @@ void fg_tx_gate_init(void)
 #if FG_LAB_AUTO_ARM_BUILT
     s_gate.armed = true;
     s_gate.auto_arm_active = true;
-    s_gate.scope_mask = FG_TX_SCOPE_ALL;
+    s_gate.scope_mask = built_scope_mask();
     s_gate.deadline_us = 0;
     s_gate.last_reason = "lab_auto";
 #else
@@ -90,6 +98,24 @@ static esp_err_t gate_arm_core(uint32_t scope_mask, uint32_t duration_ms,
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (enforce_build_flag && !fg_tx_gate_is_sdr_tx_enabled()) {
+        if (scope_mask == FG_TX_SCOPE_SDR_TX) {
+            portENTER_CRITICAL(&s_gate_mux);
+            s_gate.deny_count++;
+            s_gate.last_reason = "sdr_tx_disabled";
+            portEXIT_CRITICAL(&s_gate_mux);
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        scope_mask &= ~FG_TX_SCOPE_SDR_TX;
+        if (scope_mask == FG_TX_SCOPE_NONE) {
+            portENTER_CRITICAL(&s_gate_mux);
+            s_gate.deny_count++;
+            s_gate.last_reason = "sdr_tx_disabled";
+            portEXIT_CRITICAL(&s_gate_mux);
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+    }
+
     int64_t now_us = esp_timer_get_time();
     portENTER_CRITICAL(&s_gate_mux);
     s_gate.armed = true;
@@ -120,7 +146,7 @@ esp_err_t fg_tx_gate_set_lab_auto(uint32_t session_id)
     portENTER_CRITICAL(&s_gate_mux);
     s_gate.armed = true;
     s_gate.auto_arm_active = true;
-    s_gate.scope_mask = FG_TX_SCOPE_ALL;
+    s_gate.scope_mask = built_scope_mask();
     s_gate.session_id = session_id;
     s_gate.deadline_us = 0;
     s_gate.arm_count++;
@@ -239,37 +265,30 @@ bool fg_tx_gate_parse_scope(const char *name, uint32_t *out)
     if (name == NULL || out == NULL) {
         return false;
     }
-    if (strcmp(name, "wifi_scan") == 0) {
-        *out = FG_TX_SCOPE_WIFI_SCAN;
-        return true;
-    }
-    if (strcmp(name, "wifi_sta") == 0) {
-        *out = FG_TX_SCOPE_WIFI_STA;
-        return true;
-    }
-    if (strcmp(name, "ble_adv") == 0) {
-        *out = FG_TX_SCOPE_BLE_ADV;
-        return true;
-    }
-    if (strcmp(name, "sdr_tx") == 0) {
-        *out = FG_TX_SCOPE_SDR_TX;
-        return true;
-    }
-    if (strcmp(name, "all") == 0) {
-        *out = FG_TX_SCOPE_ALL;
-        return true;
-    }
+    if (strcmp(name, "wifi_scan") == 0) { *out = FG_TX_SCOPE_WIFI_SCAN; return true; }
+    if (strcmp(name, "wifi_sta") == 0)  { *out = FG_TX_SCOPE_WIFI_STA;  return true; }
+    if (strcmp(name, "ble_adv") == 0)   { *out = FG_TX_SCOPE_BLE_ADV;   return true; }
+    if (strcmp(name, "sdr_tx") == 0)    { *out = FG_TX_SCOPE_SDR_TX;    return true; }
+    if (strcmp(name, "ble_gatt") == 0)  { *out = FG_TX_SCOPE_BLE_GATT;  return true; }
+    if (strcmp(name, "wifi_ap") == 0)   { *out = FG_TX_SCOPE_WIFI_AP;   return true; }
+    if (strcmp(name, "espnow") == 0)    { *out = FG_TX_SCOPE_ESPNOW;    return true; }
+    if (strcmp(name, "std_all") == 0)   { *out = FG_TX_SCOPE_STD_ALL;   return true; }
+    if (strcmp(name, "all") == 0)       { *out = FG_TX_SCOPE_ALL;       return true; }
     return false;
 }
 
 const char *fg_tx_gate_scope_name(uint32_t scope_mask)
 {
-    if (scope_mask == FG_TX_SCOPE_NONE) return "none";
+    if (scope_mask == FG_TX_SCOPE_NONE)      return "none";
     if (scope_mask == FG_TX_SCOPE_WIFI_SCAN) return "wifi_scan";
-    if (scope_mask == FG_TX_SCOPE_WIFI_STA) return "wifi_sta";
-    if (scope_mask == FG_TX_SCOPE_BLE_ADV) return "ble_adv";
-    if (scope_mask == FG_TX_SCOPE_SDR_TX) return "sdr_tx";
-    if (scope_mask == FG_TX_SCOPE_ALL) return "all";
+    if (scope_mask == FG_TX_SCOPE_WIFI_STA)  return "wifi_sta";
+    if (scope_mask == FG_TX_SCOPE_BLE_ADV)   return "ble_adv";
+    if (scope_mask == FG_TX_SCOPE_SDR_TX)    return "sdr_tx";
+    if (scope_mask == FG_TX_SCOPE_BLE_GATT)  return "ble_gatt";
+    if (scope_mask == FG_TX_SCOPE_WIFI_AP)   return "wifi_ap";
+    if (scope_mask == FG_TX_SCOPE_ESPNOW)    return "espnow";
+    if (scope_mask == FG_TX_SCOPE_STD_ALL)   return "std_all";
+    if (scope_mask == FG_TX_SCOPE_ALL)       return "all";
     return "mixed";
 }
 
@@ -281,8 +300,9 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
     memset(out, 0, sizeof(*out));
 
     /* Save and restore live gate state so selftest leaves zero residue. */
+    fg_tx_gate_snapshot_t saved;
+    fg_tx_gate_save(&saved);
     portENTER_CRITICAL(&s_gate_mux);
-    fg_tx_gate_state_t saved = s_gate;
     memset(&s_gate, 0, sizeof(s_gate));
     s_gate.last_reason = "selftest";
     portEXIT_CRITICAL(&s_gate_mux);
@@ -291,14 +311,17 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
     out->boot_disarmed_ok = !fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) &&
                             !fg_tx_gate_check(FG_TX_SCOPE_WIFI_STA) &&
                             !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV) &&
-                            !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX);
+                            !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX) &&
+                            !fg_tx_gate_check(FG_TX_SCOPE_BLE_GATT) &&
+                            !fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP) &&
+                            !fg_tx_gate_check(FG_TX_SCOPE_ESPNOW);
 
     /* 2. Bad arm args rejected. */
     out->bad_args_rejected =
         (gate_arm_core(FG_TX_SCOPE_NONE, 2000U, 1U, false) == ESP_ERR_INVALID_ARG) &&
         (gate_arm_core(FG_TX_SCOPE_WIFI_SCAN, 500U, 1U, false) == ESP_ERR_INVALID_ARG) &&
         (gate_arm_core(FG_TX_SCOPE_WIFI_SCAN, 70000U, 1U, false) == ESP_ERR_INVALID_ARG) &&
-        (gate_arm_core(0x10U, 2000U, 1U, false) == ESP_ERR_INVALID_ARG);
+        (gate_arm_core(0x80U, 2000U, 1U, false) == ESP_ERR_INVALID_ARG);
 
     /* 3. Armed for wifi_scan allows wifi_scan only and rejects other scopes. */
     bool arm_ok = (gate_arm_core(FG_TX_SCOPE_WIFI_SCAN, 5000U, 99U, false) == ESP_OK);
@@ -306,26 +329,45 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
                                 fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) &&
                                 !fg_tx_gate_check(FG_TX_SCOPE_WIFI_STA) &&
                                 !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV) &&
-                                !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX);
+                                !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX) &&
+                                !fg_tx_gate_check(FG_TX_SCOPE_BLE_GATT) &&
+                                !fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP) &&
+                                !fg_tx_gate_check(FG_TX_SCOPE_ESPNOW);
 
-    /* 3b. Armed for sdr_tx allows sdr_tx only and rejects Wi-Fi/BLE scopes. */
+    /* 3b. Armed for sdr_tx allows sdr_tx only. */
     bool arm_sdr = (gate_arm_core(FG_TX_SCOPE_SDR_TX, 5000U, 99U, false) == ESP_OK);
     out->sdr_scope_ok = arm_sdr &&
                         fg_tx_gate_check(FG_TX_SCOPE_SDR_TX) &&
                         !fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) &&
-                        !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV);
+                        !fg_tx_gate_check(FG_TX_SCOPE_BLE_GATT);
+
+    /* 3c. Extended RC1 scopes (ble_gatt, wifi_ap, espnow) isolate cleanly. */
+    bool gatt_ok = (gate_arm_core(FG_TX_SCOPE_BLE_GATT, 5000U, 99U, false) == ESP_OK) &&
+                   fg_tx_gate_check(FG_TX_SCOPE_BLE_GATT) &&
+                   !fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP) &&
+                   !fg_tx_gate_check(FG_TX_SCOPE_ESPNOW);
+    bool ap_ok = (gate_arm_core(FG_TX_SCOPE_WIFI_AP, 5000U, 99U, false) == ESP_OK) &&
+                 fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP) &&
+                 !fg_tx_gate_check(FG_TX_SCOPE_BLE_GATT) &&
+                 !fg_tx_gate_check(FG_TX_SCOPE_ESPNOW);
+    bool en_ok = (gate_arm_core(FG_TX_SCOPE_ESPNOW, 5000U, 99U, false) == ESP_OK) &&
+                 fg_tx_gate_check(FG_TX_SCOPE_ESPNOW) &&
+                 !fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP);
+    out->ext_scopes_ok = gatt_ok && ap_ok && en_ok;
 
     /* 4. Expiry auto-disarms cleanly. */
     portENTER_CRITICAL(&s_gate_mux);
     s_gate.deadline_us = esp_timer_get_time() - 1000LL;
     portEXIT_CRITICAL(&s_gate_mux);
-    out->expiry_ok = !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX) && !s_gate.armed;
+    out->expiry_ok = !fg_tx_gate_check(FG_TX_SCOPE_ESPNOW) && !s_gate.armed;
 
     /* 5. Manual disarm closes gate immediately. */
     bool arm2 = (gate_arm_core(FG_TX_SCOPE_ALL, 5000U, 100U, false) == ESP_OK);
     fg_tx_gate_disarm("selftest_manual");
     out->manual_disarm_ok = arm2 && !fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN) &&
-                            !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV) &&
+                            !fg_tx_gate_check(FG_TX_SCOPE_BLE_GATT) &&
+                            !fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP) &&
+                            !fg_tx_gate_check(FG_TX_SCOPE_ESPNOW) &&
                             !fg_tx_gate_check(FG_TX_SCOPE_SDR_TX);
 
     /* 6. Fault disarm closes gate immediately. */
@@ -335,10 +377,9 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
 
     out->ok = out->boot_disarmed_ok && out->bad_args_rejected &&
               out->wrong_scope_rejected && out->sdr_scope_ok &&
-              out->expiry_ok && out->manual_disarm_ok && out->fault_disarm_ok;
+              out->ext_scopes_ok && out->expiry_ok &&
+              out->manual_disarm_ok && out->fault_disarm_ok;
 
-    portENTER_CRITICAL(&s_gate_mux);
-    s_gate = saved;
-    portEXIT_CRITICAL(&s_gate_mux);
+    fg_tx_gate_restore(&saved);
     return out->ok;
 }

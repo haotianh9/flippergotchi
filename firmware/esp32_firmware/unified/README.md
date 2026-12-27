@@ -2,8 +2,10 @@
 
 Single-image **ESP-IDF 6.1.1** runtime combining passive Wi-Fi/CSI, raw-IQ RX SDR, BLE 5.0 observer, clean-room LTE/5G NR sync & MIB decoders, shared DSP/observation ring, and Flipper Zero compatibility over UART0 (`115200` baud) with automatic resource arbitration and **no routine reboot or firmware switching**.
 
-- **Current deployed baseline (`fw=unified-r9-4` Lab, `auto_tx=1`):** `C:\fg\b_unified_s3_r9_lab` — **`866,272 B`**, SHA-256 `a675c2732926273680d0ccda5ec496b30f3f194f6191ff6ae2290a6f7e3e9d25`, `_bss_end` margin `56,032 B`, `_iram_end` margin `99,072 B`, `no_tx: PASS [LAB+SDR_TX]`. **Live M22:** zero-touch `230400` flash (`manifest.json` `unified-r9-4` w/ FAP `CE5FD66D...`, `141,816 B`, `R9Sched` + `SDRTx`), fresh-boot 10-min soak (`608.57 s`, `15` cycles, `0 B` delta, **`heap_int_min=59,960 B`**, `+33,716 B` vs `r9-2` `26,244 B`, `40 B` shy of `60,000 B`), **`AUTO_ARM_PRESERVED: True`**, concurrent `2472 MHz gain=4` S3→S2 CW (`+21/+51/+47` SPEC codes), honest *2.4 GHz ISM bench two-board RF loopback* (`8/8` CRC32; `lte_cell` `2/4` PSS, `0/4` `PCI=149`; `nr_ssb` `0/4`), **`N=5` R9 A/B (`15/15` OK, `EDF` `1.0` vs `RR` `6.0` misses `p=0.0625`, `UCB` `92.8%` med duty)**, **`r9` 14/14**, **`r7` 14/14**, **6/6 native actions (`session_590..595`)** ([M22 report](../../../experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md), [M21 report](../../../experiments/sdr_integration/r9_3_sdr_tx_trials_2026-12-26.md)). Follow-ups: set `CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50` (IDF 6.1.1 min; current `=20` fell back to `=100`), `boot_id` coercer in legacy graders, `test_sdr_tx_trial.py` `7/11` assumptions, ±200 kHz loopback CFO sweep.
-- **Field explicit-arm sibling (`BLE:1`, `auto_tx=0`, boots `DISARMED`):** `C:\fg\b_unified_s3_r9_ble` — **`862,608 B`**, SHA-256 `604f22cc34e3adcba1aa02d122b8bb56a445ccf2e520d1f76da231164d7570de`, `_bss_end` margin `56,032 B`, `_iram_end` margin `99,072 B`, `no_tx: PASS [LAB+SDR_TX]`.
+- **Current deployed baseline (`fw=unified-rc1-0`, `public_unified`, boots `DISARMED`):** `C:\fg\b_unified_s3_r9_ble` — **`910,416 B`**, SHA-256 `8c7a2eb7ff69266ac2fe1289adbb790bb50680d65362438378fe83437e6945c0` (`bootloader.bin`: `8ba5b713...`), `_bss_end` margin `57,296 B`, `_iram_end` margin `99,072 B`, `no_tx: PASS [PUBLIC_UNIFIED]` (`sdr_tx_run` absent). **Live M23:** zero-touch `230400` flash w/ FAP `CE5FD66D...` (`141,816 B`), **10-min soak `12/12 PASSED`** (`608.886 s`, `15` cycles, `0 B` delta `126,396 -> 126,396`, **`heap_int_min_floor=61,312 B >= 60,000 B`**), **`10/10` S3 TX checks** (`UTX_POWER` `2.0 dBm`/`-9 dBm`, `sdr_calibrated=0`, `USDR_TX` `build_disabled`, `5/5` disarmed rejects, `UBLE_GATT_SELFTEST`/`SRV`, `UBLE_ADV`, `UWIFI_AP ch=11`, `UESPNOW 5/5`, `UCSI ramp_detected=0`), **`r9` 14/14**, **`r7` 14/14**, **8/8 native Flipper (`session_596..603`, `0` drops/perr)** ([M23 RC1 report](../../../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md), [M22 report](../../../experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md)). Honest gaps: `sdr_calibrated=0`, `two_board_s2_rf_ok` CH11 `delta=-2.0`, 2nd BLE peer GATT Write/Read, 60-min soak.
+- **Sibling explicit profiles (`unified-rc1-0`):**
+  - **`rx_only` (`C:\fg\b_unified_s3_rx_only`):** **`804,448 B`**, SHA-256 `d373139f096ee6287b2459eb1fd7ccba8893f1b76b56be4847b92b8e025acc47` (`bootloader.bin`: `e453ddbb...`), `_bss_end` margin `57,840 B`, `no_tx: PASS [RX_ONLY]` (**`0` TX symbols**).
+  - **`private_lab` (`C:\fg\b_unified_s3_r9_lab`, bench only, `auto_tx=1`):** **`911,968 B`**, SHA-256 `b69fd14600f2852ed167b91620cf2003ef00c18f4f3eb9ec7c92586f9cda9d69` (`bootloader.bin`: `5ef8fcef...`), `_bss_end` margin `57,296 B`, `no_tx: PASS [PRIVATE_LAB]`.
 - **Campaign closeout:** [R0–R9 campaign summary](../../../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
 
 The [nine optional upstream developer references](../../../vendor/README.md) include newmodem/nrwave as an equal peer; no reference checkout is intended to be required to build the public S3 candidate. No nrwave Rust library is linked in the current runtime. See [code provenance and license review](../../../THIRD_PARTY_NOTICES.md) for actual use and remaining obligations.
@@ -27,20 +29,20 @@ The [nine optional upstream developer references](../../../vendor/README.md) inc
 
 ## Build Profiles
 
-**Current r9-3 development profiles are not release profiles.** The field-labeled explicit-arm sibling compiles standard TX and experimental SDR TX; it is not truly RX-only. The private lab overlay enables boot auto-arm, which the revised public candidate must eliminate. The target is one disarmed-by-default unified image with qualified normal Wi-Fi/BLE lab communication, and an optional truly RX-only build. Preserve advanced SDR research under separate containment/qualification. See [low-power TX contract](../../../docs/low_power_radio_tx.md) for the future configuration, power and authorization gates. No profile implementation is changed by this plan.
-
-Built via `tools/build_unified_s3.ps1` using ESP-IDF 6.1.1 (`MINIMAL_BUILD ON`, `IDF_COMPONENT_MANAGER=0` offline/deterministic).
+**Milestone 23 (`unified-rc1-0`) defines 3 explicit profiles** (`public_unified`, `rx_only`, `private_lab`) via `tools/build_unified_s3.ps1 -Profile <name>` using ESP-IDF 6.1.1 (`MINIMAL_BUILD ON`, `IDF_COMPONENT_MANAGER=0` offline/deterministic). See [low-power TX contract](../../../docs/low_power_radio_tx.md) and [M23 RC1 report](../../../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md).
 
 | Profile | Config overlays | Purpose |
 | --- | --- | --- |
-| Current field core (explicit arm, non-BLE) | `sdkconfig.defaults` | Wi-Fi/CSI + SDR + LTE/NR RX, TX compiled, auto-arm off |
-| Current field 4-service (explicit arm, BLE) | `sdkconfig.defaults` + `sdkconfig.defaults.ble` | BLE observer and TX-capable runtime; auto-arm off, not compile-time RX-only |
-| Current private lab core | `sdkconfig.defaults` + `sdkconfig.defaults.lab` | TX compiled, historical bench auto-arm on; not public release policy |
-| Current private lab 4-service | `sdkconfig.defaults` + `sdkconfig.defaults.ble.lab` | BLE observer/broadcaster, TX compiled, historical bench auto-arm on; connection roles/security not yet qualified |
+| `public_unified` (RC1 candidate) | `sdkconfig.defaults` + `sdkconfig.defaults.public` | Full BLE GATT/SEC + gated standard Wi-Fi/BLE TX (`lab_tx=1`, `sdr_tx=0`, `auto_tx=0`, boots `DISARMED`) |
+| `rx_only` (RC1 compile-time RX) | `sdkconfig.defaults` + `sdkconfig.defaults.rx_only` | Compile-time receive-only (`lab_tx=0`, `sdr_tx=0`, zero TX symbols enforced by `no_tx.cmake`) |
+| `private_lab` (Lab SDR TX) | `sdkconfig.defaults` + `sdkconfig.defaults.ble.lab` | BLE GATT/SEC + gated Wi-Fi/BLE TX + clean-room SDR DAC TX (`lab_tx=1`, `sdr_tx=1`, `auto_tx=1`) |
+| Legacy core / BLE RX overlays | `sdkconfig.defaults`, `sdkconfig.defaults.ble`, `sdkconfig.defaults.lab` | Historical R2–R9 overlays retained for reproducibility |
+
+CI (`esp32s3-unified-build` in [`.github/workflows/build.yml`](../../../.github/workflows/build.yml)) builds `[public_unified, rx_only]` on ESP-IDF `v6.1.1`, packages each with [`tools/package_rc1_release.py`](../../../tools/package_rc1_release.py) (`manifest.json` + `SHA256SUMS.txt` + linker margins, no `esp_sdr` bundle), and uploads artifacts. Validate live `public_unified` TX-A/B/C/D/F contracts with `tools/test_rc1_tx_suite.py` (`--dry-run` in CI).
 
 ```powershell
-# Current development explicit-arm 4-service image (not a qualified RX-only release)
-pwsh tools/build_unified_s3.ps1 -Ble
+# Build RC1 public candidate (disarmed-by-default, sdr_tx_run absent)
+pwsh tools/build_unified_s3.ps1 -Profile public_unified
 
 # Partition table (partitions.csv, 4 MB layout compatible with 4/8/16 MB S3 modules)
 # nvs 0x9000 (24 KiB) | phy_init 0xf000 (4 KiB) | factory 0x10000 (3,968 KiB)
@@ -54,7 +56,7 @@ pwsh tools/build_unified_s3.ps1 -Ble
    - `ASSERT(_data_end <= 0x3fcb0000, ...)`
    - `ASSERT(_bss_end <= 0x3fcb0000, ...)`
 2. **Post-build symbol gate (`no_tx.cmake`):**
-   Runs `nm` on the linked ELF after every build (`-DFG_LAB_TX`, `-DFG_LAB_SDR_TX`). Raw 802.11 injection (`esp_wifi_80211_tx`), `ble_gap_ext_adv_start`, `ble_gap_connect`, and ungated upstream `esp_sdr_dac_*`/`esp_sdr_tx_*` are **always forbidden in every profile**. `unified-r9-4` builds compile fail-closed TX + clean-room `sdr_tx_run` (`no_tx: PASS [LAB+SDR_TX]`, asserting `fg_tx_gate_arm`/`fg_tx_gate_check`/`sdr_tx_run` linked); Field builds (`CONFIG_FG_LAB_TX_AUTO_ARM=n`) boot `DISARMED` (`auto_tx=0`), while Lab builds (`CONFIG_FG_LAB_TX_AUTO_ARM=y`) boot `AUTO-ARMED` (`auto_tx=1`, preserved across routine `stopscan` and `USDR_TX_SELFTEST`).
+   Runs `nm` on the linked ELF after every build. Raw 802.11 injection (`esp_wifi_80211_tx`), `ble_gap_ext_adv_start`, and ungated upstream `esp_sdr_dac_*`/`esp_sdr_tx_*` are **always forbidden in every profile**. Profile gates: `rx_only` (`PASS [RX_ONLY]`, `0` TX symbols), `public_unified` (`PASS [PUBLIC_UNIFIED]`, `sdr_tx_run`/`force_tx_gain` absent, `fg_tx_power_apply_*` + `fg_tx_gate_*` linked, boots `DISARMED`), and `private_lab` (`PASS [PRIVATE_LAB]`, bench-only SDR DAC TX + `auto_tx=1`).
 
 ## Console Command Reference (`UART0 @ 115200`)
 
