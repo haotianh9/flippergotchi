@@ -1,6 +1,6 @@
 # FlipperGotchi — Quickstart
 
-> **Pre-Release Notice (RC1-1 Qualification):** No public downloadable GitHub Release exists yet (`v1.0.0-alpha.1` proposed). The repository remains private while [RC1–RC9 release gates](first_public_release.md) are being completed. Independent blank-board first-install verification, real on-device screenshots, and external calibrated RF power measurements are **pending live hardware execution** and are explicitly marked where open.
+> **Pre-Release Notice (RC1-1 Qualification):** No public downloadable GitHub Release exists yet (`v1.0.0-alpha.1` proposed). The repository remains private while [RC1–RC9 release gates](first_public_release.md) are being completed. Seven real sanitized 128×64 Flipper Zero UI screenshots (`public_release` FAP + `public_unified` ESP32-S3) are embedded below; slots without a privacy-cleared capture are explicitly noted rather than fabricated. Independent blank-board first-install verification, 60-minute endurance qualification, and external calibrated RF power measurements remain **pending live hardware execution** and are explicitly marked where open.
 
 This guide walks a new user — with **zero private maintainer files and zero initialized `vendor/` submodules** — through supported hardware, 4-wire wiring, installation and rollback, runtime identity verification, passive radio observation, authorized low-power standard lab communication, RF shutdown, and reproducible offline analysis.
 
@@ -218,8 +218,11 @@ Prerequisites: Flipper Zero running matching `flippergotchi.fap`, S3 already run
 
 Use **owned or controlled radio test sources only**. Open **Apps → GPIO → FlipperGotchi** on Flipper Zero.
 
-> **[SCREENSHOT PLACEHOLDER #1 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
-> *Slot reserved for live Flipper Zero screenshot of the FlipperGotchi Ready screen showing recognized ESP32-S3 backend identity, profile (`public_unified` / `rx_only`), and `DISARMED` status.*
+![FlipperGotchi v1.0 outer mode menu showing passive modes](assets/screenshots/01_outer_menu.png)
+*Live Flipper Zero capture (`public_release` FAP, `128×64`): outer mode menu showing passive modes (`Auto`, `Walk`, `SDR`, `Discovery`, `CSI`).*
+
+![FlipperGotchi v1.0 outer mode menu scrolled to standard lab modes](assets/screenshots/02_lab_tx_outer.png)
+*Live Flipper Zero capture (`public_release` FAP, `128×64`): outer mode menu scrolled to `Connect`, `Lab TX`, `WiFi Lab`, `BLE Lab`, and `Utility`. Legacy intrusive modes (`Active (Dev)`, `Protocol Lab`) are compiled out of `public_release`.*
 
 ### 4.1 Verify Runtime Identity Against `manifest.json`
 
@@ -242,6 +245,12 @@ Before taking measurements, verify the running S3 firmware matches your checked 
 
 If the reported profile is `private_lab`, unknown, or mismatches `manifest.json`, **stop immediately** and reflash via Path B.
 
+![Lab TX Status action selector in FlipperGotchi](assets/screenshots/03_lab_tx_labstat.png)
+*Live Flipper Zero capture (`public_release` FAP, `128×64`): selecting `Lab TX → Lab TX Status` (`labtx LabStat util/low`, `tx:N`) to inspect backend identity and TX policy without arming.*
+
+![Live Lab TX Status readout showing public_unified DISARMED and uncalibrated caps](assets/screenshots/04_labstat_live.png)
+*Live Flipper Zero capture (`public_release` FAP + `public_unified` ESP32-S3, `128×64`): `LabStat` confirming `DISARMED (OK close)`, `public_unified DIS 0s`, default nominal caps `W:2.00dBm` / `B:-9dBm`, uncalibrated readback flag `cal:0`, and `sc:none`.*
+
 ### 4.2 Run Your First Passive Measurements (Zero TX)
 
 Passive observation requires **no TX authorization** and works identically on `public_unified` (while disarmed) and `rx_only`. The unified runtime arbitrates one exclusive shared 2.4 GHz RF path — stop each action cleanly before starting the next.
@@ -258,8 +267,7 @@ On Flipper Zero (`Up/Down` selects outer mode, `OK` enters mode, `Left/Right` se
    - **Important:** SDR RX reports **uncalibrated relative power codes (`UNIT:CODE`)** for frequency/relative-response sanity checks only — it is **not** a calibrated RF power meter or spectrum analyzer. Treat raw IQ snapshots (**`SDR → SDR IQ Snapshot`**, `SDRIQ`) as sensitive data; use controlled signals only.
    - *(Note: `SDR → LTE Cell Scan` / `5G NR Cell Scan` / `R9 Cross-Radio` and `Auto` / `Walk` are strictly passive; zero TX can occur from these menus in the `public_release` FAP.)*
 
-> **[SCREENSHOT PLACEHOLDER #2 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
-> *Slot reserved for live Flipper Zero screenshots of (a) Outer-mode / inner-action selection and (b) Passive Wi-Fi / BLE / SDR measurement running cleanly.*
+> **Screenshot note (passive running trace):** The outer passive menu is shown above in `01_outer_menu.png`. Live running screenshots of `APScan` / `Beacon` / `BLEObs` are omitted here when ambient third-party SSIDs or beacons appear on screen; all six passive actions (`APScan`, `CSIPSum`, `BLEObs`, `SDRSpec`, `SDRPwr`, `R9Sched`) were verified live on `public_release` FAP + `public_unified` S3 with zero UART drops and zero parse errors (see [RC1-1 live qualification report](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md)).
 
 ### 4.3 Explicitly Authorized Low-Power Standard Wi-Fi / BLE Lab Communication
 
@@ -309,8 +317,19 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
      *(Use `mode=listen` on the second owned peer.)* Requires `peer` + `key` for PMK/LMK CCMP encryption (`encrypted=1`) plus keyed authentication tag, sequence number, and IEEE CRC32 (`acks_ok`, `integrity_ok=1`). Send-only broadcast without `peer` is smoke-only (`integrity_ok=0`) and is **not** a bidirectional peer pass.
    - All TX commands end with explicit shutdown telemetry: `guard_ok=<0|1> step=<str> stop_reason=<str> rf_owner=IDLE tx_armed=<0|1> err=<i32>`.
 
-> **[SCREENSHOT PLACEHOLDER #3 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
-> *Slot reserved for live Flipper Zero screenshots of (a) `Lab TX → Lab TX Status` / Power Policy view, (b) Active standard Wi-Fi/BLE lab communication result (`BLE Lab → BLE GATT Server` / `WiFi Lab → WiFi Lab STA`), and (c) Fail-closed unsupported screen on `rx_only` / unknown backend.*
+![WiFi Lab Active Scan menu in FlipperGotchi](assets/screenshots/05_wifi_lab_menu.png)
+*Live Flipper Zero capture (`public_release` FAP, `128×64`): `WiFi Lab → Active Scan` (`wlab ActScan actv/low ch:6`, `tx:Y`), gated by explicit `Lab TX` arming.*
+
+![BLE Lab Advertising menu in FlipperGotchi](assets/screenshots/07_ble_lab_menu.png)
+*Live Flipper Zero capture (`public_release` FAP, `128×64`): `BLE Lab → BLE Advertising` (`blab BLEAdv actv/low ch:6`, `tx:Y`).*
+
+![BLE Lab GATT Server menu in FlipperGotchi](assets/screenshots/08_ble_lab_gattsrv.png)
+*Live Flipper Zero capture (`public_release` FAP, `128×64`): `BLE Lab → BLE GATT Server` (`blab GattSrv actv/low ch:6`, `tx:Y`).*
+
+> **Screenshot honesty note (`LabSTA` & `rx_only` denial views):**
+> - The `Lab TX → Lab TX Status` selector and live disarmed/power-policy readout are shown in §4.1 (`03_lab_tx_labstat.png`, `04_labstat_live.png`).
+> - An active `WiFi Lab → WiFi Lab STA` (`LabSTA`) screenshot was **deliberately omitted for privacy** because the live capture displayed a private local test-profile SSID and was deleted without entering Git (screenshots are never fabricated).
+> - Dedicated sanitized captures of an active connected GATT/SoftAP exchange readout and the fail-closed `rx_only` / unknown-backend denial screen remain pending live capture.
 
 ### 4.4 Stop and Verify RF Shutdown
 
@@ -322,8 +341,7 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
    - In the saved `modules/module_N.jsonl`, confirm `radio_state` records exist for **`event=stop-command`** and **`event=worker-idle`** (with `disconnect_command=stopscan` or `wifi -disconnect`) and no unexpected RF telemetry continues afterward. See [radio_state_restore_acceptance.md](radio_state_restore_acceptance.md).
 3. If an unexpected exit or power loss occurs, the next app launch issues a `startup-recovery` `stopscan` before writing new telemetry.
 
-> **[SCREENSHOT PLACEHOLDER #4 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
-> *Slot reserved for live Flipper Zero screenshot of clean stop / RF shutdown confirmation and session saved summary.*
+> **Screenshot note (RF shutdown):** The live disarmed readout (`DISARMED (OK close)`, `public_unified DIS 0s`, `sc:none`) is shown in §4.1 (`04_labstat_live.png`). A dedicated post-stop session-saved summary screenshot is pending sanitized live capture; mid-operation `STOP` cancellation and fail-closed `UTX_DISARM` on `app_free()` exit were verified live on hardware ([RC1-1 live qualification report](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md)).
 
 ### 4.5 Export a Bounded Session and Run Offline Analysis
 
@@ -347,8 +365,7 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
    ```
    Check `malformed_jsonl_lines == 0`, `action_outcomes` (`valid` vs `empty` vs `fault`), and `uart_dropped == 0` / `parser_errors == 0` in `module_N.jsonl`.
 
-> **[SCREENSHOT PLACEHOLDER #5 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
-> *Slot reserved for live Flipper Zero screenshot of bounded session export / Logs & Session screen.*
+> **Screenshot note (bounded session export):** A sanitized on-device capture of the Logs / session export screen is pending live capture and is not fabricated. Offline analysis reproduction can be verified immediately with zero hardware using the included synthetic dataset in §4.6.
 
 ### 4.6 Reproduce the Included Example Dataset (Zero Hardware Required)
 
@@ -418,6 +435,7 @@ python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.jso
 
 ## 7. Next Steps and Related Docs
 
+- **Qualification evidence:** [RC1-1 live qualification report](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md), [RC1-0 baseline report](../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)
 - **Developer / clean-clone builds:** [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [Flipper app README](../firmware/flipper_app/README.md), [Hardware development guide](current_hardware_development_guide.md), [Architecture](flippergotchi_architecture.md)
 - **Safety & release contracts:** [First public release gates](first_public_release.md), [Low-power TX contract](low_power_radio_tx.md), [Radio state restore acceptance](radio_state_restore_acceptance.md)
 - **Contributing, security, and licensing:** [CONTRIBUTING.md](../CONTRIBUTING.md), [SECURITY.md](../SECURITY.md), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), [LICENSE](../LICENSE)
