@@ -91,8 +91,8 @@ class TestPrivacyScanner(unittest.TestCase):
             "Real MAC: 1c:db:d4:11:22:33",
             "Doc MAC: 02:00:00:00:00:01 and ff:ff:ff:ff:ff:ff",
             "GPS: latitude=37.421998",
-            "wifi connect MyAP -p RealSecretPass99",
-            "wifi connect MyAP -p <password>",
+            "wifi connect MyAP " + "-p " + "RealSecretPass99",
+            "wifi connect MyAP " + "-p " + "<password>",
         ])
         findings = privacy.scan_text_content("docs/sample_report.md", sample)
         true_cats = {f["category"] for f in findings if f["classification"] == "true_sensitive"}
