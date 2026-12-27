@@ -7,7 +7,7 @@ on:
     - cron: "1 1 * * *"
 
 env:
-  PINNED_PYTHON_VERSION: "3.13.3"
+  PINNED_PYTHON_VERSION: "3.13.18"
   PINNED_ESP_IDF_VERSION: "v6.1.1"
   PINNED_ESP_IDF_COMMIT: "051e4c4eb20346e043cdd47bc388fde75ff8af63"
   PINNED_ESP_IDF_IMAGE_REF: "v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91"
@@ -161,6 +161,7 @@ jobs:
             --defaults "${{ matrix.defaults }}" \
             --require-tracked \
             --require-uninitialized-vendor
+          mkdir -p "firmware/esp32_firmware/unified/build_${{ matrix.profile }}"
       - name: Build ESP32-S3 Unified Radio OS (${{ matrix.profile }})
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
         with:
@@ -217,25 +218,25 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: flippergotchi-s3-unified-public_unified
-          path: artifacts/s3_public_unified
+          path: ${{ runner.temp }}/rc_artifacts/s3_public_unified
       - name: Download S3 rx_only bundle
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: flippergotchi-s3-unified-rx_only
-          path: artifacts/s3_rx_only
+          path: ${{ runner.temp }}/rc_artifacts/s3_rx_only
       - name: Download public_release FAP artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: flippergotchi-fap-public_release-${{ env.PINNED_FLIPPER_HW_TARGET }}-sdk${{ env.PINNED_FLIPPER_SDK_VERSION }}-api${{ env.PINNED_FLIPPER_API_VERSION }}
-          path: artifacts/fap_public_release
+          path: ${{ runner.temp }}/rc_artifacts/fap_public_release
       - name: Assemble and verify single combined candidate manifest
         run: |
           python -B tools/package_rc1_release.py \
             --combine-manifest \
-            --profile-manifest artifacts/s3_public_unified/manifest.json \
-            --profile-manifest artifacts/s3_rx_only/manifest.json \
-            --fap artifacts/fap_public_release/flippergotchi.fap \
-            --fap-provenance artifacts/fap_public_release/fap_build_provenance.json \
+            --profile-manifest "${{ runner.temp }}/rc_artifacts/s3_public_unified/manifest.json" \
+            --profile-manifest "${{ runner.temp }}/rc_artifacts/s3_rx_only/manifest.json" \
+            --fap "${{ runner.temp }}/rc_artifacts/fap_public_release/flippergotchi.fap" \
+            --fap-provenance "${{ runner.temp }}/rc_artifacts/fap_public_release/fap_build_provenance.json" \
             --out-dir dist/rc_candidate \
             --require-build-provenance
           (cd dist/rc_candidate && sha256sum -c SHA256SUMS.txt)

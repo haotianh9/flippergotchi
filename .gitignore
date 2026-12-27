@@ -22,6 +22,7 @@ dist/
 
 # ESP32 build artifacts
 firmware/esp32_firmware/build/
+firmware/esp32_firmware/unified/build_*/
 firmware/esp32_firmware/managed_components/
 firmware/esp32_firmware/sdkconfig
 firmware/esp32_firmware/sdkconfig.old
