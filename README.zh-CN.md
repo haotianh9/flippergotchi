@@ -36,11 +36,16 @@
 
 ## 开发验证（2026-12-27）
 
-Milestone 23 **`unified-rc1-0`** 已构建、审计并暂存全部**三个显式配置文件**（`public_unified` `910,416 B` `8c7a2eb7...`，启动默认 `DISARMED` 且不含 `sdr_tx_run`；编译期只收 `rx_only` `804,448 B` `d373139f...`，含 `0` 个发射符号；实验台 `private_lab` `911,968 B` `b69fd146...`），配套 FAP（`CE5FD66D...`，`141,816 B`）并新增 `esp32s3-unified-build` CI（ESP-IDF `v6.1.1`）。在 `public_unified` 实机上：连续 10 分钟 RC3/R8 压力测试通过 **`12/12`**（`608.886 s`，`15` 轮，`0 B` 净堆内存变化 `126,396 -> 126,396`，**内部可用堆最低值 `61,312 B >= 60,000 B`**，`.bss` 余量 `57,296 B`）；**`tools/test_rc1_tx_suite.py` 的 `10/10` 项 S3 检查全部通过**（`UTX_POWER` 回读 `2.0 dBm` / `-9 dBm`，`USDR_TX` `build_disabled`，`5/5` 未授权拒绝，`UBLE_GATT_SELFTEST`/`SRV`，`UBLE_ADV`，`UWIFI_AP ch=11`，`UESPNOW 5/5`，`UCSI ramp_detected=0`）；**`r9` 14/14**、**`r7` 14/14** 及 **8/8 原生 Flipper 动作**全部通过（`0` 丢包/解析错误）。仓库目前仍为私有预发布阶段，尚待完成：`sdr_calibrated=0`（仅驱动回读、未外部校准射频功率）、`two_board_s2_rf_ok` CH11 环境信标掩盖（`delta=-2.0`）、第二块 BLE 设备对端 GATT 读写验证、60 分钟长时压测、空白板安装与历史/许可证审查。
+Milestone 24 **`unified-rc1-1`**（`283c3b9`，[CI 运行 52178448469](https://github.com/haotianh9/flippergotchi/actions/runs/52178448469) **6/6 全部通过**，`362` 项测试，`vendor/` 未初始化）已解决干净检出 CI 与打包问题，并在**单次连续不间断 `29.0 分钟` 的 ESP32-S3 启动会话（`boot_id=091f2e20`，`0` 重启、`0` 崩溃、`0 B` 堆内存净漂移）**上实机验收了**精确的 CI 构建产物**（`public_unified` `995,024 B` `482bf3c6...`，启动默认 `DISARMED` 且通过 `no_tx: PASS [PUBLIC_UNIFIED]`；可选编译期只收 `rx_only` `806,688 B` `b0a043c3...`，含 `0` 个发射符号；`public_release` FAP `157,856 B` `5da073b9...`，f7 / SDK `1.4.3` / API `87.1`）：
 
-[验证矩阵](docs/flippergotchi_validation_matrix.md)记录正式验收状态，[M23 RC1 报告](experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)、[M22 硬件报告](experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md)和[开发总结](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)提供具体实验依据。
+- **单次调用发射安全与真实空口 BLE GATT 对端通信（`tools/test_rc1_tx_suite.py --ble-peer`）：** **`12/12` 项 S3 与真实 BLE 对端检查在 `22.88 s` 内一次通过**（主机 Intel 蓝牙 `bleak-3.1.0` ↔ 实机 S3 `UBLE_GATT_SRV auth=enc`，名义 `-9 dBm`：未鉴权读/写触发 `ATT 0x05` 拒绝、同窗口重广播、配对 LE SC 加密与 **`3/3` IEEE CRC32 写/通知/读往返**、干净停发；`5/5` 未授权拒绝；`USDR_TX build_disabled`；Wi-Fi `2.0 dBm` / BLE `-9 dBm` 驱动回读与上限拦截）。
+- **回归测试、Flipper FAP 内存优化与实机截图：** **`r7` `14/14`** 与 **`r9` `14/14`** 通过（`0` CSI 异常斜坡）；`public_release` FAP 空闲堆内存恢复至 **`39,128 B`**（精确 CI FAP `6/6` + v2 实机 `18/18` 动作与禁用排除全部通过，`0` 丢包/解析错误），已在[快速入门](docs/quickstart.md)中嵌入 **7 张脱敏实机 128×64 Flipper RPC 截图**，并完成独立示例包逐字复现（`6/6`）。
+- **连续重负载启动 `091f2e20` 上的 10 分钟被动与混合压测：** **10 分钟被动压测（`18/18`，`203` 次切换）**与**10 分钟混合压测（`22/22`，`356` 次切换、`102` 次低功率实验室发射）**均保持 **内部最低可用堆 `60,088 B >= 60,000 B`** 与 **`0 B` 净变化**（如实标注 `PASS_SMOKE_ONLY`，尚未完成 60 分钟 RC3 验收）。
+- **隐私、SBOM 与私有草稿暂存：** 当前工作树、解包后的发布资产与截图均通过 `tools/audit_release_privacy.py`（`0` 敏感命中）；离线验证备份与一次性隔离 `git-filter-repo` 演练确认重写历史后有效敏感泄漏为 `0`（未触碰主仓库）；SPDX 2.3 SBOM（[docs/sbom_rc1.spdx.json](docs/sbom_rc1.spdx.json)，`39` 个包 / `59` 条关系）已校验并刷新至 `283c3b9`。当前仅在私有仓库暂存草稿预发布（`v1.0.0-alpha.1-rc1.1-draft`），未创建公开标签。
 
-**首发验收更新（2026-12-27）：** 第一次 [S3 CI](https://github.com/haotianh9/flippergotchi/actions/runs/52108215600) 的两个构建均因 Git 缺少自定义分区表 CSV 而失败。10 分钟压力测试全程未授权发射；BLE 实际连接、真实数据交换与独立低功率测量尚未验收。参见 [RC1-1 下一步计划](docs/first_public_release.md)。
+**正式公开前仍开放的验收门禁（仓库保持私有）：** 完整 60 分钟连续被动与混合壁钟压测（RC3）、校准射频功率仪器实测（`sdr_calibrated=0`，TX-B）、Wi-Fi STA/SoftAP 与第二块 ESP-NOW 对端双向验证（TX-C/TX-F）、独立环境空白板初次安装与恢复演练（RC5）、维护者执行凭据轮换与在线历史重写及 GitHub 日志清理（RC6），以及维护者对 FAP GPL-3.0 链接与 `sdr_rx` 来源的 RC7 许可证门禁 G1/G2 签署。
+
+详细证据参阅 [M24 RC1-1 实机与 CI 验收报告](experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md)、[验证矩阵](docs/flippergotchi_validation_matrix.md)、[M23 RC1-0 报告](experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)、[M22 硬件报告](experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md)和[开发总结](experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md)。
 
 ## 构建
 
