@@ -45,7 +45,7 @@
 #include "fg_tx_gate.h"
 #include "fg_tx_power.h"
 
-#define FW_VERSION "unified-rc1-0"
+#define FW_VERSION "unified-rc1-1"
 #include "flipper_compat.h"
 #include "obs.h"
 #include "radio_hal.h"
@@ -59,6 +59,7 @@
 #define LINE_MAX_LEN 256U
 
 static uint32_t s_boot_id;
+static uint32_t s_uart_overflows;
 static char s_poll_line[LINE_MAX_LEN];
 static size_t s_poll_pos;
 
@@ -92,7 +93,8 @@ static bool uart_poll_stop(void *ctx)
             s_poll_pos = 0U;
             if (strcmp(s_poll_line, "stopscan") == 0 ||
                 strcmp(s_poll_line, "csi -stop") == 0 ||
-                strcmp(s_poll_line, "fgradio stop") == 0) {
+                strcmp(s_poll_line, "fgradio stop") == 0 ||
+                strcmp(s_poll_line, "STOP") == 0) {
                 return true;
             }
             continue;
@@ -101,9 +103,54 @@ static bool uart_poll_stop(void *ctx)
             s_poll_line[s_poll_pos++] = (char)ch;
         } else {
             s_poll_pos = 0U;
+            s_uart_overflows++;
         }
     }
     return false;
+}
+
+static bool uart_poll_tx_cancel(void *ctx, const char **reason_out)
+{
+    (void)ctx;
+    uint8_t ch = 0;
+    while (uart_read_bytes(CONSOLE_UART, &ch, 1, 0) > 0) {
+        if (ch == '\r') {
+            continue;
+        }
+        if (ch == '\n') {
+            s_poll_line[s_poll_pos] = '\0';
+            s_poll_pos = 0U;
+            char *p = s_poll_line;
+            while (*p == ' ' || *p == '\t') p++;
+            size_t n = strlen(p);
+            while (n > 0U && (p[n - 1U] == ' ' || p[n - 1U] == '\t')) p[--n] = '\0';
+            if (strcmp(p, "UTX_DISARM") == 0 || strcmp(p, "fglab disarm") == 0) {
+                if (reason_out != NULL) *reason_out = "disarmed";
+                return true;
+            }
+            if (strcmp(p, "STOP") == 0 || strcmp(p, "stop") == 0 ||
+                strcmp(p, "stopscan") == 0 || strcmp(p, "csi -stop") == 0 ||
+                strcmp(p, "fgradio stop") == 0) {
+                if (reason_out != NULL) *reason_out = "cancelled";
+                return true;
+            }
+            continue;
+        }
+        if (s_poll_pos + 1U < sizeof(s_poll_line)) {
+            s_poll_line[s_poll_pos++] = (char)ch;
+        } else {
+            s_poll_pos = 0U;
+            s_uart_overflows++;
+        }
+    }
+    return false;
+}
+
+static const char *current_rf_owner_name(void)
+{
+    radio_hal_status_t st;
+    radio_hal_get_status(&st);
+    return radio_hal_owner_name(st.owner);
 }
 
 static void replyf(const char *fmt, ...)
@@ -235,32 +282,75 @@ static void cmd_uinfo(void)
     bool lab_tx = fg_tx_gate_is_build_enabled();
     bool sdr_tx = fg_tx_gate_is_sdr_tx_enabled();
     bool auto_tx = fg_tx_gate_is_auto_arm_enabled();
-    replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d ble=%d"
+    bool ble_en = ble_rx_is_enabled();
+    bool gatt_en = ble_gatt_is_enabled();
+    replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d"
+           " ble=%d gatt=%d wifi_ap=%d espnow=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
            " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
            profile_name(),
            esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
-           sdr_tx ? 1 : 0, auto_tx ? 1 : 0, ble_rx_is_enabled() ? 1 : 0,
+           sdr_tx ? 1 : 0, auto_tx ? 1 : 0,
+           ble_en ? 1 : 0, gatt_en ? 1 : 0, lab_tx ? 1 : 0, lab_tx ? 1 : 0,
            (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
            reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000);
+}
+
+static void cmd_fgcap(void)
+{
+    bool ble_en = ble_rx_is_enabled();
+    bool lab_tx = fg_tx_gate_is_build_enabled();
+    bool sdr_tx = fg_tx_gate_is_sdr_tx_enabled();
+    bool gatt_en = ble_gatt_is_enabled();
+    bool armed = fg_tx_gate_is_armed();
+
+    char flags[128];
+    int n = snprintf(flags, sizeof(flags), "CSI,SDR");
+    if (ble_en && n > 0 && (size_t)n < sizeof(flags)) {
+        n += snprintf(flags + n, sizeof(flags) - (size_t)n, ",BLE");
+    }
+    if (lab_tx && n > 0 && (size_t)n < sizeof(flags)) {
+        n += snprintf(flags + n, sizeof(flags) - (size_t)n, ",WIFI_TX,BLE_ADV");
+    }
+    if (gatt_en && n > 0 && (size_t)n < sizeof(flags)) {
+        n += snprintf(flags + n, sizeof(flags) - (size_t)n, ",BLE_GATT");
+    }
+    if (lab_tx && n > 0 && (size_t)n < sizeof(flags)) {
+        n += snprintf(flags + n, sizeof(flags) - (size_t)n, ",WIFI_AP,ESPNOW");
+    }
+    if (sdr_tx && n > 0 && (size_t)n < sizeof(flags)) {
+        (void)snprintf(flags + n, sizeof(flags) - (size_t)n, ",SDR_TX");
+    }
+
+    replyf("FGCAP API:2 CHIP:ESP32S3 PROFILE:%s SDR:1 BLE:%d LTE_RX:0"
+           " LAB_TX:%d TX_ARMED:%d GATT:%d WIFI_AP:%d ESPNOW:%d SDR_TX:%d"
+           " FLAGS:%s\n",
+           profile_name(), ble_en ? 1 : 0,
+           lab_tx ? 1 : 0, armed ? 1 : 0,
+           gatt_en ? 1 : 0, lab_tx ? 1 : 0, lab_tx ? 1 : 0, sdr_tx ? 1 : 0,
+           flags);
 }
 
 static void cmd_ustatus(void)
 {
     radio_hal_status_t st;
     radio_hal_get_status(&st);
+    fg_tx_gate_status_t tx;
+    fg_tx_gate_get_status(&tx);
     replyf("USTATUS owner=%s lease_id=%" PRIu32 " total_leases=%" PRIu32
            " wifi_leases=%" PRIu32 " sdr_leases=%" PRIu32 " ble_leases=%" PRIu32
            " overlap_rejects=%" PRIu32 " fault_count=%" PRIu32 " cleanup_count=%" PRIu32
            " last_release_ms=%" PRId64
-           " guard_ok=%d guard_b0=%d guard_b1=%d guard_b2=%d uptime_ms=%" PRId64 "\n",
+           " guard_ok=%d guard_b0=%d guard_b1=%d guard_b2=%d uptime_ms=%" PRId64
+           " tx_armed=%d tx_scope=%s uart_overflows=%" PRIu32 "\n",
            radio_hal_owner_name(st.owner), st.lease_id, st.total_leases,
            st.wifi_leases, st.sdr_leases, st.ble_leases,
            st.overlap_rejects, st.fault_count, st.cleanup_count,
            st.last_release_ms,
            st.guard.all_ok ? 1 : 0, st.guard.bank0_ok ? 1 : 0,
            st.guard.bank1_ok ? 1 : 0, st.guard.bank2_ok ? 1 : 0,
-           st.uptime_ms);
+           st.uptime_ms,
+           tx.armed ? 1 : 0, fg_tx_gate_scope_name(tx.scope_mask), s_uart_overflows);
 }
 
 static void cmd_umem(void)
@@ -1672,13 +1762,18 @@ static void cmd_utx_status(void)
 {
     fg_tx_gate_status_t st;
     fg_tx_gate_get_status(&st);
-    replyf("UTX_STATUS build_enabled=%d armed=%d auto_arm=%d scope=%s scope_mask=0x%02" PRIx32
-           " remaining_ms=%" PRIu32 " arm_count=%" PRIu32 " disarm_count=%" PRIu32
-           " deny_count=%" PRIu32 " expiry_count=%" PRIu32 " reason=%s\n",
-           st.build_enabled ? 1 : 0, st.armed ? 1 : 0, st.auto_arm_active ? 1 : 0,
+    replyf("UTX_STATUS build_enabled=%d sdr_tx_enabled=%d gatt_enabled=%d armed=%d auto_arm=%d"
+           " scope=%s scope_mask=0x%02" PRIx32 " remaining_ms=%" PRIu32
+           " arm_count=%" PRIu32 " disarm_count=%" PRIu32
+           " deny_count=%" PRIu32 " expiry_count=%" PRIu32 " cancel_count=%" PRIu32
+           " rf_owner=%s reason=%s\n",
+           st.build_enabled ? 1 : 0, st.sdr_tx_build_enabled ? 1 : 0,
+           ble_gatt_is_enabled() ? 1 : 0,
+           st.armed ? 1 : 0, st.auto_arm_active ? 1 : 0,
            fg_tx_gate_scope_name(st.scope_mask), st.scope_mask,
            st.remaining_ms, st.arm_count, st.disarm_count,
-           st.deny_count, st.expiry_count, st.last_reason ? st.last_reason : "?");
+           st.deny_count, st.expiry_count, st.cancel_count,
+           current_rf_owner_name(), st.last_reason ? st.last_reason : "?");
 }
 
 static void cmd_utx_arm(char *args)
@@ -1723,7 +1818,15 @@ static void cmd_utx_arm(char *args)
 static void cmd_utx_disarm(void)
 {
     fg_tx_gate_disarm("manual");
-    replyf("UTX_DISARM ok=1\n");
+    replyf("UTX_DISARM ok=1 rf_owner=%s tx_armed=%d\n",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0);
+}
+
+static void cmd_ustop(void)
+{
+    fg_tx_gate_disarm("stop");
+    replyf("USTOP ok=1 rf_owner=%s tx_armed=%d reason=stop\n",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0);
 }
 
 static void cmd_utx_selftest(void)
@@ -1731,12 +1834,12 @@ static void cmd_utx_selftest(void)
     fg_tx_gate_selftest_t st;
     (void)fg_tx_gate_selftest(&st);
     replyf("UTX_SELFTEST ok=%d boot_disarmed=%d bad_args=%d wrong_scope=%d sdr_scope=%d"
-           " ext_scopes=%d expiry=%d manual_disarm=%d fault_disarm=%d\n",
+           " ext_scopes=%d expiry=%d manual_disarm=%d fault_disarm=%d cancel_poll=%d\n",
            st.ok ? 1 : 0, st.boot_disarmed_ok ? 1 : 0,
            st.bad_args_rejected ? 1 : 0, st.wrong_scope_rejected ? 1 : 0,
            st.sdr_scope_ok ? 1 : 0, st.ext_scopes_ok ? 1 : 0,
            st.expiry_ok ? 1 : 0, st.manual_disarm_ok ? 1 : 0,
-           st.fault_disarm_ok ? 1 : 0);
+           st.fault_disarm_ok ? 1 : 0, st.cancel_poll_ok ? 1 : 0);
 }
 
 static void cmd_usdr_tx_caps(void)
@@ -1830,11 +1933,13 @@ static void cmd_usdr_tx(char *args)
     replyf("USDR_TX ok=%d lease_id=%" PRIu32 " freq=%" PRIu32 " wf=%s gain=%" PRIu32
            " rate=%" PRIu32 " samples=%" PRIu32 " bursts=%" PRIu32 " bursts_done=%" PRIu32
            " pll_ok=%d crc32=%08" PRIx32 " tx_us=%" PRId64
-           " guard_ok=%d step=%s err=%d\n",
+           " guard_ok=%d step=%s stop_reason=%s rf_owner=%s tx_armed=%d err=%d\n",
            r.ok ? 1 : 0, r.lease_id, r.freq_mhz, sdr_tx_waveform_name(r.waveform),
            r.gain_step, r.rate_msps, r.samples, r.bursts_requested, r.bursts_done,
            r.pll_ok ? 1 : 0, r.crc32, r.tx_us,
-           r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+           r.guard.all_ok ? 1 : 0, r.step ? r.step : "?",
+           r.stop_reason ? r.stop_reason : "?",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
 }
 
 static void cmd_uwifi_active(char *args)
@@ -1853,36 +1958,60 @@ static void cmd_uwifi_active(char *args)
     wifi_lab_scan_result_t r;
     (void)wifi_lab_active_scan((uint8_t)channel, NULL, 0U, NULL, &r);
     replyf("UWIFI_ACTIVE ok=%d lease_id=%" PRIu32 " channel=%u ap_count=%" PRIu32
-           " tx_pwr_qdbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           " tx_pwr_qdbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s stop_reason=%s"
+           " rf_owner=%s tx_armed=%d err=%d\n",
            r.ok ? 1 : 0, r.lease_id, (unsigned)r.channel, r.ap_count,
-           (int)r.tx_pwr_qdbm, r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+           (int)r.tx_pwr_qdbm, r.elapsed_us, r.guard.all_ok ? 1 : 0,
+           r.step ? r.step : "?", r.stop_reason ? r.stop_reason : "?",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
 }
 
 static void cmd_uwifi_join(char *args)
 {
     const char *ssid = NULL;
     const char *pass = NULL;
+    const char *peer_ip = NULL;
+    const char *proto_str = "udp";
     uint32_t ms = 10000U;
+    uint32_t port = 0U;
+    uint32_t count = 3U;
     char *save = NULL;
     for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
         if (parse_str_kv(tok, "ssid", &ssid)) continue;
         if (parse_str_kv(tok, "pass", &pass)) continue;
         if (parse_u32_kv(tok, "ms", &ms)) continue;
+        if (parse_str_kv(tok, "peer_ip", &peer_ip)) continue;
+        if (parse_u32_kv(tok, "port", &port)) continue;
+        if (parse_u32_kv(tok, "count", &count)) continue;
+        if (parse_str_kv(tok, "proto", &proto_str)) continue;
         replyf("UERR code=EINVAL msg=bad_uwifi_join_arg\n");
         return;
     }
-    if (ssid == NULL || ms < 1000U || ms > 30000U) {
+    bool use_tcp = false;
+    if (strcmp(proto_str, "tcp") == 0) {
+        use_tcp = true;
+    } else if (strcmp(proto_str, "udp") != 0) {
+        replyf("UERR code=EINVAL msg=bad_uwifi_join_proto\n");
+        return;
+    }
+    if (ssid == NULL || ms < 1000U || ms > 30000U || port > 65535U || count > 10U) {
         replyf("UERR code=EINVAL msg=uwifi_join_range\n");
         return;
     }
     wifi_lab_join_result_t r;
-    (void)wifi_lab_sta_join(ssid, pass, ms, &r);
-    /* Never echo SSID/passphrase in reply log. */
-    replyf("UWIFI_JOIN ok=%d connected=%d lease_id=%" PRIu32 " channel=%u rssi=%d"
-           " tx_pwr_qdbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
-           r.ok ? 1 : 0, r.connected ? 1 : 0, r.lease_id, (unsigned)r.channel,
-           (int)r.rssi, (int)r.tx_pwr_qdbm, r.elapsed_us, r.guard.all_ok ? 1 : 0,
-           r.step ? r.step : "?", (int)r.err);
+    (void)wifi_lab_sta_join_ex(ssid, pass, ms, peer_ip, (uint16_t)port, count, use_tcp, &r);
+    /* Never echo SSID, passphrase, or peer IP in reply log. */
+    replyf("UWIFI_JOIN ok=%d connected=%d ip_acquired=%d lease_id=%" PRIu32 " channel=%u rssi=%d"
+           " rx_pkts=%" PRIu32 " tx_pkts=%" PRIu32 " rx_bytes=%" PRIu32 " tx_bytes=%" PRIu32
+           " crc_err=%" PRIu32 " integrity_ok=%d tx_pwr_qdbm=%d elapsed_us=%" PRId64
+           " guard_ok=%d step=%s stop_reason=%s rf_owner=%s tx_armed=%d err=%d\n",
+           r.ok ? 1 : 0, r.connected ? 1 : 0, r.ip_acquired ? 1 : 0, r.lease_id,
+           (unsigned)r.channel, (int)r.rssi,
+           r.rx_pkts, r.tx_pkts, r.rx_bytes, r.tx_bytes, r.crc_err,
+           r.integrity_ok ? 1 : 0, (int)r.tx_pwr_qdbm, r.elapsed_us,
+           r.guard.all_ok ? 1 : 0, r.step ? r.step : "?",
+           r.stop_reason ? r.stop_reason : "?",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
 }
 
 static void cmd_uble_adv(char *args)
@@ -1901,9 +2030,12 @@ static void cmd_uble_adv(char *args)
     ble_lab_adv_result_t r;
     (void)ble_lab_adv_run(ms, &r);
     replyf("UBLE_ADV ok=%d enabled=%d lease_id=%" PRIu32 " ms=%" PRIu32
-           " ble_pwr_dbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
+           " ble_pwr_dbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s stop_reason=%s"
+           " rf_owner=%s tx_armed=%d err=%d\n",
            r.ok ? 1 : 0, r.enabled ? 1 : 0, r.lease_id, r.duration_ms,
-           (int)r.ble_pwr_dbm, r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+           (int)r.ble_pwr_dbm, r.elapsed_us, r.guard.all_ok ? 1 : 0,
+           r.step ? r.step : "?", r.stop_reason ? r.stop_reason : "?",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
 }
 
 static void cmd_utx_power(void)
@@ -1972,11 +2104,13 @@ static void cmd_utx_power_selftest(void)
     fg_tx_power_selftest_t st;
     (void)fg_tx_power_selftest(&st);
     replyf("UTX_POWER_SELFTEST ok=%d defaults=%d wifi_high=%d wifi_low=%d"
-           " ble_high=%d ble_low=%d sdr_uncal=%d sdr_calibrated=0\n",
+           " ble_high=%d ble_low=%d sdr_uncal=%d cap_exceed_rejected=%d"
+           " conn_fail_closed=%d sdr_calibrated=0\n",
            st.ok ? 1 : 0, st.defaults_ok ? 1 : 0,
            st.wifi_high_rejected ? 1 : 0, st.wifi_low_rejected ? 1 : 0,
            st.ble_high_rejected ? 1 : 0, st.ble_low_rejected ? 1 : 0,
-           st.sdr_uncalibrated_ok ? 1 : 0);
+           st.sdr_uncalibrated_ok ? 1 : 0, st.cap_exceed_rejected ? 1 : 0,
+           st.conn_fail_closed ? 1 : 0);
 }
 
 static void cmd_uble_gatt_selftest(void)
@@ -1984,32 +2118,65 @@ static void cmd_uble_gatt_selftest(void)
     ble_gatt_selftest_t st;
     (void)ble_gatt_selftest(&st);
     replyf("UBLE_GATT_SELFTEST ok=%d built=%d init=%d svcs=%d power=%d"
+           " auth_policy_ok=%d unauth_rejected=%d pwr_fail_closed_ok=%d"
            " ble_pwr_dbm=%d guard_ok=%d\n",
            st.ok ? 1 : 0, st.gatt_built ? 1 : 0, st.init_ok ? 1 : 0,
            st.svcs_ok ? 1 : 0, st.power_ok ? 1 : 0,
+           st.auth_policy_ok ? 1 : 0, st.unauth_rejected ? 1 : 0,
+           st.pwr_fail_closed_ok ? 1 : 0,
            (int)st.ble_pwr_dbm, st.guard.all_ok ? 1 : 0);
+}
+
+static void gatt_passkey_emit_cb(uint32_t passkey, void *ctx)
+{
+    (void)ctx;
+    replyf("UBLE_GATT_PASSKEY pin=%06" PRIu32 "\n", passkey);
 }
 
 static void cmd_uble_gatt_srv(char *args)
 {
     uint32_t ms = 3000U;
+    const char *auth_str = "mitm";
+    uint32_t passkey = 0U;
+    bool passkey_provided = false;
     char *save = NULL;
     for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
         if (parse_u32_kv(tok, "ms", &ms)) continue;
-        replyf("UERR code=EINVAL msg=bad_uble_gatt_srv_arg:%s\n", tok);
+        if (parse_str_kv(tok, "auth", &auth_str)) continue;
+        if (parse_u32_kv(tok, "passkey", &passkey)) { passkey_provided = true; continue; }
+        replyf("UERR code=EINVAL msg=bad_uble_gatt_srv_arg\n");
+        return;
+    }
+    bool require_mitm = true;
+    if (strcmp(auth_str, "mitm") == 0) {
+        require_mitm = true;
+    } else if (strcmp(auth_str, "enc") == 0) {
+        require_mitm = false;
+    } else {
+        replyf("UERR code=EINVAL msg=bad_uble_gatt_auth\n");
         return;
     }
     ble_gatt_srv_result_t r;
-    (void)ble_gatt_server_run(ms, &r);
-    replyf("UBLE_GATT_SRV ok=%d connected=%d lease_id=%" PRIu32 " ms=%" PRIu32
-           " writes=%" PRIu32 " reads=%" PRIu32 " ble_pwr_dbm=%d"
-           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
-           r.ok ? 1 : 0, r.connected ? 1 : 0, r.lease_id, r.duration_ms,
-           r.writes, r.reads, (int)r.ble_pwr_dbm,
-           r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+    (void)ble_gatt_server_run_ex(ms, require_mitm, passkey, passkey_provided,
+                                 gatt_passkey_emit_cb, NULL, &r);
+    replyf("UBLE_GATT_SRV ok=%d connected=%d authenticated=%d auth_mode=%s"
+           " unauth_rejects=%" PRIu32 " lease_id=%" PRIu32 " ms=%" PRIu32
+           " writes=%" PRIu32 " reads=%" PRIu32 " notifies=%" PRIu32
+           " rx_pkts=%" PRIu32 " tx_pkts=%" PRIu32 " rx_bytes=%" PRIu32 " tx_bytes=%" PRIu32
+           " crc_err=%" PRIu32 " integrity_ok=%d ble_pwr_dbm=%d"
+           " elapsed_us=%" PRId64 " guard_ok=%d step=%s stop_reason=%s"
+           " rf_owner=%s tx_armed=%d err=%d\n",
+           r.ok ? 1 : 0, r.connected ? 1 : 0, r.authenticated ? 1 : 0,
+           r.require_mitm ? "mitm" : "enc", r.unauth_rejects,
+           r.lease_id, r.duration_ms, r.writes, r.reads, r.notifies,
+           r.rx_pkts, r.tx_pkts, r.rx_bytes, r.tx_bytes, r.crc_err,
+           r.integrity_ok ? 1 : 0, (int)r.ble_pwr_dbm,
+           r.elapsed_us, r.guard.all_ok ? 1 : 0,
+           r.step ? r.step : "?", r.stop_reason ? r.stop_reason : "?",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
 }
 
-static bool parse_mac_str(const char *s, uint8_t out[6])
+static bool parse_mac_str_le(const char *s, uint8_t out[6])
 {
     unsigned int b[6];
     if (s == NULL || sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x",
@@ -2026,36 +2193,72 @@ static bool parse_mac_str(const char *s, uint8_t out[6])
     return true;
 }
 
+static bool parse_mac_str_be(const char *s, uint8_t out[6])
+{
+    unsigned int b[6];
+    if (s == NULL || sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x",
+                            &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+        return false;
+    }
+    if (strlen(s) != 17U) {
+        return false;
+    }
+    /* Wi-Fi / ESP-NOW MAC addresses are big-endian (network byte order). */
+    for (int i = 0; i < 6; i++) {
+        out[i] = (uint8_t)b[i];
+    }
+    return true;
+}
+
 static void cmd_uble_gatt_cli(char *args)
 {
     const char *addr_str = NULL;
     const char *msg = "ping";
+    const char *auth_str = "mitm";
     uint32_t ms = 5000U;
     uint32_t addr_type = 0U;
+    uint32_t passkey = 0U;
     char *save = NULL;
     for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
         if (parse_str_kv(tok, "addr", &addr_str)) continue;
         if (parse_u32_kv(tok, "ms", &ms)) continue;
         if (parse_u32_kv(tok, "addr_type", &addr_type)) continue;
         if (parse_str_kv(tok, "msg", &msg)) continue;
+        if (parse_str_kv(tok, "auth", &auth_str)) continue;
+        if (parse_u32_kv(tok, "passkey", &passkey)) continue;
         replyf("UERR code=EINVAL msg=bad_uble_gatt_cli_arg\n");
         return;
     }
+    bool require_mitm = true;
+    if (strcmp(auth_str, "mitm") == 0) {
+        require_mitm = true;
+    } else if (strcmp(auth_str, "enc") == 0) {
+        require_mitm = false;
+    } else {
+        replyf("UERR code=EINVAL msg=bad_uble_gatt_auth\n");
+        return;
+    }
     uint8_t addr[6];
-    if (addr_str == NULL || !parse_mac_str(addr_str, addr) || addr_type > 1U) {
+    if (addr_str == NULL || !parse_mac_str_le(addr_str, addr) || addr_type > 1U || passkey > 999999U) {
         replyf("UERR code=EINVAL msg=bad_uble_gatt_addr\n");
         return;
     }
     ble_gatt_cli_result_t r;
-    (void)ble_gatt_client_ping(addr, (uint8_t)addr_type, ms, msg, &r);
-    /* Never echo peer MAC address. */
-    replyf("UBLE_GATT_CLI ok=%d connected=%d svc=%d chr=%d wrote=%d read_ok=%d"
-           " echo_match=%d read_len=%" PRIu32 " ble_pwr_dbm=%d"
-           " elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
-           r.ok ? 1 : 0, r.connected ? 1 : 0, r.svc_found ? 1 : 0, r.chr_found ? 1 : 0,
-           r.wrote ? 1 : 0, r.read_ok ? 1 : 0, r.echo_match ? 1 : 0,
-           r.read_len, (int)r.ble_pwr_dbm,
-           r.elapsed_us, r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+    (void)ble_gatt_client_ping_ex(addr, (uint8_t)addr_type, ms, msg, require_mitm, passkey, &r);
+    /* Never echo peer MAC address or passkey. */
+    replyf("UBLE_GATT_CLI ok=%d connected=%d authenticated=%d auth_mode=%s svc=%d chr=%d"
+           " subscribed=%d wrote=%d notify_ok=%d read_ok=%d echo_match=%d integrity_ok=%d"
+           " read_len=%" PRIu32 " rx_bytes=%" PRIu32 " tx_bytes=%" PRIu32 " ble_pwr_dbm=%d"
+           " elapsed_us=%" PRId64 " guard_ok=%d step=%s stop_reason=%s"
+           " rf_owner=%s tx_armed=%d err=%d\n",
+           r.ok ? 1 : 0, r.connected ? 1 : 0, r.authenticated ? 1 : 0,
+           r.require_mitm ? "mitm" : "enc", r.svc_found ? 1 : 0, r.chr_found ? 1 : 0,
+           r.subscribed ? 1 : 0, r.wrote ? 1 : 0, r.notify_ok ? 1 : 0,
+           r.read_ok ? 1 : 0, r.echo_match ? 1 : 0, r.integrity_ok ? 1 : 0,
+           r.read_len, r.rx_bytes, r.tx_bytes, (int)r.ble_pwr_dbm,
+           r.elapsed_us, r.guard.all_ok ? 1 : 0,
+           r.step ? r.step : "?", r.stop_reason ? r.stop_reason : "?",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
 }
 
 static void cmd_uwifi_tx_selftest(void)
@@ -2063,63 +2266,114 @@ static void cmd_uwifi_tx_selftest(void)
     wifi_lab_tx_selftest_t st;
     (void)wifi_lab_tx_selftest(&st);
     replyf("UWIFI_TX_SELFTEST ok=%d built=%d ap_disarmed=%d espnow_disarmed=%d"
-           " bad_pass=%d bad_ch=%d bad_count=%d\n",
+           " bad_pass=%d bad_ch=%d bad_count=%d echo_crc_ok=%d"
+           " espnow_frame_ok=%d espnow_auth_ok=%d\n",
            st.ok ? 1 : 0, st.tx_built ? 1 : 0,
            st.ap_disarmed_rejected ? 1 : 0, st.espnow_disarmed_rejected ? 1 : 0,
            st.bad_pass_rejected ? 1 : 0, st.bad_ch_rejected ? 1 : 0,
-           st.bad_count_rejected ? 1 : 0);
+           st.bad_count_rejected ? 1 : 0, st.echo_crc_ok ? 1 : 0,
+           st.espnow_frame_ok ? 1 : 0, st.espnow_auth_ok ? 1 : 0);
 }
 
 static void cmd_uwifi_ap(char *args)
 {
     const char *ssid = NULL;
     const char *pass = NULL;
-    uint32_t ch = 13U;
+    uint32_t ch = 11U;
     uint32_t ms = 4000U;
+    uint32_t port = WIFI_LAB_ECHO_PORT_DEFAULT;
     char *save = NULL;
     for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
         if (parse_str_kv(tok, "ssid", &ssid)) continue;
         if (parse_str_kv(tok, "pass", &pass)) continue;
         if (parse_u32_kv(tok, "ch", &ch)) continue;
         if (parse_u32_kv(tok, "ms", &ms)) continue;
+        if (parse_u32_kv(tok, "port", &port)) continue;
         replyf("UERR code=EINVAL msg=bad_uwifi_ap_arg\n");
         return;
     }
-    if (ssid == NULL || pass == NULL || ch < 1U || ch > 13U || ms < 1000U || ms > 30000U) {
+    if (ssid == NULL || pass == NULL || ch < 1U || ch > 13U ||
+        ms < 1000U || ms > 30000U || port < 1024U || port > 65535U) {
         replyf("UERR code=EINVAL msg=uwifi_ap_range\n");
         return;
     }
     wifi_lab_ap_result_t r;
-    (void)wifi_lab_softap_run(ssid, pass, (uint8_t)ch, ms, &r);
+    (void)wifi_lab_softap_run_ex(ssid, pass, (uint8_t)ch, ms, (uint16_t)port, &r);
     /* Never echo SSID or passphrase. */
-    replyf("UWIFI_AP ok=%d lease_id=%" PRIu32 " ch=%u ms=%" PRIu32
-           " sta_joined=%" PRIu32 " tx_pwr_qdbm=%d elapsed_us=%" PRId64
-           " guard_ok=%d step=%s err=%d\n",
-           r.ok ? 1 : 0, r.lease_id, (unsigned)r.channel, r.duration_ms,
-           r.sta_joined, (int)r.tx_pwr_qdbm, r.elapsed_us,
-           r.guard.all_ok ? 1 : 0, r.step ? r.step : "?", (int)r.err);
+    replyf("UWIFI_AP ok=%d lease_id=%" PRIu32 " ch=%u ms=%" PRIu32 " port=%u"
+           " sta_joined=%" PRIu32 " clients_connected=%" PRIu32
+           " rx_pkts=%" PRIu32 " tx_pkts=%" PRIu32 " rx_bytes=%" PRIu32 " tx_bytes=%" PRIu32
+           " crc_err=%" PRIu32 " integrity_ok=%d tx_pwr_qdbm=%d elapsed_us=%" PRId64
+           " guard_ok=%d step=%s stop_reason=%s rf_owner=%s tx_armed=%d err=%d\n",
+           r.ok ? 1 : 0, r.lease_id, (unsigned)r.channel, r.duration_ms, (unsigned)r.port,
+           r.sta_joined, r.clients_connected, r.rx_pkts, r.tx_pkts, r.rx_bytes, r.tx_bytes,
+           r.crc_err, r.integrity_ok ? 1 : 0, (int)r.tx_pwr_qdbm, r.elapsed_us,
+           r.guard.all_ok ? 1 : 0, r.step ? r.step : "?",
+           r.stop_reason ? r.stop_reason : "?",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
 }
 
 static void cmd_uespnow(char *args)
 {
-    uint32_t ch = 13U;
+    uint32_t ch = 11U;
     uint32_t count = 5U;
+    uint32_t ms = 3000U;
     const char *msg = "FG-ESPNOW-PING";
+    const char *mode_str = "ping";
+    const char *peer_str = NULL;
+    const char *key_str = NULL;
     char *save = NULL;
     for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
         if (parse_u32_kv(tok, "ch", &ch)) continue;
         if (parse_u32_kv(tok, "count", &count)) continue;
+        if (parse_u32_kv(tok, "ms", &ms)) continue;
         if (parse_str_kv(tok, "msg", &msg)) continue;
+        if (parse_str_kv(tok, "mode", &mode_str)) continue;
+        if (parse_str_kv(tok, "peer", &peer_str)) continue;
+        if (parse_str_kv(tok, "key", &key_str)) continue;
         replyf("UERR code=EINVAL msg=bad_uespnow_arg\n");
         return;
     }
+    wifi_lab_espnow_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.channel = (uint8_t)ch;
+    p.count = count;
+    p.duration_ms = ms;
+    p.msg = msg;
+    if (strcmp(mode_str, "listen") == 0) {
+        p.listen_mode = true;
+    } else if (strcmp(mode_str, "ping") != 0) {
+        replyf("UERR code=EINVAL msg=bad_uespnow_mode\n");
+        return;
+    }
+    if (peer_str != NULL) {
+        if (!parse_mac_str_be(peer_str, p.peer_mac)) {
+            replyf("UERR code=EINVAL msg=bad_uespnow_peer\n");
+            return;
+        }
+        p.has_peer = true;
+    }
+    if (key_str != NULL) {
+        p.has_key = true;
+        p.key = key_str;
+    }
     wifi_lab_espnow_result_t r;
-    (void)wifi_lab_espnow_ping((uint8_t)ch, count, msg, &r);
-    replyf("UESPNOW ok=%d lease_id=%" PRIu32 " ch=%u sent=%" PRIu32 " req=%" PRIu32
-           " tx_pwr_qdbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s err=%d\n",
-           r.ok ? 1 : 0, r.lease_id, (unsigned)r.channel, r.sent, r.requested,
-           (int)r.tx_pwr_qdbm, r.elapsed_us, r.guard.all_ok ? 1 : 0,
-           r.step ? r.step : "?", (int)r.err);
+    (void)wifi_lab_espnow_run(&p, &r);
+    /* Never echo peer MAC or key material. */
+    replyf("UESPNOW ok=%d mode=%s peer_bound=%d encrypted=%d lease_id=%" PRIu32 " ch=%u"
+           " sent=%" PRIu32 " req=%" PRIu32 " send_acked=%" PRIu32
+           " rx_pkts=%" PRIu32 " acks_ok=%" PRIu32 " rx_bytes=%" PRIu32 " tx_bytes=%" PRIu32
+           " crc_err=%" PRIu32 " auth_err=%" PRIu32 " integrity_ok=%d"
+           " tx_pwr_qdbm=%d elapsed_us=%" PRId64 " guard_ok=%d step=%s stop_reason=%s"
+           " rf_owner=%s tx_armed=%d err=%d\n",
+           r.ok ? 1 : 0, r.listen_mode ? "listen" : "ping",
+           r.peer_bound ? 1 : 0, r.encrypted ? 1 : 0,
+           r.lease_id, (unsigned)r.channel, r.sent, r.requested, r.send_acked,
+           r.rx_pkts, r.acks_ok, r.rx_bytes, r.tx_bytes, r.crc_err, r.auth_err,
+           r.integrity_ok ? 1 : 0, (int)r.tx_pwr_qdbm, r.elapsed_us,
+           r.guard.all_ok ? 1 : 0, r.step ? r.step : "?",
+           r.stop_reason ? r.stop_reason : "?",
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
 }
 
 static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
@@ -2313,6 +2567,15 @@ static void handle_line(char *line)
         return;
     }
 
+    if (strcmp(line, "fgcap") == 0) {
+        cmd_fgcap();
+        return;
+    }
+    if (strcmp(line, "STOP") == 0 || strcmp(line, "stop") == 0) {
+        cmd_ustop();
+        return;
+    }
+
     if (flipper_compat_handle_line(line)) {
         return;
     }
@@ -2502,6 +2765,7 @@ void app_main(void)
     s_boot_id = esp_random();
     ESP_ERROR_CHECK(radio_hal_init());
     fg_tx_gate_init();
+    fg_tx_gate_set_cancel_cb(uart_poll_tx_cancel, NULL);
     obs_init(s_boot_id);
     rk_init(s_boot_id, rk_backend_exec, NULL);
     ESP_ERROR_CHECK(wifi_rx_init());
@@ -2540,6 +2804,7 @@ void app_main(void)
             line[pos++] = (char)ch;
         } else {
             pos = 0;
+            s_uart_overflows++;
             replyf("UERR code=EOVERFLOW msg=line_too_long\n");
         }
     }

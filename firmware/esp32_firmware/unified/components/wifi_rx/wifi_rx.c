@@ -1,11 +1,22 @@
 /*
- * FlipperGotchi Radio OS — R2 public ESP-IDF Wi-Fi promiscuous RX adapter.
- * Strictly receive-only: counts frame categories and RSSI aggregates only;
- * never logs or stores SSIDs, MAC addresses, or frame payloads.
+ * FlipperGotchi Radio OS — R2 public ESP-IDF Wi-Fi promiscuous RX adapter +
+ * RC1-1 low-power standard Wi-Fi lab TX (Active Scan, Owned STA Exchange,
+ * WPA2-PSK SoftAP Exchange, Authenticated ESP-NOW Peer Exchange).
+ *
+ * Strictly receive-only in passive paths; TX paths are compiled ONLY under
+ * CONFIG_FG_LAB_TX_ENABLE, apply & readback-verify Wi-Fi max TX power BEFORE
+ * any RF emission (including initial SoftAP beacons), and poll
+ * fg_tx_gate_poll_active() continuously throughout their lifetime.
+ * Never logs or stores passphrases, keys, or peer MAC addresses.
+ *
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
  */
 #include "wifi_rx.h"
 
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_event.h"
 #include "esp_timer.h"
@@ -476,27 +487,144 @@ cleanup:;
 
 #if defined(CONFIG_FG_LAB_TX_ENABLE) && CONFIG_FG_LAB_TX_ENABLE
 
+#include "esp_netif.h"
 #include "esp_now.h"
+#include "esp_rom_crc.h"
+#include "esp_wifi_default.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
+#include <fcntl.h>
+#include <sys/select.h>
+
+#define WIFI_LAB_POLL_MS       25U
+#define WIFI_LAB_ECHO_MAX_BUF  256U
+#define WIFI_LAB_AP_MAX_PKTS   200U
+#define WIFI_LAB_AP_MAX_BYTES  32768U
+
+static bool s_netif_ready = false;
+
+static esp_err_t ensure_netif_init(void)
+{
+    if (s_netif_ready) {
+        return ESP_OK;
+    }
+    esp_err_t err = esp_netif_init();
+    if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+        s_netif_ready = true;
+        return ESP_OK;
+    }
+    return err;
+}
+
+/* ---------- Shared FGECHO / FGACK text integrity envelope ---------- */
+
+static size_t process_fgecho_message(const char *in, size_t in_len,
+                                     uint32_t rx_pkt_num,
+                                     char *out, size_t out_cap,
+                                     bool *crc_err_out)
+{
+    if (crc_err_out != NULL) *crc_err_out = false;
+    if (in == NULL || in_len == 0U || out == NULL || out_cap == 0U) {
+        return 0U;
+    }
+
+    char tmp[WIFI_LAB_ECHO_MAX_BUF];
+    size_t n = (in_len < sizeof(tmp) - 1U) ? in_len : (sizeof(tmp) - 1U);
+    memcpy(tmp, in, n);
+    tmp[n] = '\0';
+    while (n > 0U && (tmp[n - 1U] == '\r' || tmp[n - 1U] == '\n')) {
+        tmp[--n] = '\0';
+    }
+
+    if (n >= 7U && strncmp(tmp, "FGECHO ", 7U) == 0) {
+        const char *p_seq = strstr(tmp, "seq=");
+        const char *p_crc = strstr(tmp, "crc=");
+        const char *p_data = strstr(tmp, "data=");
+        uint32_t seq = 0U;
+        bool valid = false;
+        uint32_t calc = 0U;
+        const char *payload = "";
+        if (p_seq != NULL && p_crc != NULL && p_data != NULL) {
+            char *e1 = NULL;
+            char *e2 = NULL;
+            unsigned long s = strtoul(p_seq + 4, &e1, 10);
+            unsigned long c = strtoul(p_crc + 4, &e2, 16);
+            if (e1 != p_seq + 4 && e2 != p_crc + 4) {
+                seq = (uint32_t)s;
+                payload = p_data + 5;
+                calc = esp_rom_crc32_le(0U, (const uint8_t *)payload, (uint32_t)strlen(payload));
+                valid = (calc == (uint32_t)c);
+            }
+        }
+        int wn = 0;
+        if (valid) {
+            wn = snprintf(out, out_cap,
+                          "FGACK seq=%" PRIu32 " crc=%08" PRIx32 " rx=%" PRIu32 " data=%s\n",
+                          seq, calc, rx_pkt_num, payload);
+        } else {
+            if (crc_err_out != NULL) *crc_err_out = true;
+            wn = snprintf(out, out_cap, "FGNACK seq=%" PRIu32 " err=crc\n", seq);
+        }
+        if (wn <= 0) return 0U;
+        return ((size_t)wn < out_cap) ? (size_t)wn : (out_cap - 1U);
+    }
+
+    /* Raw echo fallback. */
+    size_t copy = (in_len < out_cap) ? in_len : out_cap;
+    memcpy(out, in, copy);
+    return copy;
+}
+
+static bool verify_fgack_response(const char *buf, size_t len,
+                                  uint32_t expect_seq, const char *expect_data,
+                                  uint32_t expect_crc)
+{
+    if (buf == NULL || len < 6U || expect_data == NULL) {
+        return false;
+    }
+    char tmp[WIFI_LAB_ECHO_MAX_BUF];
+    size_t n = (len < sizeof(tmp) - 1U) ? len : (sizeof(tmp) - 1U);
+    memcpy(tmp, buf, n);
+    tmp[n] = '\0';
+    while (n > 0U && (tmp[n - 1U] == '\r' || tmp[n - 1U] == '\n')) {
+        tmp[--n] = '\0';
+    }
+    if (strncmp(tmp, "FGACK ", 6U) != 0) {
+        /* Also accept exact raw echo of the FGECHO line if peer is a simple raw echo server. */
+        char expect_raw[128];
+        int rn = snprintf(expect_raw, sizeof(expect_raw),
+                          "FGECHO seq=%" PRIu32 " crc=%08" PRIx32 " data=%s",
+                          expect_seq, expect_crc, expect_data);
+        return (rn > 0) && (strcmp(tmp, expect_raw) == 0);
+    }
+    const char *p_seq = strstr(tmp, "seq=");
+    const char *p_crc = strstr(tmp, "crc=");
+    const char *p_data = strstr(tmp, "data=");
+    if (p_seq == NULL || p_crc == NULL || p_data == NULL) {
+        return false;
+    }
+    unsigned long seq = strtoul(p_seq + 4, NULL, 10);
+    unsigned long crc = strtoul(p_crc + 4, NULL, 16);
+    const char *payload = p_data + 5;
+    uint32_t calc = esp_rom_crc32_le(0U, (const uint8_t *)payload, (uint32_t)strlen(payload));
+    return (seq == expect_seq) && ((uint32_t)crc == expect_crc) &&
+           (calc == expect_crc) && (strcmp(payload, expect_data) == 0);
+}
+
+/* ---------- Active Wi-Fi Scan (non-blocking gated) ---------- */
 
 typedef struct {
-    SemaphoreHandle_t sem;
-    volatile bool connected;
-    volatile bool failed;
-} wifi_lab_join_ctx_t;
+    SemaphoreHandle_t done_sem;
+    volatile bool scan_done;
+} wifi_lab_scan_ctx_t;
 
-static void lab_join_event_cb(void *arg, esp_event_base_t base, int32_t id, void *data)
+static void lab_scan_event_cb(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)data;
-    wifi_lab_join_ctx_t *jc = (wifi_lab_join_ctx_t *)arg;
-    if (jc == NULL || base != WIFI_EVENT) {
-        return;
-    }
-    if (id == WIFI_EVENT_STA_CONNECTED) {
-        jc->connected = true;
-        xSemaphoreGive(jc->sem);
-    } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
-        jc->failed = true;
-        xSemaphoreGive(jc->sem);
+    wifi_lab_scan_ctx_t *sc = (wifi_lab_scan_ctx_t *)arg;
+    if (sc != NULL && base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        sc->scan_done = true;
+        xSemaphoreGive(sc->done_sem);
     }
 }
 
@@ -513,12 +641,15 @@ esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
     memset(out, 0, sizeof(*out));
     out->channel = channel;
     out->step = "tx_gate";
+    out->stop_reason = "tx_gate";
 
     if (channel > 14U) {
         out->step = "validate";
+        out->stop_reason = "fault";
         out->err = ESP_ERR_INVALID_ARG;
         return out->err;
     }
+    fg_tx_gate_clear_cancel();
     if (!fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN)) {
         out->err = ESP_ERR_INVALID_STATE;
         out->guard = radio_hal_check_guard(true);
@@ -528,6 +659,7 @@ esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
     esp_err_t err = wifi_rx_init();
     if (err != ESP_OK) {
         out->step = "event_loop";
+        out->stop_reason = "fault";
         out->err = err;
         return err;
     }
@@ -536,6 +668,7 @@ esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
     err = radio_hal_acquire(RADIO_OWNER_WIFI_RX, &lease_id, "UWIFI_ACTIVE");
     if (err != ESP_OK) {
         out->step = "hal_acquire";
+        out->stop_reason = "fault";
         out->err = err;
         return err;
     }
@@ -543,29 +676,50 @@ esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
 
     bool wifi_inited = false;
     bool wifi_started = false;
+    bool handler_reg = false;
+    esp_event_handler_instance_t inst = NULL;
+    wifi_lab_scan_ctx_t sctx = {0};
+    StaticSemaphore_t sem_buf;
+    sctx.done_sem = xSemaphoreCreateBinaryStatic(&sem_buf);
+
     esp_err_t first_err = ESP_OK;
     const char *first_step = "ok";
+    const char *stop_reason = "completed";
     int64_t t0 = esp_timer_get_time();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&cfg);
-    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_init"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_init"; stop_reason = "fault"; goto cleanup; }
     wifi_inited = true;
 
     err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    if (err != ESP_OK) { first_err = err; first_step = "set_storage"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_storage"; stop_reason = "fault"; goto cleanup; }
     err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err != ESP_OK) { first_err = err; first_step = "set_mode_sta"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_mode_sta"; stop_reason = "fault"; goto cleanup; }
+
+    err = esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE,
+                                              lab_scan_event_cb, &sctx, &inst);
+    if (err != ESP_OK) { first_err = err; first_step = "event_reg"; stop_reason = "fault"; goto cleanup; }
+    handler_reg = true;
+
     err = esp_wifi_start();
-    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_start"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_start"; stop_reason = "fault"; goto cleanup; }
     wifi_started = true;
 
+    /* Apply & readback-verify Wi-Fi max TX power BEFORE active probe transmission. */
     err = fg_tx_power_apply_wifi(&out->tx_pwr_qdbm);
-    if (err != ESP_OK) { first_err = err; first_step = "tx_power"; goto cleanup; }
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "tx_power";
+        stop_reason = "tx_power_fault";
+        goto cleanup;
+    }
 
-    if (!fg_tx_gate_check(FG_TX_SCOPE_WIFI_SCAN)) {
+    const char *gate_reason = NULL;
+    if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_SCAN, &gate_reason)) {
         first_err = ESP_ERR_INVALID_STATE;
-        first_step = "tx_gate";
+        first_step = gate_reason ? gate_reason : "tx_gate";
+        stop_reason = first_step;
         goto cleanup;
     }
 
@@ -576,12 +730,34 @@ esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
     scfg.scan_time.active.min = 50U;
     scfg.scan_time.active.max = 120U;
 
-    err = esp_wifi_scan_start(&scfg, true);
-    if (err != ESP_OK) { first_err = err; first_step = "scan_start"; goto cleanup; }
+    err = esp_wifi_scan_start(&scfg, false);
+    if (err != ESP_OK) { first_err = err; first_step = "scan_start"; stop_reason = "fault"; goto cleanup; }
+
+    /* Poll continuously for completion, lease expiry, disarm, or cancel. */
+    int64_t scan_deadline = esp_timer_get_time() + 10000000LL;
+    while (!sctx.scan_done) {
+        if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_SCAN, &gate_reason)) {
+            (void)esp_wifi_scan_stop();
+            first_err = ESP_ERR_INVALID_STATE;
+            first_step = gate_reason ? gate_reason : "disarmed";
+            stop_reason = first_step;
+            goto cleanup;
+        }
+        if (xSemaphoreTake(sctx.done_sem, pdMS_TO_TICKS(WIFI_LAB_POLL_MS)) == pdTRUE) {
+            break;
+        }
+        if (esp_timer_get_time() >= scan_deadline) {
+            (void)esp_wifi_scan_stop();
+            first_err = ESP_ERR_TIMEOUT;
+            first_step = "scan_timeout";
+            stop_reason = "timeout";
+            goto cleanup;
+        }
+    }
 
     uint16_t ap_num = 0U;
     err = esp_wifi_scan_get_ap_num(&ap_num);
-    if (err != ESP_OK) { first_err = err; first_step = "get_ap_num"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "get_ap_num"; stop_reason = "fault"; goto cleanup; }
     out->ap_count = ap_num;
 
     if (ap_num > 0U && results != NULL && max_results > 0U) {
@@ -611,6 +787,9 @@ cleanup:
         (void)esp_wifi_scan_stop();
         (void)esp_wifi_stop();
     }
+    if (handler_reg) {
+        (void)esp_event_handler_instance_unregister(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, inst);
+    }
     if (wifi_inited) {
         (void)esp_wifi_deinit();
     }
@@ -618,31 +797,195 @@ cleanup:
     out->guard = radio_hal_check_guard(true);
     out->err = first_err;
     out->step = first_step;
+    out->stop_reason = stop_reason;
     out->ok = (first_err == ESP_OK);
-    if (!out->ok && strcmp(first_step, "tx_gate") != 0) {
-        fg_tx_gate_disarm("fault");
+    if (!out->ok && strcmp(first_step, "tx_gate") != 0 &&
+        strcmp(first_step, "expired") != 0 && strcmp(first_step, "cancelled") != 0 &&
+        strcmp(first_step, "disarmed") != 0) {
+        fg_tx_gate_disarm(strcmp(stop_reason, "tx_power_fault") == 0 ? "tx_power_fault" : "fault");
     }
     (void)radio_hal_release(RADIO_OWNER_WIFI_RX, out->ok, first_step);
     return first_err;
 }
 
-esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
-                            uint32_t timeout_ms, wifi_lab_join_result_t *out)
+/* ---------- Owned STA Link + Bounded Bidirectional Exchange ---------- */
+
+typedef struct {
+    SemaphoreHandle_t sem;
+    volatile bool connected;
+    volatile bool failed;
+    volatile bool got_ip;
+    uint32_t gw_ip_nbo;
+} wifi_lab_join_ctx_t;
+
+static void lab_join_event_cb(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    wifi_lab_join_ctx_t *jc = (wifi_lab_join_ctx_t *)arg;
+    if (jc == NULL) {
+        return;
+    }
+    if (base == WIFI_EVENT) {
+        if (id == WIFI_EVENT_STA_CONNECTED) {
+            jc->connected = true;
+            xSemaphoreGive(jc->sem);
+        } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+            jc->failed = true;
+            xSemaphoreGive(jc->sem);
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && data != NULL) {
+        const ip_event_got_ip_t *ev = (const ip_event_got_ip_t *)data;
+        jc->gw_ip_nbo = ev->ip_info.gw.addr;
+        jc->got_ip = true;
+        xSemaphoreGive(jc->sem);
+    }
+}
+
+static esp_err_t run_sta_local_exchange(uint32_t target_ip_nbo, uint16_t port,
+                                        uint32_t count, bool use_tcp,
+                                        wifi_lab_join_result_t *out,
+                                        const char **step_out,
+                                        const char **stop_reason_out)
+{
+    int sock = socket(AF_INET, use_tcp ? SOCK_STREAM : SOCK_DGRAM, 0);
+    if (sock < 0) {
+        *step_out = "sock_open";
+        *stop_reason_out = "fault";
+        return ESP_FAIL;
+    }
+
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 100000 }; /* 100 ms poll slices */
+    (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(port);
+    dst.sin_addr.s_addr = target_ip_nbo;
+
+    if (use_tcp) {
+        if (connect(sock, (struct sockaddr *)&dst, sizeof(dst)) != 0) {
+            close(sock);
+            *step_out = "tcp_connect";
+            *stop_reason_out = "timeout";
+            return ESP_ERR_TIMEOUT;
+        }
+    }
+
+    esp_err_t res = ESP_OK;
+    for (uint32_t seq = 1U; seq <= count; seq++) {
+        const char *gate_reason = NULL;
+        if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_STA, &gate_reason)) {
+            res = ESP_ERR_INVALID_STATE;
+            *step_out = gate_reason ? gate_reason : "disarmed";
+            *stop_reason_out = *step_out;
+            break;
+        }
+
+        char data[32];
+        snprintf(data, sizeof(data), "FG-STA-PING-%" PRIu32, seq);
+        uint32_t crc = esp_rom_crc32_le(0U, (const uint8_t *)data, (uint32_t)strlen(data));
+        char tx_buf[128];
+        int tx_len = snprintf(tx_buf, sizeof(tx_buf),
+                              "FGECHO seq=%" PRIu32 " crc=%08" PRIx32 " data=%s\n",
+                              seq, crc, data);
+        if (tx_len <= 0 || (size_t)tx_len >= sizeof(tx_buf)) {
+            res = ESP_FAIL;
+            *step_out = "tx_fmt";
+            *stop_reason_out = "fault";
+            break;
+        }
+
+        ssize_t sent = use_tcp
+                           ? send(sock, tx_buf, (size_t)tx_len, 0)
+                           : sendto(sock, tx_buf, (size_t)tx_len, 0,
+                                    (struct sockaddr *)&dst, sizeof(dst));
+        if (sent <= 0) {
+            res = ESP_FAIL;
+            *step_out = "sock_tx";
+            *stop_reason_out = "fault";
+            break;
+        }
+        out->tx_pkts++;
+        out->tx_bytes += (uint32_t)sent;
+
+        char rx_buf[WIFI_LAB_ECHO_MAX_BUF];
+        int64_t rdeadline = esp_timer_get_time() + 1000000LL;
+        bool got_reply = false;
+        while (esp_timer_get_time() < rdeadline) {
+            if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_STA, &gate_reason)) {
+                res = ESP_ERR_INVALID_STATE;
+                *step_out = gate_reason ? gate_reason : "disarmed";
+                *stop_reason_out = *step_out;
+                break;
+            }
+            ssize_t rlen = use_tcp
+                               ? recv(sock, rx_buf, sizeof(rx_buf) - 1U, 0)
+                               : recvfrom(sock, rx_buf, sizeof(rx_buf) - 1U, 0, NULL, NULL);
+            if (rlen > 0) {
+                rx_buf[rlen] = '\0';
+                out->rx_pkts++;
+                out->rx_bytes += (uint32_t)rlen;
+                if (verify_fgack_response(rx_buf, (size_t)rlen, seq, data, crc)) {
+                    got_reply = true;
+                } else {
+                    out->crc_err++;
+                }
+                break;
+            }
+        }
+        if (res != ESP_OK) {
+            break;
+        }
+        if (!got_reply) {
+            res = ESP_ERR_TIMEOUT;
+            *step_out = (out->crc_err > 0U) ? "crc_mismatch" : "echo_timeout";
+            *stop_reason_out = (out->crc_err > 0U) ? "fault" : "timeout";
+            break;
+        }
+    }
+
+    close(sock);
+    out->integrity_ok = (out->rx_pkts == count) && (out->tx_pkts == count) && (out->crc_err == 0U);
+    return res;
+}
+
+esp_err_t wifi_lab_sta_join_ex(const char *ssid, const char *pass,
+                               uint32_t timeout_ms, const char *peer_ip,
+                               uint16_t port, uint32_t count, bool use_tcp,
+                               wifi_lab_join_result_t *out)
 {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out, 0, sizeof(*out));
     out->step = "validate";
+    out->stop_reason = "fault";
 
     if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) > 32U ||
         (pass != NULL && strlen(pass) > 64U) ||
-        timeout_ms < 1000U || timeout_ms > 30000U) {
+        timeout_ms < 1000U || timeout_ms > 30000U ||
+        (port != 0U && port < 1024U) ||
+        count > 10U) {
         out->err = ESP_ERR_INVALID_ARG;
         return out->err;
     }
+
+    bool do_exchange = (peer_ip != NULL && peer_ip[0] != '\0') || (port != 0U);
+    uint32_t peer_ip_nbo = 0U;
+    if (peer_ip != NULL && peer_ip[0] != '\0') {
+        struct in_addr ia;
+        if (inet_aton(peer_ip, &ia) == 0) {
+            out->err = ESP_ERR_INVALID_ARG;
+            return out->err;
+        }
+        peer_ip_nbo = ia.s_addr;
+    }
+
+    fg_tx_gate_clear_cancel();
     if (!fg_tx_gate_check(FG_TX_SCOPE_WIFI_STA)) {
         out->step = "tx_gate";
+        out->stop_reason = "tx_gate";
         out->err = ESP_ERR_INVALID_STATE;
         out->guard = radio_hal_check_guard(true);
         return out->err;
@@ -651,6 +994,12 @@ esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
     esp_err_t err = wifi_rx_init();
     if (err != ESP_OK) {
         out->step = "event_loop";
+        out->err = err;
+        return err;
+    }
+    err = ensure_netif_init();
+    if (err != ESP_OK) {
+        out->step = "netif_init";
         out->err = err;
         return err;
     }
@@ -664,27 +1013,39 @@ esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
     }
     out->lease_id = lease_id;
 
+    esp_netif_t *sta_netif = NULL;
     bool wifi_inited = false;
     bool wifi_started = false;
-    bool handler_reg = false;
-    esp_event_handler_instance_t inst = NULL;
+    bool wifi_handler_reg = false;
+    bool ip_handler_reg = false;
+    esp_event_handler_instance_t wifi_inst = NULL;
+    esp_event_handler_instance_t ip_inst = NULL;
     wifi_lab_join_ctx_t jc = {0};
     StaticSemaphore_t sem_buf;
     jc.sem = xSemaphoreCreateBinaryStatic(&sem_buf);
 
     esp_err_t first_err = ESP_OK;
     const char *first_step = "ok";
+    const char *stop_reason = "completed";
     int64_t t0 = esp_timer_get_time();
+
+    sta_netif = esp_netif_create_default_wifi_sta();
+    if (sta_netif == NULL) {
+        first_err = ESP_ERR_NO_MEM;
+        first_step = "netif_sta";
+        stop_reason = "fault";
+        goto cleanup;
+    }
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&cfg);
-    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_init"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_init"; stop_reason = "fault"; goto cleanup; }
     wifi_inited = true;
 
     err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    if (err != ESP_OK) { first_err = err; first_step = "set_storage"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_storage"; stop_reason = "fault"; goto cleanup; }
     err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err != ESP_OK) { first_err = err; first_step = "set_mode_sta"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_mode_sta"; stop_reason = "fault"; goto cleanup; }
 
     wifi_config_t wcfg = {0};
     memcpy(wcfg.sta.ssid, ssid, strlen(ssid));
@@ -693,42 +1054,100 @@ esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
     }
     err = esp_wifi_set_config(WIFI_IF_STA, &wcfg);
     memset(&wcfg, 0, sizeof(wcfg)); /* scrub passphrase copy immediately */
-    if (err != ESP_OK) { first_err = err; first_step = "set_config"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_config"; stop_reason = "fault"; goto cleanup; }
 
     err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-                                              lab_join_event_cb, &jc, &inst);
-    if (err != ESP_OK) { first_err = err; first_step = "event_reg"; goto cleanup; }
-    handler_reg = true;
+                                              lab_join_event_cb, &jc, &wifi_inst);
+    if (err != ESP_OK) { first_err = err; first_step = "event_reg"; stop_reason = "fault"; goto cleanup; }
+    wifi_handler_reg = true;
+
+    err = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                              lab_join_event_cb, &jc, &ip_inst);
+    if (err != ESP_OK) { first_err = err; first_step = "ip_event_reg"; stop_reason = "fault"; goto cleanup; }
+    ip_handler_reg = true;
 
     err = esp_wifi_start();
-    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_start"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_start"; stop_reason = "fault"; goto cleanup; }
     wifi_started = true;
 
+    /* Apply & readback-verify Wi-Fi max TX power BEFORE connect/probe/assoc frames. */
     err = fg_tx_power_apply_wifi(&out->tx_pwr_qdbm);
-    if (err != ESP_OK) { first_err = err; first_step = "tx_power"; goto cleanup; }
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "tx_power";
+        stop_reason = "tx_power_fault";
+        goto cleanup;
+    }
 
-    if (!fg_tx_gate_check(FG_TX_SCOPE_WIFI_STA)) {
+    const char *gate_reason = NULL;
+    if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_STA, &gate_reason)) {
         first_err = ESP_ERR_INVALID_STATE;
-        first_step = "tx_gate";
+        first_step = gate_reason ? gate_reason : "tx_gate";
+        stop_reason = first_step;
         goto cleanup;
     }
 
     err = esp_wifi_connect();
-    if (err != ESP_OK) { first_err = err; first_step = "connect"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "connect"; stop_reason = "fault"; goto cleanup; }
 
-    if (xSemaphoreTake(jc.sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE && jc.connected) {
-        wifi_ap_record_t ap = {0};
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-            out->channel = ap.primary;
-            out->rssi = ap.rssi;
+    /* Continuously check gate/expiry/cancel while awaiting association & DHCP IP. */
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000LL;
+    while (!jc.connected && !jc.failed && esp_timer_get_time() < deadline) {
+        if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_STA, &gate_reason)) {
+            first_err = ESP_ERR_INVALID_STATE;
+            first_step = gate_reason ? gate_reason : "disarmed";
+            stop_reason = first_step;
+            goto cleanup;
         }
-        out->connected = true;
-    } else if (jc.failed) {
-        first_err = ESP_FAIL;
-        first_step = "disconnected";
-    } else {
-        first_err = ESP_ERR_TIMEOUT;
-        first_step = "timeout";
+        (void)xSemaphoreTake(jc.sem, pdMS_TO_TICKS(WIFI_LAB_POLL_MS));
+    }
+
+    if (!jc.connected) {
+        if (jc.failed) {
+            first_err = ESP_FAIL;
+            first_step = "disconnected";
+            stop_reason = "peer_disconnect";
+        } else {
+            first_err = ESP_ERR_TIMEOUT;
+            first_step = "timeout";
+            stop_reason = "timeout";
+        }
+        goto cleanup;
+    }
+
+    wifi_ap_record_t ap = {0};
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        out->channel = ap.primary;
+        out->rssi = ap.rssi;
+    }
+    out->connected = true;
+
+    /* Wait for DHCP IP (up to remaining timeout or 5 s). */
+    int64_t ip_deadline = esp_timer_get_time() + 5000000LL;
+    if (ip_deadline > deadline) ip_deadline = deadline;
+    while (!jc.got_ip && !jc.failed && esp_timer_get_time() < ip_deadline) {
+        if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_STA, &gate_reason)) {
+            first_err = ESP_ERR_INVALID_STATE;
+            first_step = gate_reason ? gate_reason : "disarmed";
+            stop_reason = first_step;
+            goto cleanup;
+        }
+        (void)xSemaphoreTake(jc.sem, pdMS_TO_TICKS(WIFI_LAB_POLL_MS));
+    }
+    out->ip_acquired = jc.got_ip;
+
+    if (do_exchange) {
+        if (!jc.got_ip) {
+            first_err = ESP_ERR_TIMEOUT;
+            first_step = "dhcp_timeout";
+            stop_reason = "timeout";
+            goto cleanup;
+        }
+        uint32_t target_ip = (peer_ip_nbo != 0U) ? peer_ip_nbo : jc.gw_ip_nbo;
+        uint16_t target_port = (port != 0U) ? port : WIFI_LAB_ECHO_PORT_DEFAULT;
+        uint32_t pkts = (count > 0U) ? count : 3U;
+        first_err = run_sta_local_exchange(target_ip, target_port, pkts, use_tcp,
+                                           out, &first_step, &stop_reason);
     }
 
 cleanup:
@@ -736,23 +1155,40 @@ cleanup:
         (void)esp_wifi_disconnect();
         (void)esp_wifi_stop();
     }
-    if (handler_reg) {
-        (void)esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, inst);
+    if (ip_handler_reg) {
+        (void)esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, ip_inst);
+    }
+    if (wifi_handler_reg) {
+        (void)esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_inst);
     }
     if (wifi_inited) {
         (void)esp_wifi_deinit();
+    }
+    if (sta_netif != NULL) {
+        esp_netif_destroy_default_wifi(sta_netif);
     }
     out->elapsed_us = esp_timer_get_time() - t0;
     out->guard = radio_hal_check_guard(true);
     out->err = first_err;
     out->step = first_step;
+    out->stop_reason = stop_reason;
     out->ok = (first_err == ESP_OK);
-    if (!out->ok && strcmp(first_step, "tx_gate") != 0 && strcmp(first_step, "timeout") != 0) {
-        fg_tx_gate_disarm("fault");
+    if (!out->ok && strcmp(first_step, "tx_gate") != 0 && strcmp(first_step, "timeout") != 0 &&
+        strcmp(first_step, "expired") != 0 && strcmp(first_step, "cancelled") != 0 &&
+        strcmp(first_step, "disarmed") != 0 && strcmp(stop_reason, "peer_disconnect") != 0) {
+        fg_tx_gate_disarm(strcmp(stop_reason, "tx_power_fault") == 0 ? "tx_power_fault" : "fault");
     }
     (void)radio_hal_release(RADIO_OWNER_WIFI_RX, out->ok, first_step);
     return first_err;
 }
+
+esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
+                            uint32_t timeout_ms, wifi_lab_join_result_t *out)
+{
+    return wifi_lab_sta_join_ex(ssid, pass, timeout_ms, NULL, 0U, 0U, false, out);
+}
+
+/* ---------- SoftAP WPA2-PSK Closed Lab + Local Bidirectional Echo ---------- */
 
 static volatile uint32_t s_ap_sta_joined = 0U;
 
@@ -765,27 +1201,73 @@ static void lab_ap_event_cb(void *arg, esp_event_base_t base, int32_t id, void *
     }
 }
 
-esp_err_t wifi_lab_softap_run(const char *ssid, const char *pass,
-                              uint8_t channel, uint32_t duration_ms,
-                              wifi_lab_ap_result_t *out)
+static int open_nonblock_udp_server(uint16_t port)
+{
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return -1;
+    int one = 1;
+    (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    int fl = fcntl(s, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(s, F_SETFL, fl | O_NONBLOCK);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+
+static int open_nonblock_tcp_server(uint16_t port)
+{
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) return -1;
+    int one = 1;
+    (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    int fl = fcntl(s, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(s, F_SETFL, fl | O_NONBLOCK);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(s, 1) != 0) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+
+esp_err_t wifi_lab_softap_run_ex(const char *ssid, const char *pass,
+                                 uint8_t channel, uint32_t duration_ms,
+                                 uint16_t port, wifi_lab_ap_result_t *out)
 {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out, 0, sizeof(*out));
+    uint16_t use_port = (port != 0U) ? port : WIFI_LAB_ECHO_PORT_DEFAULT;
     out->channel = channel;
     out->duration_ms = duration_ms;
+    out->port = use_port;
     out->step = "validate";
+    out->stop_reason = "fault";
 
     size_t ssid_len = (ssid != NULL) ? strlen(ssid) : 0U;
     size_t pass_len = (pass != NULL) ? strlen(pass) : 0U;
     if (ssid_len == 0U || ssid_len > 32U || pass_len < 8U || pass_len > 32U ||
-        channel < 1U || channel > 13U || duration_ms < 1000U || duration_ms > 30000U) {
+        channel < 1U || channel > 13U || duration_ms < 1000U || duration_ms > 30000U ||
+        use_port < 1024U) {
         out->err = ESP_ERR_INVALID_ARG;
         return out->err;
     }
+    fg_tx_gate_clear_cancel();
     if (!fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP)) {
         out->step = "tx_gate";
+        out->stop_reason = "tx_gate";
         out->err = ESP_ERR_INVALID_STATE;
         out->guard = radio_hal_check_guard(true);
         return out->err;
@@ -794,6 +1276,12 @@ esp_err_t wifi_lab_softap_run(const char *ssid, const char *pass,
     esp_err_t err = wifi_rx_init();
     if (err != ESP_OK) {
         out->step = "event_loop";
+        out->err = err;
+        return err;
+    }
+    err = ensure_netif_init();
+    if (err != ESP_OK) {
+        out->step = "netif_init";
         out->err = err;
         return err;
     }
@@ -807,24 +1295,54 @@ esp_err_t wifi_lab_softap_run(const char *ssid, const char *pass,
     }
     out->lease_id = lease_id;
 
+    esp_netif_t *ap_netif = NULL;
     bool wifi_inited = false;
     bool wifi_started = false;
     bool handler_reg = false;
     esp_event_handler_instance_t inst = NULL;
+    int udp_sock = -1;
+    int tcp_listen = -1;
+    int tcp_client = -1;
     esp_err_t first_err = ESP_OK;
     const char *first_step = "ok";
+    const char *stop_reason = "completed";
     int64_t t0 = esp_timer_get_time();
     s_ap_sta_joined = 0U;
 
+    ap_netif = esp_netif_create_default_wifi_ap();
+    if (ap_netif == NULL) {
+        first_err = ESP_ERR_NO_MEM;
+        first_step = "netif_ap";
+        stop_reason = "fault";
+        goto cleanup;
+    }
+
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&cfg);
-    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_init"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_init"; stop_reason = "fault"; goto cleanup; }
     wifi_inited = true;
 
     err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    if (err != ESP_OK) { first_err = err; first_step = "set_storage"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_storage"; stop_reason = "fault"; goto cleanup; }
+
+    err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                              lab_ap_event_cb, NULL, &inst);
+    if (err != ESP_OK) { first_err = err; first_step = "event_reg"; stop_reason = "fault"; goto cleanup; }
+    handler_reg = true;
+
+    /*
+     * STRICT INITIAL-FRAME TX POWER & CONFIG ORDERING (ESP-IDF v6.1.1):
+     * 1. Pre-load WPA2-PSK AP config into RAM while Wi-Fi is stopped (0 RF frames)
+     *    and scrub passphrase buffer immediately.
+     * 2. Start Wi-Fi in silent STA mode (no connect/scan -> 0 RF frames emitted).
+     * 3. Apply and readback-verify the Wi-Fi max TX power cap (default 2.0 dBm);
+     *    fail closed if set/readback fails or exceeds cap.
+     * 4. ONLY THEN transition to WIFI_MODE_AP so even beacon #1 uses BOTH the
+     *    exact WPA2-PSK lab config AND the verified TX power cap.
+     * 5. Re-verify TX power readback immediately after mode transition.
+     */
     err = esp_wifi_set_mode(WIFI_MODE_AP);
-    if (err != ESP_OK) { first_err = err; first_step = "set_mode_ap"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_mode_cfg"; stop_reason = "fault"; goto cleanup; }
 
     wifi_config_t wcfg = {0};
     memcpy(wcfg.ap.ssid, ssid, ssid_len);
@@ -838,34 +1356,140 @@ esp_err_t wifi_lab_softap_run(const char *ssid, const char *pass,
     wcfg.ap.pmf_cfg.required = false;
     err = esp_wifi_set_config(WIFI_IF_AP, &wcfg);
     memset(&wcfg, 0, sizeof(wcfg)); /* scrub passphrase copy immediately */
-    if (err != ESP_OK) { first_err = err; first_step = "set_config"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_config"; stop_reason = "fault"; goto cleanup; }
 
-    err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-                                              lab_ap_event_cb, NULL, &inst);
-    if (err != ESP_OK) { first_err = err; first_step = "event_reg"; goto cleanup; }
-    handler_reg = true;
-
+    err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err != ESP_OK) { first_err = err; first_step = "set_mode_pre"; stop_reason = "fault"; goto cleanup; }
     err = esp_wifi_start();
-    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_start"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_start"; stop_reason = "fault"; goto cleanup; }
     wifi_started = true;
 
     err = fg_tx_power_apply_wifi(&out->tx_pwr_qdbm);
-    if (err != ESP_OK) { first_err = err; first_step = "tx_power"; goto cleanup; }
-
-    if (!fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP)) {
-        first_err = ESP_ERR_INVALID_STATE;
-        first_step = "tx_gate";
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "tx_power_pre";
+        stop_reason = "tx_power_fault";
         goto cleanup;
     }
 
-    uint32_t rem = duration_ms;
-    while (rem > 0U) {
-        uint32_t step = (rem > 50U) ? 50U : rem;
-        vTaskDelay(pdMS_TO_TICKS(step));
-        rem -= step;
+    const char *gate_reason = NULL;
+    if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_AP, &gate_reason)) {
+        first_err = ESP_ERR_INVALID_STATE;
+        first_step = gate_reason ? gate_reason : "tx_gate";
+        stop_reason = first_step;
+        goto cleanup;
+    }
+
+    err = esp_wifi_set_mode(WIFI_MODE_AP);
+    if (err != ESP_OK) { first_err = err; first_step = "set_mode_ap"; stop_reason = "fault"; goto cleanup; }
+
+    /* Post-transition power readback verification: fail closed on any drift. */
+    err = fg_tx_power_apply_wifi(&out->tx_pwr_qdbm);
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "tx_power_post";
+        stop_reason = "tx_power_fault";
+        goto cleanup;
+    }
+
+    udp_sock = open_nonblock_udp_server(use_port);
+    tcp_listen = open_nonblock_tcp_server(use_port);
+    if (udp_sock < 0 && tcp_listen < 0) {
+        first_err = ESP_FAIL;
+        first_step = "echo_sock";
+        stop_reason = "fault";
+        goto cleanup;
+    }
+
+    int64_t deadline = esp_timer_get_time() + (int64_t)duration_ms * 1000LL;
+    char rx_buf[WIFI_LAB_ECHO_MAX_BUF];
+    char tx_buf[WIFI_LAB_ECHO_MAX_BUF];
+
+    while (esp_timer_get_time() < deadline) {
+        if (!fg_tx_gate_poll_active(FG_TX_SCOPE_WIFI_AP, &gate_reason)) {
+            first_err = ESP_ERR_INVALID_STATE;
+            first_step = gate_reason ? gate_reason : "disarmed";
+            stop_reason = first_step;
+            break;
+        }
+
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        int maxfd = -1;
+        if (udp_sock >= 0) { FD_SET(udp_sock, &rfds); if (udp_sock > maxfd) maxfd = udp_sock; }
+        if (tcp_listen >= 0) { FD_SET(tcp_listen, &rfds); if (tcp_listen > maxfd) maxfd = tcp_listen; }
+        if (tcp_client >= 0) { FD_SET(tcp_client, &rfds); if (tcp_client > maxfd) maxfd = tcp_client; }
+
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 25000 }; /* 25 ms */
+        int ready = (maxfd >= 0) ? select(maxfd + 1, &rfds, NULL, NULL, &tv) : 0;
+        if (ready <= 0) {
+            continue;
+        }
+
+        if (udp_sock >= 0 && FD_ISSET(udp_sock, &rfds)) {
+            struct sockaddr_in from;
+            socklen_t flen = sizeof(from);
+            ssize_t r = recvfrom(udp_sock, rx_buf, sizeof(rx_buf) - 1U, 0,
+                                 (struct sockaddr *)&from, &flen);
+            if (r > 0 && out->rx_pkts < WIFI_LAB_AP_MAX_PKTS &&
+                out->rx_bytes + (uint32_t)r <= WIFI_LAB_AP_MAX_BYTES) {
+                out->rx_pkts++;
+                out->rx_bytes += (uint32_t)r;
+                bool cerr = false;
+                size_t tlen = process_fgecho_message(rx_buf, (size_t)r, out->rx_pkts,
+                                                     tx_buf, sizeof(tx_buf), &cerr);
+                if (cerr) out->crc_err++;
+                if (tlen > 0U) {
+                    ssize_t w = sendto(udp_sock, tx_buf, tlen, 0,
+                                       (struct sockaddr *)&from, flen);
+                    if (w > 0) {
+                        out->tx_pkts++;
+                        out->tx_bytes += (uint32_t)w;
+                    }
+                }
+            }
+        }
+
+        if (tcp_listen >= 0 && FD_ISSET(tcp_listen, &rfds)) {
+            int c = accept(tcp_listen, NULL, NULL);
+            if (c >= 0) {
+                if (tcp_client >= 0) {
+                    close(tcp_client);
+                }
+                int fl = fcntl(c, F_GETFL, 0);
+                if (fl >= 0) (void)fcntl(c, F_SETFL, fl | O_NONBLOCK);
+                tcp_client = c;
+            }
+        }
+
+        if (tcp_client >= 0 && FD_ISSET(tcp_client, &rfds)) {
+            ssize_t r = recv(tcp_client, rx_buf, sizeof(rx_buf) - 1U, 0);
+            if (r <= 0) {
+                close(tcp_client);
+                tcp_client = -1;
+            } else if (out->rx_pkts < WIFI_LAB_AP_MAX_PKTS &&
+                       out->rx_bytes + (uint32_t)r <= WIFI_LAB_AP_MAX_BYTES) {
+                out->rx_pkts++;
+                out->rx_bytes += (uint32_t)r;
+                bool cerr = false;
+                size_t tlen = process_fgecho_message(rx_buf, (size_t)r, out->rx_pkts,
+                                                     tx_buf, sizeof(tx_buf), &cerr);
+                if (cerr) out->crc_err++;
+                if (tlen > 0U) {
+                    ssize_t w = send(tcp_client, tx_buf, tlen, 0);
+                    if (w > 0) {
+                        out->tx_pkts++;
+                        out->tx_bytes += (uint32_t)w;
+                    }
+                }
+            }
+        }
     }
 
 cleanup:
+    if (tcp_client >= 0) close(tcp_client);
+    if (tcp_listen >= 0) close(tcp_listen);
+    if (udp_sock >= 0) close(udp_sock);
     if (wifi_started) {
         (void)esp_wifi_stop();
     }
@@ -875,38 +1499,256 @@ cleanup:
     if (wifi_inited) {
         (void)esp_wifi_deinit();
     }
+    if (ap_netif != NULL) {
+        esp_netif_destroy_default_wifi(ap_netif);
+    }
     out->sta_joined = s_ap_sta_joined;
+    out->clients_connected = s_ap_sta_joined;
+    out->integrity_ok = (out->rx_pkts > 0U) && (out->tx_pkts > 0U) && (out->crc_err == 0U);
     out->elapsed_us = esp_timer_get_time() - t0;
     out->guard = radio_hal_check_guard(true);
     out->err = first_err;
     out->step = first_step;
+    out->stop_reason = stop_reason;
     out->ok = (first_err == ESP_OK);
-    if (!out->ok && strcmp(first_step, "tx_gate") != 0) {
-        fg_tx_gate_disarm("fault");
+    if (!out->ok && strcmp(first_step, "tx_gate") != 0 &&
+        strcmp(first_step, "expired") != 0 && strcmp(first_step, "cancelled") != 0 &&
+        strcmp(first_step, "disarmed") != 0) {
+        fg_tx_gate_disarm(strcmp(stop_reason, "tx_power_fault") == 0 ? "tx_power_fault" : "fault");
     }
     (void)radio_hal_release(RADIO_OWNER_WIFI_RX, out->ok, first_step);
     return first_err;
 }
 
-esp_err_t wifi_lab_espnow_ping(uint8_t channel, uint32_t count, const char *msg,
-                               wifi_lab_espnow_result_t *out)
+esp_err_t wifi_lab_softap_run(const char *ssid, const char *pass,
+                              uint8_t channel, uint32_t duration_ms,
+                              wifi_lab_ap_result_t *out)
 {
-    if (out == NULL) {
+    return wifi_lab_softap_run_ex(ssid, pass, channel, duration_ms,
+                                  WIFI_LAB_ECHO_PORT_DEFAULT, out);
+}
+
+/* ---------- Authenticated / Encrypted ESP-NOW Peer Exchange ---------- */
+
+#define FG_ESPNOW_MAGIC       0x46474E50U /* "FGNP" */
+#define FG_ESPNOW_TYPE_REQ    1U
+#define FG_ESPNOW_TYPE_ACK    2U
+#define FG_ESPNOW_FLAG_ENC    (1U << 0)
+#define FG_ESPNOW_FLAG_KEYED  (1U << 1)
+#define FG_ESPNOW_MAX_PAYLOAD 32U
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint8_t type;
+    uint8_t flags;
+    uint16_t seq;
+    uint16_t payload_len;
+    uint16_t rsv;
+    uint32_t crc32;
+    uint32_t auth_tag;
+    uint8_t payload[FG_ESPNOW_MAX_PAYLOAD];
+} fg_espnow_frame_t;
+
+static void espnow_derive_keys(const char *key, uint8_t pmk[16], uint8_t lmk[16])
+{
+    size_t klen = strlen(key);
+    for (uint32_t i = 0U; i < 4U; i++) {
+        uint32_t s1 = esp_rom_crc32_le(0x13579BDFU ^ (i * 0x9E3779B9U),
+                                       (const uint8_t *)key, (uint32_t)klen);
+        uint32_t s2 = esp_rom_crc32_le(0x2468ACE0U ^ (i * 0x7F4A7C15U),
+                                       (const uint8_t *)key, (uint32_t)klen);
+        memcpy(pmk + i * 4U, &s1, 4U);
+        memcpy(lmk + i * 4U, &s2, 4U);
+    }
+}
+
+static uint32_t espnow_frame_crc(const fg_espnow_frame_t *f)
+{
+    uint32_t c = esp_rom_crc32_le(0U, (const uint8_t *)f, 12U); /* magic..rsv */
+    if (f->payload_len > 0U && f->payload_len <= FG_ESPNOW_MAX_PAYLOAD) {
+        c = esp_rom_crc32_le(c, f->payload, f->payload_len);
+    }
+    return c;
+}
+
+static uint32_t espnow_frame_auth_tag(const uint8_t key16[16], const fg_espnow_frame_t *f)
+{
+    uint32_t c = esp_rom_crc32_le(0xA55A5AA5U, key16, 16U);
+    c = esp_rom_crc32_le(c, (const uint8_t *)f, 12U);
+    if (f->payload_len > 0U && f->payload_len <= FG_ESPNOW_MAX_PAYLOAD) {
+        c = esp_rom_crc32_le(c, f->payload, f->payload_len);
+    }
+    c = esp_rom_crc32_le(c, key16, 16U);
+    return c;
+}
+
+static size_t espnow_pack_frame(fg_espnow_frame_t *f, uint8_t type, uint16_t seq,
+                                const uint8_t *data, uint16_t len,
+                                bool encrypted, const uint8_t *key16)
+{
+    memset(f, 0, sizeof(*f));
+    if (len > FG_ESPNOW_MAX_PAYLOAD) len = FG_ESPNOW_MAX_PAYLOAD;
+    f->magic = FG_ESPNOW_MAGIC;
+    f->type = type;
+    f->flags = (encrypted ? FG_ESPNOW_FLAG_ENC : 0U) | ((key16 != NULL) ? FG_ESPNOW_FLAG_KEYED : 0U);
+    f->seq = seq;
+    f->payload_len = len;
+    if (data != NULL && len > 0U) {
+        memcpy(f->payload, data, len);
+    }
+    f->crc32 = espnow_frame_crc(f);
+    f->auth_tag = (key16 != NULL) ? espnow_frame_auth_tag(key16, f) : 0U;
+    return 20U + (size_t)len;
+}
+
+static bool espnow_verify_frame(const uint8_t *raw, size_t raw_len,
+                                const uint8_t *key16, fg_espnow_frame_t *out,
+                                bool *crc_bad, bool *auth_bad)
+{
+    *crc_bad = false;
+    *auth_bad = false;
+    if (raw == NULL || raw_len < 20U || raw_len > sizeof(fg_espnow_frame_t)) {
+        *crc_bad = true;
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    memcpy(out, raw, raw_len);
+    if (out->magic != FG_ESPNOW_MAGIC ||
+        out->payload_len > FG_ESPNOW_MAX_PAYLOAD ||
+        raw_len < 20U + (size_t)out->payload_len) {
+        *crc_bad = true;
+        return false;
+    }
+    if (espnow_frame_crc(out) != out->crc32) {
+        *crc_bad = true;
+        return false;
+    }
+    if (key16 != NULL) {
+        if ((out->flags & FG_ESPNOW_FLAG_KEYED) == 0U ||
+            espnow_frame_auth_tag(key16, out) != out->auth_tag) {
+            *auth_bad = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+typedef struct {
+    portMUX_TYPE mux;
+    SemaphoreHandle_t rx_sem;
+    SemaphoreHandle_t tx_sem;
+    bool has_peer;
+    bool has_key;
+    uint8_t peer_mac[6];
+    uint8_t lmk[16];
+    bool rx_pending;
+    fg_espnow_frame_t rx_frame;
+    uint32_t rx_frame_len;
+    volatile uint32_t send_acked;
+    volatile uint32_t crc_err;
+    volatile uint32_t auth_err;
+} espnow_ctx_t;
+
+static espnow_ctx_t s_enow = { .mux = portMUX_INITIALIZER_UNLOCKED };
+static StaticSemaphore_t s_enow_rx_buf;
+static StaticSemaphore_t s_enow_tx_buf;
+
+static void espnow_send_cb(const esp_now_send_info_t *tx_info, esp_now_send_status_t status)
+{
+    (void)tx_info;
+    if (status == ESP_NOW_SEND_SUCCESS) {
+        s_enow.send_acked++;
+    }
+    if (s_enow.tx_sem != NULL) {
+        xSemaphoreGive(s_enow.tx_sem);
+    }
+}
+
+static void espnow_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len)
+{
+    if (info == NULL || info->src_addr == NULL || data == NULL || len <= 0) {
+        return;
+    }
+    if (s_enow.has_peer && memcmp(info->src_addr, s_enow.peer_mac, 6U) != 0) {
+        s_enow.auth_err++;
+        return;
+    }
+    fg_espnow_frame_t frame;
+    bool crc_bad = false;
+    bool auth_bad = false;
+    if (!espnow_verify_frame(data, (size_t)len, s_enow.has_key ? s_enow.lmk : NULL,
+                             &frame, &crc_bad, &auth_bad)) {
+        if (crc_bad) s_enow.crc_err++;
+        if (auth_bad) s_enow.auth_err++;
+        return;
+    }
+    portENTER_CRITICAL(&s_enow.mux);
+    s_enow.rx_frame = frame;
+    s_enow.rx_frame_len = (uint32_t)len;
+    s_enow.rx_pending = true;
+    portEXIT_CRITICAL(&s_enow.mux);
+    if (s_enow.rx_sem != NULL) {
+        xSemaphoreGive(s_enow.rx_sem);
+    }
+}
+
+static bool mac_is_multicast_or_zero(const uint8_t mac[6])
+{
+    if ((mac[0] & 0x01U) != 0U) return true; /* multicast / broadcast */
+    uint8_t all_or = mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5];
+    return (all_or == 0U);
+}
+
+esp_err_t wifi_lab_espnow_run(const wifi_lab_espnow_params_t *params,
+                              wifi_lab_espnow_result_t *out)
+{
+    if (out == NULL || params == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     memset(out, 0, sizeof(*out));
-    out->channel = channel;
-    out->requested = count;
+    out->channel = params->channel;
+    out->listen_mode = params->listen_mode;
+    out->peer_bound = params->has_peer;
+    out->requested = params->listen_mode ? 0U : params->count;
     out->step = "validate";
+    out->stop_reason = "fault";
 
-    const char *payload = (msg != NULL && msg[0] != '\0') ? msg : "FG-ESPNOW-PING";
+    const char *payload = (params->msg != NULL && params->msg[0] != '\0')
+                              ? params->msg
+                              : "FG-ESPNOW-PING";
     size_t msg_len = strlen(payload);
-    if (channel < 1U || channel > 13U || count < 1U || count > 10U || msg_len > 32U) {
+    size_t key_len = (params->has_key && params->key != NULL) ? strlen(params->key) : 0U;
+
+    if (params->channel < 1U || params->channel > 13U || msg_len > FG_ESPNOW_MAX_PAYLOAD) {
         out->err = ESP_ERR_INVALID_ARG;
         return out->err;
     }
+    if (params->listen_mode) {
+        if (!params->has_peer || params->duration_ms < 500U || params->duration_ms > 30000U) {
+            out->err = ESP_ERR_INVALID_ARG;
+            return out->err;
+        }
+    } else {
+        if (params->count < 1U || params->count > 10U) {
+            out->err = ESP_ERR_INVALID_ARG;
+            return out->err;
+        }
+    }
+    if (params->has_peer && mac_is_multicast_or_zero(params->peer_mac)) {
+        out->err = ESP_ERR_INVALID_ARG;
+        return out->err;
+    }
+    if (params->has_key) {
+        if (!params->has_peer || key_len < 8U || key_len > 32U) {
+            out->err = ESP_ERR_INVALID_ARG;
+            return out->err;
+        }
+    }
+
+    fg_tx_gate_clear_cancel();
     if (!fg_tx_gate_check(FG_TX_SCOPE_ESPNOW)) {
         out->step = "tx_gate";
+        out->stop_reason = "tx_gate";
         out->err = ESP_ERR_INVALID_STATE;
         out->guard = radio_hal_check_guard(true);
         return out->err;
@@ -928,65 +1770,215 @@ esp_err_t wifi_lab_espnow_ping(uint8_t channel, uint32_t count, const char *msg,
     }
     out->lease_id = lease_id;
 
+    uint8_t pmk[16] = {0};
+    uint8_t lmk[16] = {0};
+    bool encrypt = params->has_peer && params->has_key;
+    if (encrypt) {
+        espnow_derive_keys(params->key, pmk, lmk);
+    }
+    out->encrypted = encrypt;
+
+    portENTER_CRITICAL(&s_enow.mux);
+    s_enow.has_peer = params->has_peer;
+    s_enow.has_key = encrypt;
+    if (params->has_peer) {
+        memcpy(s_enow.peer_mac, params->peer_mac, 6U);
+    } else {
+        memset(s_enow.peer_mac, 0, 6U);
+    }
+    memcpy(s_enow.lmk, lmk, 16U);
+    s_enow.rx_pending = false;
+    s_enow.send_acked = 0U;
+    s_enow.crc_err = 0U;
+    s_enow.auth_err = 0U;
+    portEXIT_CRITICAL(&s_enow.mux);
+
+    s_enow.rx_sem = xSemaphoreCreateBinaryStatic(&s_enow_rx_buf);
+    s_enow.tx_sem = xSemaphoreCreateBinaryStatic(&s_enow_tx_buf);
+
     bool wifi_inited = false;
     bool wifi_started = false;
     bool espnow_inited = false;
     esp_err_t first_err = ESP_OK;
     const char *first_step = "ok";
+    const char *stop_reason = "completed";
     int64_t t0 = esp_timer_get_time();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&cfg);
-    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_init"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_init"; stop_reason = "fault"; goto cleanup; }
     wifi_inited = true;
 
     err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    if (err != ESP_OK) { first_err = err; first_step = "set_storage"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_storage"; stop_reason = "fault"; goto cleanup; }
     err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err != ESP_OK) { first_err = err; first_step = "set_mode_sta"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "set_mode_sta"; stop_reason = "fault"; goto cleanup; }
     err = esp_wifi_start();
-    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_start"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "esp_wifi_start"; stop_reason = "fault"; goto cleanup; }
     wifi_started = true;
 
+    /* Apply & readback-verify Wi-Fi max TX power BEFORE ESP-NOW init/TX. */
     err = fg_tx_power_apply_wifi(&out->tx_pwr_qdbm);
-    if (err != ESP_OK) { first_err = err; first_step = "tx_power"; goto cleanup; }
+    if (err != ESP_OK) {
+        first_err = err;
+        first_step = "tx_power";
+        stop_reason = "tx_power_fault";
+        goto cleanup;
+    }
 
-    err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
-    if (err != ESP_OK) { first_err = err; first_step = "set_channel"; goto cleanup; }
+    err = esp_wifi_set_channel(params->channel, WIFI_SECOND_CHAN_NONE);
+    if (err != ESP_OK) { first_err = err; first_step = "set_channel"; stop_reason = "fault"; goto cleanup; }
 
     err = esp_now_init();
-    if (err != ESP_OK) { first_err = err; first_step = "espnow_init"; goto cleanup; }
+    if (err != ESP_OK) { first_err = err; first_step = "espnow_init"; stop_reason = "fault"; goto cleanup; }
     espnow_inited = true;
 
-    static const uint8_t k_bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-    esp_now_peer_info_t peer = {0};
-    memcpy(peer.peer_addr, k_bcast, 6U);
-    peer.channel = channel;
-    peer.ifidx = WIFI_IF_STA;
-    peer.encrypt = false;
-    err = esp_now_add_peer(&peer);
-    if (err != ESP_OK) { first_err = err; first_step = "add_peer"; goto cleanup; }
+    if (encrypt) {
+        err = esp_now_set_pmk(pmk);
+        if (err != ESP_OK) { first_err = err; first_step = "espnow_pmk"; stop_reason = "fault"; goto cleanup; }
+    }
 
-    for (uint32_t i = 0U; i < count; i++) {
-        if (!fg_tx_gate_check(FG_TX_SCOPE_ESPNOW)) {
-            first_err = ESP_ERR_INVALID_STATE;
-            first_step = "tx_gate";
-            break;
+    err = esp_now_register_send_cb(espnow_send_cb);
+    if (err != ESP_OK) { first_err = err; first_step = "send_cb"; stop_reason = "fault"; goto cleanup; }
+    err = esp_now_register_recv_cb(espnow_recv_cb);
+    if (err != ESP_OK) { first_err = err; first_step = "recv_cb"; stop_reason = "fault"; goto cleanup; }
+
+    static const uint8_t k_bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    const uint8_t *dst_mac = params->has_peer ? params->peer_mac : k_bcast;
+    esp_now_peer_info_t peer = {0};
+    memcpy(peer.peer_addr, dst_mac, 6U);
+    peer.channel = params->channel;
+    peer.ifidx = WIFI_IF_STA;
+    peer.encrypt = encrypt;
+    if (encrypt) {
+        memcpy(peer.lmk, lmk, 16U);
+    }
+    err = esp_now_add_peer(&peer);
+    memset(&peer, 0, sizeof(peer));
+    if (err != ESP_OK) { first_err = err; first_step = "add_peer"; stop_reason = "fault"; goto cleanup; }
+
+    const char *gate_reason = NULL;
+    if (params->listen_mode) {
+        int64_t deadline = esp_timer_get_time() + (int64_t)params->duration_ms * 1000LL;
+        while (esp_timer_get_time() < deadline) {
+            if (!fg_tx_gate_poll_active(FG_TX_SCOPE_ESPNOW, &gate_reason)) {
+                first_err = ESP_ERR_INVALID_STATE;
+                first_step = gate_reason ? gate_reason : "disarmed";
+                stop_reason = first_step;
+                break;
+            }
+            if (xSemaphoreTake(s_enow.rx_sem, pdMS_TO_TICKS(WIFI_LAB_POLL_MS)) == pdTRUE) {
+                fg_espnow_frame_t rxf;
+                uint32_t rxlen = 0U;
+                bool have = false;
+                portENTER_CRITICAL(&s_enow.mux);
+                if (s_enow.rx_pending) {
+                    rxf = s_enow.rx_frame;
+                    rxlen = s_enow.rx_frame_len;
+                    s_enow.rx_pending = false;
+                    have = true;
+                }
+                portEXIT_CRITICAL(&s_enow.mux);
+                if (have && rxf.type == FG_ESPNOW_TYPE_REQ) {
+                    out->rx_pkts++;
+                    out->rx_bytes += rxlen;
+                    fg_espnow_frame_t ack;
+                    size_t ack_len = espnow_pack_frame(&ack, FG_ESPNOW_TYPE_ACK, rxf.seq,
+                                                       rxf.payload, rxf.payload_len,
+                                                       encrypt, encrypt ? lmk : NULL);
+                    if (esp_now_send(dst_mac, (const uint8_t *)&ack, ack_len) == ESP_OK) {
+                        out->sent++;
+                        out->acks_ok++;
+                        out->tx_bytes += (uint32_t)ack_len;
+                    }
+                }
+            }
         }
-        err = esp_now_send(k_bcast, (const uint8_t *)payload, msg_len);
-        if (err != ESP_OK) {
-            first_err = err;
-            first_step = "espnow_send";
-            break;
-        }
-        out->sent++;
-        if (i + 1U < count) {
-            vTaskDelay(pdMS_TO_TICKS(20));
+    } else {
+        uint32_t ack_wait_ms = (params->duration_ms >= 200U && params->duration_ms <= 5000U)
+                                   ? params->duration_ms
+                                   : 500U;
+        for (uint32_t seq = 1U; seq <= params->count; seq++) {
+            if (!fg_tx_gate_poll_active(FG_TX_SCOPE_ESPNOW, &gate_reason)) {
+                first_err = ESP_ERR_INVALID_STATE;
+                first_step = gate_reason ? gate_reason : "disarmed";
+                stop_reason = first_step;
+                break;
+            }
+            fg_espnow_frame_t req;
+            size_t req_len = espnow_pack_frame(&req, FG_ESPNOW_TYPE_REQ, (uint16_t)seq,
+                                               (const uint8_t *)payload, (uint16_t)msg_len,
+                                               encrypt, encrypt ? lmk : NULL);
+            (void)xSemaphoreTake(s_enow.tx_sem, 0);
+            (void)xSemaphoreTake(s_enow.rx_sem, 0);
+            err = esp_now_send(dst_mac, (const uint8_t *)&req, req_len);
+            if (err != ESP_OK) {
+                first_err = err;
+                first_step = "espnow_send";
+                stop_reason = "fault";
+                break;
+            }
+            out->sent++;
+            out->tx_bytes += (uint32_t)req_len;
+
+            /* Wait briefly for MAC TX callback. */
+            (void)xSemaphoreTake(s_enow.tx_sem, pdMS_TO_TICKS(100));
+
+            if (params->has_peer) {
+                /* Wait for authenticated peer ACK matching seq + payload + CRC32. */
+                int64_t adeadline = esp_timer_get_time() + (int64_t)ack_wait_ms * 1000LL;
+                while (esp_timer_get_time() < adeadline) {
+                    if (!fg_tx_gate_poll_active(FG_TX_SCOPE_ESPNOW, &gate_reason)) {
+                        first_err = ESP_ERR_INVALID_STATE;
+                        first_step = gate_reason ? gate_reason : "disarmed";
+                        stop_reason = first_step;
+                        break;
+                    }
+                    if (xSemaphoreTake(s_enow.rx_sem, pdMS_TO_TICKS(20)) == pdTRUE) {
+                        fg_espnow_frame_t rxf;
+                        uint32_t rxlen = 0U;
+                        bool have = false;
+                        portENTER_CRITICAL(&s_enow.mux);
+                        if (s_enow.rx_pending) {
+                            rxf = s_enow.rx_frame;
+                            rxlen = s_enow.rx_frame_len;
+                            s_enow.rx_pending = false;
+                            have = true;
+                        }
+                        portEXIT_CRITICAL(&s_enow.mux);
+                        if (have && rxf.type == FG_ESPNOW_TYPE_ACK) {
+                            out->rx_pkts++;
+                            out->rx_bytes += rxlen;
+                            if (rxf.seq == (uint16_t)seq &&
+                                rxf.payload_len == (uint16_t)msg_len &&
+                                memcmp(rxf.payload, payload, msg_len) == 0) {
+                                out->acks_ok++;
+                                break;
+                            } else {
+                                s_enow.crc_err++;
+                            }
+                        }
+                    }
+                }
+                if (first_err != ESP_OK) {
+                    break;
+                }
+            } else if (seq < params->count) {
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
         }
     }
 
 cleanup:
+    memset(pmk, 0, sizeof(pmk));
+    memset(lmk, 0, sizeof(lmk));
+    portENTER_CRITICAL(&s_enow.mux);
+    memset(s_enow.lmk, 0, sizeof(s_enow.lmk));
+    portEXIT_CRITICAL(&s_enow.mux);
+
     if (espnow_inited) {
+        (void)esp_now_unregister_recv_cb();
+        (void)esp_now_unregister_send_cb();
         (void)esp_now_deinit();
     }
     if (wifi_started) {
@@ -995,16 +1987,36 @@ cleanup:
     if (wifi_inited) {
         (void)esp_wifi_deinit();
     }
+    out->send_acked = s_enow.send_acked;
+    out->crc_err = s_enow.crc_err;
+    out->auth_err = s_enow.auth_err;
+    out->integrity_ok = params->has_peer &&
+                        (params->listen_mode ? (out->acks_ok > 0U) : (out->acks_ok == params->count)) &&
+                        (out->crc_err == 0U) && (out->auth_err == 0U);
     out->elapsed_us = esp_timer_get_time() - t0;
     out->guard = radio_hal_check_guard(true);
     out->err = first_err;
     out->step = first_step;
-    out->ok = (first_err == ESP_OK) && (out->sent == count);
-    if (!out->ok && strcmp(first_step, "tx_gate") != 0) {
-        fg_tx_gate_disarm("fault");
+    out->stop_reason = stop_reason;
+    out->ok = (first_err == ESP_OK) && (params->listen_mode || out->sent == params->count);
+    if (!out->ok && strcmp(first_step, "tx_gate") != 0 &&
+        strcmp(first_step, "expired") != 0 && strcmp(first_step, "cancelled") != 0 &&
+        strcmp(first_step, "disarmed") != 0) {
+        fg_tx_gate_disarm(strcmp(stop_reason, "tx_power_fault") == 0 ? "tx_power_fault" : "fault");
     }
     (void)radio_hal_release(RADIO_OWNER_WIFI_RX, out->ok, first_step);
     return first_err;
+}
+
+esp_err_t wifi_lab_espnow_ping(uint8_t channel, uint32_t count, const char *msg,
+                               wifi_lab_espnow_result_t *out)
+{
+    wifi_lab_espnow_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.channel = channel;
+    p.count = count;
+    p.msg = msg;
+    return wifi_lab_espnow_run(&p, out);
 }
 
 bool wifi_lab_tx_selftest(wifi_lab_tx_selftest_t *out)
@@ -1036,9 +2048,45 @@ bool wifi_lab_tx_selftest(wifi_lab_tx_selftest_t *out)
     out->bad_count_rejected =
         (wifi_lab_espnow_ping(13U, 11U, "st", &en) == ESP_ERR_INVALID_ARG);
 
+    /* Verify FGECHO/FGACK IEEE CRC32 envelope (valid accepted, bad CRC rejected). */
+    const char *msg = "hello_rc1";
+    uint32_t crc = esp_rom_crc32_le(0U, (const uint8_t *)msg, (uint32_t)strlen(msg));
+    char req[96], rsp[128];
+    snprintf(req, sizeof(req), "FGECHO seq=7 crc=%08" PRIx32 " data=%s\n", crc, msg);
+    bool cerr_good = false, cerr_bad = false;
+    size_t rlen = process_fgecho_message(req, strlen(req), 1U, rsp, sizeof(rsp), &cerr_good);
+    bool ack_ok = (!cerr_good) && verify_fgack_response(rsp, rlen, 7U, msg, crc);
+    snprintf(req, sizeof(req), "FGECHO seq=7 crc=deadbeef data=%s\n", msg);
+    (void)process_fgecho_message(req, strlen(req), 2U, rsp, sizeof(rsp), &cerr_bad);
+    out->echo_crc_ok = ack_ok && cerr_bad;
+
+    /* Verify ESP-NOW authenticated frame integrity & tamper/key rejection (zero RF). */
+    uint8_t pmk1[16], lmk1[16], pmk2[16], lmk2[16];
+    espnow_derive_keys("LabKeyTest01", pmk1, lmk1);
+    espnow_derive_keys("WrongKeyTest", pmk2, lmk2);
+    fg_espnow_frame_t frm, decoded;
+    size_t flen = espnow_pack_frame(&frm, FG_ESPNOW_TYPE_REQ, 3U,
+                                    (const uint8_t *)"ping", 4U, true, lmk1);
+    bool cb = false, ab = false;
+    bool ok_good = espnow_verify_frame((const uint8_t *)&frm, flen, lmk1, &decoded, &cb, &ab) &&
+                   !cb && !ab && decoded.seq == 3U && decoded.payload_len == 4U;
+    bool ok_wrong_key = !espnow_verify_frame((const uint8_t *)&frm, flen, lmk2, &decoded, &cb, &ab) && ab;
+    frm.payload[0] ^= 0xFFU;
+    bool ok_tamper = !espnow_verify_frame((const uint8_t *)&frm, flen, lmk1, &decoded, &cb, &ab) && cb;
+    /* Broadcast MAC must be rejected for encrypted peer mode. */
+    wifi_lab_espnow_params_t bad_ep = {
+        .channel = 11U, .count = 1U, .msg = "x", .has_peer = true,
+        .peer_mac = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
+        .has_key = true, .key = "LabKeyTest01",
+    };
+    bool ok_bcast_rej = (wifi_lab_espnow_run(&bad_ep, &en) == ESP_ERR_INVALID_ARG);
+    out->espnow_frame_ok = ok_good && ok_tamper;
+    out->espnow_auth_ok = ok_wrong_key && ok_bcast_rej;
+
     fg_tx_gate_restore(&snap);
     out->ok = out->ap_disarmed_rejected && out->espnow_disarmed_rejected &&
-              out->bad_pass_rejected && out->bad_ch_rejected && out->bad_count_rejected;
+              out->bad_pass_rejected && out->bad_ch_rejected && out->bad_count_rejected &&
+              out->echo_crc_ok && out->espnow_frame_ok && out->espnow_auth_ok;
     return out->ok;
 }
 
@@ -1054,6 +2102,24 @@ esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
         memset(out, 0, sizeof(*out));
         out->channel = channel;
         out->step = "tx_disabled";
+        out->stop_reason = "build_disabled";
+        out->err = ESP_ERR_NOT_SUPPORTED;
+        out->guard = radio_hal_check_guard(true);
+    }
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t wifi_lab_sta_join_ex(const char *ssid, const char *pass,
+                               uint32_t timeout_ms, const char *peer_ip,
+                               uint16_t port, uint32_t count, bool use_tcp,
+                               wifi_lab_join_result_t *out)
+{
+    (void)ssid; (void)pass; (void)timeout_ms; (void)peer_ip;
+    (void)port; (void)count; (void)use_tcp;
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->step = "tx_disabled";
+        out->stop_reason = "build_disabled";
         out->err = ESP_ERR_NOT_SUPPORTED;
         out->guard = radio_hal_check_guard(true);
     }
@@ -1063,10 +2129,18 @@ esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
 esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
                             uint32_t timeout_ms, wifi_lab_join_result_t *out)
 {
-    (void)ssid; (void)pass; (void)timeout_ms;
+    return wifi_lab_sta_join_ex(ssid, pass, timeout_ms, NULL, 0U, 0U, false, out);
+}
+
+esp_err_t wifi_lab_softap_run_ex(const char *ssid, const char *pass,
+                                 uint8_t channel, uint32_t duration_ms,
+                                 uint16_t port, wifi_lab_ap_result_t *out)
+{
+    (void)ssid; (void)pass; (void)channel; (void)duration_ms; (void)port;
     if (out != NULL) {
         memset(out, 0, sizeof(*out));
         out->step = "tx_disabled";
+        out->stop_reason = "build_disabled";
         out->err = ESP_ERR_NOT_SUPPORTED;
         out->guard = radio_hal_check_guard(true);
     }
@@ -1077,10 +2151,18 @@ esp_err_t wifi_lab_softap_run(const char *ssid, const char *pass,
                               uint8_t channel, uint32_t duration_ms,
                               wifi_lab_ap_result_t *out)
 {
-    (void)ssid; (void)pass; (void)channel; (void)duration_ms;
+    return wifi_lab_softap_run_ex(ssid, pass, channel, duration_ms,
+                                  WIFI_LAB_ECHO_PORT_DEFAULT, out);
+}
+
+esp_err_t wifi_lab_espnow_run(const wifi_lab_espnow_params_t *params,
+                              wifi_lab_espnow_result_t *out)
+{
+    (void)params;
     if (out != NULL) {
         memset(out, 0, sizeof(*out));
         out->step = "tx_disabled";
+        out->stop_reason = "build_disabled";
         out->err = ESP_ERR_NOT_SUPPORTED;
         out->guard = radio_hal_check_guard(true);
     }
@@ -1094,6 +2176,7 @@ esp_err_t wifi_lab_espnow_ping(uint8_t channel, uint32_t count, const char *msg,
     if (out != NULL) {
         memset(out, 0, sizeof(*out));
         out->step = "tx_disabled";
+        out->stop_reason = "build_disabled";
         out->err = ESP_ERR_NOT_SUPPORTED;
         out->guard = radio_hal_check_guard(true);
     }

@@ -280,7 +280,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         # Keep FGCAP backward-compatible.
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE", fc_c)
 
-        self.assertIn('#define FW_VERSION "unified-rc1-0"', main_c)
+        self.assertIn('#define FW_VERSION "unified-rc1-1"', main_c)
         self.assertIn("profile=%s", main_c)
         for cmd in (
             '"UTX_POWER"',

@@ -1,6 +1,9 @@
 /*
- * FlipperGotchi Radio OS — R2 public ESP-IDF Wi-Fi promiscuous RX adapter.
- * Strictly receive-only: no Wi-Fi TX, no association, no raw payload retention.
+ * FlipperGotchi Radio OS — R2 public ESP-IDF Wi-Fi promiscuous RX adapter +
+ * RC1-1 low-power standard Wi-Fi lab TX (Active Scan, Owned STA Exchange,
+ * WPA2-PSK SoftAP Exchange, Authenticated ESP-NOW Peer Exchange).
+ * Passive RX counts frame categories and RSSI aggregates only; never logs
+ * or stores passphrases, keys, or peer MAC addresses.
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
  */
 #ifndef FG_UNIFIED_WIFI_RX_H_
@@ -61,7 +64,9 @@ esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
 esp_err_t wifi_rx_csi_stop(bool ok, const char *reason, radio_guard_status_t *guard_out);
 
 /* Lab-only public-IDF Wi-Fi TX services (compiled only when CONFIG_FG_LAB_TX_ENABLE=y;
- * runtime-gated by fg_tx_gate_check). Never logs or retains passphrases. */
+ * runtime-gated by fg_tx_gate_check / fg_tx_gate_poll_active). Never logs or retains passphrases. */
+#define WIFI_LAB_ECHO_PORT_DEFAULT 3333U
+
 typedef struct {
     char ssid[33];
     uint8_t bssid[6];
@@ -79,19 +84,28 @@ typedef struct {
     int64_t elapsed_us;
     radio_guard_status_t guard;
     const char *step;
+    const char *stop_reason;
     esp_err_t err;
 } wifi_lab_scan_result_t;
 
 typedef struct {
     bool ok;
     bool connected;
+    bool ip_acquired;
     uint32_t lease_id;
     uint8_t channel;
     int8_t rssi;
+    uint32_t rx_pkts;
+    uint32_t tx_pkts;
+    uint32_t rx_bytes;
+    uint32_t tx_bytes;
+    uint32_t crc_err;
+    bool integrity_ok;
     int8_t tx_pwr_qdbm;
     int64_t elapsed_us;
     radio_guard_status_t guard;
     const char *step;
+    const char *stop_reason;
     esp_err_t err;
 } wifi_lab_join_result_t;
 
@@ -100,24 +114,57 @@ typedef struct {
     uint32_t lease_id;
     uint8_t channel;
     uint32_t duration_ms;
+    uint16_t port;
     uint32_t sta_joined;
+    uint32_t clients_connected;
+    uint32_t rx_pkts;
+    uint32_t tx_pkts;
+    uint32_t rx_bytes;
+    uint32_t tx_bytes;
+    uint32_t crc_err;
+    bool integrity_ok;
     int8_t tx_pwr_qdbm;
     int64_t elapsed_us;
     radio_guard_status_t guard;
     const char *step;
+    const char *stop_reason;
     esp_err_t err;
 } wifi_lab_ap_result_t;
 
 typedef struct {
+    uint8_t channel;
+    uint32_t count;
+    uint32_t duration_ms;
+    const char *msg;
+    bool listen_mode;
+    bool has_peer;
+    uint8_t peer_mac[6];
+    bool has_key;
+    const char *key;
+} wifi_lab_espnow_params_t;
+
+typedef struct {
     bool ok;
+    bool listen_mode;
+    bool peer_bound;
+    bool encrypted;
     uint32_t lease_id;
     uint8_t channel;
     uint32_t sent;
     uint32_t requested;
+    uint32_t send_acked;
+    uint32_t rx_pkts;
+    uint32_t acks_ok;
+    uint32_t rx_bytes;
+    uint32_t tx_bytes;
+    uint32_t crc_err;
+    uint32_t auth_err;
+    bool integrity_ok;
     int8_t tx_pwr_qdbm;
     int64_t elapsed_us;
     radio_guard_status_t guard;
     const char *step;
+    const char *stop_reason;
     esp_err_t err;
 } wifi_lab_espnow_result_t;
 
@@ -129,18 +176,34 @@ typedef struct {
     bool bad_pass_rejected;
     bool bad_ch_rejected;
     bool bad_count_rejected;
+    bool echo_crc_ok;
+    bool espnow_frame_ok;
+    bool espnow_auth_ok;
 } wifi_lab_tx_selftest_t;
 
 esp_err_t wifi_lab_active_scan(uint8_t channel, wifi_lab_ap_t *results,
                                uint32_t max_results, uint32_t *out_count,
                                wifi_lab_scan_result_t *out);
+
+esp_err_t wifi_lab_sta_join_ex(const char *ssid, const char *pass,
+                               uint32_t timeout_ms, const char *peer_ip,
+                               uint16_t port, uint32_t count, bool use_tcp,
+                               wifi_lab_join_result_t *out);
 esp_err_t wifi_lab_sta_join(const char *ssid, const char *pass,
                             uint32_t timeout_ms, wifi_lab_join_result_t *out);
+
+esp_err_t wifi_lab_softap_run_ex(const char *ssid, const char *pass,
+                                 uint8_t channel, uint32_t duration_ms,
+                                 uint16_t port, wifi_lab_ap_result_t *out);
 esp_err_t wifi_lab_softap_run(const char *ssid, const char *pass,
                               uint8_t channel, uint32_t duration_ms,
                               wifi_lab_ap_result_t *out);
+
+esp_err_t wifi_lab_espnow_run(const wifi_lab_espnow_params_t *params,
+                              wifi_lab_espnow_result_t *out);
 esp_err_t wifi_lab_espnow_ping(uint8_t channel, uint32_t count, const char *msg,
                                wifi_lab_espnow_result_t *out);
+
 bool wifi_lab_tx_selftest(wifi_lab_tx_selftest_t *out);
 
 #ifdef __cplusplus

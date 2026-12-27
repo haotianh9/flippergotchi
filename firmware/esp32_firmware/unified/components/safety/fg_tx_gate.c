@@ -38,6 +38,11 @@ static fg_tx_gate_state_t s_gate = {
     .last_reason = "boot",
 };
 
+static fg_tx_cancel_poll_fn s_cancel_cb = NULL;
+static void *s_cancel_ctx = NULL;
+static volatile bool s_cancel_requested = false;
+static const char *s_cancel_reason = "cancelled";
+
 static uint32_t built_scope_mask(void)
 {
     if (!fg_tx_gate_is_build_enabled()) {
@@ -50,6 +55,8 @@ void fg_tx_gate_init(void)
 {
     portENTER_CRITICAL(&s_gate_mux);
     memset(&s_gate, 0, sizeof(s_gate));
+    s_cancel_requested = false;
+    s_cancel_reason = "cancelled";
 #if FG_LAB_AUTO_ARM_BUILT
     s_gate.armed = true;
     s_gate.auto_arm_active = true;
@@ -77,6 +84,25 @@ bool fg_tx_gate_is_sdr_tx_enabled(void)
 bool fg_tx_gate_is_auto_arm_enabled(void)
 {
     return (FG_LAB_AUTO_ARM_BUILT != 0);
+}
+
+bool fg_tx_gate_is_armed(void)
+{
+    int64_t now_us = esp_timer_get_time();
+    bool armed = false;
+    portENTER_CRITICAL(&s_gate_mux);
+    if (s_gate.armed && !s_gate.auto_arm_active && now_us >= s_gate.deadline_us) {
+        s_gate.armed = false;
+        s_gate.auto_arm_active = false;
+        s_gate.scope_mask = FG_TX_SCOPE_NONE;
+        s_gate.deadline_us = 0;
+        s_gate.expiry_count++;
+        s_gate.disarm_count++;
+        s_gate.last_reason = "expired";
+    }
+    armed = s_gate.armed;
+    portEXIT_CRITICAL(&s_gate_mux);
+    return armed;
 }
 
 static esp_err_t gate_arm_core(uint32_t scope_mask, uint32_t duration_ms,
@@ -125,6 +151,8 @@ static esp_err_t gate_arm_core(uint32_t scope_mask, uint32_t duration_ms,
     s_gate.deadline_us = now_us + (int64_t)duration_ms * 1000LL;
     s_gate.arm_count++;
     s_gate.last_reason = "armed";
+    s_cancel_requested = false;
+    s_cancel_reason = "cancelled";
     portEXIT_CRITICAL(&s_gate_mux);
     return ESP_OK;
 }
@@ -151,6 +179,8 @@ esp_err_t fg_tx_gate_set_lab_auto(uint32_t session_id)
     s_gate.deadline_us = 0;
     s_gate.arm_count++;
     s_gate.last_reason = "lab_auto";
+    s_cancel_requested = false;
+    s_cancel_reason = "cancelled";
     portEXIT_CRITICAL(&s_gate_mux);
     return ESP_OK;
 }
@@ -187,7 +217,7 @@ void fg_tx_gate_disarm(const char *reason)
     bool is_routine_stop = (reason != NULL && strcmp(reason, "stop") == 0);
     portENTER_CRITICAL(&s_gate_mux);
     if (is_routine_stop && s_gate.auto_arm_active && s_gate.armed) {
-        /* Preserve lab auto-arm across routine stop/stopscan calls. */
+        /* Preserve lab auto-arm across routine stop/stopscan calls on private_lab. */
         portEXIT_CRITICAL(&s_gate_mux);
         return;
     }
@@ -202,6 +232,104 @@ void fg_tx_gate_disarm(const char *reason)
         s_gate.last_reason = reason;
     }
     portEXIT_CRITICAL(&s_gate_mux);
+}
+
+void fg_tx_gate_set_cancel_cb(fg_tx_cancel_poll_fn cb, void *ctx)
+{
+    portENTER_CRITICAL(&s_gate_mux);
+    s_cancel_cb = cb;
+    s_cancel_ctx = ctx;
+    portEXIT_CRITICAL(&s_gate_mux);
+}
+
+void fg_tx_gate_clear_cancel(void)
+{
+    portENTER_CRITICAL(&s_gate_mux);
+    s_cancel_requested = false;
+    s_cancel_reason = "cancelled";
+    portEXIT_CRITICAL(&s_gate_mux);
+}
+
+void fg_tx_gate_request_cancel(const char *reason)
+{
+    const char *r = (reason != NULL && reason[0] != '\0') ? reason : "cancelled";
+    portENTER_CRITICAL(&s_gate_mux);
+    if (!s_cancel_requested) {
+        s_gate.cancel_count++;
+    }
+    s_cancel_requested = true;
+    s_cancel_reason = r;
+    portEXIT_CRITICAL(&s_gate_mux);
+}
+
+bool fg_tx_gate_poll_active(uint32_t scope_bit, const char **reason_out)
+{
+    if (reason_out != NULL) {
+        *reason_out = NULL;
+    }
+
+    fg_tx_cancel_poll_fn cb = NULL;
+    void *cb_ctx = NULL;
+    bool already_cancelled = false;
+    const char *creason = "cancelled";
+
+    portENTER_CRITICAL(&s_gate_mux);
+    cb = s_cancel_cb;
+    cb_ctx = s_cancel_ctx;
+    already_cancelled = s_cancel_requested;
+    creason = s_cancel_reason ? s_cancel_reason : "cancelled";
+    portEXIT_CRITICAL(&s_gate_mux);
+
+    if (already_cancelled) {
+        fg_tx_gate_disarm(creason);
+        if (reason_out != NULL) {
+            *reason_out = creason;
+        }
+        return false;
+    }
+
+    if (cb != NULL) {
+        const char *poll_reason = NULL;
+        if (cb(cb_ctx, &poll_reason)) {
+            const char *r = (poll_reason != NULL && poll_reason[0] != '\0') ? poll_reason : "cancelled";
+            fg_tx_gate_request_cancel(r);
+            fg_tx_gate_disarm(r);
+            if (reason_out != NULL) {
+                *reason_out = r;
+            }
+            return false;
+        }
+    }
+
+    int64_t now_us = esp_timer_get_time();
+    bool allowed = false;
+    const char *fail_reason = NULL;
+
+    portENTER_CRITICAL(&s_gate_mux);
+    if (!s_gate.armed) {
+        fail_reason = (s_gate.last_reason != NULL && s_gate.last_reason[0] != '\0')
+                          ? s_gate.last_reason
+                          : "disarmed";
+    } else if (!s_gate.auto_arm_active && now_us >= s_gate.deadline_us) {
+        s_gate.armed = false;
+        s_gate.auto_arm_active = false;
+        s_gate.scope_mask = FG_TX_SCOPE_NONE;
+        s_gate.deadline_us = 0;
+        s_gate.expiry_count++;
+        s_gate.disarm_count++;
+        s_gate.last_reason = "expired";
+        fail_reason = "expired";
+    } else if (scope_bit == FG_TX_SCOPE_NONE || (s_gate.scope_mask & scope_bit) != scope_bit) {
+        fail_reason = "wrong_scope";
+    } else {
+        allowed = true;
+    }
+    portEXIT_CRITICAL(&s_gate_mux);
+
+    if (!allowed && reason_out != NULL) {
+        *reason_out = fail_reason ? fail_reason : "disarmed";
+    }
+    return allowed;
 }
 
 void fg_tx_gate_get_status(fg_tx_gate_status_t *out)
@@ -233,6 +361,7 @@ void fg_tx_gate_get_status(fg_tx_gate_status_t *out)
     out->disarm_count = s_gate.disarm_count;
     out->deny_count = s_gate.deny_count;
     out->expiry_count = s_gate.expiry_count;
+    out->cancel_count = s_gate.cancel_count;
     if (s_gate.armed && !s_gate.auto_arm_active && s_gate.deadline_us > now_us) {
         out->remaining_ms = (uint32_t)((s_gate.deadline_us - now_us) / 1000LL);
     }
@@ -257,6 +386,8 @@ void fg_tx_gate_restore(const fg_tx_gate_snapshot_t *snap)
     }
     portENTER_CRITICAL(&s_gate_mux);
     s_gate = *snap;
+    s_cancel_requested = false;
+    s_cancel_reason = "cancelled";
     portEXIT_CRITICAL(&s_gate_mux);
 }
 
@@ -292,6 +423,18 @@ const char *fg_tx_gate_scope_name(uint32_t scope_mask)
     return "mixed";
 }
 
+static bool selftest_cancel_cb(void *ctx, const char **reason_out)
+{
+    bool *trigger = (bool *)ctx;
+    if (trigger != NULL && *trigger) {
+        if (reason_out != NULL) {
+            *reason_out = "cancelled";
+        }
+        return true;
+    }
+    return false;
+}
+
 bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
 {
     if (out == NULL) {
@@ -299,12 +442,17 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
     }
     memset(out, 0, sizeof(*out));
 
-    /* Save and restore live gate state so selftest leaves zero residue. */
+    /* Save and restore live gate state and cancel callback so selftest leaves zero residue. */
     fg_tx_gate_snapshot_t saved;
     fg_tx_gate_save(&saved);
     portENTER_CRITICAL(&s_gate_mux);
+    fg_tx_cancel_poll_fn saved_cb = s_cancel_cb;
+    void *saved_ctx = s_cancel_ctx;
     memset(&s_gate, 0, sizeof(s_gate));
     s_gate.last_reason = "selftest";
+    s_cancel_cb = NULL;
+    s_cancel_ctx = NULL;
+    s_cancel_requested = false;
     portEXIT_CRITICAL(&s_gate_mux);
 
     /* 1. Fresh state is disarmed and denies all scopes. */
@@ -355,11 +503,16 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
                  !fg_tx_gate_check(FG_TX_SCOPE_WIFI_AP);
     out->ext_scopes_ok = gatt_ok && ap_ok && en_ok;
 
-    /* 4. Expiry auto-disarms cleanly. */
+    /* 4. Mid-operation expiry auto-disarms cleanly via poll_active(). */
+    const char *poll_reason = NULL;
+    bool poll_before_exp = fg_tx_gate_poll_active(FG_TX_SCOPE_ESPNOW, &poll_reason);
     portENTER_CRITICAL(&s_gate_mux);
     s_gate.deadline_us = esp_timer_get_time() - 1000LL;
     portEXIT_CRITICAL(&s_gate_mux);
-    out->expiry_ok = !fg_tx_gate_check(FG_TX_SCOPE_ESPNOW) && !s_gate.armed;
+    bool poll_after_exp = fg_tx_gate_poll_active(FG_TX_SCOPE_ESPNOW, &poll_reason);
+    out->expiry_ok = poll_before_exp && !poll_after_exp &&
+                     (poll_reason != NULL && strcmp(poll_reason, "expired") == 0) &&
+                     !s_gate.armed;
 
     /* 5. Manual disarm closes gate immediately. */
     bool arm2 = (gate_arm_core(FG_TX_SCOPE_ALL, 5000U, 100U, false) == ESP_OK);
@@ -375,11 +528,24 @@ bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out)
     fg_tx_gate_disarm("fault");
     out->fault_disarm_ok = arm3 && !fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV);
 
+    /* 7. Mid-operation cancel callback immediately denies and disarms. */
+    bool cancel_trig = false;
+    fg_tx_gate_set_cancel_cb(selftest_cancel_cb, &cancel_trig);
+    bool arm4 = (gate_arm_core(FG_TX_SCOPE_BLE_GATT, 5000U, 102U, false) == ESP_OK);
+    bool before_cancel = fg_tx_gate_poll_active(FG_TX_SCOPE_BLE_GATT, &poll_reason);
+    cancel_trig = true;
+    bool after_cancel = fg_tx_gate_poll_active(FG_TX_SCOPE_BLE_GATT, &poll_reason);
+    out->cancel_poll_ok = arm4 && before_cancel && !after_cancel &&
+                          (poll_reason != NULL && strcmp(poll_reason, "cancelled") == 0) &&
+                          !s_gate.armed;
+
     out->ok = out->boot_disarmed_ok && out->bad_args_rejected &&
               out->wrong_scope_rejected && out->sdr_scope_ok &&
               out->ext_scopes_ok && out->expiry_ok &&
-              out->manual_disarm_ok && out->fault_disarm_ok;
+              out->manual_disarm_ok && out->fault_disarm_ok &&
+              out->cancel_poll_ok;
 
     fg_tx_gate_restore(&saved);
+    fg_tx_gate_set_cancel_cb(saved_cb, saved_ctx);
     return out->ok;
 }

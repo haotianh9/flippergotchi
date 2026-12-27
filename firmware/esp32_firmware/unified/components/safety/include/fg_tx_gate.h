@@ -3,8 +3,9 @@
  *
  * Boots strictly DISARMED (armed=0, scope=none) unless CONFIG_FG_LAB_TX_AUTO_ARM
  * is enabled (private_lab bench profile only). Standard public-IDF Wi-Fi/BLE
- * TX and bounded S3 SDR DAC TX MUST call fg_tx_gate_check(scope) before
- * transmitting. Raw 802.11 injection remains forbidden in every build profile.
+ * TX and bounded S3 SDR DAC TX MUST call fg_tx_gate_check(scope) on entry and
+ * fg_tx_gate_poll_active(scope, &reason) continuously throughout their lifetime.
+ * Raw 802.11 injection remains forbidden in every build profile.
  *
  * SPDX-License-Identifier: LicenseRef-MITNC-1.0
  */
@@ -33,6 +34,8 @@ extern "C" {
 #define FG_TX_ARM_MIN_MS      1000U
 #define FG_TX_ARM_MAX_MS      60000U
 
+typedef bool (*fg_tx_cancel_poll_fn)(void *ctx, const char **reason_out);
+
 typedef struct {
     bool build_enabled;
     bool sdr_tx_build_enabled;
@@ -45,6 +48,7 @@ typedef struct {
     uint32_t disarm_count;
     uint32_t deny_count;
     uint32_t expiry_count;
+    uint32_t cancel_count;
     uint32_t remaining_ms;
     const char *last_reason;
 } fg_tx_gate_status_t;
@@ -59,6 +63,7 @@ typedef struct {
     bool expiry_ok;
     bool manual_disarm_ok;
     bool fault_disarm_ok;
+    bool cancel_poll_ok;
 } fg_tx_gate_selftest_t;
 
 typedef struct {
@@ -71,6 +76,7 @@ typedef struct {
     uint32_t disarm_count;
     uint32_t deny_count;
     uint32_t expiry_count;
+    uint32_t cancel_count;
     const char *last_reason;
 } fg_tx_gate_snapshot_t;
 
@@ -78,11 +84,19 @@ void fg_tx_gate_init(void);
 bool fg_tx_gate_is_build_enabled(void);
 bool fg_tx_gate_is_sdr_tx_enabled(void);
 bool fg_tx_gate_is_auto_arm_enabled(void);
+bool fg_tx_gate_is_armed(void);
 
 esp_err_t fg_tx_gate_arm(uint32_t scope_mask, uint32_t duration_ms, uint32_t session_id);
 esp_err_t fg_tx_gate_set_lab_auto(uint32_t session_id);
 bool fg_tx_gate_check(uint32_t scope_bit);
 void fg_tx_gate_disarm(const char *reason);
+
+/* Continuous operation-lifetime authorization + cancellation polling. */
+void fg_tx_gate_set_cancel_cb(fg_tx_cancel_poll_fn cb, void *ctx);
+void fg_tx_gate_clear_cancel(void);
+void fg_tx_gate_request_cancel(const char *reason);
+bool fg_tx_gate_poll_active(uint32_t scope_bit, const char **reason_out);
+
 void fg_tx_gate_get_status(fg_tx_gate_status_t *out);
 void fg_tx_gate_save(fg_tx_gate_snapshot_t *out);
 void fg_tx_gate_restore(const fg_tx_gate_snapshot_t *snap);
