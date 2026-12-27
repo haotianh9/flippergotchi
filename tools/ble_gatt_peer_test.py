@@ -43,6 +43,9 @@ DEFAULT_SVC_UUID = "f9a00001-4647-4c41-4200-000000000001"
 DEFAULT_ECHO_UUID = "f9a00001-4647-4c41-4200-000000000002"
 DEFAULT_STATUS_UUID = "f9a00001-4647-4c41-4200-000000000003"
 MAX_ECHO_PAYLOAD_BYTES = 64
+DEFAULT_RECONNECT_ATTEMPTS = 5
+DEFAULT_RECONNECT_SCAN_TIMEOUT_S = 2.0
+DEFAULT_RECONNECT_DELAY_S = 0.35
 
 STATUS_PASS = "PASS"
 STATUS_FAIL = "FAIL"
@@ -359,6 +362,9 @@ class _MockBleConnection:
     async def connect(self, *, pair: bool = False) -> None:
         if not self._adapter.advertising:
             raise BlePeerError("peer_not_advertising")
+        if pair and self._adapter._pending_connect_fail:
+            self._adapter._pending_connect_fail = False
+            raise BlePeerError("transient_reconnect_settle")
         self._connected = True
         self._authenticated = False
         self._adapter.connect_count += 1
@@ -454,9 +460,18 @@ class _MockBleConnection:
     async def disconnect(self) -> None:
         self._notify_cb = None
         if not self._adapter.fail_disconnect:
+            was_connected = self._connected
+            was_authenticated = self._authenticated
             self._connected = False
             self._authenticated = False
-            self._adapter.disconnect_count += 1
+            if was_connected:
+                self._adapter.disconnect_count += 1
+                if not was_authenticated:
+                    if not self._adapter.readvertise_after_unauth_disconnect:
+                        self._adapter.advertising = False
+                    else:
+                        self._adapter._pending_readv_misses = self._adapter.readvertise_settle_scans
+                        self._adapter._pending_connect_fail = self._adapter.connect_fail_once_after_unauth
 
 
 class MockBleAdapter:
@@ -481,6 +496,9 @@ class MockBleAdapter:
         fail_pair: bool = False,
         fail_disconnect: bool = False,
         sticky_advertising: bool = False,
+        readvertise_after_unauth_disconnect: bool = True,
+        readvertise_settle_scans: int = 0,
+        connect_fail_once_after_unauth: bool = False,
         status_banner: str = "unified-rc1-1 pwr=-9 sec=enc",
     ) -> None:
         self.device_name = device_name
@@ -497,9 +515,15 @@ class MockBleAdapter:
         self.fail_pair = fail_pair
         self.fail_disconnect = fail_disconnect
         self.sticky_advertising = sticky_advertising
+        self.readvertise_after_unauth_disconnect = readvertise_after_unauth_disconnect
+        self.readvertise_settle_scans = max(0, int(readvertise_settle_scans))
+        self.connect_fail_once_after_unauth = connect_fail_once_after_unauth
         self.status_banner = status_banner
 
         self.echo_buf: bytes = b"FG-INIT"
+        self.discover_count = 0
+        self._pending_readv_misses = 0
+        self._pending_connect_fail = False
         self.connect_count = 0
         self.auth_connect_count = 0
         self.disconnect_count = 0
@@ -520,7 +544,11 @@ class MockBleAdapter:
         service_uuid: str | None = None,
     ) -> list[BleAdvertisement]:
         del timeout_s
+        self.discover_count += 1
         if not self.advertising:
+            return []
+        if self._pending_readv_misses > 0:
+            self._pending_readv_misses -= 1
             return []
         adv = BleAdvertisement(
             name=self.device_name,
@@ -569,6 +597,7 @@ class BlePeerReport:
     rtt_ms_min: float | None = None
     rtt_ms_mean: float | None = None
     rtt_ms_max: float | None = None
+    reconnect_attempts: int = 0
     clean_disconnect: bool = False
     stop_rescan_checked: bool = False
     rf_stopped_confirmed: bool | None = None
@@ -608,6 +637,9 @@ async def run_ble_gatt_peer_test(
     scan_timeout_s: float = 5.0,
     notify_timeout_s: float = 2.0,
     connect_timeout_s: float = 10.0,
+    reconnect_attempts: int = DEFAULT_RECONNECT_ATTEMPTS,
+    reconnect_scan_timeout_s: float = DEFAULT_RECONNECT_SCAN_TIMEOUT_S,
+    reconnect_delay_s: float | None = None,
     check_stop_rescan: bool = True,
     post_stop_delay_s: float = 0.0,
     on_stop_server: Callable[[], None] | None = None,
@@ -692,100 +724,166 @@ async def run_ble_gatt_peer_test(
         "unauthenticated GATT write was NOT rejected with ATT security error",
     )
 
-    # 3. Authenticated/paired bidirectional Read + Write + Notify exchange
-    auth_conn = await adapter.open_connection(target, timeout_s=connect_timeout_s)
+    # 3. Authenticated/paired bidirectional Read + Write + Notify exchange.
+    # Allow brief Windows WinRT / S3 NimBLE re-advertisement settle delay and
+    # retry discovery + connect cleanly after the unauthenticated disconnect.
+    eff_reconnect_delay_s = (
+        (0.0 if adapter.backend_name == "mock" else DEFAULT_RECONNECT_DELAY_S)
+        if reconnect_delay_s is None
+        else max(0.0, float(reconnect_delay_s))
+    )
+    if eff_reconnect_delay_s > 0.0:
+        await asyncio.sleep(eff_reconnect_delay_s)
+
+    max_reconnect_attempts = max(1, int(reconnect_attempts))
+    per_reconnect_scan_s = min(scan_timeout_s, max(0.5, float(reconnect_scan_timeout_s)))
+    auth_conn: BlePeerConnection | None = None
+    last_reconnect_err = ""
+
+    for attempt in range(1, max_reconnect_attempts + 1):
+        rep.reconnect_attempts = attempt
+        re_advs: list[BleAdvertisement] = []
+        try:
+            re_advs = await adapter.discover(
+                per_reconnect_scan_s,
+                name=device_name,
+                service_uuid=svc_uuid,
+            )
+        except BleAdapterUnavailableError as exc:
+            last_reconnect_err = f"reconnect scan attempt {attempt}/{max_reconnect_attempts} error: {exc}"
+        else:
+            if not re_advs:
+                last_reconnect_err = (
+                    f"peripheral ({device_name} / {svc_uuid}) not re-advertised after "
+                    f"unauth disconnect (attempt {attempt}/{max_reconnect_attempts})"
+                )
+
+        if not re_advs:
+            if attempt < max_reconnect_attempts and eff_reconnect_delay_s > 0.0:
+                await asyncio.sleep(eff_reconnect_delay_s)
+            continue
+
+        auth_target = next(
+            (a for a in re_advs if a.address.strip().lower() == target.address.strip().lower()),
+            re_advs[0],
+        )
+        cand_conn = await adapter.open_connection(auth_target, timeout_s=connect_timeout_s)
+        try:
+            await cand_conn.connect(pair=True)
+            auth_conn = cand_conn
+            last_reconnect_err = ""
+            break
+        except Exception as exc:
+            last_reconnect_err = f"reconnect attempt {attempt}/{max_reconnect_attempts} failed: {exc}"
+            try:
+                await cand_conn.disconnect()
+            except Exception:
+                pass
+            if attempt < max_reconnect_attempts and eff_reconnect_delay_s > 0.0:
+                await asyncio.sleep(eff_reconnect_delay_s)
+
     rtts_ms: list[float] = []
     notify_queue: asyncio.Queue[bytes] = asyncio.Queue()
     notify_started = False
 
-    try:
-        await auth_conn.connect(pair=True)
-        if auth_conn.is_connected():
-            rep.connected_count += 1
-        rep.authenticated = auth_conn.is_authenticated()
-        _record(rep, "auth_connected", rep.connected_count >= 1, "failed to connect")
-        _record(rep, "auth_paired", rep.authenticated, "pairing/authentication did not succeed")
+    if auth_conn is None:
+        _record(
+            rep,
+            "auth_rediscovered",
+            False,
+            last_reconnect_err or "failed to rediscover/reconnect after unauth disconnect",
+        )
+        _record(rep, "auth_connected", False, last_reconnect_err or "failed to connect")
+        _record(rep, "auth_paired", False, "pairing/authentication did not succeed")
+    else:
+        _record(rep, "auth_rediscovered", True)
+        try:
+            if auth_conn.is_connected():
+                rep.connected_count += 1
+            rep.authenticated = auth_conn.is_authenticated()
+            _record(rep, "auth_connected", rep.connected_count >= 1, "failed to connect")
+            _record(rep, "auth_paired", rep.authenticated, "pairing/authentication did not succeed")
 
-        if rep.connected_count >= 1 and rep.authenticated:
-            # Read STATUS banner
-            try:
-                status_raw = await auth_conn.read_gatt_char(status_uuid)
-                rep.status_banner = status_raw.decode("utf-8", errors="replace").strip()
-                rep.status_read_ok = bool(rep.status_banner)
-            except Exception as exc:
-                rep.status_read_ok = False
-                _record(rep, "status_char_read", False, str(exc))
-            else:
-                _record(rep, "status_char_read", rep.status_read_ok, "empty STATUS characteristic")
-
-            # Subscribe to ECHO notifications
-            def _on_notify(data: bytes) -> None:
-                notify_queue.put_nowait(bytes(data))
-
-            try:
-                await auth_conn.start_notify(echo_uuid, _on_notify)
-                notify_started = True
-                _record(rep, "notify_subscribed", True)
-            except Exception as exc:
-                _record(rep, "notify_subscribed", False, str(exc))
-
-            # Bounded Write -> Notify -> Read round trips
-            for seq in range(1, rounds + 1):
-                payload = build_echo_payload(seq, nonce=f"r{seq}")
-                t0 = time.monotonic()
+            if rep.connected_count >= 1 and rep.authenticated:
+                # Read STATUS banner
                 try:
-                    await auth_conn.write_gatt_char(echo_uuid, payload, response=True)
-                    rep.writes_ok += 1
-                    rep.bytes_tx += len(payload)
+                    status_raw = await auth_conn.read_gatt_char(status_uuid)
+                    rep.status_banner = status_raw.decode("utf-8", errors="replace").strip()
+                    rep.status_read_ok = bool(rep.status_banner)
                 except Exception as exc:
-                    rep.integrity_errors += 1
-                    _record(rep, f"round_{seq}_write", False, str(exc))
-                    continue
+                    rep.status_read_ok = False
+                    _record(rep, "status_char_read", False, str(exc))
+                else:
+                    _record(rep, "status_char_read", rep.status_read_ok, "empty STATUS characteristic")
+
+                # Subscribe to ECHO notifications
+                def _on_notify(data: bytes) -> None:
+                    notify_queue.put_nowait(bytes(data))
+
+                try:
+                    await auth_conn.start_notify(echo_uuid, _on_notify)
+                    notify_started = True
+                    _record(rep, "notify_subscribed", True)
+                except Exception as exc:
+                    _record(rep, "notify_subscribed", False, str(exc))
+
+                # Bounded Write -> Notify -> Read round trips
+                for seq in range(1, rounds + 1):
+                    payload = build_echo_payload(seq, nonce=f"r{seq}")
+                    t0 = time.monotonic()
+                    try:
+                        await auth_conn.write_gatt_char(echo_uuid, payload, response=True)
+                        rep.writes_ok += 1
+                        rep.bytes_tx += len(payload)
+                    except Exception as exc:
+                        rep.integrity_errors += 1
+                        _record(rep, f"round_{seq}_write", False, str(exc))
+                        continue
+
+                    if notify_started:
+                        try:
+                            notified = await asyncio.wait_for(notify_queue.get(), timeout=notify_timeout_s)
+                            ok_n, why_n = verify_echo_payload(payload, notified)
+                            if ok_n:
+                                rep.notifies_ok += 1
+                                rep.bytes_rx += len(notified)
+                            else:
+                                rep.integrity_errors += 1
+                                _record(rep, f"round_{seq}_notify_integrity", False, why_n)
+                        except asyncio.TimeoutError:
+                            rep.integrity_errors += 1
+                            _record(rep, f"round_{seq}_notify_timeout", False, "no notification received")
+
+                    try:
+                        read_back = await auth_conn.read_gatt_char(echo_uuid)
+                        dt_ms = (time.monotonic() - t0) * 1000.0
+                        ok_r, why_r = verify_echo_payload(payload, read_back)
+                        if ok_r:
+                            rep.reads_ok += 1
+                            rep.bytes_rx += len(read_back)
+                            rep.integrity_ok_count += 1
+                            rtts_ms.append(dt_ms)
+                        else:
+                            rep.integrity_errors += 1
+                            _record(rep, f"round_{seq}_read_integrity", False, why_r)
+                    except Exception as exc:
+                        rep.integrity_errors += 1
+                        _record(rep, f"round_{seq}_read", False, str(exc))
 
                 if notify_started:
                     try:
-                        notified = await asyncio.wait_for(notify_queue.get(), timeout=notify_timeout_s)
-                        ok_n, why_n = verify_echo_payload(payload, notified)
-                        if ok_n:
-                            rep.notifies_ok += 1
-                            rep.bytes_rx += len(notified)
-                        else:
-                            rep.integrity_errors += 1
-                            _record(rep, f"round_{seq}_notify_integrity", False, why_n)
-                    except asyncio.TimeoutError:
-                        rep.integrity_errors += 1
-                        _record(rep, f"round_{seq}_notify_timeout", False, "no notification received")
-
-                try:
-                    read_back = await auth_conn.read_gatt_char(echo_uuid)
-                    dt_ms = (time.monotonic() - t0) * 1000.0
-                    ok_r, why_r = verify_echo_payload(payload, read_back)
-                    if ok_r:
-                        rep.reads_ok += 1
-                        rep.bytes_rx += len(read_back)
-                        rep.integrity_ok_count += 1
-                        rtts_ms.append(dt_ms)
-                    else:
-                        rep.integrity_errors += 1
-                        _record(rep, f"round_{seq}_read_integrity", False, why_r)
-                except Exception as exc:
-                    rep.integrity_errors += 1
-                    _record(rep, f"round_{seq}_read", False, str(exc))
-
-            if notify_started:
-                try:
-                    await auth_conn.stop_notify(echo_uuid)
-                except Exception:
-                    pass
-    except Exception as exc:
-        _record(rep, "auth_session", False, f"authenticated session error: {exc}")
-    finally:
-        # 4. Clean disconnect confirmation
-        try:
-            await auth_conn.disconnect()
+                        await auth_conn.stop_notify(echo_uuid)
+                    except Exception:
+                        pass
         except Exception as exc:
-            _record(rep, "disconnect_call", False, str(exc))
-        rep.clean_disconnect = not auth_conn.is_connected()
+            _record(rep, "auth_session", False, f"authenticated session error: {exc}")
+        finally:
+            # 4. Clean disconnect confirmation
+            try:
+                await auth_conn.disconnect()
+            except Exception as exc:
+                _record(rep, "disconnect_call", False, str(exc))
+            rep.clean_disconnect = not auth_conn.is_connected()
 
     if rtts_ms:
         rep.rtt_ms_min = round(min(rtts_ms), 3)
@@ -878,6 +976,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--rounds", type=int, default=3, help="Number of bounded Write/Notify/Read rounds")
     ap.add_argument("--scan-timeout", type=float, default=5.0, help="Discovery timeout in seconds")
     ap.add_argument("--notify-timeout", type=float, default=2.0, help="Per-round Notify timeout in seconds")
+    ap.add_argument(
+        "--reconnect-attempts",
+        type=int,
+        default=DEFAULT_RECONNECT_ATTEMPTS,
+        help=f"Step 3 reconnect scan/connect retry count after unauth disconnect (default: {DEFAULT_RECONNECT_ATTEMPTS})",
+    )
+    ap.add_argument(
+        "--reconnect-scan-timeout",
+        type=float,
+        default=DEFAULT_RECONNECT_SCAN_TIMEOUT_S,
+        help=f"Per-attempt Step 3 reconnect scan timeout in seconds (default: {DEFAULT_RECONNECT_SCAN_TIMEOUT_S})",
+    )
+    ap.add_argument(
+        "--reconnect-delay",
+        type=float,
+        default=None,
+        help="Optional settle/retry delay in seconds before/between Step 3 reconnect scans (default: 0.35s live, 0.0s mock)",
+    )
     ap.add_argument("--post-stop-wait", type=float, default=0.0, help="Seconds to wait before post-stop re-scan")
     ap.add_argument("--skip-stop-rescan", action="store_true", help="Skip post-stop advertising silence re-scan")
     ap.add_argument("--mock", action="store_true", help="Run against in-memory MockBleAdapter (no hardware)")
@@ -911,6 +1027,9 @@ def main(argv: list[str] | None = None) -> int:
             rounds=args.rounds,
             scan_timeout_s=args.scan_timeout,
             notify_timeout_s=args.notify_timeout,
+            reconnect_attempts=args.reconnect_attempts,
+            reconnect_scan_timeout_s=args.reconnect_scan_timeout,
+            reconnect_delay_s=args.reconnect_delay,
             check_stop_rescan=not args.skip_stop_rescan,
             post_stop_delay_s=args.post_stop_wait,
             on_stop_server=mock.stop_advertising,
@@ -924,6 +1043,9 @@ def main(argv: list[str] | None = None) -> int:
             rounds=args.rounds,
             scan_timeout_s=args.scan_timeout,
             notify_timeout_s=args.notify_timeout,
+            reconnect_attempts=args.reconnect_attempts,
+            reconnect_scan_timeout_s=args.reconnect_scan_timeout,
+            reconnect_delay_s=args.reconnect_delay,
             check_stop_rescan=not args.skip_stop_rescan,
             post_stop_delay_s=args.post_stop_wait,
         )

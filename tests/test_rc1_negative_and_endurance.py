@@ -268,6 +268,44 @@ class TestBleGattPeerDriver(unittest.TestCase):
             self.assertEqual(rep_dep.status, ble_peer.STATUS_BLOCKED_NO_DEPENDENCY)
             self.assertFalse(rep_dep.passed)
 
+    def test_step3_reconnect_retry_recovers_from_readvertise_settle_and_transient_connect_err(self) -> None:
+        # Re-advertisement settles after 2 empty scans, plus 1 transient WinRT connect error -> recovers cleanly.
+        adapter = ble_peer.MockBleAdapter(
+            readvertise_after_unauth_disconnect=True,
+            readvertise_settle_scans=2,
+            connect_fail_once_after_unauth=True,
+        )
+        rep = ble_peer.run_ble_gatt_peer_test_sync(
+            adapter,
+            rounds=3,
+            reconnect_attempts=5,
+            reconnect_delay_s=0.0,
+            check_stop_rescan=True,
+            on_stop_server=adapter.stop_advertising,
+        )
+        self.assertEqual(rep.status, ble_peer.STATUS_PASS, rep.failures)
+        self.assertTrue(rep.bidirectional_verified)
+        self.assertTrue(rep.checks["auth_rediscovered"])
+        self.assertEqual(rep.reconnect_attempts, 4)  # 2 empty scans + 1 transient connect fail + 1 success
+        self.assertEqual(rep.writes_ok, 3)
+        self.assertEqual(rep.notifies_ok, 3)
+        self.assertEqual(rep.reads_ok, 3)
+        self.assertTrue(rep.rf_stopped_confirmed)
+
+        # Single-connection server exit bug (no re-advertise after unauth disconnect) MUST fail cleanly.
+        no_readv = ble_peer.MockBleAdapter(readvertise_after_unauth_disconnect=False)
+        rep_fail = ble_peer.run_ble_gatt_peer_test_sync(
+            no_readv,
+            rounds=3,
+            reconnect_attempts=3,
+            reconnect_delay_s=0.0,
+            check_stop_rescan=False,
+        )
+        self.assertEqual(rep_fail.status, ble_peer.STATUS_FAIL)
+        self.assertFalse(rep_fail.passed)
+        self.assertFalse(rep_fail.checks["auth_rediscovered"])
+        self.assertEqual(rep_fail.reconnect_attempts, 3)
+
 
 class TestWifiSoftapPeerDriver(unittest.TestCase):
     """Unit tests for tools/wifi_softap_peer_test.py (loopback & mock sockets)."""
@@ -599,16 +637,28 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertFalse(ev_leak.passed)
             self.assertFalse(ev_leak.checks["heap_net_delta_bounded"])
 
-            # UART overflow in offline log
-            raw_lines = (Path(tmp) / "obs" / "endurance_raw.jsonl").read_text(encoding="utf-8")
-            raw_ovf = raw_lines.replace("obs_drops=2", "obs_drops=0").replace("uart_overflows=0", "uart_overflows=3")
+            # In-soak UART overflow in offline log (baseline starts at 0, later USTATUS jumps to 3 => delta=3)
+            raw_lines = (Path(tmp) / "obs" / "endurance_raw.jsonl").read_text(encoding="utf-8").splitlines()
+            mutated_lines: list[str] = []
+            saw_baseline_ustatus = False
+            for line in raw_lines:
+                clean = line.replace("obs_drops=2", "obs_drops=0")
+                if "uart_overflows=0" in clean:
+                    if not saw_baseline_ustatus:
+                        saw_baseline_ustatus = True
+                    else:
+                        clean = clean.replace("uart_overflows=0", "uart_overflows=3")
+                mutated_lines.append(clean)
             ovf_path = Path(tmp) / "ovf.jsonl"
-            ovf_path.write_text(raw_ovf, encoding="utf-8")
+            ovf_path.write_text("\n".join(mutated_lines) + "\n", encoding="utf-8")
             ev_ovf = endur.evaluate_endurance_events(
                 endur.load_endurance_jsonl(ovf_path), mode="passive", target_duration_s=60.0, min_transitions=4
             )
             self.assertFalse(ev_ovf.passed)
             self.assertFalse(ev_ovf.checks["zero_transport_errors"])
+            self.assertEqual(ev_ovf.metrics["uart_overflows_start"], 0)
+            self.assertEqual(ev_ovf.metrics["uart_overflows_end"], 3)
+            self.assertEqual(ev_ovf.metrics["uart_overflows_delta"], 3)
 
             # CLI --mock-serial smoke check for mixed mode with peer hooks
             cli_out = Path(tmp) / "cli_mixed"
@@ -629,6 +679,155 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             cli_summary = json.loads((cli_out / "endurance_summary.json").read_text(encoding="utf-8"))
             self.assertTrue(cli_summary["mixed_tx_qualified"])
             self.assertGreaterEqual(cli_summary["metrics"]["actual_cross_service_transitions"], 100)
+
+    def test_bridge_open_junk_drain_and_uinfo_retry_before_seq1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "bridge_drain"
+            # Simulates Phase 4b: pre-queued bridge junk + 2-byte stale RX buffer glitch
+            # (produces UERR on first \r\n) + 1 missed initial UINFO probe (recovered on retry).
+            sim = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=76708,
+                inject_pre_rx_junk=["[boot] stale cdc line"],
+                inject_bridge_glitch_on_first_line=True,
+                inject_uinfo_miss_count=1,
+            )
+            sleeps: list[float] = []
+            ev = endur.run_endurance_on_serial(
+                sim,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=out_dir,
+                clock_fn=_VirtualClock(step_s=2.0),
+                sleep_fn=sleeps.append,
+                bridge_drain_wait_s=0.15,
+            )
+            self.assertTrue(ev.passed, ev.failures)
+            self.assertIn(0.15, sleeps)
+            self.assertEqual(ev.metrics["rejected_operations"], 0)
+            self.assertEqual(ev.metrics["parser_errors"], 0)
+            self.assertEqual(ev.metrics["heap_int_min_session_kind"], "fresh_boot")
+            self.assertTrue(ev.metrics["heap_int_min_fresh_boot"])
+
+            events = endur.load_endurance_jsonl(out_dir / "endurance_raw.jsonl")
+            start_evt = next(e for e in events if e.get("kind") == "session_start")
+            self.assertTrue(start_evt["bridge_uinfo_ok"])
+            self.assertEqual(start_evt["bridge_uinfo_attempts"], 2)
+            self.assertGreaterEqual(start_evt["bridge_drained_lines"], 1)
+
+            seq1_evt = next(e for e in events if e.get("kind") == "cmd" and e.get("seq") == 1)
+            self.assertEqual(seq1_evt["cmd"], "UTX_DISARM")
+            self.assertTrue(
+                any(line.startswith("UTX_DISARM ok=1") for line in seq1_evt["lines"]),
+                f"seq 1 hit glitch instead of clean UTX_DISARM: {seq1_evt['lines']}",
+            )
+
+    def test_preexisting_counters_delta_grading_catches_in_soak_faults_and_overflows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Pre-existing historical fault_count=2, uart_overflows=36, uptime_ms=420000
+            # with ZERO new faults/overflows during the soak -> PASSES while honestly reporting raw start/end.
+            sim_inherited = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=61200,
+                initial_fault_count=2,
+                initial_uart_overflows=36,
+                initial_uptime_ms=420000,
+            )
+            out_ok = Path(tmp) / "inherited_clean"
+            ev_ok = endur.run_endurance_on_serial(
+                sim_inherited,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=out_ok,
+                clock_fn=_VirtualClock(step_s=2.0),
+            )
+            self.assertTrue(ev_ok.passed, ev_ok.failures)
+            self.assertEqual(ev_ok.metrics["fault_count_start"], 2)
+            self.assertEqual(ev_ok.metrics["fault_count_end"], 2)
+            self.assertEqual(ev_ok.metrics["fault_count_delta"], 0)
+            self.assertEqual(ev_ok.metrics["uart_overflows_start"], 36)
+            self.assertEqual(ev_ok.metrics["uart_overflows_end"], 36)
+            self.assertEqual(ev_ok.metrics["uart_overflows_delta"], 0)
+            self.assertEqual(ev_ok.metrics["heap_int_min_session_kind"], "inherited_boot_session")
+            self.assertFalse(ev_ok.metrics["heap_int_min_fresh_boot"])
+            self.assertGreaterEqual(ev_ok.metrics["uptime_ms_start"], 420000)
+
+            md = (out_ok / "endurance_report.md").read_text(encoding="utf-8")
+            self.assertIn("2 -> 2 (delta=0)", md)
+            self.assertIn("36 -> 36 (delta=0)", md)
+            self.assertIn("inherited_boot_session", md)
+
+            # 2. In-soak fault on inherited boot (2 -> 3 => delta=1) MUST FAIL!
+            sim_fault = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=61200,
+                initial_fault_count=2,
+                initial_uart_overflows=36,
+                initial_uptime_ms=420000,
+                inject_fault_on_cmd=12,
+            )
+            ev_fault = endur.run_endurance_on_serial(
+                sim_fault,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=Path(tmp) / "inherited_in_soak_fault",
+                clock_fn=_VirtualClock(step_s=2.0),
+            )
+            self.assertFalse(ev_fault.passed)
+            self.assertFalse(ev_fault.checks["rf_owner_idle_and_zero_faults"])
+            self.assertEqual(ev_fault.metrics["fault_count_start"], 2)
+            self.assertEqual(ev_fault.metrics["fault_count_end"], 3)
+            self.assertEqual(ev_fault.metrics["fault_count_delta"], 1)
+
+            # 3. In-soak UART overflow on inherited boot (36 -> 37 => delta=1) MUST FAIL!
+            sim_ovf = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=61200,
+                initial_fault_count=2,
+                initial_uart_overflows=36,
+                initial_uptime_ms=420000,
+                inject_uart_overflow_on_cmd=12,
+            )
+            ev_ovf = endur.run_endurance_on_serial(
+                sim_ovf,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=Path(tmp) / "inherited_in_soak_ovf",
+                clock_fn=_VirtualClock(step_s=2.0),
+            )
+            self.assertFalse(ev_ovf.passed)
+            self.assertFalse(ev_ovf.checks["zero_transport_errors"])
+            self.assertEqual(ev_ovf.metrics["uart_overflows_start"], 36)
+            self.assertEqual(ev_ovf.metrics["uart_overflows_end"], 37)
+            self.assertEqual(ev_ovf.metrics["uart_overflows_delta"], 1)
+
+            # 4. Inherited boot NEVER relaxes heap_int_min_floor >= 60000!
+            sim_low = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=59999,
+                initial_uptime_ms=420000,
+            )
+            ev_low = endur.run_endurance_on_serial(
+                sim_low,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=Path(tmp) / "inherited_low_heap",
+                clock_fn=_VirtualClock(step_s=2.0),
+            )
+            self.assertFalse(ev_low.passed)
+            self.assertFalse(ev_low.checks["heap_int_min_floor_60k"])
+            self.assertEqual(ev_low.metrics["heap_int_min_session_kind"], "inherited_boot_session")
+
+            # 5. Mid-soak reboot with post-reboot fault (2 -> 0 -> 1) MUST still yield delta=1!
+            self.assertEqual(endur._counter_in_soak_delta([2, 2, 0, 1]), 1)
+            self.assertEqual(endur._counter_in_soak_delta([2, 2, 3, 3]), 1)
+            self.assertEqual(endur._counter_in_soak_delta([2, 2, 2]), 0)
+            self.assertEqual(endur._counter_in_soak_delta([2]), 2)
 
 
 if __name__ == "__main__":

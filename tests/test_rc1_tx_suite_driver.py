@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -13,6 +14,7 @@ TOOLS = ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
+import ble_gatt_peer_test as ble_peer  # noqa: E402
 import test_rc1_tx_suite as rc1  # noqa: E402
 
 PASSING_LINES = [
@@ -241,6 +243,80 @@ class TestRc1TxSuiteDriver(unittest.TestCase):
         self.assertEqual(p.sync_calls, 2)
         self.assertEqual(p.buf, b"")
         self.assertIn(b"\nSTOP\n", p.ser.writes)
+
+    def test_ble_peer_single_window_readvertise_timing_and_3of3_roundtrip(self) -> None:
+        # Simulate live single-window UBLE_GATT_SRV: unauth probe disconnects,
+        # S3 restarts connectable advertising after a brief settle delay (2 empty scans),
+        # Step 3 reconnect scan finds it, pairs, and completes 3/3 FGECHO/FGACK round-trips.
+        adapter = ble_peer.MockBleAdapter(
+            advertising=False,
+            readvertise_after_unauth_disconnect=True,
+            readvertise_settle_scans=2,
+        )
+        started = threading.Event()
+        done = threading.Event()
+        sim = rc1.FakeRadioSerial(
+            profile="public_unified",
+            ble_window_adapter=adapter,
+            ble_window_started=started,
+            ble_window_done=done,
+        )
+
+        def _peer_runner() -> str:
+            try:
+                self.assertTrue(started.wait(timeout=3.0), "UBLE_GATT_SRV window never started")
+                rep = ble_peer.run_ble_gatt_peer_test_sync(
+                    adapter,
+                    rounds=3,
+                    reconnect_attempts=5,
+                    reconnect_delay_s=0.0,
+                    check_stop_rescan=False,
+                )
+                self.assertEqual(rep.status, ble_peer.STATUS_PASS, rep.failures)
+                self.assertTrue(rep.checks.get("auth_rediscovered"))
+                self.assertEqual(rep.reconnect_attempts, 3)  # 2 settle misses + 1 hit
+                self.assertEqual(rep.writes_ok, 3)
+                self.assertEqual(rep.notifies_ok, 3)
+                self.assertEqual(rep.reads_ok, 3)
+                return rep.to_transcript_line()
+            finally:
+                done.set()
+
+        lines: list[str] = []
+        rc1._run_live_commands(sim, lines, ble_peer_fn=_peer_runner)
+
+        # Verify default --ble-peer arm lease (45000 ms) and server window (30000 ms)
+        self.assertIn("UTX_ARM scope=ble_gatt ms=45000 confirm=1", sim.cmds_received)
+        armed_gatt_cmds = [c for c in sim.cmds_received if c.startswith("UBLE_GATT_SRV auth=enc")]
+        self.assertEqual(armed_gatt_cmds, ["UBLE_GATT_SRV auth=enc ms=30000"])
+        self.assertFalse(adapter.advertising, "advertising must stop when UBLE_GATT_SRV window exits")
+        self.assertGreaterEqual(adapter.unauth_rejects, 2)
+        self.assertEqual(adapter.auth_connect_count, 1)
+
+        ev = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines), require_ble_peer=True)
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertEqual(ev.qualifications["tx_d_ble_gatt_bidi"]["status"], rc1.QUAL_PASS)
+        self.assertTrue(ev.summary["bidirectional_verified"]["ble_gatt"])
+
+    def test_ble_peer_ms_configurable_and_bounds_checked(self) -> None:
+        sim = rc1.FakeRadioSerial(profile="public_unified", ble_peer_connected=True)
+        lines: list[str] = []
+
+        def _fast_peer() -> str:
+            m = ble_peer.MockBleAdapter()
+            return ble_peer.run_ble_gatt_peer_test_sync(m, rounds=3, check_stop_rescan=False).to_transcript_line()
+
+        rc1._run_live_commands(sim, lines, ble_peer_fn=_fast_peer, ble_peer_ms=25000)
+        self.assertIn("UTX_ARM scope=ble_gatt ms=45000 confirm=1", sim.cmds_received)
+        self.assertIn("UBLE_GATT_SRV auth=enc ms=25000", sim.cmds_received)
+
+        # CLI --ble-peer-ms accepted in dry-run and mock-serial, rejected out of bounds
+        self.assertEqual(rc1.main(["--dry-run", "--ble-peer", "--ble-peer-ms", "25000"]), 0)
+        self.assertEqual(rc1.main(["--mock-serial", "--ble-peer", "--ble-peer-ms", "25000", "--require-ble-peer"]), 0)
+        with self.assertRaises(SystemExit):
+            rc1.main(["--dry-run", "--ble-peer", "--ble-peer-ms", "500"])
+        with self.assertRaises(SystemExit):
+            rc1.main(["--dry-run", "--ble-peer", "--ble-peer-ms", "40000"])
 
 
 if __name__ == "__main__":

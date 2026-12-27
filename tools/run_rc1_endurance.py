@@ -68,6 +68,8 @@ WIFI_PWR_CAP_QDBM = 34
 BLE_PWR_CAP_DBM = 0
 RAMP_AMP_MEAN_X100 = 4527
 RAMP_AMP_STD_X100 = 2611
+FRESH_BOOT_UPTIME_THRESHOLD_MS = 60000
+DEFAULT_BRIDGE_DRAIN_WAIT_S = 0.15
 
 VALID_MODES = ("passive", "mixed")
 
@@ -257,6 +259,24 @@ def _is_ramp_signature(mean_x100: Any, std_x100: Any) -> bool:
         return False
 
 
+def _counter_in_soak_delta(samples: list[int]) -> int:
+    """Compute cumulative in-soak counter increments; fail-closed if only 1 sample exists."""
+    if not samples:
+        return 0
+    if len(samples) == 1:
+        return max(0, samples[0])
+    delta = 0
+    prev = samples[0]
+    for cur in samples[1:]:
+        if cur >= prev:
+            delta += cur - prev
+        else:
+            # Counter reset (e.g., mid-soak reboot): count any post-reset non-zero increments.
+            delta += max(0, cur)
+        prev = cur
+    return delta
+
+
 @dataclass
 class EnduranceEvaluation:
     mode: str
@@ -378,7 +398,7 @@ def evaluate_endurance_events(
     mono_times: list[float] = []
     completed_cycles_reported = 0
     retries = 0
-    uart_drops = 0
+    host_uart_drops = 0
     uart_crc_errors = 0
     uart_seq_errors = 0
     parser_errors = 0
@@ -408,7 +428,7 @@ def evaluate_endurance_events(
             phase = str(item.get("phase", "unknown"))
             if item.get("retry"):
                 retries += 1
-            uart_drops += int(item.get("uart_drops", 0) or 0)
+            host_uart_drops += int(item.get("uart_drops", 0) or 0)
             uart_crc_errors += int(item.get("uart_crc_err", 0) or 0)
             uart_seq_errors += int(item.get("uart_seq_err", 0) or 0)
             parser_errors += int(item.get("parse_err", 0) or 0)
@@ -459,7 +479,9 @@ def evaluate_endurance_events(
     utask_stats_seen = False
     max_utask_deadline_misses = 0
     rf_owners_seen: list[str] = []
-    ustatus_faults = 0
+    fault_count_samples: list[int] = []
+    uart_overflow_samples: list[int] = []
+    uptime_ms_samples: list[int] = []
 
     utx_statuses: list[tuple[dict[str, Any], str]] = []
     utx_arm_ok_count = 0
@@ -518,6 +540,8 @@ def evaluate_endurance_events(
                 fw_versions.add(str(fields["fw"]))
             if fields.get("profile"):
                 profiles.add(str(fields["profile"]))
+            if fields.get("uptime_ms") is not None:
+                uptime_ms_samples.append(int(fields["uptime_ms"]))
 
         elif cmd == "UMEM":
             if fields.get("heap_int_free") is not None:
@@ -537,20 +561,23 @@ def evaluate_endurance_events(
             owner = str(fields.get("owner", fields.get("rf_owner", "")))
             if owner:
                 rf_owners_seen.append(owner)
-            ustatus_faults = max(ustatus_faults, int(fields.get("fault_count", 0) or 0))
+            if fields.get("uptime_ms") is not None:
+                uptime_ms_samples.append(int(fields["uptime_ms"]))
+            if fields.get("fault_count") is not None:
+                fault_count_samples.append(int(fields["fault_count"]))
             if fields.get("obs_drops") is not None:
                 obs_drops_total = max(obs_drops_total, int(fields["obs_drops"]))
             if fields.get("uart_overflows") is not None:
-                uart_drops = max(uart_drops, int(fields["uart_overflows"]))
-            if fields.get("uart_drops") is not None:
-                uart_drops = max(uart_drops, int(fields["uart_drops"]))
+                uart_overflow_samples.append(int(fields["uart_overflows"]))
+            elif fields.get("uart_drops") is not None:
+                uart_overflow_samples.append(int(fields["uart_drops"]))
             if fields.get("uart_crc_err") is not None:
                 uart_crc_errors = max(uart_crc_errors, int(fields["uart_crc_err"]))
             if fields.get("uart_seq_err") is not None:
                 uart_seq_errors = max(uart_seq_errors, int(fields["uart_seq_err"]))
 
         elif cmd == "UART_HEALTH":
-            uart_drops += int(fields.get("uart_drops", fields.get("drops", 0)) or 0)
+            host_uart_drops += int(fields.get("uart_drops", fields.get("drops", 0)) or 0)
             uart_crc_errors += int(fields.get("crc_err", fields.get("uart_crc_err", 0)) or 0)
             uart_seq_errors += int(fields.get("seq_err", fields.get("uart_seq_err", 0)) or 0)
             parser_errors += int(fields.get("parser_errors", 0) or 0)
@@ -724,6 +751,28 @@ def evaluate_endurance_events(
     final_rf_owner = rf_owners_seen[-1] if rf_owners_seen else "unknown"
     final_tx_armed = utx_statuses[-1][0].get("armed") if utx_statuses else None
 
+    # Pre-soak baseline & in-soak counter deltas (raw start/end preserved honestly).
+    fault_count_start = fault_count_samples[0] if fault_count_samples else None
+    fault_count_end = fault_count_samples[-1] if fault_count_samples else None
+    fault_count_delta = _counter_in_soak_delta(fault_count_samples)
+
+    uart_overflows_start = uart_overflow_samples[0] if uart_overflow_samples else None
+    uart_overflows_end = uart_overflow_samples[-1] if uart_overflow_samples else None
+    uart_overflows_delta = _counter_in_soak_delta(uart_overflow_samples)
+    uart_drops = host_uart_drops + uart_overflows_delta
+
+    uptime_ms_start = uptime_ms_samples[0] if uptime_ms_samples else None
+    uptime_ms_end = uptime_ms_samples[-1] if uptime_ms_samples else None
+    if uptime_ms_start is None:
+        heap_int_min_session_kind = "unknown"
+        heap_int_min_fresh_boot: bool | None = None
+    elif uptime_ms_start <= FRESH_BOOT_UPTIME_THRESHOLD_MS:
+        heap_int_min_session_kind = "fresh_boot"
+        heap_int_min_fresh_boot = True
+    else:
+        heap_int_min_session_kind = "inherited_boot_session"
+        heap_int_min_fresh_boot = False
+
     # Common RC3 / TX-E checks
     _check(
         ev,
@@ -804,8 +853,15 @@ def evaluate_endurance_events(
     _check(
         ev,
         "zero_transport_errors",
-        uart_drops == 0 and uart_crc_errors == 0 and uart_seq_errors == 0 and parser_errors == 0,
-        f"uart_drops={uart_drops} crc_err={uart_crc_errors} seq_err={uart_seq_errors} parser_err={parser_errors}",
+        uart_drops == 0
+        and uart_overflows_delta == 0
+        and uart_crc_errors == 0
+        and uart_seq_errors == 0
+        and parser_errors == 0,
+        f"uart_drops={uart_drops} (overflows_start={uart_overflows_start}, "
+        f"overflows_end={uart_overflows_end}, overflows_delta={uart_overflows_delta}, "
+        f"host_drops={host_uart_drops}) crc_err={uart_crc_errors} "
+        f"seq_err={uart_seq_errors} parser_err={parser_errors}",
     )
     if max_deadline_misses is not None:
         _check(
@@ -817,8 +873,9 @@ def evaluate_endurance_events(
     _check(
         ev,
         "rf_owner_idle_and_zero_faults",
-        rf_owner_always_idle and ustatus_faults == 0,
-        f"final_owner={final_rf_owner} all_idle={rf_owner_always_idle} faults={ustatus_faults}",
+        rf_owner_always_idle and fault_count_delta == 0,
+        f"final_owner={final_rf_owner} all_idle={rf_owner_always_idle} "
+        f"fault_count_delta={fault_count_delta} (start={fault_count_start}, end={fault_count_end})",
     )
     _check(
         ev,
@@ -959,6 +1016,10 @@ def evaluate_endurance_events(
         "wifi_peer_bidi_passes": wifi_peer_bidi_passes,
         "usched_steps_total": usched_steps_total,
         "boot_ids": sorted(boot_ids),
+        "uptime_ms_start": uptime_ms_start,
+        "uptime_ms_end": uptime_ms_end,
+        "heap_int_min_session_kind": heap_int_min_session_kind,
+        "heap_int_min_fresh_boot": heap_int_min_fresh_boot,
         "heap_baseline": heap_baseline,
         "heap_end": heap_frees[-1] if heap_frees else None,
         "heap_steady_mean": heap_steady_mean,
@@ -973,12 +1034,19 @@ def evaluate_endurance_events(
         "obs_drops_total": obs_drops_total,
         "deadline_misses_total": deadline_misses_total,
         "uart_drops": uart_drops,
+        "host_uart_drops": host_uart_drops,
+        "uart_overflows_start": uart_overflows_start,
+        "uart_overflows_end": uart_overflows_end,
+        "uart_overflows_delta": uart_overflows_delta,
         "uart_crc_errors": uart_crc_errors,
         "uart_seq_errors": uart_seq_errors,
         "parser_errors": parser_errors,
         "rf_owner_final": final_rf_owner,
         "rf_owner_always_idle": rf_owner_always_idle,
-        "ustatus_faults": ustatus_faults,
+        "ustatus_faults": fault_count_delta,
+        "fault_count_start": fault_count_start,
+        "fault_count_end": fault_count_end,
+        "fault_count_delta": fault_count_delta,
         "final_tx_armed": final_tx_armed,
         "post_tx_csi_verified_count": post_tx_csi_verified_count,
     }
@@ -1029,14 +1097,16 @@ def render_markdown_report(ev: EnduranceEvaluation) -> str:
             f"| Actual Cross-Service Transitions | `{m.get('actual_cross_service_transitions')}` | `>= 100` (valid acquire/stop/release only) |",
             f"| Valid Operations / Repeats / Rejections / Retries | `{m.get('valid_operations')} / {m.get('same_service_repeats')} / {m.get('rejected_operations')} / {m.get('retries')}` | counted separately |",
             f"| Completed Cycles | `{m.get('completed_cycles')}` | tracked separately from transitions |",
-            f"| Min Internal Free Heap Floor | `{m.get('heap_int_min_floor')} B` | `>= 60000 B` (hard gate) |",
+            f"| Min Internal Free Heap Floor | `{m.get('heap_int_min_floor')} B` (`{m.get('heap_int_min_session_kind')}`, `uptime_ms_start={m.get('uptime_ms_start')}`) | `>= 60000 B` (hard gate) |",
             f"| Steady Heap (baseline -> end, delta) | `{m.get('heap_baseline')} -> {m.get('heap_end')} ({m.get('heap_net_delta')} B)` | bounded |",
             f"| Largest Internal Free Block Min | `{m.get('heap_int_largest_min')} B` | `> 0` |",
             f"| Stack HWM Min | `{m.get('stack_hwm_min')} B` | `>= 512 B` |",
             f"| BSS / IRAM Margin Min | `{m.get('bss_margin_min')} / {m.get('iram_margin_min')} B` | `> 0` |",
             f"| Guard Failures / CSI Ramps | `{m.get('guard_failures')} / {m.get('ramp_hits_total')}` | `0 / 0` |",
             f"| Obs Ring Drops / Deadline Misses | `{m.get('obs_drops_total')} / {m.get('deadline_misses_total')}` | `0` obs drops |",
-            f"| UART Drops / CRC / Seq / Parse Errors | `{m.get('uart_drops')} / {m.get('uart_crc_errors')} / {m.get('uart_seq_errors')} / {m.get('parser_errors')}` | all `0` |",
+            f"| Fault Count (start -> end, in-soak delta) | `{m.get('fault_count_start')} -> {m.get('fault_count_end')} (delta={m.get('fault_count_delta')})` | `delta == 0` |",
+            f"| UART Overflows (start -> end, in-soak delta) | `{m.get('uart_overflows_start')} -> {m.get('uart_overflows_end')} (delta={m.get('uart_overflows_delta')})` | `delta == 0` |",
+            f"| UART Drops (in-soak) / CRC / Seq / Parse Errors | `{m.get('uart_drops')} / {m.get('uart_crc_errors')} / {m.get('uart_seq_errors')} / {m.get('parser_errors')}` | all `0` |",
             f"| TX Always Disarmed / Admitted TX Ops (Wi-Fi / BLE / SDR) | `{m.get('tx_always_disarmed')}` / `{m.get('wifi_tx_ops_admitted')} / {m.get('ble_tx_ops_admitted')} / {m.get('sdr_tx_admitted')}` | mode-enforced |",
             f"| Final RF Owner / Final TX Armed | `{m.get('rf_owner_final')}` / `{m.get('final_tx_armed')}` | `IDLE` / `0` |",
             "",
@@ -1090,6 +1160,70 @@ def _send_cmd(
     return lines
 
 
+def _drain_and_probe_serial(
+    ser: Any,
+    *,
+    drain_wait_s: float = DEFAULT_BRIDGE_DRAIN_WAIT_S,
+    probe_timeout_s: float = 1.5,
+    uinfo_retries: int = 1,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    io_clock_fn: Callable[[], float] = time.monotonic,
+    settle_s: float = 0.02,
+) -> dict[str, Any]:
+    """Flush input, send benign \\r\\n, wait 150 ms, drain bridge junk, and probe UINFO."""
+    try:
+        ser.reset_input_buffer()
+    except Exception:
+        pass
+    try:
+        ser.write(b"\r\n")
+        ser.flush()
+    except Exception:
+        pass
+    if drain_wait_s > 0.0:
+        sleep_fn(drain_wait_s)
+
+    drained_lines: list[str] = []
+    drain_deadline = io_clock_fn() + max(0.05, drain_wait_s)
+    for _ in range(64):
+        try:
+            raw = ser.readline()
+        except Exception:
+            break
+        if not raw:
+            break
+        text = raw.decode("utf-8", errors="replace").strip()
+        if text:
+            drained_lines.append(redact_text(text))
+        if io_clock_fn() >= drain_deadline:
+            break
+
+    max_attempts = max(1, 1 + int(uinfo_retries))
+    uinfo_ok = False
+    attempts_used = 0
+    for attempt in range(1, max_attempts + 1):
+        attempts_used = attempt
+        got = _send_cmd(
+            ser,
+            "UINFO",
+            probe_timeout_s,
+            ("UINFO",),
+            io_clock_fn=io_clock_fn,
+            settle_s=settle_s,
+        )
+        if any(line.startswith("UINFO ") or line == "UINFO" for line in got):
+            uinfo_ok = True
+            break
+        if attempt < max_attempts and drain_wait_s > 0.0:
+            sleep_fn(min(0.05, drain_wait_s))
+
+    return {
+        "uinfo_ok": uinfo_ok,
+        "uinfo_attempts": attempts_used,
+        "drained_lines_count": len(drained_lines),
+    }
+
+
 def run_endurance_on_serial(
     ser: Any,
     *,
@@ -1105,6 +1239,8 @@ def run_endurance_on_serial(
     wifi_ap_pass: str = "LabTest1234",
     wifi_ap_ch: int = 11,
     clock_fn: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] | None = None,
+    bridge_drain_wait_s: float = DEFAULT_BRIDGE_DRAIN_WAIT_S,
     max_cycles: int | None = None,
 ) -> EnduranceEvaluation:
     """Execute a passive or mixed endurance run against an open serial/mock-serial object."""
@@ -1115,6 +1251,18 @@ def run_endurance_on_serial(
     raw_path = out_dir / "endurance_raw.jsonl"
     summary_path = out_dir / "endurance_summary.json"
     report_path = out_dir / "endurance_report.md"
+
+    eff_sleep = sleep_fn if sleep_fn is not None else (time.sleep if clock_fn is time.monotonic else (lambda _s: None))
+    eff_settle = 0.02 if clock_fn is time.monotonic else 0.0
+    eff_probe_timeout = 1.5 if clock_fn is time.monotonic else 0.05
+    bridge_init = _drain_and_probe_serial(
+        ser,
+        drain_wait_s=bridge_drain_wait_s,
+        probe_timeout_s=eff_probe_timeout,
+        uinfo_retries=1,
+        sleep_fn=eff_sleep,
+        settle_s=eff_settle,
+    )
 
     t_start = clock_fn()
     seq = 0
@@ -1129,7 +1277,7 @@ def run_endurance_on_serial(
     def _exec(fh: Any, cmd: str, tout: float, phase: str, expect: tuple[str, ...]) -> list[str]:
         nonlocal seq
         seq += 1
-        got = _send_cmd(ser, cmd, tout, expect, settle_s=0.0 if clock_fn is not time.monotonic else 0.02)
+        got = _send_cmd(ser, cmd, tout, expect, settle_s=eff_settle)
         _emit(
             fh,
             {
@@ -1163,6 +1311,9 @@ def run_endurance_on_serial(
                 "target_duration_s": duration_s,
                 "min_transitions": min_transitions,
                 "git_commit": git_commit,
+                "bridge_uinfo_ok": bridge_init["uinfo_ok"],
+                "bridge_uinfo_attempts": bridge_init["uinfo_attempts"],
+                "bridge_drained_lines": bridge_init["drained_lines_count"],
             },
         )
 
@@ -1188,7 +1339,8 @@ def run_endurance_on_serial(
                     for cmd, tout, phase in MIXED_PASSIVE_COMMANDS:
                         _exec(fh, cmd, tout, phase, (cmd.split()[0],))
                     # 2. Bounded low-power BLE lab TX task
-                    _exec(fh, "UTX_ARM confirm=1 scope=ble_gatt ms=10000", 1.5, "mixed_tx", ("UTX_ARM",))
+                    ble_arm_ms = 45000 if ble_peer_hook is not None else 10000
+                    _exec(fh, f"UTX_ARM confirm=1 scope=ble_gatt ms={ble_arm_ms}", 1.5, "mixed_tx", ("UTX_ARM",))
                     if ble_peer_hook is not None:
                         peer_out_b: list[str] = []
 
@@ -1198,9 +1350,9 @@ def run_endurance_on_serial(
                         tb = threading.Thread(target=_ble_worker, daemon=True)
                         tb.start()
                         try:
-                            _exec(fh, "UBLE_GATT_SRV ms=4000 auth=enc", 6.0, "mixed_tx", ("UBLE_GATT_SRV",))
+                            _exec(fh, "UBLE_GATT_SRV auth=enc ms=30000", 35.0, "mixed_tx", ("UBLE_GATT_SRV",))
                         finally:
-                            tb.join(timeout=8.0)
+                            tb.join(timeout=40.0)
                         for pl in peer_out_b:
                             seq += 1
                             _emit(
@@ -1335,6 +1487,20 @@ def _default_wifi_peer_hook(host: str, port: int, proto: str) -> Callable[[], st
     return _run
 
 
+def _open_serial_with_retry(port: str, baud: int, timeout: float = 0.25) -> Any:
+    import serial  # type: ignore[import-untyped]
+
+    last_exc: Exception | None = None
+    for _ in range(10):
+        try:
+            return serial.Serial(port, baud, timeout=timeout)
+        except Exception as exc:  # pragma: no cover - Windows CDC1 settle
+            last_exc = exc
+            time.sleep(0.25)
+    assert last_exc is not None
+    raise last_exc
+
+
 def run_live_endurance(
     *,
     port: str | None,
@@ -1350,11 +1516,9 @@ def run_live_endurance(
     wifi_peer_hook: Callable[[], str] | None = None,
 ) -> EnduranceEvaluation:
     """Open direct S3 serial or Flipper dual-CDC bridge and run endurance."""
-    import serial  # type: ignore[import-untyped]
-
     if direct_port:
-        with serial.Serial(direct_port, baud, timeout=0.25) as ser:
-            ser.reset_input_buffer()
+        ser = _open_serial_with_retry(direct_port, baud, timeout=0.25)
+        try:
             return run_endurance_on_serial(
                 ser,
                 mode=mode,
@@ -1366,6 +1530,8 @@ def run_live_endurance(
                 ble_peer_hook=ble_peer_hook,
                 wifi_peer_hook=wifi_peer_hook,
             )
+        finally:
+            ser.close()
 
     import flash_s3_via_flipper as fs3  # noqa: E402
 
@@ -1377,8 +1543,9 @@ def run_live_endurance(
         fs3._safe_stop_storage(st)
         st = None
         cdc1 = fs3.wait_for_cdc1(timeout_s=12.0)
-        with serial.Serial(cdc1, baud, timeout=0.25) as ser:
-            ser.reset_input_buffer()
+        time.sleep(0.5)
+        ser = _open_serial_with_retry(cdc1, baud, timeout=0.25)
+        try:
             return run_endurance_on_serial(
                 ser,
                 mode=mode,
@@ -1390,6 +1557,8 @@ def run_live_endurance(
                 ble_peer_hook=ble_peer_hook,
                 wifi_peer_hook=wifi_peer_hook,
             )
+        finally:
+            ser.close()
     finally:
         if opened:
             try:
