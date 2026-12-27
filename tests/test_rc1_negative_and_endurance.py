@@ -1,0 +1,635 @@
+"""Offline fake-radio negative tests, BLE/Wi-Fi peer driver tests, and RC1 endurance grader tests."""
+
+from __future__ import annotations
+
+import json
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "tools"
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+import ble_gatt_peer_test as ble_peer  # noqa: E402
+import run_rc1_endurance as endur  # noqa: E402
+import test_rc1_tx_suite as rc1  # noqa: E402
+import wifi_softap_peer_test as wifi_peer  # noqa: E402
+
+
+class _VirtualClock:
+    def __init__(self, step_s: float = 15.0) -> None:
+        self.now = 0.0
+        self.step_s = step_s
+
+    def __call__(self) -> float:
+        val = self.now
+        self.now += self.step_s
+        return val
+
+
+class TestFakeRadioNegativeSuite(unittest.TestCase):
+    """TX-A/B/C/D/F negative verification using stateful FakeRadioSerial."""
+
+    def _run_base_sim(self, sim: rc1.FakeRadioSerial, *, extra_cmds: list[str] | None = None, **eval_kw: object) -> rc1.Rc1Evaluation:
+        lines: list[str] = []
+        rc1._run_live_commands(sim, lines, include_negative_suite=True, expected_profile=sim.profile if sim.profile == "rx_only" else "public_unified")
+        for cmd in extra_cmds or []:
+            rc1._send_and_collect(sim, cmd, 0.2, lines, settle_s=0.01)
+        return rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines), **eval_kw)
+
+    def test_full_negative_suite_with_power_fault_and_mid_op_expiry(self) -> None:
+        sim = rc1.FakeRadioSerial(profile="public_unified", ble_peer_connected=True, wifi_peer_connected=True, espnow_peer_ack=True)
+        lines: list[str] = []
+        rc1._run_live_commands(sim, lines, include_negative_suite=True)
+
+        # Inject simulated power-set failure fail-closed abort on UWIFI_AP
+        sim.inject_power_fail_on.add("UWIFI_AP")
+        rc1._send_and_collect(sim, "UTX_ARM scope=wifi_ap ms=10000 confirm=1", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "UWIFI_AP ssid=FG-LAB-AP pass=LabTest1234 ch=11 ms=2000", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "UTX_STATUS", 0.2, lines, settle_s=0.01)
+        sim.inject_power_fail_on.clear()
+
+        # Inject mid-operation lease expiry stop on UBLE_GATT_SRV
+        sim.inject_mid_op_expiry_on.add("UBLE_GATT_SRV")
+        rc1._send_and_collect(sim, "UTX_ARM scope=ble_gatt ms=2000 confirm=1", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "UBLE_GATT_SRV ms=4000 auth=enc", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "UTX_STATUS", 0.2, lines, settle_s=0.01)
+        sim.inject_mid_op_expiry_on.clear()
+
+        # Inject explicit STOP cancel check and post-error passive restoration + calibrated RF meter proof
+        rc1._send_and_collect(sim, "UTX_ARM scope=ble_adv ms=5000 confirm=1", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "STOP", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "fgcap", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "UCSI channel=6 ms=1000", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "USTATUS", 0.2, lines, settle_s=0.01)
+        rc1._send_and_collect(sim, "UTX_STATUS", 0.2, lines, settle_s=0.01)
+        lines.append("  < RF_METER_CHECK calibrated=1 within_cap=1 stop_verified=1 peak_dbm=1.8")
+
+        ev = rc1.evaluate_rc1_session(
+            rc1.parse_rc1_transcript(lines),
+            require_negative_suite=True,
+            require_ble_peer=True,
+            require_wifi_peer=True,
+            require_espnow_peer=True,
+            require_calibrated_rf=True,
+        )
+        self.assertTrue(ev.passed, ev.failures)
+        self.assertTrue(ev.release_qualified, ev.qualifications)
+        self.assertTrue(ev.checks["wrong_scope_rejected"])
+        self.assertTrue(ev.checks["fgcap_public_unified"])
+        self.assertTrue(ev.checks["power_out_of_cap_wifi_and_ble_rejected"])
+        self.assertTrue(ev.checks["power_set_failure_fail_closed"])
+        self.assertTrue(ev.checks["mid_op_expiry_or_cancel_stop"])
+        self.assertTrue(ev.checks["post_tx_passive_restore"])
+        self.assertEqual(ev.qualifications["tx_d_ble_gatt_bidi"]["status"], rc1.QUAL_PASS)
+        self.assertEqual(ev.qualifications["tx_c_wifi_bidi"]["status"], rc1.QUAL_PASS)
+        self.assertEqual(ev.qualifications["tx_f_espnow_bidi"]["status"], rc1.QUAL_PASS)
+        self.assertEqual(ev.qualifications["tx_b_calibrated_rf_power"]["status"], rc1.QUAL_PASS)
+
+    def test_wrong_scope_leak_fails_strictly(self) -> None:
+        lines = [
+            "UINFO fw=unified-rc1-1 profile=public_unified rx_only=0 lab_tx=1 sdr_tx=0 auto_tx=0",
+            "UTX_STATUS armed=0 scope=none rf_owner=IDLE",
+            "USDR_TX ok=0 step=build_disabled stop_reason=build_disabled rf_owner=IDLE tx_armed=0 err=262",
+            "UTX_POWER_SELFTEST ok=1",
+            "UTX_POWER wifi_req_qdbm=8 ble_req_dbm=-9 sdr_calibrated=0",
+            "UTX_POWER_SET ok=0 step=wifi_range",
+            "UWIFI_TX_SELFTEST ok=1",
+            "UBLE_GATT_SELFTEST ok=1",
+            "UWIFI_ACTIVE ok=0 step=tx_gate err=259",
+            "UBLE_ADV ok=0 step=tx_gate err=259",
+            "UBLE_GATT_SRV ok=0 step=tx_gate err=259",
+            "UWIFI_AP ok=0 step=tx_gate err=259",
+            "UESPNOW ok=0 step=tx_gate err=259",
+            "UTX_ARM ok=1 scope=ble_gatt ms=10000",
+            # Buggy firmware admits UWIFI_AP while armed only for ble_gatt!
+            "UWIFI_AP ok=1 ch=11 tx_pwr_qdbm=8 guard_ok=1",
+            "UBLE_GATT_SRV ok=1 connected=0 ble_pwr_dbm=-9 guard_ok=1",
+            "UTX_DISARM ok=1 rf_owner=IDLE tx_armed=0",
+            "UTX_ARM ok=1 scope=espnow ms=10000",
+            "UESPNOW ok=1 ch=11 sent=5 req=5 guard_ok=1",
+            "UTX_DISARM ok=1 rf_owner=IDLE tx_armed=0",
+            "UCSI ok=1 ramp_detected=0 guard_ok=1",
+            "UTX_STATUS armed=0 scope=none rf_owner=IDLE",
+        ]
+        ev = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines))
+        self.assertFalse(ev.passed)
+        self.assertFalse(ev.checks["wrong_scope_rejected"])
+        self.assertEqual(ev.summary["negative_checks"]["wrong_scope_leaks"], 1)
+
+    def test_power_fail_not_fail_closed_fails(self) -> None:
+        lines = [
+            "UINFO fw=unified-rc1-1 profile=public_unified rx_only=0 lab_tx=1 sdr_tx=0 auto_tx=0",
+            "UTX_STATUS armed=0 scope=none rf_owner=IDLE",
+            "USDR_TX ok=0 step=build_disabled stop_reason=build_disabled",
+            "UTX_POWER_SELFTEST ok=1",
+            "UTX_POWER wifi_req_qdbm=8 ble_req_dbm=-9 sdr_calibrated=0",
+            "UTX_POWER_SET ok=0 step=wifi_range",
+            "UWIFI_TX_SELFTEST ok=1",
+            "UBLE_GATT_SELFTEST ok=1",
+            "UWIFI_ACTIVE ok=0 step=tx_gate err=259",
+            "UBLE_ADV ok=0 step=tx_gate err=259",
+            "UBLE_GATT_SRV ok=0 step=tx_gate err=259",
+            "UWIFI_AP ok=0 step=tx_gate err=259",
+            "UESPNOW ok=0 step=tx_gate err=259",
+            "UTX_ARM ok=1 scope=ble_gatt ms=10000",
+            # Buggy firmware logs tx_power_fault but keeps tx_armed=1 and rf_owner=BLE_RX!
+            "UBLE_GATT_SRV ok=0 step=tx_power stop_reason=tx_power_fault rf_owner=BLE_RX tx_armed=1 err=-1",
+            "UTX_STATUS armed=1 scope=ble_gatt rf_owner=BLE_RX",
+            "UTX_DISARM ok=1 rf_owner=IDLE tx_armed=0",
+            "UCSI ok=1 ramp_detected=0 guard_ok=1",
+            "UTX_STATUS armed=0 scope=none rf_owner=IDLE",
+        ]
+        ev = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines))
+        self.assertFalse(ev.passed)
+        self.assertFalse(ev.checks["power_set_failure_fail_closed"])
+
+    def test_unauthenticated_ble_leak_fails_strictly(self) -> None:
+        sim = rc1.FakeRadioSerial(profile="public_unified", ble_peer_connected=True, inject_unauth_ble_leak=True)
+        ev = self._run_base_sim(sim)
+        self.assertFalse(ev.passed)
+        self.assertEqual(ev.qualifications["tx_d_ble_gatt_bidi"]["status"], rc1.QUAL_FAIL)
+        self.assertFalse(ev.checks["ble_gatt_peer_security_and_bidi"])
+
+    def test_rx_only_profile_fail_closed_and_wrong_profile_rejection(self) -> None:
+        rx_sim = rc1.FakeRadioSerial(profile="rx_only")
+        lines: list[str] = []
+        rc1._run_live_commands(rx_sim, lines, expected_profile="rx_only")
+        recs = rc1.parse_rc1_transcript(lines)
+
+        ev_rx = rc1.evaluate_rc1_session(recs, expected_profile="rx_only")
+        self.assertTrue(ev_rx.passed, ev_rx.failures)
+        self.assertEqual(ev_rx.summary["tx_admitted_count"], 0)
+        self.assertGreaterEqual(ev_rx.summary["tx_rejected_count"], 6)
+
+        # Grading an rx_only transcript against public_unified must FAIL fail-closed.
+        ev_wrong = rc1.evaluate_rc1_session(recs, expected_profile="public_unified")
+        self.assertFalse(ev_wrong.passed)
+        self.assertFalse(ev_wrong.checks["uinfo_public_unified"])
+
+    def test_post_error_csi_ramp_or_stuck_rf_owner_fails(self) -> None:
+        sim_ramp = rc1.FakeRadioSerial(profile="public_unified", inject_csi_ramp=True)
+        ev = self._run_base_sim(sim_ramp)
+        self.assertFalse(ev.passed)
+        self.assertFalse(ev.checks["post_tx_passive_restore"])
+
+        sim_stuck = rc1.FakeRadioSerial(profile="public_unified")
+        lines: list[str] = []
+        rc1._run_live_commands(sim_stuck, lines)
+        lines = [l.replace("owner=IDLE", "owner=WIFI_RX") for l in lines]
+        ev2 = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines))
+        self.assertFalse(ev2.passed)
+        self.assertFalse(ev2.checks["post_tx_passive_restore"])
+
+
+class TestBleGattPeerDriver(unittest.TestCase):
+    """Unit tests for tools/ble_gatt_peer_test.py using MockBleAdapter."""
+
+    def test_passing_auth_roundtrip_and_no_mac_leak(self) -> None:
+        adapter = ble_peer.MockBleAdapter(address="02:11:22:33:44:55")
+        rep = ble_peer.run_ble_gatt_peer_test_sync(
+            adapter,
+            rounds=3,
+            check_stop_rescan=True,
+            on_stop_server=adapter.stop_advertising,
+        )
+        self.assertEqual(rep.status, ble_peer.STATUS_PASS)
+        self.assertTrue(rep.passed, rep.failures)
+        self.assertTrue(rep.bidirectional_verified)
+        self.assertTrue(rep.unauth_read_rejected)
+        self.assertTrue(rep.unauth_write_rejected)
+        self.assertTrue(rep.authenticated)
+        self.assertEqual(rep.writes_ok, 3)
+        self.assertEqual(rep.reads_ok, 3)
+        self.assertEqual(rep.notifies_ok, 3)
+        self.assertEqual(rep.integrity_errors, 0)
+        self.assertTrue(rep.clean_disconnect)
+        self.assertTrue(rep.rf_stopped_confirmed)
+        self.assertGreaterEqual(adapter.unauth_rejects, 2)
+
+        blob = json.dumps(rep.__dict__) + rep.to_transcript_line()
+        self.assertNotIn("02:11:22:33:44:55", blob)
+
+    def test_unauthenticated_access_allowed_fails_security_gate(self) -> None:
+        adapter = ble_peer.MockBleAdapter(require_auth=False)
+        rep = ble_peer.run_ble_gatt_peer_test_sync(adapter, rounds=2, check_stop_rescan=False)
+        self.assertEqual(rep.status, ble_peer.STATUS_FAIL)
+        self.assertFalse(rep.passed)
+        self.assertFalse(rep.bidirectional_verified)
+        self.assertFalse(rep.unauth_read_rejected)
+        self.assertFalse(rep.unauth_write_rejected)
+
+    def test_corrupt_echo_dropped_notify_pair_fail_and_sticky_adv_fail(self) -> None:
+        rep_corrupt = ble_peer.run_ble_gatt_peer_test_sync(
+            ble_peer.MockBleAdapter(corrupt_echo=True), rounds=2, check_stop_rescan=False
+        )
+        self.assertFalse(rep_corrupt.passed)
+        self.assertGreater(rep_corrupt.integrity_errors, 0)
+
+        rep_drop = ble_peer.run_ble_gatt_peer_test_sync(
+            ble_peer.MockBleAdapter(drop_notify=True), rounds=1, notify_timeout_s=0.05, check_stop_rescan=False
+        )
+        self.assertFalse(rep_drop.passed)
+        self.assertEqual(rep_drop.notifies_ok, 0)
+
+        rep_pair = ble_peer.run_ble_gatt_peer_test_sync(
+            ble_peer.MockBleAdapter(fail_pair=True), rounds=1, check_stop_rescan=False
+        )
+        self.assertFalse(rep_pair.passed)
+        self.assertFalse(rep_pair.authenticated)
+
+        sticky = ble_peer.MockBleAdapter(sticky_advertising=True)
+        rep_sticky = ble_peer.run_ble_gatt_peer_test_sync(
+            sticky, rounds=1, check_stop_rescan=True, on_stop_server=sticky.stop_advertising
+        )
+        self.assertFalse(rep_sticky.passed)
+        self.assertFalse(rep_sticky.rf_stopped_confirmed)
+
+    def test_peer_absent_fgnack_and_missing_bleak_status(self) -> None:
+        rep_none = ble_peer.run_ble_gatt_peer_test_sync(
+            ble_peer.MockBleAdapter(advertising=False), rounds=1
+        )
+        self.assertEqual(rep_none.status, ble_peer.STATUS_BLOCKED_NO_PEER)
+        self.assertFalse(rep_none.passed)
+
+        sent = ble_peer.build_echo_payload(1, nonce="t")
+        ok, why = ble_peer.verify_echo_payload(sent, b"FGNACK seq=1 err=crc")
+        self.assertFalse(ok)
+        self.assertIn("server_nack", why)
+
+        with mock.patch.object(ble_peer, "check_bleak_available", return_value=(False, "bleak missing")):
+            rep_dep = ble_peer.run_live_ble_peer_test(rounds=2)
+            self.assertEqual(rep_dep.status, ble_peer.STATUS_BLOCKED_NO_DEPENDENCY)
+            self.assertFalse(rep_dep.passed)
+
+
+class TestWifiSoftapPeerDriver(unittest.TestCase):
+    """Unit tests for tools/wifi_softap_peer_test.py (loopback & mock sockets)."""
+
+    def test_real_loopback_udp_and_tcp_fgecho_with_stop_verification(self) -> None:
+        for proto in ("udp", "tcp"):
+            with wifi_peer.LocalEchoServer(proto=proto) as srv:
+                rep = wifi_peer.run_wifi_client_exchange(
+                    host=srv.host,
+                    port=srv.port,
+                    proto=proto,
+                    packets=5,
+                    verify_stop=True,
+                    on_stop_server=srv.stop,
+                )
+                self.assertEqual(rep.status, wifi_peer.STATUS_PASS, rep.failures)
+                self.assertTrue(rep.bidirectional_verified)
+                self.assertEqual(rep.packets_tx, 5)
+                self.assertEqual(rep.packets_rx, 5)
+                self.assertEqual(rep.integrity_errors, 0)
+                self.assertTrue(rep.clean_disconnect)
+                self.assertTrue(rep.endpoint_stopped_confirmed)
+                self.assertIn("WIFI_PEER_CHECK status=PASS", rep.to_transcript_line())
+
+    def test_corrupt_loopback_server_fails_integrity(self) -> None:
+        with wifi_peer.LocalEchoServer(proto="udp", corrupt=True) as srv:
+            rep = wifi_peer.run_wifi_client_exchange(host=srv.host, port=srv.port, proto="udp", packets=3)
+            self.assertEqual(rep.status, wifi_peer.STATUS_FAIL)
+            self.assertFalse(rep.bidirectional_verified)
+            self.assertEqual(rep.integrity_errors, 3)
+
+    def test_sta_peer_echo_server_handles_valid_and_bad_crc(self) -> None:
+        for proto in ("udp", "tcp"):
+            ready = threading.Event()
+            bound_port = [0]
+            result: list[wifi_peer.WifiPeerReport] = []
+
+            def _srv() -> None:
+                rep = wifi_peer.run_sta_peer_echo_server(
+                    bind_host="127.0.0.1",
+                    port=0,
+                    proto=proto,
+                    expected_packets=2,
+                    serve_timeout_s=3.0,
+                    on_ready=lambda p: (bound_port.__setitem__(0, p), ready.set()),
+                )
+                result.append(rep)
+
+            t = threading.Thread(target=_srv, daemon=True)
+            t.start()
+            self.assertTrue(ready.wait(timeout=2.0))
+            cli = wifi_peer.run_wifi_client_exchange(
+                host="127.0.0.1", port=bound_port[0], proto=proto, role="sta-client", packets=2
+            )
+            t.join(timeout=3.0)
+            self.assertTrue(cli.passed, cli.failures)
+            self.assertTrue(result[0].passed, result[0].failures)
+            self.assertTrue(result[0].bidirectional_verified)
+
+        ok, reply, why = wifi_peer.format_fgecho_reply(b"FGECHO seq=7 crc=00000000 data=hello\n", 1)
+        self.assertFalse(ok)
+        self.assertIn(b"FGNACK seq=7 err=crc", reply)
+        self.assertIn("crc_mismatch", why)
+
+    def test_mock_socket_partial_tcp_chunks_and_unreachable_peer(self) -> None:
+        class _ChunkedTcpSock:
+            def __init__(self) -> None:
+                self._buf = bytearray()
+                self.closed = False
+                self.rx_count = 0
+
+            def settimeout(self, _t: float) -> None:
+                pass
+
+            def connect(self, _addr: tuple[str, int]) -> None:
+                pass
+
+            def sendall(self, data: bytes) -> None:
+                self.rx_count += 1
+                _, reply, _ = wifi_peer.format_fgecho_reply(data, self.rx_count)
+                self._buf.extend(reply)
+
+            def recv(self, n: int) -> bytes:
+                # Return 3 bytes at a time to verify partial-read assembly.
+                k = min(3, n, len(self._buf))
+                out = bytes(self._buf[:k])
+                del self._buf[:k]
+                return out
+
+            def shutdown(self, _how: int) -> None:
+                pass
+
+            def close(self) -> None:
+                self.closed = True
+
+        rep = wifi_peer.run_wifi_client_exchange(
+            host="192.168.4.1",
+            port=3333,
+            proto="tcp",
+            packets=3,
+            socket_factory=lambda _f, _t: _ChunkedTcpSock(),
+        )
+        self.assertTrue(rep.passed, rep.failures)
+        self.assertEqual(rep.packets_rx, 3)
+
+        class _RefusedSock:
+            def settimeout(self, _t: float) -> None:
+                pass
+
+            def connect(self, _addr: tuple[str, int]) -> None:
+                raise ConnectionRefusedError("refused")
+
+            def close(self) -> None:
+                pass
+
+        rep_refused = wifi_peer.run_wifi_client_exchange(
+            host="192.168.4.1",
+            port=3333,
+            proto="tcp",
+            packets=2,
+            socket_factory=lambda _f, _t: _RefusedSock(),
+        )
+        self.assertEqual(rep_refused.status, wifi_peer.STATUS_BLOCKED_NO_PEER)
+        self.assertFalse(rep_refused.passed)
+        self.assertEqual(wifi_peer.sanitize_host_for_report("8.8.8.8"), "<redacted_ip>")
+
+
+class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
+    """RC3 / TX-E passive vs mixed endurance runner & strict non-relaxing grader tests."""
+
+    def test_full_60min_passive_endurance_passes_and_never_claims_mixed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "passive_60m"
+            dummy_s3 = Path(tmp) / "Firmware.bin"
+            dummy_s3.write_bytes(b"s3-rc1-1-image")
+            sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=61800)
+            clock = _VirtualClock(step_s=10.0)
+            ev = endur.run_endurance_on_serial(
+                sim,
+                mode="passive",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=out_dir,
+                s3_bin=dummy_s3,
+                clock_fn=clock,
+            )
+            self.assertTrue(ev.passed, ev.failures)
+            self.assertEqual(ev.verdict, "PASS")
+            self.assertEqual(ev.qualification_kind, "PASSIVE_60MIN_QUALIFIED")
+            self.assertTrue(ev.session_complete)
+            self.assertTrue(ev.full_60min_qualified)
+            self.assertFalse(ev.mixed_tx_qualified)
+            self.assertTrue(ev.metrics["tx_always_disarmed"])
+            self.assertEqual(ev.metrics["tx_ops_admitted"], 0)
+            self.assertGreaterEqual(ev.metrics["actual_cross_service_transitions"], 100)
+            self.assertGreaterEqual(ev.metrics["heap_int_min_floor"], 60000)
+
+            self.assertTrue((out_dir / "endurance_raw.jsonl").is_file())
+            self.assertTrue((out_dir / "endurance_summary.json").is_file())
+            self.assertTrue((out_dir / "endurance_report.md").is_file())
+            self.assertIsNotNone(ev.artifacts["raw_jsonl_sha256"])
+            self.assertIsNotNone(ev.artifacts["s3_firmware_sha256"])
+
+            # Refusing to relabel the passive raw JSONL as mixed-TX!
+            events = endur.load_endurance_jsonl(out_dir / "endurance_raw.jsonl")
+            ev_relabel = endur.evaluate_endurance_events(events, mode="mixed", target_duration_s=3600.0, min_transitions=100)
+            self.assertFalse(ev_relabel.passed)
+            self.assertFalse(ev_relabel.checks["mode_matches_recording"])
+            self.assertFalse(ev_relabel.checks["mixed_has_admitted_wifi_tx"])
+            self.assertFalse(ev_relabel.checks["mixed_has_admitted_ble_tx"])
+
+    def test_full_60min_mixed_endurance_with_peer_hooks_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "mixed_60m"
+            sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=61500, ble_peer_connected=True, wifi_peer_connected=True)
+            clock = _VirtualClock(step_s=8.0)
+
+            def _mock_ble() -> str:
+                m = ble_peer.MockBleAdapter()
+                return ble_peer.run_ble_gatt_peer_test_sync(m, rounds=1, check_stop_rescan=False).to_transcript_line()
+
+            def _mock_wifi() -> str:
+                return (
+                    "WIFI_PEER_CHECK status=PASS ok=1 bidi=1 role=softap-client proto=udp "
+                    "connected=1 tx_pkts=3 rx_pkts=3 tx_bytes=120 rx_bytes=120 "
+                    "integrity_ok=1 integrity_errors=0 clean_disconnect=1 stopped=1"
+                )
+
+            ev = endur.run_endurance_on_serial(
+                sim,
+                mode="mixed",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=out_dir,
+                ble_peer_hook=_mock_ble,
+                wifi_peer_hook=_mock_wifi,
+                clock_fn=clock,
+            )
+            self.assertTrue(ev.passed, ev.failures)
+            self.assertEqual(ev.verdict, "PASS")
+            self.assertEqual(ev.qualification_kind, "MIXED_60MIN_QUALIFIED")
+            self.assertTrue(ev.full_60min_qualified)
+            self.assertTrue(ev.mixed_tx_qualified)
+            self.assertGreaterEqual(ev.metrics["actual_cross_service_transitions"], 100)
+            self.assertGreaterEqual(ev.metrics["wifi_tx_ops_admitted"], 1)
+            self.assertGreaterEqual(ev.metrics["ble_tx_ops_admitted"], 1)
+            self.assertEqual(ev.metrics["sdr_tx_admitted"], 0)
+            self.assertGreaterEqual(ev.metrics["ble_peer_bidi_passes"], 1)
+            self.assertGreaterEqual(ev.metrics["wifi_peer_bidi_passes"], 1)
+
+            # Grading a mixed run as passive MUST FAIL!
+            events = endur.load_endurance_jsonl(out_dir / "endurance_raw.jsonl")
+            ev_as_passive = endur.evaluate_endurance_events(events, mode="passive", target_duration_s=3600.0, min_transitions=100)
+            self.assertFalse(ev_as_passive.passed)
+            self.assertFalse(ev_as_passive.checks["tx_always_disarmed"])
+
+            # Verify no passphrases or MACs leaked into raw JSONL or Markdown report
+            raw_text = (out_dir / "endurance_raw.jsonl").read_text(encoding="utf-8")
+            md_text = (out_dir / "endurance_report.md").read_text(encoding="utf-8")
+            self.assertNotIn("LabTest1234", raw_text)
+            self.assertNotIn("FG-LAB-ENDUR", raw_text)
+            self.assertIn("MIXED_60MIN_QUALIFIED", md_text)
+
+    def test_hard_gates_never_relaxed_heap_transitions_repeats_rejections_and_incomplete(self) -> None:
+        # 1. Refusing to relax 60,000 B floor via parameter
+        with self.assertRaises(ValueError):
+            endur.evaluate_endurance_events([], mode="passive", heap_min_floor=59999)
+
+        # 2. Heap floor at 59,999 B MUST FAIL
+        with tempfile.TemporaryDirectory() as tmp:
+            sim_low_heap = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=59999)
+            ev_low = endur.run_endurance_on_serial(
+                sim_low_heap,
+                mode="passive",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=Path(tmp) / "low_heap",
+                clock_fn=_VirtualClock(step_s=15.0),
+            )
+            self.assertFalse(ev_low.passed)
+            self.assertFalse(ev_low.checks["heap_int_min_floor_60k"])
+            self.assertEqual(ev_low.metrics["heap_int_min_floor"], 59999)
+
+        # 3. Same-service repeats, rejections, and retries MUST NOT count as cross-service transitions!
+        events: list[dict[str, object]] = [
+            {"kind": "session_start", "mono_s": 0.0, "mode": "passive", "git_commit": "abc123"},
+            {"kind": "cmd", "mono_s": 1.0, "phase": "passive", "retry": False, "lines": [
+                "UINFO fw=unified-rc1-1 profile=public_unified boot_id=11223344 guard_ok=1",
+                "UMEM iram_margin=99000 bss_margin=56000 heap_int_free=126000 heap_int_min=62000 heap_int_largest=48000 stack_hwm=2048 guard_ok=1",
+                "USTATUS owner=IDLE fault_count=0 uart_overflows=0 obs_drops=0 guard_ok=1",
+                "UTX_STATUS armed=0 scope=none rf_owner=IDLE",
+            ]},
+        ]
+        # 120 same-service UWIFI repeats + 50 rejected UBLE attempts + 30 retries => ONLY 2 real transitions (wifi->sdr->ble)!
+        for i in range(120):
+            events.append({"kind": "cmd", "mono_s": 10.0 + i, "phase": "passive", "retry": (i < 30), "lines": [
+                "UWIFI ok=1 channel=6 ms=200 frames=5 guard_ok=1",
+            ]})
+        for i in range(50):
+            events.append({"kind": "cmd", "mono_s": 200.0 + i, "phase": "passive", "retry": False, "lines": [
+                "UBLE ok=0 guard_ok=1 err=259",
+            ]})
+        events.extend([
+            {"kind": "cmd", "mono_s": 300.0, "phase": "passive", "retry": False, "lines": ["USDR ok=1 freq=2437 samples=4096 guard_ok=1"]},
+            {"kind": "cmd", "mono_s": 310.0, "phase": "passive", "retry": False, "lines": ["UBLE ok=1 ms=300 adv=4 guard_ok=1"]},
+            {"kind": "cmd", "mono_s": 320.0, "phase": "passive", "retry": False, "lines": ["UCSI ok=1 frames=10 ramp_detected=0 guard_ok=1"]},
+            {"kind": "session_end", "mono_s": 3605.0, "elapsed_s": 3605.0, "completed_cycles": 120, "complete": True},
+        ])
+        ev_tr = endur.evaluate_endurance_events(events, mode="passive", target_duration_s=3600.0, min_transitions=100)
+        self.assertFalse(ev_tr.passed)
+        self.assertFalse(ev_tr.checks["cross_service_transitions_met"])
+        self.assertEqual(ev_tr.metrics["actual_cross_service_transitions"], 3)  # wifi->sdr, sdr->ble, ble->csi
+        self.assertEqual(ev_tr.metrics["same_service_repeats"], 119)
+        self.assertEqual(ev_tr.metrics["rejected_operations"], 50)
+        self.assertEqual(ev_tr.metrics["retries"], 30)
+
+        # 4. Missing session_end => INCOMPLETE
+        ev_inc = endur.evaluate_endurance_events(events[:-1], mode="passive", target_duration_s=100.0, min_transitions=1)
+        self.assertFalse(ev_inc.session_complete)
+        self.assertEqual(ev_inc.verdict, "INCOMPLETE")
+        self.assertFalse(ev_inc.passed)
+
+        # 5. Short smoke run passes smoke but NEVER claims 60-min qualification
+        with tempfile.TemporaryDirectory() as tmp:
+            sim_smoke = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=62000)
+            ev_smoke = endur.run_endurance_on_serial(
+                sim_smoke,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=Path(tmp) / "smoke",
+                clock_fn=_VirtualClock(step_s=2.0),
+            )
+            self.assertTrue(ev_smoke.passed, ev_smoke.failures)
+            self.assertEqual(ev_smoke.verdict, "PASS_SMOKE_ONLY")
+            self.assertFalse(ev_smoke.full_60min_qualified)
+
+    def test_reboot_ramp_obs_drop_uart_overflow_and_heap_leak_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Reboot (boot_id changes)
+            sim_rb = rc1.FakeRadioSerial(profile="public_unified", inject_reboot_after_cmds=10)
+            ev_rb = endur.run_endurance_on_serial(
+                sim_rb, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "rb", clock_fn=_VirtualClock(step_s=5.0)
+            )
+            self.assertFalse(ev_rb.passed)
+            self.assertFalse(ev_rb.checks["single_boot_id"])
+
+            # CSI ramp
+            sim_ramp = rc1.FakeRadioSerial(profile="public_unified", inject_csi_ramp=True)
+            ev_ramp = endur.run_endurance_on_serial(
+                sim_ramp, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "ramp", clock_fn=_VirtualClock(step_s=5.0)
+            )
+            self.assertFalse(ev_ramp.passed)
+            self.assertFalse(ev_ramp.checks["zero_csi_ramps"])
+
+            # Observation ring drop
+            sim_obs = rc1.FakeRadioSerial(profile="public_unified", inject_obs_drops=2)
+            ev_obs = endur.run_endurance_on_serial(
+                sim_obs, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "obs", clock_fn=_VirtualClock(step_s=5.0)
+            )
+            self.assertFalse(ev_obs.passed)
+            self.assertFalse(ev_obs.checks["zero_obs_drops"])
+
+            # Heap leak
+            sim_leak = rc1.FakeRadioSerial(profile="public_unified", inject_heap_leak_per_cmd=500)
+            ev_leak = endur.run_endurance_on_serial(
+                sim_leak, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "leak", clock_fn=_VirtualClock(step_s=5.0)
+            )
+            self.assertFalse(ev_leak.passed)
+            self.assertFalse(ev_leak.checks["heap_net_delta_bounded"])
+
+            # UART overflow in offline log
+            raw_lines = (Path(tmp) / "obs" / "endurance_raw.jsonl").read_text(encoding="utf-8")
+            raw_ovf = raw_lines.replace("obs_drops=2", "obs_drops=0").replace("uart_overflows=0", "uart_overflows=3")
+            ovf_path = Path(tmp) / "ovf.jsonl"
+            ovf_path.write_text(raw_ovf, encoding="utf-8")
+            ev_ovf = endur.evaluate_endurance_events(
+                endur.load_endurance_jsonl(ovf_path), mode="passive", target_duration_s=60.0, min_transitions=4
+            )
+            self.assertFalse(ev_ovf.passed)
+            self.assertFalse(ev_ovf.checks["zero_transport_errors"])
+
+            # CLI --mock-serial smoke check for mixed mode with peer hooks
+            cli_out = Path(tmp) / "cli_mixed"
+            rc = endur.main(
+                [
+                    "--mode",
+                    "mixed",
+                    "--mock-serial",
+                    "--ble-peer",
+                    "--wifi-peer",
+                    "--duration-s",
+                    "3600",
+                    "--out-dir",
+                    str(cli_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            cli_summary = json.loads((cli_out / "endurance_summary.json").read_text(encoding="utf-8"))
+            self.assertTrue(cli_summary["mixed_tx_qualified"])
+            self.assertGreaterEqual(cli_summary["metrics"]["actual_cross_service_transitions"], 100)
+
+
+if __name__ == "__main__":
+    unittest.main()
