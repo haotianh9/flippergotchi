@@ -54,9 +54,10 @@ extern void fg_ble_on_sync_cb(void);
 extern void fg_ble_host_task(void *param);
 extern void fg_ble_prepare_sync_sem(void);
 
-#define FG_GATT_ECHO_MAX        64U
-#define FG_GATT_AUTH_TIMEOUT_US 8000000LL
-#define FG_GATT_POLL_STEP_MS    25U
+#define FG_GATT_ECHO_MAX           64U
+#define FG_GATT_AUTH_TIMEOUT_US    8000000LL
+#define FG_GATT_ADV_RESTART_MIN_US 500000LL
+#define FG_GATT_POLL_STEP_MS       25U
 
 /* f9a00001-4647-4c41-4200-000000000001 (little-endian for NimBLE). */
 static const ble_uuid128_t k_svc_uuid =
@@ -72,17 +73,21 @@ static const ble_uuid128_t k_status_uuid =
 typedef struct {
     uint8_t echo_buf[FG_GATT_ECHO_MAX];
     uint16_t echo_len;
-    uint16_t conn_handle;
+    volatile uint16_t conn_handle;
     int8_t status_pwr_dbm;
     bool require_mitm;
     uint32_t passkey;
     volatile bool connected;
+    volatile bool ever_connected;
     volatile bool authenticated;
     volatile bool notify_enabled;
     volatile bool peer_disconnected;
+    volatile bool auth_disconnected;
+    volatile bool restart_adv_pending;
     volatile bool done;
     volatile esp_err_t pwr_err;
     volatile int64_t conn_ts_us;
+    volatile uint32_t conn_rejects_start;
     volatile uint32_t unauth_rejects;
     volatile uint32_t writes;
     volatile uint32_t reads;
@@ -418,8 +423,17 @@ static int srv_gap_event_cb(struct ble_gap_event *event, void *arg)
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
+            if (srv->done) {
+                (void)ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                return 0;
+            }
             srv->conn_handle = event->connect.conn_handle;
             srv->connected = true;
+            srv->ever_connected = true;
+            srv->authenticated = false;
+            srv->notify_enabled = false;
+            srv->restart_adv_pending = false;
+            srv->conn_rejects_start = srv->unauth_rejects;
             srv->conn_ts_us = esp_timer_get_time();
 
             /* Fail-closed connection TX power enforcement: never log-and-continue. */
@@ -434,6 +448,9 @@ static int srv_gap_event_cb(struct ble_gap_event *event, void *arg)
                 return 0;
             }
             srv->status_pwr_dbm = conn_pwr;
+        } else if (!srv->done && !srv->authenticated && srv->pwr_err == ESP_OK) {
+            /* Failed connection attempt stops advertising; request clean restart. */
+            srv->restart_adv_pending = true;
         }
         break;
 
@@ -485,25 +502,87 @@ static int srv_gap_event_cb(struct ble_gap_event *event, void *arg)
     }
 
     case BLE_GAP_EVENT_DISCONNECT:
-        if (srv->connected && !srv->authenticated && srv->unauth_rejects == 0U &&
+        if (srv->connected && !srv->authenticated &&
+            srv->unauth_rejects == srv->conn_rejects_start &&
             srv->pwr_err == ESP_OK) {
             /* Peer connected without completing authentication (e.g. ATT rejection). */
             srv->unauth_rejects++;
         }
         srv->conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        srv->connected = false;
         srv->notify_enabled = false;
         srv->peer_disconnected = true;
-        srv->done = true;
+        if (srv->done || srv->pwr_err != ESP_OK || srv->authenticated) {
+            if (srv->authenticated) {
+                srv->auth_disconnected = true;
+            }
+            srv->done = true;
+        } else {
+            /* Unauthenticated probe disconnected: request adv restart from the main loop
+             * so remaining window, TX gate/cancel, and TX power are re-verified fail-closed. */
+            srv->restart_adv_pending = true;
+        }
         break;
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
-        srv->done = true;
+        if (!srv->connected && !srv->restart_adv_pending) {
+            srv->done = true;
+        }
         break;
 
     default:
         break;
     }
     return 0;
+}
+
+static esp_err_t srv_start_connectable_adv(int32_t adv_duration_ms, const char **step_out)
+{
+    static const char k_name[] = "FG-GATT-LAB";
+    struct ble_hs_adv_fields fields;
+    memset(&fields, 0, sizeof(fields));
+    /* Primary ADV: flags (3 B) + 128-bit svc UUID (18 B) = 21 B <= 31 B limit. */
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.uuids128 = (ble_uuid128_t *)&k_svc_uuid;
+    fields.num_uuids128 = 1;
+    fields.uuids128_is_complete = 1;
+
+    int arc = ble_gap_adv_set_fields(&fields);
+    if (arc != 0) {
+        ESP_LOGW("ble_gatt", "ble_gap_adv_set_fields rc=%d", arc);
+        if (step_out != NULL) *step_out = "adv_set_fields";
+        return ESP_FAIL;
+    }
+
+    /* Scan response: complete name (13 B) <= 31 B limit. */
+    struct ble_hs_adv_fields rsp_fields;
+    memset(&rsp_fields, 0, sizeof(rsp_fields));
+    rsp_fields.name = (const uint8_t *)k_name;
+    rsp_fields.name_len = (uint8_t)(sizeof(k_name) - 1U);
+    rsp_fields.name_is_complete = 1;
+
+    arc = ble_gap_adv_rsp_set_fields(&rsp_fields);
+    if (arc != 0) {
+        ESP_LOGW("ble_gatt", "ble_gap_adv_rsp_set_fields rc=%d", arc);
+        if (step_out != NULL) *step_out = "adv_rsp_set_fields";
+        return ESP_FAIL;
+    }
+
+    struct ble_gap_adv_params adv_params;
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    adv_params.itvl_min = BLE_GAP_ADV_ITVL_MS(100);
+    adv_params.itvl_max = BLE_GAP_ADV_ITVL_MS(150);
+
+    arc = ble_gap_adv_start(fg_ble_own_addr_type, NULL, adv_duration_ms,
+                            &adv_params, srv_gap_event_cb, NULL);
+    if (arc != 0) {
+        ESP_LOGW("ble_gatt", "ble_gap_adv_start rc=%d", arc);
+        if (step_out != NULL) *step_out = "adv_start";
+        return ESP_FAIL;
+    }
+    return ESP_OK;
 }
 
 bool ble_gatt_is_enabled(void)
@@ -534,9 +613,11 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
     out->unauth_rejected = rej_none && rej_unauth_mitm && rej_weak;
     out->auth_policy_ok = out->unauth_rejected && ok_enc && ok_mitm;
 
-    /* 2. Verify invalid conn-handle TX power call fails closed. */
+    /* 2. Verify invalid conn-handle and idle-controller TX power calls fail closed cleanly. */
     int8_t dummy = 0;
-    out->pwr_fail_closed_ok = (fg_tx_power_apply_ble_conn_handle(0xFFFFU, &dummy) != ESP_OK);
+    bool idle_invalid_ok = (fg_tx_power_apply_ble_conn_handle(0xFFFFU, &dummy) == ESP_ERR_INVALID_ARG);
+    bool idle_state_ok = (fg_tx_power_apply_ble_conn_handle(0U, &dummy) == ESP_ERR_INVALID_STATE);
+    bool enabled_invalid_ok = false;
 
     fg_tx_gate_snapshot_t snap;
     fg_tx_gate_save(&snap);
@@ -556,6 +637,8 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
         ble_hs_cfg.sync_cb = fg_ble_on_sync_cb;
         nimble_port_freertos_init(fg_ble_host_task);
         if (xSemaphoreTake(fg_ble_sync_sem, pdMS_TO_TICKS(3000)) == pdTRUE) {
+            enabled_invalid_ok =
+                (fg_tx_power_apply_ble_conn_handle(0xFFFFU, &dummy) == ESP_ERR_INVALID_ARG);
             int8_t pwr = 0;
             if (fg_tx_power_apply_ble(&pwr) == ESP_OK) {
                 out->power_ok = true;
@@ -566,6 +649,8 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
         vTaskDelay(pdMS_TO_TICKS(10));
         (void)nimble_port_deinit();
     }
+
+    out->pwr_fail_closed_ok = idle_invalid_ok && idle_state_ok && enabled_invalid_ok;
 
     out->guard = radio_hal_check_guard(true);
     out->ok = out->init_ok && out->svcs_ok && out->power_ok &&
@@ -671,53 +756,10 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
             pk_cb(srv.passkey, pk_ctx);
         }
 
-        static const char k_name[] = "FG-GATT-LAB";
-        struct ble_hs_adv_fields fields;
-        memset(&fields, 0, sizeof(fields));
-        /* Primary ADV: flags (3 B) + 128-bit svc UUID (18 B) = 21 B <= 31 B limit. */
-        fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-        fields.uuids128 = (ble_uuid128_t *)&k_svc_uuid;
-        fields.num_uuids128 = 1;
-        fields.uuids128_is_complete = 1;
-
-        int arc = ble_gap_adv_set_fields(&fields);
-        if (arc != 0) {
-            ESP_LOGW("ble_gatt", "ble_gap_adv_set_fields rc=%d", arc);
-            first_err = ESP_FAIL;
-            first_step = "adv_set_fields";
-            stop_reason = "fault";
-            goto teardown;
-        }
-
-        /* Scan response: complete name (13 B) <= 31 B limit. */
-        struct ble_hs_adv_fields rsp_fields;
-        memset(&rsp_fields, 0, sizeof(rsp_fields));
-        rsp_fields.name = (const uint8_t *)k_name;
-        rsp_fields.name_len = (uint8_t)(sizeof(k_name) - 1U);
-        rsp_fields.name_is_complete = 1;
-
-        arc = ble_gap_adv_rsp_set_fields(&rsp_fields);
-        if (arc != 0) {
-            ESP_LOGW("ble_gatt", "ble_gap_adv_rsp_set_fields rc=%d", arc);
-            first_err = ESP_FAIL;
-            first_step = "adv_rsp_set_fields";
-            stop_reason = "fault";
-            goto teardown;
-        }
-
-        struct ble_gap_adv_params adv_params;
-        memset(&adv_params, 0, sizeof(adv_params));
-        adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
-        adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-        adv_params.itvl_min = BLE_GAP_ADV_ITVL_MS(100);
-        adv_params.itvl_max = BLE_GAP_ADV_ITVL_MS(150);
-
-        arc = ble_gap_adv_start(fg_ble_own_addr_type, NULL, (int32_t)duration_ms,
-                                &adv_params, srv_gap_event_cb, NULL);
-        if (arc != 0) {
-            ESP_LOGW("ble_gatt", "ble_gap_adv_start rc=%d", arc);
-            first_err = ESP_FAIL;
-            first_step = "adv_start";
+        const char *adv_step = "adv_start";
+        first_err = srv_start_connectable_adv((int32_t)duration_ms, &adv_step);
+        if (first_err != ESP_OK) {
+            first_step = adv_step;
             stop_reason = "fault";
             goto teardown;
         }
@@ -740,11 +782,57 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
                 first_step = stop_reason;
                 break;
             }
+            if (srv.restart_adv_pending) {
+                srv.restart_adv_pending = false;
+                if (!srv.connected && !srv.authenticated && !srv.done) {
+                    int64_t rem_us = deadline_us - esp_timer_get_time();
+                    if (rem_us <= FG_GATT_ADV_RESTART_MIN_US) {
+                        srv.done = true;
+                        break;
+                    }
+                    int8_t re_pwr = 0;
+                    esp_err_t perr = fg_tx_power_apply_ble(&re_pwr);
+                    if (perr != ESP_OK) {
+                        srv.pwr_err = perr;
+                        first_err = perr;
+                        first_step = "tx_power";
+                        stop_reason = "tx_power_fault";
+                        fg_tx_gate_disarm("tx_power_fault");
+                        srv.done = true;
+                        break;
+                    }
+                    srv.status_pwr_dbm = re_pwr;
+                    out->ble_pwr_dbm = re_pwr;
+
+                    if (!fg_tx_gate_poll_active(FG_TX_SCOPE_BLE_GATT, &gate_reason)) {
+                        first_err = ESP_ERR_INVALID_STATE;
+                        stop_reason = gate_reason ? gate_reason : "disarmed";
+                        first_step = stop_reason;
+                        srv.done = true;
+                        break;
+                    }
+
+                    int32_t rem_ms = (int32_t)(rem_us / 1000LL);
+                    if (rem_ms > (int32_t)duration_ms) {
+                        rem_ms = (int32_t)duration_ms;
+                    }
+                    adv_step = "adv_restart";
+                    esp_err_t aerr = srv_start_connectable_adv(rem_ms, &adv_step);
+                    if (aerr != ESP_OK) {
+                        first_err = aerr;
+                        first_step = adv_step;
+                        stop_reason = "fault";
+                        srv.done = true;
+                        break;
+                    }
+                }
+            }
+            uint16_t cur_hdl = srv.conn_handle;
             if (srv.connected && !srv.authenticated &&
-                srv.conn_handle != BLE_HS_CONN_HANDLE_NONE &&
+                cur_hdl != BLE_HS_CONN_HANDLE_NONE &&
                 (esp_timer_get_time() - srv.conn_ts_us) >= FG_GATT_AUTH_TIMEOUT_US) {
                 srv.unauth_rejects++;
-                (void)ble_gap_terminate(srv.conn_handle, BLE_ERR_AUTH_FAIL);
+                (void)ble_gap_terminate(cur_hdl, BLE_ERR_AUTH_FAIL);
                 stop_reason = "auth_timeout";
                 break;
             }
@@ -753,16 +841,23 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
 
         if (srv.pwr_err != ESP_OK) {
             first_err = srv.pwr_err;
-            first_step = "tx_power_conn";
+            if (strcmp(first_step, "tx_power") != 0) {
+                first_step = "tx_power_conn";
+            }
             stop_reason = "tx_power_fault";
-        } else if (first_err == ESP_OK && srv.peer_disconnected &&
-                   strcmp(stop_reason, "auth_timeout") != 0) {
-            stop_reason = srv.authenticated ? "peer_disconnect" : "auth_reject";
+        } else if (first_err == ESP_OK && strcmp(stop_reason, "auth_timeout") != 0) {
+            if (srv.authenticated && srv.auth_disconnected) {
+                stop_reason = "peer_disconnect";
+            } else if (!srv.authenticated && srv.unauth_rejects > 0U) {
+                stop_reason = "auth_reject";
+            }
         }
 
+        srv.done = true;
         (void)ble_gap_adv_stop();
-        if (srv.conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-            (void)ble_gap_terminate(srv.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        uint16_t term_hdl = srv.conn_handle;
+        if (term_hdl != BLE_HS_CONN_HANDLE_NONE) {
+            (void)ble_gap_terminate(term_hdl, BLE_ERR_REM_USER_CONN_TERM);
             vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
@@ -776,7 +871,7 @@ teardown:
 done:
     s_srv = NULL;
     out->elapsed_us = esp_timer_get_time() - t0;
-    out->connected = srv.connected;
+    out->connected = srv.ever_connected;
     out->authenticated = srv.authenticated;
     out->unauth_rejects = srv.unauth_rejects;
     out->writes = srv.writes;

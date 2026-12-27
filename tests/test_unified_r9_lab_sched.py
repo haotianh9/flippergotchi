@@ -77,6 +77,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
             "FG_TX_PWR_BLE_MIN_DBM        (-12)",
             "FG_TX_PWR_BLE_DEFAULT_DBM    (-9)",
             "FG_TX_PWR_BLE_CAP_DBM        0",
+            "FG_TX_PWR_BLE_MAX_CONN_HANDLE 0x0EFFU",
             "fg_tx_power_apply_wifi",
             "fg_tx_power_apply_ble",
             "fg_tx_power_apply_ble_conn",
@@ -86,12 +87,18 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         self.assertIn("esp_wifi_get_max_tx_power", pwr_c)
         self.assertIn("esp_ble_tx_power_get", pwr_c)
         self.assertIn("ESP_BLE_PWR_TYPE_CONN_HDL0", pwr_c)
+        self.assertIn("conn_handle > FG_TX_PWR_BLE_MAX_CONN_HANDLE", pwr_c)
+        self.assertIn("esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_ENABLED", pwr_c)
+        self.assertIn("ESP_ERR_INVALID_STATE", pwr_c)
         self.assertIn("fg_tx_power_apply_ble_conn", gatt_c)
         self.assertIn("sdr_calibrated = false", pwr_c)
         self.assertIn("FG_TX_SCOPE_BLE_GATT", gatt_c)
         self.assertIn("ble_gap_adv_rsp_set_fields", gatt_c)
         self.assertIn("ble_gap_adv_start rc=%d", gatt_c)
         self.assertIn("BLE_GAP_ADV_ITVL_MS(100)", gatt_c)
+        self.assertIn("FG_GATT_ADV_RESTART_MIN_US", gatt_c)
+        self.assertIn("restart_adv_pending", gatt_c)
+        self.assertIn("srv_start_connectable_adv", gatt_c)
         self.assertIn("fg_tx_power_apply_ble", gatt_c)
         self.assertIn("FG-GATT-LAB", gatt_c)
         self.assertIn("FG_TX_SCOPE_WIFI_AP", wifi_c)
@@ -165,7 +172,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         for line in (
             "CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144",
             "CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560",
-            "CONFIG_ESP_IPC_TASK_STACK_SIZE=1024",
+            "CONFIG_ESP_IPC_TASK_STACK_SIZE=2048",
             "CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2048",
             "CONFIG_LWIP_MAX_SOCKETS=4",
             "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3",
@@ -182,6 +189,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         ):
             self.assertIn(line, base)
         for cfg in (ble, pub, rxo, ble_lab):
+            self.assertNotIn("CONFIG_ESP_IPC_TASK_STACK_SIZE=", cfg)
             for line in (
                 "CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=3584",
                 "CONFIG_BT_CTRL_BLE_SCAN_DUPL=n",
@@ -218,6 +226,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
             "CONFIG_FG_LAB_TX_AUTO_ARM=n",
         ):
             self.assertIn(line, rxo)
+        self.assertNotIn("CONFIG_ESP_IPC_TASK_STACK_SIZE=", lab)
         self.assertIn("CONFIG_FG_LAB_TX_ENABLE=y", lab)
         self.assertIn("CONFIG_FG_LAB_SDR_TX_ENABLE=y", lab)
         self.assertIn("CONFIG_FG_LAB_TX_AUTO_ARM=y", lab)

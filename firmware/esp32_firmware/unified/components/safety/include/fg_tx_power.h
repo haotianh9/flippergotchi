@@ -27,6 +27,8 @@ extern "C" {
 #define FG_TX_PWR_BLE_MIN_DBM        (-12)
 #define FG_TX_PWR_BLE_DEFAULT_DBM    (-9)
 #define FG_TX_PWR_BLE_CAP_DBM        0
+/* Bluetooth Core Spec Vol 4 Part E: valid HCI connection handles are 0x0000..0x0EFF. */
+#define FG_TX_PWR_BLE_MAX_CONN_HANDLE 0x0EFFU
 
 typedef struct {
     int8_t wifi_req_qdbm;
