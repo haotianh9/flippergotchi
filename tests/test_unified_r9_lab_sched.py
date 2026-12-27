@@ -96,6 +96,8 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         self.assertIn("ble_gap_adv_rsp_set_fields", gatt_c)
         self.assertIn("ble_gap_adv_start rc=%d", gatt_c)
         self.assertIn("BLE_GAP_ADV_ITVL_MS(100)", gatt_c)
+        self.assertIn("FG_GATT_SRV_MAX_MS         45000U", gatt_c)
+        self.assertIn("fg_ble_host_stop_and_deinit", gatt_c)
         self.assertIn("FG_GATT_ADV_RESTART_MIN_US", gatt_c)
         self.assertIn("restart_adv_pending", gatt_c)
         self.assertIn("srv_start_connectable_adv", gatt_c)
@@ -172,7 +174,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         for line in (
             "CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144",
             "CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560",
-            "CONFIG_ESP_IPC_TASK_STACK_SIZE=2048",
+            "CONFIG_ESP_IPC_TASK_STACK_SIZE=1536",
             "CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2048",
             "CONFIG_LWIP_MAX_SOCKETS=4",
             "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=3",
@@ -260,6 +262,9 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
 
         ble_rx_part, ble_lab_part = ble_c.split("#if defined(CONFIG_FG_LAB_TX_ENABLE)", 1)
         self.assertNotIn("ble_gap_adv_start", ble_rx_part)
+        self.assertIn("fg_ble_host_start_and_sync", ble_rx_part)
+        self.assertIn("fg_ble_host_stop_and_deinit", ble_rx_part)
+        self.assertIn("xSemaphoreCreateBinaryStatic", ble_rx_part)
         self.assertIn("fg_tx_gate_check(FG_TX_SCOPE_BLE_ADV)", ble_lab_part)
         self.assertIn("BLE_GAP_CONN_MODE_NON", ble_lab_part)
 

@@ -29,10 +29,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import importlib.metadata
 import json
 import sys
 import time
 import zlib
+from collections.abc import Awaitable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol, runtime_checkable
@@ -181,10 +183,74 @@ def check_bleak_available() -> tuple[bool, str]:
     try:
         import bleak  # type: ignore[import-not-found]
 
-        version = str(getattr(bleak, "__version__", "unknown"))
-        return True, version
+        version = getattr(bleak, "__version__", None)
+        if not version:
+            try:
+                version = importlib.metadata.version("bleak")
+            except Exception:
+                version = "unknown"
+        return True, str(version)
     except ImportError:
         return False, "bleak is not installed; install with `pip install bleak` for live BLE peer tests"
+
+
+async def _try_unpair_windows_ble(address: str, *, timeout_s: float = 5.0) -> bool:
+    """Best-effort Windows WinRT stale-bond cleanup for a BLE peer address.
+
+    S3 disables NimBLE NVS bond persistence (``CONFIG_BT_NIMBLE_NVS_PERSIST=n``),
+    so Windows may retain a stale LTK from an earlier run. Unpairing via WinRT
+    (or bleak's WinRT backend) before Step 2 and after Step 4 keeps repeat runs
+    clean. Gracefully no-ops on non-Windows platforms, invalid addresses,
+    already-unpaired devices, or missing backends; never raises.
+    """
+    if sys.platform != "win32" or not address or not address.strip():
+        return False
+    clean = address.strip().replace(":", "").replace("-", "")
+    try:
+        addr_int = int(clean, 16)
+    except ValueError:
+        return False
+
+    # Fast WinRT path: inspect pairing state first so unpaired devices incur ~0 delay.
+    try:
+        from winrt.windows.devices.bluetooth import BluetoothLEDevice  # type: ignore[import-not-found]
+        from winrt.windows.devices.enumeration import DeviceUnpairingResultStatus  # type: ignore[import-not-found]
+
+        dev = await asyncio.wait_for(
+            BluetoothLEDevice.from_bluetooth_address_async(addr_int),
+            timeout=timeout_s,
+        )
+        if dev is None:
+            return False
+        try:
+            info = getattr(dev, "device_information", None)
+            pairing = getattr(info, "pairing", None) if info is not None else None
+            if pairing is None or not getattr(pairing, "is_paired", False):
+                return False
+            res = await asyncio.wait_for(pairing.unpair_async(), timeout=timeout_s)
+            status = getattr(res, "status", None)
+            return status in (
+                DeviceUnpairingResultStatus.UNPAIRED,
+                DeviceUnpairingResultStatus.ALREADY_UNPAIRED,
+            )
+        finally:
+            close_fn = getattr(dev, "close", None)
+            if callable(close_fn):
+                close_fn()
+    except ImportError:
+        pass
+    except Exception:
+        return False
+
+    # Fallback: BleakClient.unpair() for Windows bleak builds without direct winrt package import.
+    try:
+        from bleak import BleakClient  # type: ignore[import-not-found]
+
+        client = BleakClient(address, timeout=timeout_s)
+        await asyncio.wait_for(client.unpair(), timeout=timeout_s)
+        return True
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True)
@@ -313,6 +379,45 @@ class BleakBleAdapter:
     ) -> list[BleAdvertisement]:
         from bleak import BleakScanner  # type: ignore[import-not-found]
 
+        def _to_adv(dev: Any, adv_data: Any) -> BleAdvertisement:
+            dev_name = getattr(dev, "name", None)
+            if adv_data is not None and not dev_name:
+                dev_name = getattr(adv_data, "local_name", None)
+            uuids_raw = getattr(adv_data, "service_uuids", None) if adv_data is not None else None
+            uuids = tuple(str(u).lower() for u in (uuids_raw or ()))
+            rssi = getattr(adv_data, "rssi", None) if adv_data is not None else getattr(dev, "rssi", None)
+            return BleAdvertisement(
+                name=dev_name,
+                address=str(getattr(dev, "address", "")),
+                service_uuids=uuids,
+                rssi=int(rssi) if rssi is not None else None,
+            )
+
+        # Event-driven early-exit scan when targeting a specific peripheral name/UUID:
+        # returns immediately upon first match (~0.3-1.5 s instead of burning timeout_s).
+        if name or service_uuid:
+            matched: list[BleAdvertisement] = []
+            found_event = asyncio.Event()
+            loop = asyncio.get_running_loop()
+
+            def _on_detect(dev: Any, adv_data: Any) -> None:
+                if matched or found_event.is_set():
+                    return
+                adv = _to_adv(dev, adv_data)
+                if _matches_adv(adv, name=name, service_uuid=service_uuid):
+                    matched.append(adv)
+                    loop.call_soon_threadsafe(found_event.set)
+
+            try:
+                async with BleakScanner(detection_callback=_on_detect):
+                    try:
+                        await asyncio.wait_for(found_event.wait(), timeout=timeout_s)
+                    except asyncio.TimeoutError:
+                        pass
+            except Exception as exc:
+                raise BleAdapterUnavailableError(f"BLE discovery failed: {exc}") from exc
+            return matched
+
         try:
             found = await BleakScanner.discover(timeout=timeout_s, return_adv=True)
         except Exception as exc:
@@ -325,21 +430,13 @@ class BleakBleAdapter:
             entries = [(dev, None) for dev in found]
 
         for dev, adv_data in entries:
-            dev_name = getattr(dev, "name", None)
-            if adv_data is not None and not dev_name:
-                dev_name = getattr(adv_data, "local_name", None)
-            uuids_raw = getattr(adv_data, "service_uuids", None) if adv_data is not None else None
-            uuids = tuple(str(u).lower() for u in (uuids_raw or ()))
-            rssi = getattr(adv_data, "rssi", None) if adv_data is not None else getattr(dev, "rssi", None)
-            adv = BleAdvertisement(
-                name=dev_name,
-                address=str(getattr(dev, "address", "")),
-                service_uuids=uuids,
-                rssi=int(rssi) if rssi is not None else None,
-            )
+            adv = _to_adv(dev, adv_data)
             if _matches_adv(adv, name=name, service_uuid=service_uuid):
                 results.append(adv)
         return results
+
+    async def unpair(self, address: str) -> bool:
+        return await _try_unpair_windows_ble(address)
 
     async def open_connection(
         self,
@@ -522,6 +619,7 @@ class MockBleAdapter:
 
         self.echo_buf: bytes = b"FG-INIT"
         self.discover_count = 0
+        self.unpair_calls = 0
         self._pending_readv_misses = 0
         self._pending_connect_fail = False
         self.connect_count = 0
@@ -535,6 +633,11 @@ class MockBleAdapter:
     def stop_advertising(self) -> None:
         if not self.sticky_advertising:
             self.advertising = False
+
+    async def unpair(self, address: str) -> bool:
+        del address
+        self.unpair_calls += 1
+        return False
 
     async def discover(
         self,
@@ -643,6 +746,7 @@ async def run_ble_gatt_peer_test(
     check_stop_rescan: bool = True,
     post_stop_delay_s: float = 0.0,
     on_stop_server: Callable[[], None] | None = None,
+    unpair_fn: Callable[[str], Awaitable[bool]] | None = None,
 ) -> BlePeerReport:
     """Execute the full BLE GATT peripheral peer verification workflow."""
     rep = BlePeerReport(
@@ -652,6 +756,19 @@ async def run_ble_gatt_peer_test(
         backend=adapter.backend_name,
         rounds_requested=rounds,
     )
+
+    async def _best_effort_unpair(addr: str) -> bool:
+        try:
+            if unpair_fn is not None:
+                return bool(await unpair_fn(addr))
+            adapter_unpair = getattr(adapter, "unpair", None)
+            if callable(adapter_unpair):
+                return bool(await adapter_unpair(addr))
+            if adapter.backend_name != "mock":
+                return await _try_unpair_windows_ble(addr)
+        except Exception:
+            return False
+        return False
 
     if rounds < 1:
         _record(rep, "valid_rounds", False, f"rounds must be >=1, got {rounds}")
@@ -678,6 +795,12 @@ async def run_ble_gatt_peer_test(
     rep.peer_id_hash = hash_peer_identifier(target.address)
     rep.rssi = target.rssi
     _record(rep, "peer_discovered", True)
+
+    # Best-effort stale Windows WinRT bond cleanup before Step 2 so repeat runs
+    # against CONFIG_BT_NIMBLE_NVS_PERSIST=n never trip on a stale cached LTK.
+    pre_unpaired = await _best_effort_unpair(target.address)
+    if pre_unpaired and adapter.backend_name != "mock":
+        await asyncio.sleep(0.25)
 
     # 2. Unauthenticated rejection test (TX-D negative security check)
     unauth_conn = await adapter.open_connection(target, timeout_s=connect_timeout_s)
@@ -884,6 +1007,9 @@ async def run_ble_gatt_peer_test(
             except Exception as exc:
                 _record(rep, "disconnect_call", False, str(exc))
             rep.clean_disconnect = not auth_conn.is_connected()
+
+    # Best-effort post-Step-4 Windows WinRT bond cleanup so subsequent runs start fresh.
+    await _best_effort_unpair(target.address)
 
     if rtts_ms:
         rep.rtt_ms_min = round(min(rtts_ms), 3)

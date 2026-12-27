@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import tempfile
 import threading
+import time
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
@@ -285,13 +289,14 @@ class TestRc1TxSuiteDriver(unittest.TestCase):
         lines: list[str] = []
         rc1._run_live_commands(sim, lines, ble_peer_fn=_peer_runner)
 
-        # Verify default --ble-peer arm lease (45000 ms) and server window (30000 ms)
-        self.assertIn("UTX_ARM scope=ble_gatt ms=45000 confirm=1", sim.cmds_received)
+        # Verify default --ble-peer arm lease (60000 ms) and server window (45000 ms)
+        self.assertIn("UTX_ARM scope=ble_gatt ms=60000 confirm=1", sim.cmds_received)
         armed_gatt_cmds = [c for c in sim.cmds_received if c.startswith("UBLE_GATT_SRV auth=enc")]
-        self.assertEqual(armed_gatt_cmds, ["UBLE_GATT_SRV auth=enc ms=30000"])
+        self.assertEqual(armed_gatt_cmds, ["UBLE_GATT_SRV auth=enc ms=45000"])
         self.assertFalse(adapter.advertising, "advertising must stop when UBLE_GATT_SRV window exits")
         self.assertGreaterEqual(adapter.unauth_rejects, 2)
         self.assertEqual(adapter.auth_connect_count, 1)
+        self.assertEqual(adapter.unpair_calls, 2)  # before Step 2 and after Step 4
 
         ev = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines), require_ble_peer=True)
         self.assertTrue(ev.passed, ev.failures)
@@ -307,16 +312,154 @@ class TestRc1TxSuiteDriver(unittest.TestCase):
             return ble_peer.run_ble_gatt_peer_test_sync(m, rounds=3, check_stop_rescan=False).to_transcript_line()
 
         rc1._run_live_commands(sim, lines, ble_peer_fn=_fast_peer, ble_peer_ms=25000)
-        self.assertIn("UTX_ARM scope=ble_gatt ms=45000 confirm=1", sim.cmds_received)
+        self.assertIn("UTX_ARM scope=ble_gatt ms=60000 confirm=1", sim.cmds_received)
         self.assertIn("UBLE_GATT_SRV auth=enc ms=25000", sim.cmds_received)
 
-        # CLI --ble-peer-ms accepted in dry-run and mock-serial, rejected out of bounds
-        self.assertEqual(rc1.main(["--dry-run", "--ble-peer", "--ble-peer-ms", "25000"]), 0)
-        self.assertEqual(rc1.main(["--mock-serial", "--ble-peer", "--ble-peer-ms", "25000", "--require-ble-peer"]), 0)
+        # CLI --ble-peer-ms accepted up to 45000 in dry-run and mock-serial, rejected out of bounds
+        self.assertEqual(rc1.main(["--dry-run", "--ble-peer", "--ble-peer-ms", "45000"]), 0)
+        self.assertEqual(rc1.main(["--mock-serial", "--ble-peer", "--ble-peer-ms", "45000", "--require-ble-peer"]), 0)
         with self.assertRaises(SystemExit):
             rc1.main(["--dry-run", "--ble-peer", "--ble-peer-ms", "500"])
         with self.assertRaises(SystemExit):
-            rc1.main(["--dry-run", "--ble-peer", "--ble-peer-ms", "40000"])
+            rc1.main(["--dry-run", "--ble-peer", "--ble-peer-ms", "50000"])
+
+    def test_bleak_adapter_early_exit_discovery_returns_immediately(self) -> None:
+        class _FakeDev:
+            name = "FG-GATT-LAB"
+            address = "02:AA:BB:CC:DD:EE"
+            rssi = -52
+
+        class _FakeAdv:
+            local_name = "FG-GATT-LAB"
+            service_uuids = [ble_peer.DEFAULT_SVC_UUID]
+            rssi = -52
+
+        class _FakeScanner:
+            def __init__(self, *, detection_callback=None, **kwargs) -> None:
+                del kwargs
+                self._cb = detection_callback
+                self._task: asyncio.Task[None] | None = None
+
+            async def __aenter__(self) -> _FakeScanner:
+                async def _emit() -> None:
+                    await asyncio.sleep(0.01)
+                    if self._cb is not None:
+                        self._cb(_FakeDev(), _FakeAdv())
+
+                self._task = asyncio.create_task(_emit())
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb) -> None:
+                del exc_type, exc, tb
+                if self._task is not None and not self._task.done():
+                    self._task.cancel()
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakScanner = _FakeScanner  # type: ignore[attr-defined]
+        fake_bleak.__version__ = "3.1.0"  # type: ignore[attr-defined]
+
+        with mock.patch.dict(sys.modules, {"bleak": fake_bleak}):
+            adapter = ble_peer.BleakBleAdapter()
+            t0 = time.monotonic()
+            advs = asyncio.run(
+                adapter.discover(
+                    5.0,
+                    name=ble_peer.DEFAULT_DEVICE_NAME,
+                    service_uuid=ble_peer.DEFAULT_SVC_UUID,
+                )
+            )
+            dt = time.monotonic() - t0
+            self.assertEqual(len(advs), 1)
+            self.assertEqual(advs[0].name, "FG-GATT-LAB")
+            self.assertEqual(advs[0].rssi, -52)
+            self.assertLess(dt, 1.0, f"early-exit scan took too long: {dt:.3f}s")
+
+    def test_windows_unpair_helper_and_lifecycle_hooks(self) -> None:
+        # 1. Non-Windows platform or invalid address gracefully no-ops.
+        with mock.patch.object(ble_peer.sys, "platform", "linux"):
+            self.assertFalse(asyncio.run(ble_peer._try_unpair_windows_ble("02:11:22:33:44:55")))
+        self.assertFalse(asyncio.run(ble_peer._try_unpair_windows_ble("")))
+        self.assertFalse(asyncio.run(ble_peer._try_unpair_windows_ble("not-a-mac")))
+
+        # 2. Mocked WinRT paired -> unpairs & closes; already unpaired -> skips unpair_async.
+        class _Status:
+            UNPAIRED = 1
+            ALREADY_UNPAIRED = 2
+
+        class _UnpairRes:
+            status = _Status.UNPAIRED
+
+        def _make_winrt_modules(is_paired: bool) -> tuple[dict[str, types.ModuleType], dict[str, int]]:
+            counters = {"unpair": 0, "close": 0}
+
+            class _Pairing:
+                def __init__(self) -> None:
+                    self.is_paired = is_paired
+
+                async def unpair_async(self) -> _UnpairRes:
+                    counters["unpair"] += 1
+                    return _UnpairRes()
+
+            class _Info:
+                pairing = _Pairing()
+
+            class _Dev:
+                device_information = _Info()
+
+                def close(self) -> None:
+                    counters["close"] += 1
+
+            class _BtLeDev:
+                @staticmethod
+                async def from_bluetooth_address_async(addr_int: int) -> _Dev:
+                    assert addr_int == 0x021122334455
+                    return _Dev()
+
+            m_winrt = types.ModuleType("winrt")
+            m_win = types.ModuleType("winrt.windows")
+            m_dev = types.ModuleType("winrt.windows.devices")
+            m_bt = types.ModuleType("winrt.windows.devices.bluetooth")
+            m_en = types.ModuleType("winrt.windows.devices.enumeration")
+            m_bt.BluetoothLEDevice = _BtLeDev  # type: ignore[attr-defined]
+            m_en.DeviceUnpairingResultStatus = _Status  # type: ignore[attr-defined]
+            mods = {
+                "winrt": m_winrt,
+                "winrt.windows": m_win,
+                "winrt.windows.devices": m_dev,
+                "winrt.windows.devices.bluetooth": m_bt,
+                "winrt.windows.devices.enumeration": m_en,
+            }
+            return mods, counters
+
+        mods_paired, cnt_paired = _make_winrt_modules(is_paired=True)
+        with mock.patch.object(ble_peer.sys, "platform", "win32"), mock.patch.dict(sys.modules, mods_paired):
+            self.assertTrue(asyncio.run(ble_peer._try_unpair_windows_ble("02:11:22:33:44:55")))
+        self.assertEqual(cnt_paired["unpair"], 1)
+        self.assertEqual(cnt_paired["close"], 1)
+
+        mods_unpaired, cnt_unpaired = _make_winrt_modules(is_paired=False)
+        with mock.patch.object(ble_peer.sys, "platform", "win32"), mock.patch.dict(sys.modules, mods_unpaired):
+            self.assertFalse(asyncio.run(ble_peer._try_unpair_windows_ble("02:11:22:33:44:55")))
+        self.assertEqual(cnt_unpaired["unpair"], 0)
+        self.assertEqual(cnt_unpaired["close"], 1)
+
+        # 3. Unpair hook runs before Step 2 and after Step 4, and never fails the run on error.
+        events: list[str] = []
+
+        async def _flaky_unpair(addr: str) -> bool:
+            events.append(f"unpair:{len(events)}")
+            raise RuntimeError("transient winrt unpair error")
+
+        adapter = ble_peer.MockBleAdapter(address="02:11:22:33:44:55")
+        rep = ble_peer.run_ble_gatt_peer_test_sync(
+            adapter,
+            rounds=2,
+            check_stop_rescan=True,
+            on_stop_server=adapter.stop_advertising,
+            unpair_fn=_flaky_unpair,
+        )
+        self.assertTrue(rep.passed, rep.failures)
+        self.assertEqual(len(events), 2)
 
 
 if __name__ == "__main__":
