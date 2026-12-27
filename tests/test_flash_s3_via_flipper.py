@@ -343,6 +343,62 @@ class FlashS3ViaFlipperTest(unittest.TestCase):
                 self.assertIn("sha256", data["files"][fname])
             self.assertEqual(data["flipper_fap"]["size"], len(b"fap-bytes"))
             self.assertIn("sha256", data["flipper_fap"])
+            self.assertIn("provenance", data)
+            self.assertEqual(data["provenance"]["build_git_commit"], "unrecorded")
+            self.assertEqual(data["boot_policy"]["boot_state"], "auto_armed_bench_only")
+
+    def test_package_unified_s3_dynamic_title_uninitialized_espsdr_and_mixed_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bdir = root / "build_public_unified"
+            (bdir / "bootloader").mkdir(parents=True)
+            (bdir / "partition_table").mkdir(parents=True)
+            (bdir / "bootloader" / "bootloader.bin").write_bytes(b"boot")
+            (bdir / "partition_table" / "partition-table.bin").write_bytes(b"part")
+            (bdir / "unified_r2.bin").write_bytes(b"app")
+            (bdir / "sdkconfig").write_text(
+                "CONFIG_FG_ENABLE_BLE_RX=y\nCONFIG_FG_LAB_TX_ENABLE=y\n",
+                encoding="utf-8",
+            )
+            app_main = root / "app_main.c"
+            app_main.write_text('#define FW_VERSION "unified-rc1-0"\n', encoding="utf-8")
+            out_dir = root / "bundle_pub"
+
+            pkg_s3.stage_s3_bundle(
+                build_dir=bdir,
+                out_dir=out_dir,
+                title=None,
+                app_filename="unified_r2.bin",
+                app_main_path=app_main,
+                repo_root=root,
+            )
+            readme = (out_dir / "README.txt").read_text(encoding="utf-8")
+            self.assertIn("PUBLIC UNIFIED — BOOTS DISARMED", readme)
+            self.assertNotIn("Strictly receive-only", readme)
+            manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["profile"], "public_unified")
+            self.assertEqual(manifest["esp_sdr_pin"], "uninitialized")
+            self.assertEqual(manifest["boot_policy"]["boot_state"], "disarmed")
+
+            # Reject mismatched expected profile.
+            with self.assertRaises(ValueError):
+                pkg_s3.stage_s3_bundle(
+                    build_dir=bdir,
+                    out_dir=root / "bundle_mismatch",
+                    profile="rx_only",
+                    app_main_path=app_main,
+                    repo_root=root,
+                )
+
+            # Reject missing provenance when strictly required.
+            with self.assertRaises(ValueError):
+                pkg_s3.stage_s3_bundle(
+                    build_dir=bdir,
+                    out_dir=root / "bundle_noprov",
+                    require_provenance=True,
+                    app_main_path=app_main,
+                    repo_root=root,
+                )
 
 
 if __name__ == "__main__":
