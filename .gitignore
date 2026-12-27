@@ -59,6 +59,11 @@ experiments/**/*.part
 !tests/fixtures/**/*.pcapng
 !tests/fixtures/**/*.csv
 
+# Required ESP32-S3 unified firmware partition table (build input; raw experiment CSVs stay ignored).
+!firmware/esp32_firmware/unified/partitions.csv
+# Sanitized public example session fixture (JSONL only; raw experiment JSONLs stay ignored).
+!examples/rc1_sample_session/**/*.jsonl
+
 # Temporary
 tmp/
 release/

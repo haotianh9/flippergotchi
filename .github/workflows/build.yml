@@ -1,4 +1,4 @@
-name: "CI: FAP build and repository integrity"
+name: "CI: FAP build, S3 unified build, and repository integrity"
 
 on:
   push:
@@ -6,20 +6,39 @@ on:
   schedule:
     - cron: "1 1 * * *"
 
+env:
+  PINNED_PYTHON_VERSION: "3.13.3"
+  PINNED_ESP_IDF_VERSION: "v6.1.1"
+  PINNED_ESP_IDF_COMMIT: "051e4c4eb20346e043cdd47bc388fde75ff8af63"
+  PINNED_ESP_IDF_IMAGE_REF: "v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91"
+  PINNED_UFBT_VERSION: "0.2.6"
+  PINNED_FLIPPER_HW_TARGET: "f7"
+  PINNED_FLIPPER_SDK_VERSION: "1.4.3"
+  PINNED_FLIPPER_API_VERSION: "87.1"
+  PINNED_FLIPPER_SDK_URL: "https://update.flipperzero.one/builds/firmware/1.4.3/flipper-z-f7-sdk-1.4.3.zip"
+  PINNED_FLIPPER_SDK_SHA256: "2e89e70c6b5770440cbf02f2ca01a2f8804e05ddb77f66afdd23ed2584740c7f"
+
 jobs:
   repo-integrity:
     runs-on: ubuntu-latest
     name: "repository integrity checks"
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout (all 9 vendor/ submodules uninitialized)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           submodules: false
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Python (${{ env.PINNED_PYTHON_VERSION }})
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e0422e16d87065 # v5
         with:
-          python-version: "3.13"
+          python-version: ${{ env.PINNED_PYTHON_VERSION }}
+      - name: Pre-build check for S3 required inputs and uninitialized vendor submodules
+        run: |
+          python -B tools/package_rc1_release.py \
+            --check-inputs \
+            --profile all \
+            --require-tracked \
+            --require-uninitialized-vendor
       - name: Check markdown links
         if: always()
         run: python tools/check_doc_links.py
@@ -50,33 +69,73 @@ jobs:
   ufbt-build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - name: dev channel
-            sdk-channel: dev
-          - name: release channel
-            sdk-channel: release
-    name: 'ufbt: Build for ${{ matrix.name }}'
+          - name: public_release (pinned SDK 1.4.3 / API 87.1)
+            fap_profile: public_release
+            ufbt_args: "-s --extra-define=FLIPPERGOTCHI_PUBLIC_RELEASE=1"
+          - name: dev (pinned SDK 1.4.3 / API 87.1)
+            fap_profile: dev
+            ufbt_args: "-s --extra-define=FLIPPERGOTCHI_PROFILE_DEV=1"
+    name: "ufbt ${{ env.PINNED_UFBT_VERSION }}: FAP ${{ matrix.name }}"
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout (all 9 vendor/ submodules uninitialized)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: false
-      - name: Build with ufbt
-        uses: flipperdevices/flipperzero-ufbt-action@v0.1
+      - name: Verify vendor submodules remain uninitialized
+        run: |
+          python3 -B tools/package_rc1_release.py \
+            --check-inputs \
+            --profile all \
+            --require-tracked \
+            --require-uninitialized-vendor
+      - name: Download and SHA-256 verify pinned Flipper f7 SDK (${{ env.PINNED_FLIPPER_SDK_VERSION }})
+        run: |
+          SDK_ZIP="${RUNNER_TEMP}/flipper-z-${PINNED_FLIPPER_HW_TARGET}-sdk-${PINNED_FLIPPER_SDK_VERSION}.zip"
+          curl -fsSL --retry 3 --retry-delay 5 "${PINNED_FLIPPER_SDK_URL}" -o "${SDK_ZIP}"
+          echo "${PINNED_FLIPPER_SDK_SHA256}  ${SDK_ZIP}" | sha256sum -c -
+      - name: Build FAP with pinned ufbt (${{ env.PINNED_UFBT_VERSION }}) and SDK (${{ env.PINNED_FLIPPER_SDK_VERSION }})
+        uses: flipperdevices/flipperzero-ufbt-action@e7cd34914e61ddc056acd8daaab96d8b4d4d9f55 # v0.1
         id: build-app
         with:
           app-dir: firmware/flipper_app
-          sdk-channel: ${{ matrix.sdk-channel }}
-      - name: Upload app artifacts
-        uses: actions/upload-artifact@v4
+          ufbt-version: "==${{ env.PINNED_UFBT_VERSION }}"
+          sdk-hw-target: ${{ env.PINNED_FLIPPER_HW_TARGET }}
+          sdk-file: ${{ runner.temp }}/flipper-z-${{ env.PINNED_FLIPPER_HW_TARGET }}-sdk-${{ env.PINNED_FLIPPER_SDK_VERSION }}.zip
+          ufbt-args: ${{ matrix.ufbt_args }}
+      - name: Verify built FAP API version and record build-time provenance
+        run: |
+          ACTUAL_API="${{ steps.build-app.outputs.api-version }}"
+          echo "Built Flipper FAP API version: ${ACTUAL_API}"
+          if [ "${ACTUAL_API}" != "${PINNED_FLIPPER_API_VERSION}" ]; then
+            echo "::error::Expected Flipper API ${PINNED_FLIPPER_API_VERSION}, got ${ACTUAL_API}"
+            exit 1
+          fi
+          mkdir -p "dist/fap_${{ matrix.fap_profile }}"
+          cp firmware/flipper_app/dist/flippergotchi.fap "dist/fap_${{ matrix.fap_profile }}/flippergotchi.fap"
+          python3 -B tools/package_rc1_release.py \
+            --write-fap-provenance \
+            --fap "dist/fap_${{ matrix.fap_profile }}/flippergotchi.fap" \
+            --out-file "dist/fap_${{ matrix.fap_profile }}/fap_build_provenance.json" \
+            --fap-profile "${{ matrix.fap_profile }}" \
+            --ufbt-version "${PINNED_UFBT_VERSION}" \
+            --sdk-version "${PINNED_FLIPPER_SDK_VERSION}" \
+            --api-version "${ACTUAL_API}" \
+            --hw-target "${PINNED_FLIPPER_HW_TARGET}" \
+            --sdk-url "${PINNED_FLIPPER_SDK_URL}" \
+            --sdk-sha256 "${PINNED_FLIPPER_SDK_SHA256}"
+          (cd "dist/fap_${{ matrix.fap_profile }}" && sha256sum flippergotchi.fap > SHA256SUMS.txt)
+      - name: Upload FAP artifact (${{ matrix.fap_profile }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ github.event.repository.name }}-${{ steps.build-app.outputs.suffix }}
-          path: ${{ steps.build-app.outputs.fap-artifacts }}
+          name: flippergotchi-fap-${{ matrix.fap_profile }}-${{ env.PINNED_FLIPPER_HW_TARGET }}-sdk${{ env.PINNED_FLIPPER_SDK_VERSION }}-api${{ env.PINNED_FLIPPER_API_VERSION }}
+          path: dist/fap_${{ matrix.fap_profile }}
 
   esp32s3-unified-build:
     runs-on: ubuntu-latest
-    name: "esp-idf v6.1.1: S3 unified (${{ matrix.profile }})"
+    name: "esp-idf ${{ env.PINNED_ESP_IDF_VERSION }}: S3 unified (${{ matrix.profile }})"
     strategy:
       fail-fast: false
       matrix:
@@ -86,28 +145,102 @@ jobs:
           - profile: rx_only
             defaults: "sdkconfig.defaults;sdkconfig.defaults.rx_only"
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout (all 9 vendor/ submodules uninitialized)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: false
-      - name: Build ESP32-S3 Unified Radio OS (${{ matrix.profile }})
-        uses: espressif/esp-idf-ci-action@v1
+      - name: Set up Python (${{ env.PINNED_PYTHON_VERSION }})
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e0422e16d87065 # v5
         with:
-          esp_idf_version: v6.1.1
+          python-version: ${{ env.PINNED_PYTHON_VERSION }}
+      - name: Pre-build required-input and clean-checkout check (${{ matrix.profile }})
+        run: |
+          python -B tools/package_rc1_release.py \
+            --check-inputs \
+            --profile ${{ matrix.profile }} \
+            --defaults "${{ matrix.defaults }}" \
+            --require-tracked \
+            --require-uninitialized-vendor
+      - name: Build ESP32-S3 Unified Radio OS (${{ matrix.profile }})
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
+        with:
+          esp_idf_docker_image: espressif/idf
+          esp_idf_version: ${{ env.PINNED_ESP_IDF_IMAGE_REF }}
           target: esp32s3
           path: firmware/esp32_firmware/unified
-          command: idf.py -B build_${{ matrix.profile }} -DSDKCONFIG_DEFAULTS="${{ matrix.defaults }}" build
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
+          command: >-
+            set -euo pipefail &&
+            IDF_VER="$(idf.py --version)" &&
+            echo "Container ESP-IDF: ${IDF_VER}" &&
+            echo "${IDF_VER}" | grep -q "${{ env.PINNED_ESP_IDF_VERSION }}" &&
+            ( [ ! -d "${IDF_PATH}/.git" ] || [ "$(git -C "${IDF_PATH}" rev-parse HEAD)" = "${{ env.PINNED_ESP_IDF_COMMIT }}" ] ) &&
+            idf.py -B build_${{ matrix.profile }} -DIDF_TARGET=esp32s3 -DSDKCONFIG=build_${{ matrix.profile }}/sdkconfig -DSDKCONFIG_DEFAULTS="${{ matrix.defaults }}" build &&
+            idf.py -B build_${{ matrix.profile }} -DSDKCONFIG=build_${{ matrix.profile }}/sdkconfig size
+      - name: Record S3 build-time provenance (${{ matrix.profile }})
+        run: |
+          python -B tools/package_rc1_release.py \
+            --write-build-provenance \
+            --build-dir firmware/esp32_firmware/unified/build_${{ matrix.profile }} \
+            --profile ${{ matrix.profile }} \
+            --defaults "${{ matrix.defaults }}" \
+            --idf-version "${PINNED_ESP_IDF_VERSION}" \
+            --idf-commit "${PINNED_ESP_IDF_COMMIT}" \
+            --idf-image "espressif/idf:${PINNED_ESP_IDF_IMAGE_REF}"
       - name: Package RC1 release bundle (${{ matrix.profile }})
         run: |
           python -B tools/package_rc1_release.py \
             --build-dir firmware/esp32_firmware/unified/build_${{ matrix.profile }} \
-            --out-dir dist/s3_unified_${{ matrix.profile }}
+            --out-dir dist/s3_unified_${{ matrix.profile }} \
+            --expected-profile ${{ matrix.profile }} \
+            --require-build-provenance
+          (cd dist/s3_unified_${{ matrix.profile }} && sha256sum -c SHA256SUMS.txt)
       - name: Upload S3 unified artifacts (${{ matrix.profile }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flippergotchi-s3-unified-${{ matrix.profile }}
           path: dist/s3_unified_${{ matrix.profile }}
+
+  rc-candidate-manifest:
+    runs-on: ubuntu-latest
+    needs: [repo-integrity, ufbt-build, esp32s3-unified-build]
+    name: "RC single-candidate manifest & checksums"
+    steps:
+      - name: Checkout (all 9 vendor/ submodules uninitialized)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: false
+      - name: Set up Python (${{ env.PINNED_PYTHON_VERSION }})
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e0422e16d87065 # v5
+        with:
+          python-version: ${{ env.PINNED_PYTHON_VERSION }}
+      - name: Download S3 public_unified bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: flippergotchi-s3-unified-public_unified
+          path: artifacts/s3_public_unified
+      - name: Download S3 rx_only bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: flippergotchi-s3-unified-rx_only
+          path: artifacts/s3_rx_only
+      - name: Download public_release FAP artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: flippergotchi-fap-public_release-${{ env.PINNED_FLIPPER_HW_TARGET }}-sdk${{ env.PINNED_FLIPPER_SDK_VERSION }}-api${{ env.PINNED_FLIPPER_API_VERSION }}
+          path: artifacts/fap_public_release
+      - name: Assemble and verify single combined candidate manifest
+        run: |
+          python -B tools/package_rc1_release.py \
+            --combine-manifest \
+            --profile-manifest artifacts/s3_public_unified/manifest.json \
+            --profile-manifest artifacts/s3_rx_only/manifest.json \
+            --fap artifacts/fap_public_release/flippergotchi.fap \
+            --fap-provenance artifacts/fap_public_release/fap_build_provenance.json \
+            --out-dir dist/rc_candidate \
+            --require-build-provenance
+          (cd dist/rc_candidate && sha256sum -c SHA256SUMS.txt)
+      - name: Upload combined RC candidate bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: flippergotchi-rc-candidate
+          path: dist/rc_candidate
