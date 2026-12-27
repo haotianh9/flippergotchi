@@ -78,7 +78,7 @@ jobs:
           - name: dev (pinned SDK 1.4.3 / API 87.1)
             fap_profile: dev
             ufbt_args: "-s --extra-define=FLIPPERGOTCHI_PROFILE_DEV=1"
-    name: "ufbt ${{ env.PINNED_UFBT_VERSION }}: FAP ${{ matrix.name }}"
+    name: "ufbt 0.2.6: FAP ${{ matrix.name }}"
     steps:
       - name: Checkout (all 9 vendor/ submodules uninitialized)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -135,7 +135,7 @@ jobs:
 
   esp32s3-unified-build:
     runs-on: ubuntu-latest
-    name: "esp-idf ${{ env.PINNED_ESP_IDF_VERSION }}: S3 unified (${{ matrix.profile }})"
+    name: "esp-idf v6.1.1: S3 unified (${{ matrix.profile }})"
     strategy:
       fail-fast: false
       matrix:

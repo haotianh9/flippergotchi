@@ -561,6 +561,10 @@ class TestPackageRc1Release(unittest.TestCase):
         self.assertIn("--write-fap-provenance", wf)
         self.assertIn("--combine-manifest", wf)
         self.assertIn("submodules: false", wf)
+        # GitHub Actions disallows the env context inside job-level name fields.
+        for line in wf.splitlines():
+            if line.startswith("    name:"):
+                self.assertNotIn("${{ env.", line, f"invalid env context in job name: {line}")
 
     def test_build_unified_s3_ps1_has_prebuild_and_provenance_guards(self) -> None:
         ps1 = (ROOT / "tools" / "build_unified_s3.ps1").read_text(encoding="utf-8")
