@@ -30,8 +30,8 @@ Audited read-only via `python tools/audit_release_privacy.py --history` (and cro
 
 | File & Line | Category | Classification | Recommended Fix |
 | --- | --- | --- | --- |
-| `docs/rf_characterization_campaign.md:226` | `real_hardware_mac` | **True sensitive** (real Espressif-OUI S3 hardware MAC) | Replace concrete NIC octets with redacted notation (e.g., `1c:db:d4:xx:xx:xx` or `[board-mac-redacted]`) |
-| `docs/sdr_lte_integration_plan.md:571` | `real_hardware_mac` | **True sensitive** (same real Espressif-OUI S3 hardware MAC) | Replace concrete NIC octets with redacted notation |
+| `docs/rf_characterization_campaign.md:226` | `real_hardware_mac` | **True sensitive** (real Espressif-OUI S3 hardware MAC) | Replace with `[board-mac-redacted]` or RFC 7042 placeholder `02:00:00:00:00:xx` |
+| `docs/sdr_lte_integration_plan.md:571` | `real_hardware_mac` | **True sensitive** (same real Espressif-OUI S3 hardware MAC) | Replace with `[board-mac-redacted]` or RFC 7042 placeholder `02:00:00:00:00:xx` |
 
 **Benign false positives explicitly classified in the current tree (`219` total):**
 - **Dev-bench directory convention (`C:\fg\...`, 204 hits across 42 files):** Non-personal root bench path used by maintainer build docs; contains no Windows username (`C:\Users\...`), though RC2/RC5 clean builds and public quickstart must never require it.
@@ -203,6 +203,7 @@ git clone "D:/tmp/fg-rewrite.git" "D:/tmp/fg-verify"
 cd "D:/tmp/fg-verify"
 
 # 1. Full privacy, metadata & history audit MUST return 0 and CANDIDATE-CLEAN
+# (Optionally pass --extra-private-terms-file "D:/private-backups/filter-rules/private-terms.txt" locally)
 python tools/audit_release_privacy.py --history --fail-on-any-sensitive
 
 # 2. Existing repository integrity, link, secret, and unit-test checks MUST pass

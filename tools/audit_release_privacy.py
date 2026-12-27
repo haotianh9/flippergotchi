@@ -102,6 +102,11 @@ SCANNER_SELF_TEST_FILES = {
     "tests/test_publication_privacy.py",
 }
 
+PLACEHOLDER_USERNAMES = {
+    "<user>", "user", "username", "youruser", "alice", "bob", "example",
+    "runner", "ubuntu", "ci", "admin", "root", "default", "public",
+}
+
 # Regexes for content scanning.
 RX_WIN_USER_PATH = re.compile(
     r"(?i)(?:[a-z]:[\\/]+(?:Users|Documents and Settings)[\\/]+)([^\s/\\'\"`<>|]+)"
@@ -110,7 +115,6 @@ RX_UNIX_HOME_PATH = re.compile(r"(?i)/(?:home|Users)/([^\s/\\'\"`<>|]+)")
 RX_DROPBOX_PATH = re.compile(r"(?i)\bDropbox[\\/][^\s'\"`<>|]+")
 RX_LOCAL_BENCH_PATH = re.compile(r"(?i)\bC:[\\/]fg[\\/][^\s'\"`<>|]*")
 RX_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
-RX_PRIVATE_USERNAME = re.compile(r"(?i)\b(<user>|haotian)\b")
 RX_DEVICE_NAME = re.compile(r"\bFLIP_[A-Z0-9]{4,}\b")
 RX_MAC = re.compile(r"\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b", re.I)
 RX_COMPACT_HEX12 = re.compile(r"(?i)(?<![0-9a-f])[0-9a-f]{12}(?![0-9a-f])")
@@ -282,7 +286,7 @@ def scan_text_content(
         # 1. Private workstation & Dropbox paths
         for m in RX_WIN_USER_PATH.finditer(line):
             user = m.group(1).lower()
-            if user in {"<user>", "user", "username", "youruser", "alice", "bob", "example"} or is_privacy_doc or in_self_test:
+            if user in PLACEHOLDER_USERNAMES or is_privacy_doc or in_self_test:
                 findings.append({
                     "path": rel_path, "line": line_no, "category": "workstation_user_path",
                     "classification": "benign_false_positive",
@@ -296,7 +300,7 @@ def scan_text_content(
                 })
         for m in RX_UNIX_HOME_PATH.finditer(line):
             user = m.group(1).lower()
-            if user in {"<user>", "user", "username", "runner", "ubuntu", "ci", "example"} or is_privacy_doc or in_self_test:
+            if user in PLACEHOLDER_USERNAMES or is_privacy_doc or in_self_test:
                 findings.append({
                     "path": rel_path, "line": line_no, "category": "unix_home_path",
                     "classification": "benign_false_positive",
@@ -337,33 +341,7 @@ def scan_text_content(
                     "reason": "non-placeholder email address",
                 })
 
-        # 3. Private usernames (distinguish legal copyright / GitHub attribution)
-        for m in RX_PRIVATE_USERNAME.finditer(line):
-            token = m.group(1).lower()
-            if token == "haotian" and (
-                rel_path in {"LICENSE", "THIRD_PARTY_NOTICES.md", "docs/sbom_rc1.spdx.json", "tools/generate_release_sbom.py"}
-                or "copyright" in line.lower()
-                or "haotianh9" in line.lower()
-            ):
-                findings.append({
-                    "path": rel_path, "line": line_no, "category": "personal_name_or_handle",
-                    "classification": "benign_false_positive",
-                    "reason": "intentional legal copyright or repository attribution",
-                })
-            elif is_privacy_doc:
-                findings.append({
-                    "path": rel_path, "line": line_no, "category": "personal_name_or_handle",
-                    "classification": "benign_false_positive",
-                    "reason": "scanner pattern or privacy runbook reference",
-                })
-            else:
-                findings.append({
-                    "path": rel_path, "line": line_no, "category": "personal_name_or_handle",
-                    "classification": "true_sensitive",
-                    "reason": "personal workstation username or name outside legal attribution",
-                })
-
-        # 4. Flipper device names
+        # 3. Flipper device names
         if RX_DEVICE_NAME.search(line) and not is_privacy_doc:
             findings.append({
                 "path": rel_path, "line": line_no, "category": "device_name",
@@ -685,23 +663,59 @@ def inspect_asset_metadata(rel_path: str, raw: bytes) -> dict[str, Any] | None:
     return res
 
 
-def extract_historical_seeds(blob_records: list[tuple[str, bytes]]) -> dict[str, Any]:
-    """Extract private operational seeds from historical blobs (strictly in-memory)."""
+def load_extra_private_terms(terms_file: Path | None) -> set[str]:
+    """Load optional local-only private terms (one per line, # comments ignored)."""
+    if terms_file is None:
+        return set()
+    terms: set[str] = set()
+    for raw_line in terms_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if 3 <= len(line) <= 128:
+            terms.add(line)
+    return terms
+
+
+def _compile_word_rx(items: set[str], *, ignore_case: bool = False) -> re.Pattern[str] | None:
+    if not items:
+        return None
+    flags = re.IGNORECASE if ignore_case else 0
+    return re.compile(
+        r"(?<![\w-])(?:" + "|".join(re.escape(v) for v in sorted(items, key=len, reverse=True)) + r")(?![\w-])",
+        flags,
+    )
+
+
+def extract_historical_seeds(
+    blob_records: list[tuple[str, bytes]],
+    *,
+    extra_private_terms: set[str] | None = None,
+) -> dict[str, Any]:
+    """Extract private operational seeds and workstation usernames strictly in-memory."""
     values: set[str] = set()
     captured_macs: set[str] = set()
     configured: set[str] = set()
     credentials: set[str] = set()
+    workstation_usernames: set[str] = set()
 
     for path, payload in blob_records:
         cat = classify_path(path)
         source_default = path.endswith("/services/app_config.h")
+        text, _ = decode_text_bytes(payload)
+        if text is None:
+            continue
+        # Discover concrete non-placeholder workstation usernames from historical paths in-memory.
+        if path not in SCANNER_SELF_TEST_FILES and path not in {"docs/publication_privacy.md", "tools/audit_release_privacy.py"}:
+            for rx in (RX_WIN_USER_PATH, RX_UNIX_HOME_PATH):
+                for m in rx.finditer(text):
+                    user = m.group(1).strip().strip("`'\".,;:()[]{}<>")
+                    if 3 <= len(user) <= 48 and user.lower() not in PLACEHOLDER_USERNAMES and re.fullmatch(r"[A-Za-z0-9._-]+", user):
+                        workstation_usernames.add(user)
         if not source_default and cat not in {
             "raw_evidence", "private_debug_or_config",
             "secret_file_candidate", "private_scratch_or_build",
         }:
-            continue
-        text, _ = decode_text_bytes(payload)
-        if text is None:
             continue
         if source_default:
             configured.update(m.group(1).strip() for m in RX_SOURCE_DEFAULTS.finditer(text))
@@ -727,15 +741,9 @@ def extract_historical_seeds(blob_records: list[tuple[str, bytes]]) -> dict[str,
     values = {v for v in values if _usable(v) and not re.fullmatch(r"[\d.:+-]+", v)}
     configured = {v for v in configured if _usable(v)}
     credentials = {v for v in credentials if _usable(v)}
+    extra_terms = {t for t in (extra_private_terms or set()) if 3 <= len(t) <= 128}
     captured_macs.update(v.lower().replace("-", ":") for v in configured if RX_MAC.fullmatch(v))
     captured_macs -= BENIGN_DOC_MACS
-
-    def _exact_rx(items: set[str]) -> re.Pattern[str] | None:
-        if not items:
-            return None
-        return re.compile(
-            r"(?<![\w-])(?:" + "|".join(re.escape(v) for v in sorted(items, key=len, reverse=True)) + r")(?![\w-])"
-        )
 
     compact_macs = {m.replace(":", "") for m in captured_macs}
     rx_cred = (
@@ -749,29 +757,37 @@ def extract_historical_seeds(blob_records: list[tuple[str, bytes]]) -> dict[str,
             "captured_mac_seeds": len(captured_macs),
             "configured_target_seeds": len(configured),
             "plaintext_credential_seeds": len(credentials),
+            "workstation_username_seeds": len(workstation_usernames),
+            "extra_private_term_seeds": len(extra_terms),
         },
         "captured_macs": captured_macs,
         "compact_macs": compact_macs,
-        "rx_values": _exact_rx(values),
-        "rx_configured": _exact_rx(configured),
+        "rx_values": _compile_word_rx(values),
+        "rx_configured": _compile_word_rx(configured),
         "rx_credentials": rx_cred,
+        "rx_usernames": _compile_word_rx(workstation_usernames, ignore_case=True),
+        "rx_extra_terms": _compile_word_rx(extra_terms, ignore_case=True),
     }
 
 
 def match_correlated_seeds(text: str, seeds: dict[str, Any]) -> list[str]:
     """Return correlated seed match categories (never values)."""
     flags: list[str] = []
-    if seeds["rx_values"] and seeds["rx_values"].search(text):
+    if seeds.get("rx_values") and seeds["rx_values"].search(text):
         flags.append("historical_private_value_match")
-    if seeds["rx_configured"] and seeds["rx_configured"].search(text):
+    if seeds.get("rx_configured") and seeds["rx_configured"].search(text):
         flags.append("historical_configured_target_match")
-    if seeds["captured_macs"] and (
+    if seeds.get("captured_macs") and (
         any(m.group(0).lower().replace("-", ":") in seeds["captured_macs"] for m in RX_MAC.finditer(text))
         or any(m.group(0).lower() in seeds["compact_macs"] for m in RX_COMPACT_HEX12.finditer(text))
     ):
         flags.append("historical_capture_mac_match")
-    if seeds["rx_credentials"] and seeds["rx_credentials"].search(text):
+    if seeds.get("rx_credentials") and seeds["rx_credentials"].search(text):
         flags.append("historical_plaintext_profile_credential_match")
+    if seeds.get("rx_usernames") and seeds["rx_usernames"].search(text):
+        flags.append("historical_workstation_username_match")
+    if seeds.get("rx_extra_terms") and seeds["rx_extra_terms"].search(text):
+        flags.append("extra_private_term_match")
     return flags
 
 
@@ -791,14 +807,14 @@ def scan_blob_categories_fast(
 
     for m in RX_WIN_USER_PATH.finditer(text):
         user = m.group(1).lower()
-        if user in {"<user>", "user", "username", "youruser", "alice", "bob", "example"} or is_privacy_doc or in_self_test:
+        if user in PLACEHOLDER_USERNAMES or is_privacy_doc or in_self_test:
             benign_cats.add("workstation_user_path")
         else:
             true_cats.add("workstation_user_path")
             break
     for m in RX_UNIX_HOME_PATH.finditer(text):
         user = m.group(1).lower()
-        if user in {"<user>", "user", "username", "runner", "ubuntu", "ci", "example"} or is_privacy_doc or in_self_test:
+        if user in PLACEHOLDER_USERNAMES or is_privacy_doc or in_self_test:
             benign_cats.add("unix_home_path")
         else:
             true_cats.add("unix_home_path")
@@ -890,7 +906,12 @@ def _read_all_history_blobs(repo: Path) -> list[tuple[str, bytes]]:
     return records
 
 
-def audit_repository(repo: Path, *, include_history: bool = False) -> dict[str, Any]:
+def audit_repository(
+    repo: Path,
+    *,
+    include_history: bool = False,
+    extra_private_terms_file: Path | None = None,
+) -> dict[str, Any]:
     """Run complete read-only privacy, metadata, and optional git-history audit."""
     repo = repo.resolve()
     is_git = (repo / ".git").exists()
@@ -905,6 +926,7 @@ def audit_repository(repo: Path, *, include_history: bool = False) -> dict[str, 
             if p.is_file() and not any(part in SKIP_DIRS for part in p.relative_to(repo).parts)
         )
 
+    extra_terms = load_extra_private_terms(extra_private_terms_file)
     blob_records: list[tuple[str, bytes]] = []
     seeds: dict[str, Any] | None = None
     if include_history:
@@ -913,7 +935,9 @@ def audit_repository(repo: Path, *, include_history: bool = False) -> dict[str, 
         if _git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true":
             raise RuntimeError("full clone required for --history")
         blob_records = _read_all_history_blobs(repo)
-        seeds = extract_historical_seeds(blob_records)
+        seeds = extract_historical_seeds(blob_records, extra_private_terms=extra_terms)
+    elif extra_terms:
+        seeds = extract_historical_seeds([], extra_private_terms=extra_terms)
 
     current_path_candidates: list[dict[str, str]] = []
     current_true_sensitive: list[dict[str, Any]] = []
@@ -1125,6 +1149,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=ROOT, help="Repository or directory root to audit (read-only)")
     ap.add_argument("--history", action="store_true", help="Audit all reachable Git history objects, refs, and commit messages")
+    ap.add_argument("--extra-private-terms-file", type=Path, default=None, help="Optional local untracked file of extra private terms (one per line, never logged)")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path (use an ignored local path)")
     ap.add_argument("--fail-on-current-sensitive", action="store_true", help="Exit 1 if current tree has any true_sensitive finding")
     ap.add_argument("--fail-on-any-sensitive", action="store_true", help="Exit 1 if current tree or history has any true_sensitive finding")
@@ -1133,7 +1158,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    report = audit_repository(args.root, include_history=args.history)
+    report = audit_repository(
+        args.root,
+        include_history=args.history,
+        extra_private_terms_file=args.extra_private_terms_file,
+    )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")

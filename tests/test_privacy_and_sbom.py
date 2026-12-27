@@ -88,7 +88,7 @@ class TestPrivacyScanner(unittest.TestCase):
             "Unix: /home/jdoe/private/notes.md",
             "Email: person@realdomain.org and dummy@example.invalid",
             "Device: FLIP_AB12CD",
-            "Real MAC: 1c:db:d4:11:22:33",
+            "Real MAC: 3c:22:fb:11:22:33",
             "Doc MAC: 02:00:00:00:00:01 and ff:ff:ff:ff:ff:ff",
             "GPS: latitude=37.421998",
             "wifi connect MyAP " + "-p " + "RealSecretPass99",
@@ -114,7 +114,7 @@ class TestPrivacyScanner(unittest.TestCase):
         # Safety guarantee: raw secret values must NEVER appear in finding payloads
         serialized = json.dumps(findings)
         self.assertNotIn("RealSecretPass99", serialized)
-        self.assertNotIn("1c:db:d4:11:22:33", serialized)
+        self.assertNotIn("3c:22:fb:11:22:33", serialized)
         self.assertNotIn("alice_real", serialized)
 
     def test_png_exif_benign_vs_sensitive(self):
@@ -221,6 +221,41 @@ class TestPrivacyScanner(unittest.TestCase):
         res = privacy.inspect_asset_metadata("firmware/flipper_app/flippergotchi.png", png_path.read_bytes())
         assert res is not None
         self.assertEqual(res["classification"], "benign_clean")
+
+    def test_no_hardcoded_private_usernames_and_dynamic_extraction(self):
+        # Scanner source must not hardcode a personal-username regex constant
+        self.assertFalse(hasattr(privacy, "RX_PRIVATE_USERNAME"))
+        scanner_src = (ROOT / "tools" / "audit_release_privacy.py").read_text(encoding="utf-8")
+        self.assertNotIn("RX_PRIVATE_USERNAME", scanner_src)
+
+        # Bare synthetic workstation login is NOT flagged without history/extra-terms
+        bare = privacy.scan_text_content("docs/note.md", "Built by zzzlogin99 on bench.")
+        self.assertEqual([f for f in bare if f["classification"] == "true_sensitive"], [])
+
+        # In-memory extraction from historical Windows/POSIX paths catches bare login reuse
+        seeds = privacy.extract_historical_seeds([
+            ("docs/old.md", rb"Path C:\Users\zzzlogin99\work\file.txt"),
+        ])
+        self.assertEqual(seeds["counts"]["workstation_username_seeds"], 1)
+        caught = privacy.scan_text_content("docs/note.md", "Built by zzzlogin99 on bench.", correlated_seeds=seeds)
+        cats = {f["category"] for f in caught if f["classification"] == "true_sensitive"}
+        self.assertIn("historical_workstation_username_match", cats)
+        self.assertNotIn("zzzlogin99", json.dumps(caught))
+
+        # Local --extra-private-terms-file catches arbitrary private terms without echoing them
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            (root / "notes.md").write_text("Mention of SecretProjectAlias42 here.\n", encoding="utf-8")
+            terms_file = Path(tmp) / "private_terms.txt"
+            terms_file.write_text("# local-only terms\nSecretProjectAlias42\n", encoding="utf-8")
+            rep = privacy.audit_repository(root, include_history=False, extra_private_terms_file=terms_file)
+            self.assertEqual(rep["current_tree"]["true_sensitive_count"], 1)
+            self.assertEqual(
+                rep["current_tree"]["true_sensitive_findings"][0]["category"],
+                "extra_private_term_match",
+            )
+            self.assertNotIn("SecretProjectAlias42", json.dumps(rep))
 
 
 class TestReleaseSBOM(unittest.TestCase):
