@@ -1,5 +1,7 @@
 #include "file_stream.h"
 
+#include "app_config.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -65,6 +67,9 @@ static bool flippergotchi_file_stream_valid_path(const char* path) {
     return true;
 }
 
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+#define FS_DBG(storage, ...) ((void)0)
+#else
 static void flippergotchi_file_stream_debug(Storage* storage, const char* format, ...) {
     File* file = storage_file_alloc(storage);
     if(!file) return;
@@ -83,6 +88,8 @@ static void flippergotchi_file_stream_debug(Storage* storage, const char* format
     }
     storage_file_free(file);
 }
+#define FS_DBG(...) flippergotchi_file_stream_debug(__VA_ARGS__)
+#endif
 
 static bool flippergotchi_file_stream_error(
     FlipperGotchiHostStream* stream,
@@ -113,7 +120,7 @@ bool flippergotchi_file_stream_send(
         FLIPPERGOTCHI_FILE_STREAM_PROTOCOL);
     if(!flippergotchi_host_stream_send_line_wait(
            stream, line, FLIPPERGOTCHI_FILE_STREAM_SEND_TIMEOUT_MS)) {
-        flippergotchi_file_stream_debug(storage, "stream: HELLO send failed\n");
+        FS_DBG(storage, "stream: HELLO send failed\n");
         return false;
     }
 
@@ -126,36 +133,36 @@ bool flippergotchi_file_stream_send(
         return flippergotchi_file_stream_error(stream, path, "OPEN_FAILED");
     }
 
+    const char* err_code = NULL;
     uint32_t expected_bytes = (uint32_t)storage_file_size(file);
+    uint32_t crc_state = 0xffffffffU;
+    uint8_t raw[FLIPPERGOTCHI_FILE_STREAM_CHUNK];
+    uint32_t total = offset;
+    bool ok = false;
+
     if(offset > expected_bytes) {
-        storage_file_close(file);
-        storage_file_free(file);
-        return flippergotchi_file_stream_error(stream, path, "BAD_OFFSET");
+        err_code = "BAD_OFFSET";
+        goto done;
     }
 
     /* CRC the skipped prefix so the host can prove its partial copy matches
      * this exact device file before treating DATA offsets as a resume. */
-    uint32_t crc_state = 0xffffffffU;
     uint32_t remaining_prefix = offset;
-    uint8_t skip[64];
     while(remaining_prefix > 0) {
-        size_t wanted = remaining_prefix < sizeof(skip) ? (size_t)remaining_prefix : sizeof(skip);
-        size_t got = storage_file_read(file, skip, wanted);
+        size_t wanted = remaining_prefix < sizeof(raw) ? (size_t)remaining_prefix : sizeof(raw);
+        size_t got = storage_file_read(file, raw, wanted);
         if(got == 0 || got > wanted) {
-            storage_file_close(file);
-            storage_file_free(file);
-            return flippergotchi_file_stream_error(stream, path, "PREFIX_READ_FAILED");
+            err_code = "PREFIX_READ_FAILED";
+            goto done;
         }
-        crc_state = flippergotchi_file_stream_crc32_update(crc_state, skip, got);
+        crc_state = flippergotchi_file_stream_crc32_update(crc_state, raw, got);
         remaining_prefix -= (uint32_t)got;
     }
     if(!storage_file_seek(file, offset, true)) {
-        storage_file_close(file);
-        storage_file_free(file);
-        return flippergotchi_file_stream_error(stream, path, "SEEK_FAILED");
+        err_code = "SEEK_FAILED";
+        goto done;
     }
 
-    uint32_t prefix_crc = flippergotchi_file_stream_crc32_final(crc_state);
     snprintf(
         line,
         sizeof(line),
@@ -164,30 +171,21 @@ bool flippergotchi_file_stream_send(
         (unsigned long)expected_bytes,
         FLIPPERGOTCHI_FILE_STREAM_PROTOCOL,
         (unsigned long)offset,
-        (unsigned long)prefix_crc);
+        (unsigned long)flippergotchi_file_stream_crc32_final(crc_state));
     if(!flippergotchi_host_stream_send_line_wait(
            stream, line, FLIPPERGOTCHI_FILE_STREAM_SEND_TIMEOUT_MS)) {
-        flippergotchi_file_stream_debug(storage, "stream: BEGIN send failed\n");
-        storage_file_close(file);
-        storage_file_free(file);
-        return false;
+        FS_DBG(storage, "stream: BEGIN send failed\n");
+        goto done;
     }
 
-    uint8_t raw[FLIPPERGOTCHI_FILE_STREAM_CHUNK];
     char encoded[((FLIPPERGOTCHI_FILE_STREAM_CHUNK + 2) / 3) * 4 + 1];
-    uint32_t total = offset;
-    bool ok = true;
-
+    ok = true;
     while(total < expected_bytes) {
         size_t wanted = expected_bytes - total;
         if(wanted > sizeof(raw)) wanted = sizeof(raw);
         size_t got = storage_file_read(file, raw, wanted);
         if(got == 0) {
-            flippergotchi_file_stream_debug(
-                storage,
-                "stream: read failed at %lu/%lu\n",
-                (unsigned long)total,
-                (unsigned long)expected_bytes);
+            FS_DBG(storage, "stream: read failed at %lu/%lu\n", (unsigned long)total, (unsigned long)expected_bytes);
             ok = false;
             break;
         }
@@ -196,19 +194,10 @@ bool flippergotchi_file_stream_send(
         crc_state = flippergotchi_file_stream_crc32_update(crc_state, raw, got);
         total += (uint32_t)got;
         flippergotchi_file_stream_base64_encode(raw, got, encoded);
-        snprintf(
-            line,
-            sizeof(line),
-            "@FGC:FILE DATA %lu %s",
-            (unsigned long)frame_offset,
-            encoded);
+        snprintf(line, sizeof(line), "@FGC:FILE DATA %lu %s", (unsigned long)frame_offset, encoded);
         if(!flippergotchi_host_stream_send_line_wait(
                stream, line, FLIPPERGOTCHI_FILE_STREAM_SEND_TIMEOUT_MS)) {
-            flippergotchi_file_stream_debug(
-                storage,
-                "stream: DATA send failed at %lu/%lu\n",
-                (unsigned long)total,
-                (unsigned long)expected_bytes);
+            FS_DBG(storage, "stream: DATA send failed at %lu/%lu\n", (unsigned long)total, (unsigned long)expected_bytes);
             ok = false;
             break;
         }
@@ -217,12 +206,16 @@ bool flippergotchi_file_stream_send(
         furi_delay_ms(10);
     }
 
+    if(!ok || total != expected_bytes) {
+        err_code = "READ_FAILED";
+    }
+
+done:
     storage_file_close(file);
     storage_file_free(file);
 
-    if(!ok || total != expected_bytes) {
-        return flippergotchi_file_stream_error(stream, path, "READ_FAILED");
-    }
+    if(err_code) return flippergotchi_file_stream_error(stream, path, err_code);
+    if(!ok) return false;
 
     snprintf(
         line,
@@ -233,8 +226,6 @@ bool flippergotchi_file_stream_send(
         (unsigned long)flippergotchi_file_stream_crc32_final(crc_state));
     bool end_sent = flippergotchi_host_stream_send_line_wait(
         stream, line, FLIPPERGOTCHI_FILE_STREAM_SEND_TIMEOUT_MS);
-    if(!end_sent) {
-        flippergotchi_file_stream_debug(storage, "stream: END send failed\n");
-    }
+    if(!end_sent) FS_DBG(storage, "stream: END send failed\n");
     return end_sent;
 }

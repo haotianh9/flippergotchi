@@ -33,11 +33,13 @@ FlipperGotchiObservationClass flippergotchi_observation_class_for_action(
     case FlipperGotchiActionKindRouterLinkCheck:
     case FlipperGotchiActionKindRouterSpeedTest:
         return FlipperGotchiObsClassRouter;
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
     case FlipperGotchiActionKindEapolCaptureManual:
     case FlipperGotchiActionKindEapolCaptureDeauthLab:
         return FlipperGotchiObsClassEapol;
     case FlipperGotchiActionKindActiveDeauthTrial:
         return FlipperGotchiObsClassDeauth;
+#endif
     /* Utilities and manual standard-lab services never enter Survey belief. */
     case FlipperGotchiActionKindAutoAgent:
     case FlipperGotchiActionKindSchedulerBenchmark:
@@ -80,8 +82,10 @@ void flippergotchi_belief_observe(
     /* Exposure and visit count always advance: the radio really did spend this time
        on this channel, and skipping them would understate what the agent paid. */
     cell->exposure_ms += exposure_ms;
-    cell->visit_count++;
-    cell->observation_state = observation_state;
+    if(cell->visit_count < UINT16_MAX) {
+        cell->visit_count++;
+    }
+    cell->observation_state = (uint8_t)observation_state;
 
     /* A failed or unwired run must not move the rate estimate: writing a zero there
        would claim "quiet channel" for "I could not see". */
@@ -97,7 +101,8 @@ void flippergotchi_belief_observe(
        rather than driving it toward zero and calling a busy channel quiet. */
     if(events_seen == FLIPPERGOTCHI_BELIEF_EVENTS_UNKNOWN) return;
 
-    cell->novelty_count += novelty;
+    uint32_t next_novelty = (uint32_t)cell->novelty_count + novelty;
+    cell->novelty_count = (next_novelty > UINT16_MAX) ? UINT16_MAX : (uint16_t)next_novelty;
 
     reward = flippergotchi_belief_reward_x100(
         events_seen, novelty, exposure_ms, observation_state);
@@ -110,9 +115,18 @@ void flippergotchi_belief_observe(
                             FLIPPERGOTCHI_BELIEF_EWMA_DEN;
     }
 
-    /* events per second, x100 to stay integral. */
-    int32_t sample_x100 =
-        (int32_t)(((uint64_t)events_seen * 100000ULL) / exposure_ms);
+    /* events per second, x100 to stay integral without pulling in 64-bit libgcc div. */
+    uint32_t sample_u32 = 0;
+    if(events_seen <= 42949U) {
+        sample_u32 = (events_seen * 100000U) / exposure_ms;
+    } else {
+        uint32_t q = events_seen / exposure_ms;
+        uint32_t r = events_seen % exposure_ms;
+        uint32_t frac = (r <= 42949U) ? ((r * 100000U) / exposure_ms) :
+                        (exposure_ms >= 100U ? ((r * 1000U) / (exposure_ms / 100U)) : 0U);
+        sample_u32 = q * 100000U + frac;
+    }
+    int32_t sample_x100 = (int32_t)sample_u32;
 
     if(!cell->rate_seeded) {
         /* First event-bearing sample becomes the estimate outright. Seeding on

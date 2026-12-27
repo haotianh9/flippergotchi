@@ -26,7 +26,7 @@ struct FlipperGotchiHostStream {
     bool tx_active;
     size_t tx_len;
     size_t tx_offset;
-    char tx_line[FLIPPERGOTCHI_HOST_STREAM_LINE_MAX];
+    char* tx_line;
     CdcCallbacks callbacks;
 };
 
@@ -39,10 +39,12 @@ static void flippergotchi_host_stream_set_state(
     stream->connected = connected;
     if(!connected) {
         /* A disconnect can strand an in-flight line because no TX callback
-           will follow. Drop it so the next connection starts clean. */
+           will follow. Drop it and release the scratch buffer until reconnect. */
         stream->tx_active = false;
         stream->tx_len = 0;
         stream->tx_offset = 0;
+        free(stream->tx_line);
+        stream->tx_line = NULL;
     }
     furi_mutex_release(stream->mutex);
 }
@@ -58,7 +60,7 @@ static void flippergotchi_host_stream_send_next_chunk(FlipperGotchiHostStream* s
     if(!stream || !stream->mutex) return;
 
     furi_mutex_acquire(stream->mutex, FuriWaitForever);
-    if(stream->tx_active && stream->tx_offset < stream->tx_len) {
+    if(stream->tx_active && stream->tx_line && stream->tx_offset < stream->tx_len) {
         size_t offset = stream->tx_offset;
         size_t chunk = stream->tx_len - offset;
         if(chunk > FLIPPERGOTCHI_HOST_STREAM_CHUNK_SIZE) {
@@ -116,6 +118,7 @@ void flippergotchi_host_stream_free(FlipperGotchiHostStream* stream) {
     if(stream->mutex) {
         furi_mutex_free(stream->mutex);
     }
+    free(stream->tx_line);
     free(stream);
 }
 
@@ -141,15 +144,20 @@ bool flippergotchi_host_stream_send_line(FlipperGotchiHostStream* stream, const 
     bool start_send = false;
     furi_mutex_acquire(stream->mutex, FuriWaitForever);
     if(stream->connected && !stream->tx_active) {
-        memcpy(stream->tx_line, line, len);
-        if(stream->tx_line[len - 1] != '\n') {
-            stream->tx_line[len++] = '\n';
+        if(!stream->tx_line) {
+            stream->tx_line = malloc(FLIPPERGOTCHI_HOST_STREAM_LINE_MAX);
         }
-        stream->tx_line[len] = '\0';
-        stream->tx_len = len;
-        stream->tx_offset = 0;
-        stream->tx_active = true;
-        start_send = true;
+        if(stream->tx_line) {
+            memcpy(stream->tx_line, line, len);
+            if(stream->tx_line[len - 1] != '\n') {
+                stream->tx_line[len++] = '\n';
+            }
+            stream->tx_line[len] = '\0';
+            stream->tx_len = len;
+            stream->tx_offset = 0;
+            stream->tx_active = true;
+            start_send = true;
+        }
     }
     furi_mutex_release(stream->mutex);
 

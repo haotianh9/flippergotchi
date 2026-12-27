@@ -104,7 +104,7 @@ void flippergotchi_channel_scheduler_init(FlipperGotchiChannelScheduler* schedul
     memset(scheduler, 0, sizeof(FlipperGotchiChannelScheduler));
     scheduler->current_index = 0;
     scheduler->dwell_ms = 5000;
-    snprintf(scheduler->last_choice_reason, sizeof(scheduler->last_choice_reason), "no-candidates");
+    strlcpy(scheduler->last_choice_reason, "no-candidates", sizeof(scheduler->last_choice_reason));
 }
 
 uint8_t flippergotchi_channel_scheduler_current(const FlipperGotchiChannelScheduler* scheduler) {
@@ -136,10 +136,10 @@ uint8_t flippergotchi_channel_scheduler_next(FlipperGotchiChannelScheduler* sche
 
     if(best_unvisited_index < scheduler->channel_count) {
         scheduler->current_index = best_unvisited_index;
-        snprintf(
+        strlcpy(
             scheduler->last_choice_reason,
-            sizeof(scheduler->last_choice_reason),
-            "unvisited-observed");
+            "unvisited-observed",
+            sizeof(scheduler->last_choice_reason));
     } else {
         size_t best_index = scheduler->current_index;
         uint32_t best_score = 0;
@@ -179,10 +179,10 @@ uint8_t flippergotchi_channel_scheduler_next(FlipperGotchiChannelScheduler* sche
         }
 
         scheduler->current_index = best_index;
-        snprintf(
+        strlcpy(
             scheduler->last_choice_reason,
-            sizeof(scheduler->last_choice_reason),
-            "score-coverage");
+            "score-coverage",
+            sizeof(scheduler->last_choice_reason));
     }
 
     uint8_t channel = flippergotchi_channel_scheduler_current(scheduler);
@@ -257,7 +257,8 @@ uint32_t flippergotchi_channel_scheduler_record_window(
     uint32_t score = breakdown.total_x100;
     uint32_t old_score = scheduler->score_x100[channel];
 
-    scheduler->last_score_breakdown[channel] = breakdown;
+    scheduler->last_score_breakdown = breakdown;
+    scheduler->last_score_breakdown_channel = channel;
     scheduler->score_x100[channel] = old_score ? ((old_score * 3U) + score) / 4U : score;
     scheduler->spent_ms[channel] += window->dwell_ms;
 
@@ -275,8 +276,8 @@ FlipperGotchiScoreBreakdown flippergotchi_channel_scheduler_score_breakdown(
     const FlipperGotchiChannelScheduler* scheduler,
     uint8_t channel) {
     FlipperGotchiScoreBreakdown breakdown = {0};
-    if(!scheduler || channel >= COUNT_OF(scheduler->last_score_breakdown)) return breakdown;
-    return scheduler->last_score_breakdown[channel];
+    if(!scheduler || scheduler->last_score_breakdown_channel != channel) return breakdown;
+    return scheduler->last_score_breakdown;
 }
 
 const char* flippergotchi_channel_scheduler_choice_reason(

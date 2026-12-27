@@ -47,13 +47,14 @@ typedef struct {
     uint16_t observations[15];
     uint16_t visits[15];
     uint32_t score_x100[15];
-    FlipperGotchiScoreBreakdown last_score_breakdown[15];
+    FlipperGotchiScoreBreakdown last_score_breakdown;
     uint32_t spent_ms[15];
-    size_t channel_count;
-    size_t current_index;
+    uint8_t channel_count;
+    uint8_t current_index;
     uint8_t previous_channel;
+    uint8_t last_score_breakdown_channel;
     uint32_t dwell_ms;
-    char last_choice_reason[48];
+    char last_choice_reason[24];
 } FlipperGotchiChannelScheduler;
 
 void flippergotchi_channel_scheduler_init(FlipperGotchiChannelScheduler* scheduler);

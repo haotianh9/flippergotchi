@@ -115,9 +115,9 @@ FlipperGotchiUartLink*
     }
 
     furi_thread_set_name(uart->worker_thread, "FgUartRx");
-    /* Measured peak stack use in long walks is <3.8 kB; 5 kB leaves headroom
-       while freeing heap for the FAP's JSON buffers and automation thread. */
-    furi_thread_set_stack_size(uart->worker_thread, 5120);
+    /* RX callback splits raw-frame and line-parser frames (noinline) so peak
+       stack stays well under 3 kB; 4 kB leaves >1 kB headroom. */
+    furi_thread_set_stack_size(uart->worker_thread, 4096);
     furi_thread_set_context(uart->worker_thread, uart);
     furi_thread_set_callback(uart->worker_thread, flippergotchi_uart_link_worker);
     furi_thread_start(uart->worker_thread);

@@ -77,7 +77,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "SDR Spectrum",
         .short_name = "SDRSpec",
         .strategy = "sdr-spectrum",
-        .command = "fgsdr spectrum 1000",
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -99,7 +99,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "SDR Power",
         .short_name = "SDRPwr",
         .strategy = "sdr-power",
-        .command = "fgsdr power 1000",
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -121,7 +121,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "SDR IQ Snapshot",
         .short_name = "SDRIQ",
         .strategy = "sdr-snapshot",
-        .command = "fgsdr snapshot 2048",
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -143,7 +143,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "BLE Observer",
         .short_name = "BLEObs",
         .strategy = "ble-passive-observer",
-        .command = FLIPPERGOTCHI_BLE_OBSERVER_COMMAND,
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputTelemetry,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -363,7 +363,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "Passive CSI Summary",
         .short_name = "CSIPSum",
         .strategy = "csi-passive-summary",
-        .command = FLIPPERGOTCHI_CSI_PASSIVE_SUMMARY_COMMAND,
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputCsiSummary,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -385,7 +385,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "Passive CSI Raw",
         .short_name = "CSIPRaw",
         .strategy = "csi-passive-raw",
-        .command = FLIPPERGOTCHI_CSI_PASSIVE_RAW_COMMAND,
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportPassive,
         .output_kind = FlipperGotchiActionOutputCsiRaw,
         .risk_level = FlipperGotchiActionRiskMedium,
@@ -407,7 +407,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "Router Link Check",
         .short_name = "RLink",
         .strategy = "router-link-rssi",
-        .command = FLIPPERGOTCHI_CONNECTION_DIAGNOSTIC_COMMAND,
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportRouter,
         .output_kind = FlipperGotchiActionOutputLinkRssi,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -455,7 +455,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "Router CSI Summary",
         .short_name = "CSIRSum",
         .strategy = "csi-router-summary",
-        .command = FLIPPERGOTCHI_CSI_ROUTER_SUMMARY_COMMAND,
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportRouter,
         .output_kind = FlipperGotchiActionOutputCsiSummary,
         .risk_level = FlipperGotchiActionRiskLow,
@@ -482,7 +482,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .name = "Router CSI Raw",
         .short_name = "CSIRRaw",
         .strategy = "csi-router-raw",
-        .command = FLIPPERGOTCHI_CSI_ROUTER_RAW_COMMAND,
+        .command = "",
         .transport_kind = FlipperGotchiActionTransportRouter,
         .output_kind = FlipperGotchiActionOutputCsiRaw,
         .risk_level = FlipperGotchiActionRiskMedium,
@@ -1078,21 +1078,19 @@ const char* flippergotchi_build_profile_name(void) {
     return FLIPPERGOTCHI_PROFILE_NAME;
 }
 
-bool flippergotchi_action_is_admitted(FlipperGotchiActionKind kind) {
-    if(!flippergotchi_action_kind_valid(kind)) {
-        return false;
-    }
+static const FlipperGotchiActionDescriptor* flippergotchi_action_find(FlipperGotchiActionKind kind) {
+    if(!flippergotchi_action_kind_valid(kind)) return NULL;
 #if FLIPPERGOTCHI_PUBLIC_RELEASE
-    if(flippergotchi_action_is_excluded_in_release(kind)) {
-        return false;
-    }
+    if(flippergotchi_action_is_excluded_in_release(kind)) return NULL;
 #endif
     for(size_t i = 0; i < COUNT_OF(flippergotchi_actions); i++) {
-        if(flippergotchi_actions[i].kind == kind) {
-            return true;
-        }
+        if(flippergotchi_actions[i].kind == kind) return &flippergotchi_actions[i];
     }
-    return false;
+    return NULL;
+}
+
+bool flippergotchi_action_is_admitted(FlipperGotchiActionKind kind) {
+    return flippergotchi_action_find(kind) != NULL;
 }
 
 const FlipperGotchiActionDescriptor*
@@ -1101,13 +1099,8 @@ const FlipperGotchiActionDescriptor*
         return &flippergotchi_denied_descriptor;
     }
 
-    for(size_t i = 0; i < COUNT_OF(flippergotchi_actions); i++) {
-        if(flippergotchi_actions[i].kind == kind) {
-            return &flippergotchi_actions[i];
-        }
-    }
-
-    return &flippergotchi_denied_descriptor;
+    const FlipperGotchiActionDescriptor* found = flippergotchi_action_find(kind);
+    return found ? found : &flippergotchi_denied_descriptor;
 }
 
 const char* flippergotchi_action_name(FlipperGotchiActionKind kind) {

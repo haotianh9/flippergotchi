@@ -5,11 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#define FLIPPERGOTCHI_WIFI_PROFILE_LINE_SIZE (256)
+#define FLIPPERGOTCHI_WIFI_PROFILE_LINE_SIZE (264)
+#define FLIPPERGOTCHI_WIFI_PROFILE_ESC_SIZE (130)
 
 struct FlipperGotchiWiFiProfiles {
     Storage* storage;
-    File* file;
     FlipperGotchiWiFiProfile profiles[FLIPPERGOTCHI_WIFI_PROFILE_MAX];
     size_t count;
     int32_t selected_index;
@@ -177,27 +177,32 @@ static bool flippergotchi_wifi_profiles_split_line(
 }
 
 static bool flippergotchi_wifi_profiles_save(FlipperGotchiWiFiProfiles* profiles) {
-    if(!profiles || !profiles->file) return false;
+    if(!profiles || !profiles->storage) return false;
 
     if(!storage_simply_mkdir(profiles->storage, EXT_PATH("apps_data"))) return false;
     if(!storage_simply_mkdir(profiles->storage, FLIPPERGOTCHI_APP_FOLDER)) return false;
 
+    File* file = storage_file_alloc(profiles->storage);
+    if(!file) return false;
+
     if(!storage_file_open(
-           profiles->file, FLIPPERGOTCHI_WIFI_PROFILES_FILE, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+           file, FLIPPERGOTCHI_WIFI_PROFILES_FILE, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        storage_file_free(file);
         return false;
     }
 
-    char ssid_buf[FLIPPERGOTCHI_WIFI_PROFILE_LINE_SIZE];
-    char password_buf[FLIPPERGOTCHI_WIFI_PROFILE_LINE_SIZE];
+    char ssid_buf[FLIPPERGOTCHI_WIFI_PROFILE_ESC_SIZE];
+    char password_buf[FLIPPERGOTCHI_WIFI_PROFILE_ESC_SIZE];
     char line_buf[FLIPPERGOTCHI_WIFI_PROFILE_LINE_SIZE];
+    bool ok = true;
 
     for(size_t i = 0; i < profiles->count; i++) {
         if(!flippergotchi_wifi_profiles_escape(
                profiles->profiles[i].ssid, ssid_buf, sizeof(ssid_buf)) ||
            !flippergotchi_wifi_profiles_escape(
                profiles->profiles[i].password, password_buf, sizeof(password_buf))) {
-            storage_file_close(profiles->file);
-            return false;
+            ok = false;
+            break;
         }
 
         int len = snprintf(
@@ -207,20 +212,17 @@ static bool flippergotchi_wifi_profiles_save(FlipperGotchiWiFiProfiles* profiles
             profiles->selected_index == (int32_t)i ? '1' : '0',
             ssid_buf,
             password_buf);
-        if(len <= 0 || (size_t)len >= sizeof(line_buf)) {
-            storage_file_close(profiles->file);
-            return false;
-        }
-
-        if(storage_file_write(profiles->file, line_buf, len) != (size_t)len) {
-            storage_file_close(profiles->file);
-            return false;
+        if(len <= 0 || (size_t)len >= sizeof(line_buf) ||
+           storage_file_write(file, line_buf, len) != (size_t)len) {
+            ok = false;
+            break;
         }
     }
 
-    storage_file_sync(profiles->file);
-    storage_file_close(profiles->file);
-    return true;
+    if(ok) storage_file_sync(file);
+    storage_file_close(file);
+    storage_file_free(file);
+    return ok;
 }
 
 FlipperGotchiWiFiProfiles* flippergotchi_wifi_profiles_alloc(Storage* storage) {
@@ -230,26 +232,17 @@ FlipperGotchiWiFiProfiles* flippergotchi_wifi_profiles_alloc(Storage* storage) {
     if(!profiles) return NULL;
 
     profiles->storage = storage;
-    profiles->file = storage_file_alloc(storage);
     flippergotchi_wifi_profiles_reset(profiles);
-
-    if(!profiles->file) {
-        free(profiles);
-        return NULL;
-    }
-
     return profiles;
 }
 
 void flippergotchi_wifi_profiles_free(FlipperGotchiWiFiProfiles* profiles) {
     if(!profiles) return;
-
-    if(profiles->file) storage_file_free(profiles->file);
     free(profiles);
 }
 
 bool flippergotchi_wifi_profiles_load(FlipperGotchiWiFiProfiles* profiles) {
-    if(!profiles || !profiles->file) return false;
+    if(!profiles || !profiles->storage) return false;
 
     flippergotchi_wifi_profiles_reset(profiles);
 
@@ -257,15 +250,19 @@ bool flippergotchi_wifi_profiles_load(FlipperGotchiWiFiProfiles* profiles) {
         return flippergotchi_wifi_profiles_save(profiles);
     }
 
+    File* file = storage_file_alloc(profiles->storage);
+    if(!file) return false;
+
     if(!storage_file_open(
-           profiles->file, FLIPPERGOTCHI_WIFI_PROFILES_FILE, FSAM_READ, FSOM_OPEN_EXISTING)) {
+           file, FLIPPERGOTCHI_WIFI_PROFILES_FILE, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        storage_file_free(file);
         return false;
     }
 
     char line_buf[FLIPPERGOTCHI_WIFI_PROFILE_LINE_SIZE];
     size_t line_len = 0;
     uint8_t ch = 0;
-    while(storage_file_read(profiles->file, &ch, 1) == 1) {
+    while(storage_file_read(file, &ch, 1) == 1) {
         if(ch == '\r') continue;
 
         if(ch == '\n') {
@@ -285,7 +282,8 @@ bool flippergotchi_wifi_profiles_load(FlipperGotchiWiFiProfiles* profiles) {
         flippergotchi_wifi_profiles_try_parse_line(profiles, line_buf, line_len);
     }
 
-    storage_file_close(profiles->file);
+    storage_file_close(file);
+    storage_file_free(file);
 
     if(profiles->count > 0 && profiles->selected_index < 0) {
         profiles->selected_index = 0;
@@ -334,8 +332,8 @@ bool flippergotchi_wifi_profiles_add(
     if(!profiles || !ssid || profiles->count >= FLIPPERGOTCHI_WIFI_PROFILE_MAX) return false;
 
     FlipperGotchiWiFiProfile* profile = &profiles->profiles[profiles->count];
-    snprintf(profile->ssid, sizeof(profile->ssid), "%s", ssid);
-    snprintf(profile->password, sizeof(profile->password), "%s", password ? password : "");
+    strlcpy(profile->ssid, ssid, sizeof(profile->ssid));
+    strlcpy(profile->password, password ? password : "", sizeof(profile->password));
     if(select_after_add || profiles->selected_index < 0) {
         profiles->selected_index = (int32_t)profiles->count;
     }
@@ -350,12 +348,11 @@ bool flippergotchi_wifi_profiles_update(
     const char* password) {
     if(!profiles || index >= profiles->count || !ssid) return false;
 
-    snprintf(profiles->profiles[index].ssid, sizeof(profiles->profiles[index].ssid), "%s", ssid);
-    snprintf(
+    strlcpy(profiles->profiles[index].ssid, ssid, sizeof(profiles->profiles[index].ssid));
+    strlcpy(
         profiles->profiles[index].password,
-        sizeof(profiles->profiles[index].password),
-        "%s",
-        password ? password : "");
+        password ? password : "",
+        sizeof(profiles->profiles[index].password));
     return flippergotchi_wifi_profiles_save(profiles);
 }
 

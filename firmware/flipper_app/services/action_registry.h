@@ -106,27 +106,27 @@ typedef enum {
 } FlipperGotchiActionKind;
 
 typedef struct {
-    FlipperGotchiActionKind kind;
     const char* name;
     const char* short_name;
     const char* strategy;
     const char* command;
+    uint16_t dwell_ms;
+    uint16_t capability_flags;
+    FlipperGotchiActionKind kind;
     FlipperGotchiActionTransportKind transport_kind;
     FlipperGotchiActionOutputKind output_kind;
     FlipperGotchiActionRiskLevel risk_level;
-    uint32_t dwell_ms;
-    uint32_t capability_flags;
-    bool manual_allowed;
-    bool runnable;
-    bool requires_profile;
-    bool requires_router_session;
-    bool requires_allowlist;
+    bool manual_allowed : 1;
+    bool runnable : 1;
+    bool requires_profile : 1;
+    bool requires_router_session : 1;
+    bool requires_allowlist : 1;
     /** Survey Auto may select this action; independent of UI category or RF. */
-    bool auto_eligible;
-    bool writes_windows;
-    bool uses_scheduler;
-    bool opens_profiles;
-    bool opens_logs;
+    bool auto_eligible : 1;
+    bool writes_windows : 1;
+    bool uses_scheduler : 1;
+    bool opens_profiles : 1;
+    bool opens_logs : 1;
 } FlipperGotchiActionDescriptor;
 
 /**
