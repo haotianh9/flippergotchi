@@ -223,7 +223,7 @@ sweeps, reciprocal tests, sampling performance and Flipper transport.
 
 - [x] Connect S3 directly to the PC; identify module, USB interface, flash, PSRAM and antenna.
       Done 2026-12-25 on `COM9` (CH343 UART bridge): ESP32-S3 QFN56 rev v0.2, 16 MB flash,
-      8 MB PSRAM, dual-core 240 MHz, MAC `<redacted-mac>`. Native USB Serial/JTAG not attached.
+      8 MB PSRAM, dual-core 240 MHz, factory base MAC `<redacted-s3-mac>`. Native USB Serial/JTAG not attached.
 - [x] Complete the S3 standalone ESP-SDR build (offline build PASS: `esp_sdr.bin` 675,056 B,
       SHA-256 `d0b40288…`; see [`build_s3_2026-12-20.md`](../experiments/sdr_integration/build_s3_2026-12-20.md)).
       Flashed and verified on 2026-12-25 over CH343 UART (`COM9`): `S3SDR 6 burst 16380`; see

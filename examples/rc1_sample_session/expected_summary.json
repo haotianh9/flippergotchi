@@ -1,0 +1,442 @@
+{
+  "input": {
+    "telemetry_files": [
+      "examples/rc1_sample_session/telemetry/session_1.jsonl"
+    ],
+    "window_files": [
+      "examples/rc1_sample_session/windows/windows_1.jsonl"
+    ],
+    "raw_files": [
+      "examples/rc1_sample_session/logs/session_1.log"
+    ],
+    "raw_pcap_files": [],
+    "module_files": [
+      "examples/rc1_sample_session/modules/module_1.jsonl"
+    ],
+    "run_info_files": [],
+    "malformed_jsonl_lines": 0
+  },
+  "totals": {
+    "telemetry_events": 14,
+    "window_records": 3,
+    "telemetry_kinds": {
+      "fgcap": 1,
+      "beacon": 9,
+      "packet_summary": 1,
+      "csi_summary": 3
+    },
+    "mode_families": {
+      "Discovery": 11,
+      "CSI": 3
+    },
+    "raw_ap_observations": 0,
+    "unique_aps": 3,
+    "raw_data_frames": 0,
+    "channel_mismatches": 0,
+    "csi_events": 3,
+    "csi_channels": 1,
+    "csi_first_word_invalid_events": 0,
+    "csi_sources": {
+      "passive": 3
+    },
+    "modules": {
+      "Beacon Sniffer": 9,
+      "Passive CSI Summary": 3
+    },
+    "commands": {
+      "channel": 4,
+      "sniffbeacon": 3,
+      "stopscan": 4
+    },
+    "action_outcomes": {
+      "outcome_records": 2,
+      "by_action": [
+        {
+          "action": "Beacon",
+          "total": 1,
+          "valid": 1,
+          "empty": 0,
+          "unknown": 0,
+          "fault": 0
+        },
+        {
+          "action": "CSIPSum",
+          "total": 1,
+          "valid": 1,
+          "empty": 0,
+          "unknown": 0,
+          "fault": 0
+        }
+      ],
+      "valid": 2,
+      "empty": 0,
+      "fault": 0,
+      "unknown": 0
+    },
+    "selected_channels": {
+      "1": 1,
+      "6": 2,
+      "11": 1
+    },
+    "raw_pcap_artifacts": 0,
+    "raw_pcap_total_packets": 0,
+    "raw_pcap_eapol_like_frames": 0,
+    "raw_pcap_protected_data_frames": 0,
+    "tick_start": 1500,
+    "tick_end": 15000
+  },
+  "signal_model": {
+    "passive": {
+      "window_count": 3,
+      "dwell_s_total": 15.0,
+      "passive_rssi_mean": -60.5,
+      "passive_rssi_min": -72,
+      "passive_rssi_max": -46,
+      "rssi_spread_mean": 1.67,
+      "beacon_yield_per_s": 0.6,
+      "packet_yield_per_s": 2.067,
+      "data_yield_per_s": 0.467,
+      "eapol_yield_per_s": 0.0,
+      "total_beacons": 9,
+      "total_packets": 31,
+      "total_eapol": 0
+    },
+    "csi": {
+      "passive_summary": {
+        "events": 3,
+        "channels": [
+          6
+        ],
+        "unique_macs": 1,
+        "rssi_mean": -47.0,
+        "csi_event_count": 3,
+        "csi_amp_mean_x100_mean": 1840.0,
+        "csi_amp_std_x100_mean": 215.0,
+        "noise_floor_mean": -95.0,
+        "first_word_invalid_count": 0
+      },
+      "passive_raw": null,
+      "router_summary": null,
+      "router_raw": null
+    },
+    "router_link": {
+      "link_rssi_events": 0,
+      "link_rssi_mean": null,
+      "link_rssi_stddev": null,
+      "link_ping_events": 0,
+      "link_ping_rtt_mean_ms": null,
+      "link_ping_loss_mean_pct": null,
+      "speed_test_command_count": 0,
+      "speed_test_events": 0,
+      "speed_test_mean_mbps": null,
+      "speed_test_max_mbps": null,
+      "speed_test_requested_duration_ms_mean": null,
+      "speed_test_reported_duration_ms_mean": null,
+      "speed_test_bytes_mean": null
+    }
+  },
+  "sensing": {
+    "wifi_states": {},
+    "wifi_events": {},
+    "session_ids": {
+      "rc1_example_1": 14
+    },
+    "active_scan_ap_events": 0,
+    "packet_summary_events": 1,
+    "packet_summary_mean_data_frames": 6.0,
+    "packet_summary_mean_unique_tx": 2.0,
+    "link_rssi_events": 0,
+    "link_rssi_mean": null,
+    "link_rssi_stddev": null,
+    "link_ping_events": 0,
+    "link_ping_rtt_mean_ms": null,
+    "link_ping_loss_mean_pct": null,
+    "speed_test_events": 0,
+    "speed_test_mean_mbps": null,
+    "speed_test_requested_duration_ms_mean": null,
+    "speed_test_reported_duration_ms_mean": null,
+    "speed_test_bytes_mean": null
+  },
+  "channels": [
+    {
+      "channel": 6,
+      "score": 2.33,
+      "telemetry_events": 4,
+      "raw_ap_observations": 0,
+      "unique_aps": 1,
+      "new_aps": 1,
+      "beacons": 4,
+      "probes": 1,
+      "mgmt_frames": 14,
+      "ctrl_frames": 2,
+      "packet_frames": 22,
+      "data_frames": 6,
+      "eapol_frames": 0,
+      "dwell_s": 5.0,
+      "event_span_s": 3.6,
+      "beacons_per_s": 0.8,
+      "new_aps_per_s": 0.2,
+      "packet_yield_per_s": 4.4,
+      "data_yield_per_s": 1.2,
+      "eapol_yield_per_s": 0.0,
+      "rssi_mean": -47.0,
+      "rssi_stddev": 0.0,
+      "unique_tx_mean": 2.0,
+      "unique_rx_mean": 2.0,
+      "window_count": 1
+    },
+    {
+      "channel": 1,
+      "score": 2.13,
+      "telemetry_events": 3,
+      "raw_ap_observations": 0,
+      "unique_aps": 1,
+      "new_aps": 1,
+      "beacons": 3,
+      "probes": 0,
+      "mgmt_frames": 4,
+      "ctrl_frames": 1,
+      "packet_frames": 6,
+      "data_frames": 1,
+      "eapol_frames": 0,
+      "dwell_s": 5.0,
+      "event_span_s": 3.0,
+      "beacons_per_s": 0.6,
+      "new_aps_per_s": 0.2,
+      "packet_yield_per_s": 1.2,
+      "data_yield_per_s": 0.2,
+      "eapol_yield_per_s": 0.0,
+      "rssi_mean": -63.0,
+      "rssi_stddev": 0.0,
+      "unique_tx_mean": 1.0,
+      "unique_rx_mean": 1.0,
+      "window_count": 1
+    },
+    {
+      "channel": 11,
+      "score": 2.05,
+      "telemetry_events": 2,
+      "raw_ap_observations": 0,
+      "unique_aps": 1,
+      "new_aps": 1,
+      "beacons": 2,
+      "probes": 0,
+      "mgmt_frames": 3,
+      "ctrl_frames": 0,
+      "packet_frames": 3,
+      "data_frames": 0,
+      "eapol_frames": 0,
+      "dwell_s": 5.0,
+      "event_span_s": 2.0,
+      "beacons_per_s": 0.4,
+      "new_aps_per_s": 0.2,
+      "packet_yield_per_s": 0.6,
+      "data_yield_per_s": 0.0,
+      "eapol_yield_per_s": 0.0,
+      "rssi_mean": -71.5,
+      "rssi_stddev": 0.0,
+      "unique_tx_mean": 1.0,
+      "unique_rx_mean": 0.0,
+      "window_count": 1
+    }
+  ],
+  "csi_channels": [
+    {
+      "channel": 6,
+      "events": 3,
+      "unique_macs": 1,
+      "rssi_mean": -47.0,
+      "amp_mean": 18.4,
+      "amp_std_mean": 2.15,
+      "csi_len_mean": 128.0,
+      "noise_floor_mean": -95.0,
+      "first_word_invalid_events": 0,
+      "sources": {
+        "passive": 3
+      }
+    }
+  ],
+  "top_aps_by_observations": [
+    {
+      "bssid": "02:00:00:00:00:01",
+      "ssid": "FG-LAB-EXAMPLE",
+      "channels": [
+        6
+      ],
+      "observations": 4,
+      "telemetry_observations": 4,
+      "data_frames": 0,
+      "rssi_mean": -47.0,
+      "rssi_stddev": 0.71,
+      "rssi_min": -48,
+      "rssi_max": -46,
+      "first_tick": 7000,
+      "last_tick": 10600,
+      "age_s": 4.4
+    },
+    {
+      "bssid": "02:00:00:00:00:02",
+      "ssid": "FG-LAB-REF-CH1",
+      "channels": [
+        1
+      ],
+      "observations": 3,
+      "telemetry_observations": 3,
+      "data_frames": 0,
+      "rssi_mean": -63.0,
+      "rssi_stddev": 0.82,
+      "rssi_min": -64,
+      "rssi_max": -62,
+      "first_tick": 1500,
+      "last_tick": 4500,
+      "age_s": 10.5
+    },
+    {
+      "bssid": "02:00:00:00:00:03",
+      "ssid": "FG-LAB-REF-CH11",
+      "channels": [
+        11
+      ],
+      "observations": 2,
+      "telemetry_observations": 2,
+      "data_frames": 0,
+      "rssi_mean": -71.5,
+      "rssi_stddev": 0.5,
+      "rssi_min": -72,
+      "rssi_max": -71,
+      "first_tick": 13000,
+      "last_tick": 15000,
+      "age_s": 0.0
+    }
+  ],
+  "windows": [
+    {
+      "t": 5500,
+      "cycle": 0,
+      "mode": "sniff",
+      "ch": 1,
+      "dwell_s": 5.0,
+      "aps_seen": 1,
+      "new_aps": 1,
+      "beacons": 3,
+      "probes": 0,
+      "mgmt_frames": 4,
+      "ctrl_frames": 1,
+      "data_frames": 1,
+      "eapol": 0,
+      "packet_total": 6,
+      "unique_transmitter_count": 1,
+      "unique_receiver_count": 1,
+      "rssi_mean": -63.0,
+      "rssi_min": -64,
+      "rssi_max": -62,
+      "rssi_spread": 2,
+      "beacon_yield_per_s": 0.6,
+      "packet_yield_per_s": 1.2,
+      "data_yield_per_s": 0.2,
+      "eapol_yield_per_s": 0.0,
+      "score": 2.13,
+      "score_x100": 213,
+      "reason": "synthetic-example",
+      "choice_reason": "unvisited-channel",
+      "policy_reason": "manual-passive-survey",
+      "transport_kind": "passive",
+      "action": "Beacon Sniffer",
+      "strategy": "scheduler-dwell"
+    },
+    {
+      "t": 11500,
+      "cycle": 1,
+      "mode": "sniff",
+      "ch": 6,
+      "dwell_s": 5.0,
+      "aps_seen": 1,
+      "new_aps": 1,
+      "beacons": 4,
+      "probes": 1,
+      "mgmt_frames": 14,
+      "ctrl_frames": 2,
+      "data_frames": 6,
+      "eapol": 0,
+      "packet_total": 22,
+      "unique_transmitter_count": 2,
+      "unique_receiver_count": 2,
+      "rssi_mean": -47.0,
+      "rssi_min": -48,
+      "rssi_max": -46,
+      "rssi_spread": 2,
+      "beacon_yield_per_s": 0.8,
+      "packet_yield_per_s": 4.4,
+      "data_yield_per_s": 1.2,
+      "eapol_yield_per_s": 0.0,
+      "score": 2.33,
+      "score_x100": 233,
+      "reason": "synthetic-example",
+      "choice_reason": "unvisited-channel",
+      "policy_reason": "manual-passive-survey",
+      "transport_kind": "passive",
+      "action": "Beacon Sniffer",
+      "strategy": "scheduler-dwell"
+    },
+    {
+      "t": 16500,
+      "cycle": 2,
+      "mode": "sniff",
+      "ch": 11,
+      "dwell_s": 5.0,
+      "aps_seen": 1,
+      "new_aps": 1,
+      "beacons": 2,
+      "probes": 0,
+      "mgmt_frames": 3,
+      "ctrl_frames": 0,
+      "data_frames": 0,
+      "eapol": 0,
+      "packet_total": 3,
+      "unique_transmitter_count": 1,
+      "unique_receiver_count": 0,
+      "rssi_mean": -71.5,
+      "rssi_min": -72,
+      "rssi_max": -71,
+      "rssi_spread": 1,
+      "beacon_yield_per_s": 0.4,
+      "packet_yield_per_s": 0.6,
+      "data_yield_per_s": 0.0,
+      "eapol_yield_per_s": 0.0,
+      "score": 2.05,
+      "score_x100": 205,
+      "reason": "synthetic-example",
+      "choice_reason": "unvisited-channel",
+      "policy_reason": "manual-passive-survey",
+      "transport_kind": "passive",
+      "action": "Beacon Sniffer",
+      "strategy": "scheduler-dwell"
+    }
+  ],
+  "raw_pcaps": [],
+  "stability_runs": [
+    {
+      "run_name": "modules",
+      "action": "Passive CSI Summary",
+      "capture_stream": false,
+      "stream_port": null,
+      "stream_error": null,
+      "wait_seconds": null,
+      "channel": null,
+      "transport_kind": "passive",
+      "output_kind": "csi_summary",
+      "risk_level": "low",
+      "raw_frame_bytes": 0,
+      "raw_frame_truncated": false,
+      "raw_pcap_total_packets": 0,
+      "raw_pcap_data_frames": 0,
+      "raw_pcap_protected_data_frames": 0,
+      "raw_pcap_eapol_like_frames": 0
+    }
+  ],
+  "recommendation": {
+    "next_channel": 6,
+    "dwell_s": 10,
+    "reason": "exploitation: highest useful-information score"
+  }
+}

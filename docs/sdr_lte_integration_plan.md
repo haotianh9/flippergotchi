@@ -567,8 +567,8 @@ stacks inside that margin or relocate them. Full per-image figures and hashes ar
   (`VID_0000:PID_0003`, configuration descriptor failure), so S3 UART, power, reset and capability
   query remain unverified. The tested pinned NoModem console uses USB-Serial-JTAG, not the CH343 UART0 bridge. The newer upstream console alternative mentioned in §8.10 is not a locally verified remedy.
   **2026-12-25 update:** S3 was brought up via its CH343 UART0 bridge (`COM9`, `1A86:55D3`),
-  identifying ESP32-S3 QFN56 rev v0.2, 16 MB flash, 8 MB PSRAM, dual-core 240 MHz, MAC
-  `<redacted-mac>` and running standalone ESP-SDR (`S3SDR 6 burst 16380` at 1 Mbaud UART) plus
+  identifying ESP32-S3 QFN56 rev v0.2, 16 MB flash, 8 MB PSRAM, dual-core 240 MHz, factory base MAC
+  `<redacted-s3-mac>` and running standalone ESP-SDR (`S3SDR 6 burst 16380` at 1 Mbaud UART) plus
   `rf_benchmark` (`s3_uart`). Native USB Serial/JTAG (ring `SPEC`) and Flipper GPIO/UART
   acceptance remain unverified.
 

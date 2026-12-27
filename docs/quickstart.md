@@ -1,57 +1,423 @@
 # FlipperGotchi — Quickstart
 
-**Draft for the planned public alpha. No public downloadable firmware bundle exists yet.** See the [release gates](first_public_release.md). This page describes the proposed user journey; exact board, final menus, screenshots and first-install/rollback steps must be verified before publication.
+> **Pre-Release Notice (RC1-1 Qualification):** No public downloadable GitHub Release exists yet (`v1.0.0-alpha.1` proposed). The repository remains private while [RC1–RC9 release gates](first_public_release.md) are being completed. Independent blank-board first-install verification, real on-device screenshots, and external calibrated RF power measurements are **pending live hardware execution** and are explicitly marked where open.
 
-## Hardware
+This guide walks a new user — with **zero private maintainer files and zero initialized `vendor/` submodules** — through supported hardware, 4-wire wiring, installation and rollback, runtime identity verification, passive radio observation, authorized low-power standard lab communication, RF shutdown, and reproducible offline analysis.
 
-You need Flipper Zero with working microSD, USB data cable, a supported ESP32-S3 board with verified UART0/power connections, and a computer. The development campaign used ESP32-S3 QFN56 rev v0.2 with 16 MB flash, 8 MB PSRAM and CH343 UART. This is not a claim that every S3 module is supported. Windows is the currently demonstrated host; other OS support is pending qualification.
+---
 
-Use the matching public unified FAP and S3 firmware when released. It is planned to boot passive/disarmed with qualified standard low-power lab communication available only after explicit authorization. A genuine RX-only build may be offered separately. Do not substitute the current private bench image, S2/Marauder or standalone ESP-SDR firmware.
+## 1. Supported Hardware and Host Requirements
 
-## Connect
+| Component | RC1-1 Qualification Target | Notes / Limitations |
+| --- | --- | --- |
+| **Flipper Zero** | Official Flipper firmware matching pinned `f7` SDK `1.4.3` (FAP API `87.1`) | Working microSD card (FAT32/exFAT) and USB-C data cable required. Do **not** assume third-party firmware support. |
+| **ESP32-S3 Board** | `ESP32-S3` QFN56 rev `v0.2`, `16 MB` QSPI/DIO flash, `8 MB` PSRAM, `UART0` on `GPIO43` (TX) / `GPIO44` (RX), CH343 USB-UART (`VID 1A86 / PID 55D3`) | Uses a `4 MB` DIO (`80 MHz`) partition layout compatible with 4/8/16 MB modules. Other S3 boards/revisions are **not** assumed supported until independently qualified. |
+| **Host Computer** | Python `3.11+` (stdlib-only for offline analysis; `pyserial` and `esptool` for flashing/live streaming) | Windows is the currently demonstrated host; Linux/macOS onboarding is pending independent qualification. |
+| **Matched Software Pair** | `public_release` Flipper FAP (`flippergotchi.fap`) + Unified ESP32-S3 `public_unified` (or optional `rx_only`) firmware | Do **not** substitute `private_lab` bench images, historical `unified-r*` builds, S2/Marauder, or standalone ESP-SDR firmware. |
 
-Power off first. Verify the actual board schematic, header and current requirement. UART is 3.3 V logic. Connect common ground, Flipper TX to S3 UART0 RX (GPIO44), Flipper RX to S3 UART0 TX (GPIO43), and power only through the supported board supply input within the Flipper GPIO power budget. Never apply 5 V to a signal or 3.3 V pin, back-power the board or connect competing supplies. The verified development harness uses four wires (power, ground, TX, RX); the exact physical connector diagram and power budget must be added after board qualification.
+---
 
-Disconnect the S3 CH343 USB cable when using Flipper as the UART bridge; it shares UART0 and caused contention. Discover serial ports on your computer; COM5/COM6 are historical examples.
+## 2. Wiring, Power Budget, and USB CDC Ports
 
-## Install the matching pair
+### 2.1 Four-Wire GPIO UART Harness (3.3 V Logic)
 
-The public release will supply the FAP, S3 unified bundle, manifest and checksums. Check exact board/target, supported Flipper firmware/API and file hashes; back up SD data and preserve a known-good recovery path. Install the matching FAP under the Flipper SD GPIO application directory. Installing a FAP does not install ESP32 firmware.
+Power off both devices before connecting wires. Confirm your board schematic and silkscreen pin labels first.
 
-The first-install path for a blank S3 and direct recovery must be verified before finalizing these instructions. PC-via-Flipper updating is already demonstrated for a compatible running development image; see the [engineering guide](current_hardware_development_guide.md#flipper-mediated-esp32-s3-unified-update-guide-unified-r8-3). Do not rely on an application-dependent bootloader request to recover a blank or corrupt S3. No unattended flashing claim is made. Verify runtime firmware identity, compiled capabilities, disarmed boot and approved power policy against the release manifest before measuring.
+| Signal | Flipper Zero GPIO Pin | ESP32-S3 Pin | Electrical / Safety Rule |
+| --- | --- | --- | --- |
+| **Power Supply** | Pin `1` (`5V` OTG out) | Board `5V` / `VIN` (regulator input) | **Preferred:** powers S3 through its onboard 5 V → 3.3 V LDO. Verify your board accepts 5 V on `VIN`/`5V`. Never feed 5 V into `3V3` or any GPIO. |
+| **Ground** | Pin `8`, `11`, or `18` (`GND`) | `GND` | Mandatory common ground reference. |
+| **UART TX → RX** | Pin `13` (`TX` / USART TX, `3.3 V`) | `GPIO44` (`RXD0`, `3.3 V`) | 3.3 V logic only; `115200` baud, `8N1`, no flow control. |
+| **UART RX ← TX** | Pin `14` (`RX` / USART RX, `3.3 V`) | `GPIO43` (`TXD0`, `3.3 V`) | 3.3 V logic only; `115200` baud, `8N1`, no flow control. |
 
-## First measurement (intended alpha flow)
+**OTG Power Budget and Electrical Guardrails:**
 
-Use an owned or controlled radio test source. Open FlipperGotchi from GPIO apps; verify the S3 backend is recognized. Start a passive AP/beacon observation, stop and inspect the saved session. Then try CSI summary, passive BLE observation or SDR spectrum/power on a controlled signal. Stop between actions during onboarding. The runtime arbitrates one shared RF path. The current development app's legacy Auto and lab menus are not the public alpha contract.
+- Flipper Zero Pin `1` (`5V` OTG boost) provides up to ~`1 A` nominal, while Pin `9` (`3V3`) has a much tighter current limit and can brown out during 2.4 GHz Wi-Fi/BLE RF peaks. Power the S3 devkit through its regulated `5V`/`VIN` input within Flipper's OTG budget (keep sustained load comfortably below `500 mA` and watch for `BROWNOUT` in `UINFO boot_reason`).
+- **Never connect competing power supplies:** unplug the S3 board's USB cable whenever the S3 is wired to Flipper 5 V OTG.
+- **Prevent CH343 UART0 contention:** the S3 board's CH343 USB-UART bridge (`VID 1A86 / PID 55D3`) shares `GPIO43/44` (`UART0`). Disconnect the S3 USB cable before running Flipper-to-S3 sessions or PC-via-Flipper updates.
+- **Reset behavior on 4-wire harnesses:** toggling Flipper `power 5v 0/1` does not reliably cold-reset ESP32-S3 on a 4-wire harness because UART TX lines can partially back-power the rail. Use a physical `RST` tap or `esptool --after watchdog-reset` (Path C below).
 
-Final documentation requires actual release-candidate screenshots: ready screen, selected action, running measurement, stop/save, busy/unsupported and session export. Do not invent screenshots or share real third-party identifiers/payloads. IQ snapshots should be treated as sensitive; shared examples must use controlled signals. No calibrated absolute RF power or continuous full-rate IQ streaming claim.
+### 2.2 Connection Diagrams (ASCII and Mermaid)
 
-## Optional low-power lab communication (after qualification)
+```text
+Normal Operation / PC-via-Flipper Path (S3 USB UNPLUGGED):
 
-Normal passive observation requires no TX authorization. A qualified unified candidate is intended to expose normal Wi-Fi and BLE communication with your own test equipment, only in an explicitly authorized bounded lab session. Check the exact release manifest and validated board-specific low-power policy. Stop/disarm on completion, disconnect or unexpected behavior. Do not treat a private bench build, a claimed shielding flag or a gain index as evidence of safe RF output. Unqualified services remain unavailable; the [low-power TX contract](low_power_radio_tx.md) defines acceptance. Exact screenshots and user steps must be verified against the actual candidate, not invented here.
+  +-------------------+  USB-C (Dual CDC while FAP runs)   +------------------------+
+  |   Host Computer   | <================================> |      Flipper Zero      |
+  |  Control CDC (0)  |   MI_00: CLI / storage / loader    |  (VID 0483 / PID 5740) |
+  |  Stream  CDC (1)  |   MI_02: NDJSON / fgc-v2 / bridge  |  microSD: /ext/apps... |
+  +-------------------+                                    +--+----+----+----+------+
+                                                              |    |    |    |
+                                                        Pin 1 | 8  | 13 | 14 |
+                                                         (5V) |(GND)|(TX)|(RX)|  3.3V UART0
+                                                              |    |    |    |   115200 8N1
+                                                              v    |    v    ^
+                                                           +--+----+----+----+------+
+                                                           | 5V   GND  RXD0 TXD0    |
+                                                           |          (G44) (G43)   |
+                                                           |    ESP32-S3 Board      |
+                                                           |  (CH343 USB UNPLUGGED) |
+                                                           +------------------------+
 
-## Save and analyze
+Direct USB Install / Recovery Path (DISCONNECTED FROM FLIPPER):
 
-Record build identity, action, observed channel/time and completion status. Check drop/error counters and checksums. Export only the necessary session and preserve SD originals until verification passes. The [evidence policy](evidence_policy.md) explains why real captures are not distributed.
+  +-------------------+  USB Data Cable (CH343 / USB-JTAG) +------------------------+
+  |   Host Computer   | <================================> |    ESP32-S3 Board      |
+  |     esptool /     |   0x0 bootloader, 0x8000 part.,    | (Flipper wires OFF;    |
+  |    Web Flasher    |   0x10000 Firmware.bin (4MB DIO)   |  BOOT+RST for ROM DL)  |
+  +-------------------+                                    +------------------------+
+```
 
-A deterministic synthetic fixture is already available in [tests/fixtures/minimal_run](../tests/fixtures/minimal_run). From the repository root:
+```mermaid
+flowchart LR
+  Host["Host PC (Python / esptool)"]
+  CtrlCDC["Flipper Control CDC (MI_00 / ttyACM0)"]
+  StreamCDC["Flipper Stream/Bridge CDC (MI_02 / ttyACM1)"]
+  Flipper["Flipper Zero (VID 0483:5740 + microSD)"]
+  S3["ESP32-S3 (GPIO44 RXD0 / GPIO43 TXD0)"]
+
+  Host -->|"CLI, storage, loader"| CtrlCDC
+  Host <-->|"NDJSON mirror, fgc-v2 export, bridge=1"| StreamCDC
+  CtrlCDC <--> Flipper
+  StreamCDC <--> Flipper
+  Flipper -->|"Pin 1 (5V OTG) + Pin 8 (GND)"| S3
+  Flipper -->|"Pin 13 TX -> GPIO44 RXD0 (3.3V, 115200)"| S3
+  S3 -->|"GPIO43 TXD0 -> Pin 14 RX (3.3V, 115200)"| Flipper
+```
+
+### 2.3 USB CDC Control vs. Host-Stream Ports
+
+Port names such as `COM5` / `COM6` (Windows) or `/dev/ttyACM0` / `/dev/ttyACM1` (Linux) are **examples only** — always inspect your OS device list.
+
+| Interface | USB ID / Interface | When Present | Purpose |
+| --- | --- | --- | --- |
+| **Flipper Control / RPC CDC** | `VID 0483 / PID 5740` (`MI_00`) | Always when Flipper USB is connected | Flipper CLI, `loader open/close`, `storage` SD pulls, key injection |
+| **Flipper Host-Stream / Bridge CDC** | `VID 0483 / PID 5740` (`MI_02`) | **Only while FlipperGotchi FAP is running** | Bounded live NDJSON mirror (`63 B` chunks, `30 ms` send cap), `fgc-file-v2` framed export, or transparent `bridge=1` S3 UART passthrough. Note: on Windows, opening/closing dual CDC briefly re-enumerates the control port. |
+| **ESP32-S3 Direct USB** | CH343 `1A86:55D3` or S3 Native USB-JTAG `303A:1001` | Direct USB install / recovery only (Flipper disconnected) | Blank-board flashing (`esptool`), direct recovery/rollback, direct UART0 diagnostics |
+
+---
+
+## 3. Installation, Update, and Rollback (Three Distinct Paths)
+
+### 3.0 Pre-Flash Verification (Mandatory for All Paths)
+
+Before flashing **anything**:
+
+1. Obtain the matched candidate release files:
+   - Flipper app: `flippergotchi.fap` (`public_release` profile)
+   - ESP32-S3 bundle: `bootloader.bin`, `partitions.bin`, `Firmware.bin` (`public_unified`, or optional compile-time `rx_only`)
+   - Integrity files: `manifest.json` (and `candidate_manifest.json` when supplied) and `SHA256SUMS.txt`
+2. **Verify SHA-256 checksums before flashing:**
+   - **Linux / macOS:**
+     ```sh
+     cd <release-dir>
+     sha256sum -c SHA256SUMS.txt
+     ```
+   - **Windows PowerShell:**
+     ```powershell
+     Set-Location <release-dir>
+     Get-Content SHA256SUMS.txt | ForEach-Object {
+         $expected, $file = $_ -split '\s+', 2
+         $actual = (Get-FileHash -Algorithm SHA256 $file.Trim()).Hash.ToLower()
+         if ($actual -ne $expected.ToLower()) { throw "SHA-256 MISMATCH for $file" }
+         Write-Host "OK  $file"
+     }
+     ```
+3. **Inspect `manifest.json`:** confirm:
+   - `profile` is `"public_unified"` (or `"rx_only"` if you chose the receive-only build) — **never** `"private_lab"`.
+   - `tx_flags.sdr_tx` is `false` and `tx_flags.auto_arm` is `false`.
+   - `provenance.build_matches_packaging_head` is `true` (not a stale/mixed build).
+   - `board_config.partitions_csv_sha256` and `board_config.partitions_bin_sha256` match the verified `4 MB` layout (`nvs` `0x9000` 24 KiB, `phy_init` `0xf000` 4 KiB, `factory` `0x10000` 4,032 KiB).
+   - `flipper_fap.sha256` matches the `.fap` file you are installing.
+4. **Back up existing Flipper SD data** (`/ext/apps_data/flippergotchi/`) and keep a local copy of your last known-good firmware bundle for rollback (Path B).
+5. **Install the matching Flipper `.fap`:** copy `flippergotchi.fap` to `/ext/apps/GPIO/flippergotchi.fap` on the Flipper microSD card (via qFlipper or Flipper CLI storage upload). **Installing the `.fap` does NOT flash ESP32-S3 firmware.**
+
+---
+
+### Path A — Blank-Board First Install (Direct USB)
+
+> **Verification Status:** Exact offsets and partition layout are verified in CI and local builds; **independent clean-environment blank-board installation on a second tester/board is PENDING live hardware execution (RC5 gate).**
+
+Use Path A for a brand-new or factory-blank ESP32-S3 board.
+
+1. **Disconnect the ESP32-S3 completely from Flipper Zero** (remove all 4 GPIO wires).
+2. Connect the ESP32-S3 directly to your computer with a USB data cable and locate its serial port (`<S3_USB_PORT>`, e.g., `COM9` or `/dev/ttyUSB0`).
+3. Verify the exact three binary offsets from `manifest.json`:
+
+   | Flash Offset | File | Role |
+   | --- | --- | --- |
+   | `0x0` | `bootloader.bin` | ESP32-S3 second-stage bootloader (NOTE: `0x0` on S3, **not** `0x1000`) |
+   | `0x8000` | `partitions.bin` | Validated 4 MB partition table (`nvs` `0x9000` 24 KiB, `phy_init` `0xf000` 4 KiB, `factory` `0x10000` 4,032 KiB) |
+   | `0x10000` | `Firmware.bin` | Unified S3 Radio OS application (`public_unified` or `rx_only`) |
+
+4. **Option A1 — Flash with `esptool` (recommended):**
+   If the board does not auto-enter ROM download mode, hold **`BOOT` (`GPIO0`)**, tap **`RST`**, and release **`BOOT`** before running:
+   ```sh
+   python -m esptool --chip esp32s3 -p <S3_USB_PORT> -b 460800 \
+     --before default-reset --after hard-reset \
+     write-flash --flash-mode dio --flash-freq 80m --flash-size 4MB \
+     0x0 <release-dir>/bootloader.bin \
+     0x8000 <release-dir>/partitions.bin \
+     0x10000 <release-dir>/Firmware.bin
+   ```
+   *(If flashing fails at `460800`, retry with `-b 115200`.)*
+5. **Option A2 — Browser Web Flasher (Chromium-based browser):**
+   Verify `SHA256SUMS.txt` locally first, then open a WebSerial ESP32-S3 flasher (such as Espressif ESP Launchpad / ESP Web Tools) and add the exact three files at `0x0` (`bootloader.bin`), `0x8000` (`partitions.bin`), and `0x10000` (`Firmware.bin`) with `DIO` / `80 MHz` / `4 MB` settings.
+6. **Unplug the direct S3 USB cable** after flashing completes, then wire the 4-wire Flipper harness (§2.1) and proceed to §4 (Verify Runtime Identity).
+
+---
+
+### Path B — Direct USB Recovery and Rollback to Known-Good Image
+
+Use Path B whenever an update fails, the S3 stops responding over UART, brownout/panic resets loop, or you want to revert to a previously archived known-good release. **Never depend on an in-app `UBOOTLOADER` command to recover a blank or corrupted board.**
+
+1. **Disconnect all 4 wires** between Flipper Zero and ESP32-S3.
+2. Connect the ESP32-S3 directly to your computer via USB data cable.
+3. Force ROM download mode manually: **hold `BOOT` (`GPIO0`) → tap `RST` → release `BOOT`**.
+4. Verify `SHA256SUMS.txt` on your archived known-good rollback directory (`<known-good-dir>`).
+5. *(Optional, if NVS or flash state is corrupted)* Erase flash cleanly:
+   ```sh
+   python -m esptool --chip esp32s3 -p <S3_USB_PORT> -b 115200 erase-flash
+   ```
+6. Re-flash all three known-good binaries at `0x0`, `0x8000`, and `0x10000` at conservative `115200` baud:
+   ```sh
+   python -m esptool --chip esp32s3 -p <S3_USB_PORT> -b 115200 \
+     --before default-reset --after hard-reset \
+     write-flash --flash-mode dio --flash-freq 80m --flash-size 4MB \
+     0x0 <known-good-dir>/bootloader.bin \
+     0x8000 <known-good-dir>/partitions.bin \
+     0x10000 <known-good-dir>/Firmware.bin
+   ```
+7. Restore the matching known-good `flippergotchi.fap` to `/ext/apps/GPIO/flippergotchi.fap` on Flipper SD.
+8. Unplug S3 USB, reconnect the 4-wire harness, and verify `UINFO`, `FGCAP`, and `UTX_STATUS` (§4.1) match the known-good `manifest.json`.
+
+---
+
+### Path C — PC-via-Flipper Update (Compatible Running S3 Image Only)
+
+> **Verification Status:**
+> - **4-wire PC-via-Flipper dual-CDC bridge (`--method bridge`):** **PROVEN** on a compatible already-running Unified S3 image (`0x0`/`0x8000`/`0x10000` verified at `230400` baud in `59.10 s`, using `watchdog-reset` to clear sticky `RTC_CNTL_FORCE_DOWNLOAD_BOOT`).
+> - **Blank-board installation & independent clean-environment / second-board verification:** **PENDING live hardware test** — do **not** use Path C on a blank or non-responsive board; use Path A or Path B.
+> - **Untethered on-device `ESP Flasher` (`--method esp-flasher`):** **Experimental / partial** (`esp_flasher.fap` drops 5 V OTG on exit, which can leave a 4-wire S3 silent until a physical `RST` tap). No unattended flashing claim is made.
+
+Prerequisites: Flipper Zero running matching `flippergotchi.fap`, S3 already running a compatible Unified S3 image on the 4-wire harness, and **S3 CH343 USB cable UNPLUGGED** (`flash_s3_via_flipper.py` refuses automatically if CH343 `1A86:55D3` is present).
+
+1. Dry-run first to inspect exact commands without touching serial ports:
+   ```sh
+   python tools/flash_s3_via_flipper.py --dry-run --method bridge --mode full --baud 230400 --bundle-dir <release-dir>
+   ```
+2. Run the explicit operator-approved bridge update:
+   ```sh
+   python tools/flash_s3_via_flipper.py --port <FLIPPER_CTRL_PORT> --method bridge --mode full --baud 230400 --bundle-dir <release-dir>
+   ```
+   The tool opens `flippergotchi.fap` with `bridge=1,baud=115200`, sends `stopscan` + `UBOOTLOADER confirm=1`, flashes `0x0`/`0x8000`/`0x10000` with `esptool --after no-reset`, clears sticky download-boot bit `0x6000812C` with `--after watchdog-reset`, and verifies `UINFO` + `fgcap` on the bridge port. See [current_hardware_development_guide.md](current_hardware_development_guide.md#flipper-mediated-esp32-s3-unified-update-guide-unified-r8-3) for low-level troubleshooting.
+
+---
+
+## 4. First-Use Walkthrough
+
+Use **owned or controlled radio test sources only**. Open **Apps → GPIO → FlipperGotchi** on Flipper Zero.
+
+> **[SCREENSHOT PLACEHOLDER #1 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
+> *Slot reserved for live Flipper Zero screenshot of the FlipperGotchi Ready screen showing recognized ESP32-S3 backend identity, profile (`public_unified` / `rx_only`), and `DISARMED` status.*
+
+### 4.1 Verify Runtime Identity Against `manifest.json`
+
+Before taking measurements, verify the running S3 firmware matches your checked `manifest.json` and `SHA256SUMS.txt` (via Flipper UI capability/status view or over direct/bridge `115200`-baud UART):
+
+- **`fgcap`** → expected response on Unified S3 (`fw=unified-rc1-1`):
+  - `public_unified`:
+    ```text
+    FGCAP API:2 CHIP:ESP32S3 PROFILE:public_unified SDR:1 BLE:1 LTE_RX:0 LAB_TX:1 TX_ARMED:0 GATT:1 WIFI_AP:1 ESPNOW:1 SDR_TX:0 FLAGS:CSI,SDR,BLE,WIFI_TX,BLE_ADV,BLE_GATT,WIFI_AP,ESPNOW
+    ```
+  - `rx_only` (optional compile-time receive-only build):
+    ```text
+    FGCAP API:2 CHIP:ESP32S3 PROFILE:rx_only SDR:1 BLE:1 LTE_RX:0 LAB_TX:0 TX_ARMED:0 GATT:0 WIFI_AP:0 ESPNOW:0 SDR_TX:0 FLAGS:CSI,SDR,BLE
+    ```
+  *(Note: `LTE_RX:0` explicitly means **no full cellular modem/attach stack**; clean-room passive LTE/NR sync & MIB selftests are separate offline/research tools.)*
+- **`UINFO`** → confirm `fw=unified-rc1-1`, `target=esp32s3`, `profile=public_unified` (`rx_only=0 lab_tx=1 sdr_tx=0 auto_tx=0 ble=1 gatt=1 wifi_ap=1 espnow=1`) OR `profile=rx_only` (`rx_only=1 lab_tx=0 sdr_tx=0 auto_tx=0`), and normal `boot_reason=POWERON` / `SW` / `WDT` (not `BROWNOUT` or `PANIC`).
+- **`UTX_STATUS`** → confirm **`armed=0`**, **`auto_arm=0`**, `scope=none`, `remaining_ms=0`, and `rf_owner=IDLE` (passive/disarmed at boot).
+- **`UTX_POWER`** → confirm conservative default nominal caps (`wifi_req_qdbm=8` / `2.0 dBm`, range `8..34`; `ble_req_dbm=-9` / `-9 dBm`, range `-12..0`; `sdr_calibrated=0`).
+- **Verify SDR TX exclusion:** `USDR_TX` on both `public_unified` and `rx_only` must fail closed with `ok=0 step=build_disabled stop_reason=build_disabled err=262`.
+
+If the reported profile is `private_lab`, unknown, or mismatches `manifest.json`, **stop immediately** and reflash via Path B.
+
+### 4.2 Run Your First Passive Measurements (Zero TX)
+
+Passive observation requires **no TX authorization** and works identically on `public_unified` (while disarmed) and `rx_only`. The unified runtime arbitrates one exclusive shared 2.4 GHz RF path — stop each action cleanly before starting the next.
+
+On Flipper Zero (`Up/Down` selects outer mode, `OK` enters mode, `Left/Right` selects action, hold `OK` for parameters, `OK` starts, `OK`/`Back` stops):
+
+1. **Wi-Fi Passive Observation:**
+   - Open **`Discovery → Beacon Sniffer`** (`Beacon`) or **`Discovery → AP Scan`** (`APScan`). Confirm beacons from your controlled lab AP appear with RSSI and channel counts; stop with **Back/OK**.
+   - Open **`CSI → CSI Passive Sum`** (`CSIPSum`) on your controlled channel to record summary CSI amplitude mean/std (`CSI_SUM`).
+2. **BLE Passive Observer:**
+   - Open **`SDR → BLE Observer`** (`BLEObs`, `ble -start [ms]`) near your own reference BLE beacon. Confirm summary advertisement count (`BLE_SUM ADV:... UNIQ:...`).
+3. **SDR Passive Spectrum / Power (Uncalibrated Relative RX):**
+   - Open **`SDR → SDR Spectrum`** (`SDRSpec`, `fgsdr spectrum`) or **`SDR → SDR Power`** (`SDRPwr`, `fgsdr power`) tuned to a controlled 2.4 GHz test source.
+   - **Important:** SDR RX reports **uncalibrated relative power codes (`UNIT:CODE`)** for frequency/relative-response sanity checks only — it is **not** a calibrated RF power meter or spectrum analyzer. Treat raw IQ snapshots (**`SDR → SDR IQ Snapshot`**, `SDRIQ`) as sensitive data; use controlled signals only.
+   - *(Note: `SDR → LTE Cell Scan` / `5G NR Cell Scan` / `R9 Cross-Radio` and `Auto` / `Walk` are strictly passive; zero TX can occur from these menus in the `public_release` FAP.)*
+
+> **[SCREENSHOT PLACEHOLDER #2 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
+> *Slot reserved for live Flipper Zero screenshots of (a) Outer-mode / inner-action selection and (b) Passive Wi-Fi / BLE / SDR measurement running cleanly.*
+
+### 4.3 Explicitly Authorized Low-Power Standard Wi-Fi / BLE Lab Communication
+
+> **Important:** Standard laboratory TX is **disarmed by default** at every boot, reset, app exit, and stop. It is available **only** on `public_unified` (never on `rx_only`, which fails closed and reports unsupported). Arming a lab session is an operational safety interlock — **not** regulatory approval or RF calibration proof. Operate only against your own test AP / BLE peer and verify local spectrum rules first.
+
+In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy intrusive workflows (`Active (Dev)`, `Protocol Lab`, `Deauth`, `EAPLab`, `EAPMan`, `PLab`, and `SDRTx`) are compiled out of menus, dispatch, CLI launch tokens, and `auto_policy`. Standard low-power lab operations live under **`Lab TX`**, **`WiFi Lab`**, and **`BLE Lab`**:
+
+1. **Confirm backend & power policy first (`Lab TX → Lab TX Status`, `LabStat`):**
+   - Open **`Lab TX → Lab TX Status`** (or query UART `fgcap`, `UTX_STATUS`, and `UTX_POWER`).
+   - Verify low-power defaults are active (`wifi_req_qdbm=8` / nominal `2.0 dBm`, cap `34`; `ble_req_dbm=-9` / nominal `-9 dBm`, range `-12..0`; `sdr_calibrated=0` — driver readback only until externally calibrated with RF instrumentation). Any power-configuration or cap-verification failure aborts the operation fail-closed (`stop_reason=tx_power_fault`).
+   - On `rx_only` (`PROFILE:rx_only LAB_TX:0`) or an unknown/wrong backend, the Flipper `public_release` FAP fails closed, displays the explicit denial reason, and refuses to transmit.
+2. **Explicitly arm a single narrow scope for a bounded lease (`Lab TX → Lab TX Arm`, `LabArm`):**
+   - Select scope and lease duration via Hold-`OK` in **`Lab TX → Lab TX Arm`** (or direct UART):
+     ```text
+     UTX_ARM confirm=1 scope=<wifi_scan|wifi_sta|wifi_ap|ble_adv|ble_gatt|espnow|std_all> ms=<1000-60000>
+     ```
+   - Every long-running TX task re-checks authorization, lease expiry, and cancellation continuously throughout its lifetime — not only on entry. Passive modes (`Auto`, `Walk`, `Discovery`, `SDR`, selftests) never arm or transmit in the public release.
+3. **Run one bounded standard communication test with your owned peer:**
+   - **Wi-Fi Active Discovery (`WiFi Lab → Active Scan` [`ActScan`] or `Directed Active Scan` [`DirScan`], `scope=wifi_scan`):** `UWIFI_ACTIVE [channel=<0-14>]` (or `fgscan -type active`) with pre-emission TX power applied and readback-verified.
+   - **Wi-Fi Owned STA Link Exchange (`WiFi Lab → WiFi Lab STA` [`LabSTA`], `scope=wifi_sta`):**
+     ```text
+     UWIFI_JOIN ssid=<owned-ssid> pass=<passphrase> ms=15000 peer_ip=<peer-ipv4> port=3333 count=3 proto=udp
+     ```
+     Joins your owned test AP, acquires DHCP (`ip_acquired=1`), runs bounded `FGECHO`/`FGACK` CRC32-verified echo packets on UDP or TCP, reports `rx_pkts`/`tx_pkts`/`rx_bytes`/`tx_bytes`/`integrity_ok`, and cleanly disconnects.
+   - **Wi-Fi Closed Lab SoftAP (`WiFi Lab → WiFi Lab SoftAP` [`LabAP`], `scope=wifi_ap`, optional):**
+     ```text
+     UWIFI_AP ssid=<lab-ssid> pass=<passphrase> ch=11 ms=15000 port=3333
+     ```
+     Starts a low-power WPA2-PSK closed lab AP (max 2 clients) serving bounded `FGECHO`/`FGACK` UDP/TCP echo on the SoftAP gateway port `3333`, reporting `clients_connected`, `rx_pkts`, `tx_pkts`, `integrity_ok`, and clean teardown. (Note: `clients_connected=0` is service initialization only, not a bidirectional exchange pass.)
+   - **BLE Low-Power Advertising (`BLE Lab → BLE Lab Adv` [`BLEAdv`], `scope=ble_adv`):** `UBLE_ADV ms=<100-5000>` emits a bounded low-power lab advertisement (`ble_pwr_dbm=-9`) and stops cleanly.
+   - **BLE Authenticated GATT Server / Client (`BLE Lab → BLE GATT Server` [`GattSrv`] / `BLE GATT Client` [`GattCli`], `scope=ble_gatt`):**
+     - Server (Peripheral, advertised name `FG-GATT-LAB`, service `f9a00001-4647-4c41-4200-000000000001`, ECHO `...0002` R/W/N, STATUS `...0003` R):
+       ```text
+       UBLE_GATT_SRV ms=15000 auth=mitm
+       ```
+       Enforces 128-bit AES-CCM encryption at the ATT layer; `auth=mitm` (default) displays an ephemeral 6-digit PIN on Flipper (`UBLE_GATT_PASSKEY pin=<6digits>`) and rejects unauthenticated/unpaired access (`unauth_rejects` incremented); `auth=enc` supports LE Secure Connections encrypted pairing for headless peers. Verifies `FGECHO`/`FGACK` CRC32 integrity over Write/Notify/Read.
+     - Client (Central):
+       ```text
+       UBLE_GATT_CLI addr=<peer-mac> ms=10000 msg=ping auth=mitm passkey=<6digits>
+       ```
+       Connects, verifies connection TX power fail-closed, authenticates via SMP, subscribes to ECHO notify, exchanges `FGECHO`/`FGACK`, and cleanly disconnects.
+   - **ESP-NOW Authenticated Peer Exchange (`WiFi Lab → ESP-NOW Peer` [`LabESPNow`], `scope=espnow`, optional):**
+     Explicitly gated in Flipper UI via Hold-`OK` (`Gate: ENABLED` + RAM-only key; never persisted to SD):
+     ```text
+     UESPNOW ch=11 mode=ping peer=<peer-mac> key=<passphrase> count=5 ms=5000
+     ```
+     *(Use `mode=listen` on the second owned peer.)* Requires `peer` + `key` for PMK/LMK CCMP encryption (`encrypted=1`) plus keyed authentication tag, sequence number, and IEEE CRC32 (`acks_ok`, `integrity_ok=1`). Send-only broadcast without `peer` is smoke-only (`integrity_ok=0`) and is **not** a bidirectional peer pass.
+   - All TX commands end with explicit shutdown telemetry: `guard_ok=<0|1> step=<str> stop_reason=<str> rf_owner=IDLE tx_armed=<0|1> err=<i32>`.
+
+> **[SCREENSHOT PLACEHOLDER #3 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
+> *Slot reserved for live Flipper Zero screenshots of (a) `Lab TX → Lab TX Status` / Power Policy view, (b) Active standard Wi-Fi/BLE lab communication result (`BLE Lab → BLE GATT Server` / `WiFi Lab → WiFi Lab STA`), and (c) Fail-closed unsupported screen on `rx_only` / unknown backend.*
+
+### 4.4 Stop and Verify RF Shutdown
+
+1. Press **OK** or **Back** on Flipper Zero while any action is running (sends `STOP` and restores idle state), or run **`Lab TX → Lab TX Disarm`** (`LabDisarm`), or send `STOP`, `stopscan`, `fgradio stop`, or `UTX_DISARM` on UART — all are accepted mid-operation and abort active TX immediately.
+2. Confirm on-screen / UART state:
+   - The cancelled TX task emits its final summary line with `stop_reason=cancelled` (or `disarmed`), `rf_owner=IDLE`, and `tx_armed=0`.
+   - `UTX_STATUS` reports **`armed=0`**, `scope=none`, `remaining_ms=0`, and `rf_owner=IDLE`.
+   - `USTATUS` confirms `tx_armed=0` and idle RF owner.
+   - In the saved `modules/module_N.jsonl`, confirm `radio_state` records exist for **`event=stop-command`** and **`event=worker-idle`** (with `disconnect_command=stopscan` or `wifi -disconnect`) and no unexpected RF telemetry continues afterward. See [radio_state_restore_acceptance.md](radio_state_restore_acceptance.md).
+3. If an unexpected exit or power loss occurs, the next app launch issues a `startup-recovery` `stopscan` before writing new telemetry.
+
+> **[SCREENSHOT PLACEHOLDER #4 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
+> *Slot reserved for live Flipper Zero screenshot of clean stop / RF shutdown confirmation and session saved summary.*
+
+### 4.5 Export a Bounded Session and Run Offline Analysis
+
+1. **Locate SD session files on Flipper Zero:**
+   - `/ext/apps_data/flippergotchi/logs/session_N.log` (raw UART log; passwords redacted)
+   - `/ext/apps_data/flippergotchi/telemetry/session_N.jsonl` (structured events)
+   - `/ext/apps_data/flippergotchi/windows/windows_N.jsonl` (dwell window summaries)
+   - `/ext/apps_data/flippergotchi/modules/module_N.jsonl` (action lifecycle, `outcome` health counters, and `radio_state` cleanup)
+2. **Pull or stream bounded sessions:**
+   - Copy `/ext/apps_data/flippergotchi/` via qFlipper, Flipper `storage receive`, or `tools/pull_flippergotchi_logs.ps1` (keep SD originals until local SHA-256 / completeness checks pass).
+   - For live NDJSON mirroring while the app runs, listen on the **Host-Stream CDC** (`MI_02`, **not** the Control CDC):
+     ```sh
+     python tools/listen_flippergotchi_stream.py --port <FLIPPER_STREAM_PORT> --out tmp_live/stream.ndjson --tee
+     ```
+   - Bounded raw-frame retention on the Flipper path is capped at `32,768 B` (`raw_frame_truncated=true` when reached) due to the `115200`-baud UART ceiling (~`11.5 KB/s`). See [current_hardware_bandwidth_constraints.md](current_hardware_bandwidth_constraints.md).
+3. **Run offline analysis on your session:**
+   ```sh
+   python analysis/analyze_flippergotchi.py <path-to-exported-session> \
+     --json-out <out-dir>/summary.json \
+     --md-out <out-dir>/report.md
+   ```
+   Check `malformed_jsonl_lines == 0`, `action_outcomes` (`valid` vs `empty` vs `fault`), and `uart_dropped == 0` / `parser_errors == 0` in `module_N.jsonl`.
+
+> **[SCREENSHOT PLACEHOLDER #5 — PENDING LIVE HARDWARE CAPTURE — DO NOT FABRICATE]**
+> *Slot reserved for live Flipper Zero screenshot of bounded session export / Logs & Session screen.*
+
+### 4.6 Reproduce the Included Example Dataset (Zero Hardware Required)
+
+A 100% synthetic, privacy-cleared controlled-source session is included in [`examples/rc1_sample_session/`](../examples/rc1_sample_session/README.md) (using only locally-administered documentation MACs `02:00:00:00:00:01..03` and synthetic SSID `FG-LAB-EXAMPLE`).
+
+From a clean checkout of the repository (Python 3 standard library only):
+
+```sh
+python analysis/analyze_flippergotchi.py examples/rc1_sample_session \
+  --json-out tmp_rc1_repro/summary.json \
+  --md-out tmp_rc1_repro/report.md
+```
+
+Compare `tmp_rc1_repro/report.md` against `examples/rc1_sample_session/expected_report.md` and `tmp_rc1_repro/summary.json` against `examples/rc1_sample_session/expected_summary.json`, or verify exact reproduction, SHA-256 manifest integrity, and zero privacy leaks automatically:
+
+```sh
+python -m unittest tests/test_rc1_example_repro.py -v
+```
+
+You can also verify the minimal CI evidence fixture:
 
 ```sh
 python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.json
-python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The candidate will include a tested analysis command, example outputs and figures with measured versus synthetic provenance marked.
+---
 
-## Troubleshooting
+## 5. Safety, Profile Scope, and Honest Limitations
 
-| Symptom | First check |
+### 5.1 Operating Contexts and Build Profiles
+
+| Context / Profile | Default RF State | Standard Wi-Fi/BLE Lab TX | Experimental SDR TX | Public Release Status |
+| --- | --- | --- | --- | --- |
+| **`public_unified` (default boot)** | Passive / `DISARMED` (`auto_tx=0`) | Blocked until explicitly armed | **Compiled out** (`sdr_tx=0`) | Primary public alpha candidate |
+| **`public_unified` (authorized lab session)** | Operator-armed, narrow scope, bounded lease | Allowed within verified low-power cap; auto-disarms on stop/expiry/fault | **Compiled out** (`sdr_tx=0`) | Primary public alpha candidate |
+| **`rx_only` (optional build)** | Strictly passive | **Compiled out** (`0` TX symbols) | **Compiled out** (`0` TX symbols) | Optional compile-time RX build |
+| **`private_lab` (bench only)** | Bench development (`auto_tx=1`) | Bench only | Experimental contained DAC TX | **WARNING: NOT a public release — do NOT distribute or substitute** |
+
+> **Warning — Do Not Use Private Bench Images as Public Releases:** Never flash or redistribute a `private_lab` image, historical `unified-r*` image, or `dev` FAP as a public release. Always verify `profile`, `tx_flags`, and `SHA256SUMS.txt` against `manifest.json`.
+
+### 5.2 Honest Current Limitations
+
+- **No calibrated RF power meter claim:** SDR RX outputs uncalibrated relative codes (`UNIT:CODE`), and `UTX_POWER` (`sdr_calibrated=0`) reports driver-configured/readback nominal power levels only until independently measured on calibrated RF test equipment.
+- **No cellular modem or live cell-decode claim:** `FGCAP LTE_RX:0`. Clean-room LTE/5G NR sync and PBCH/MIB decoders pass synthetic vectors, not live OTA cellular reception or 4G/5G terminal operation.
+- **No multi-site scheduler superiority claim:** Passive scheduler policies (`RR`/`EDF`/`UCB`) and Walk Survey are experimental/research features, not statistically confirmed multi-site superiority claims.
+- **No simultaneous multi-service RF reception or full-rate raw streaming:** The ESP32-S3 shares one 2.4 GHz RF front end (exclusive time-sliced arbitration) and a `115200`-baud Flipper UART link (`32,768 B` bounded raw-frame cap).
+- **Hardware front-end scope:** ESP32-S3 supports 2.4 GHz Wi-Fi and BLE only — **no** 5 GHz Wi-Fi, Classic Bluetooth BR/EDR, LoRa, or Sub-GHz.
+- **Legacy intrusive workflows excluded:** Deauth, handshake/PMKID capture, beacon/probe spam, arbitrary raw 802.11 injection, and uncontrolled SDR TX are excluded from the public release FAP and `public_unified` / `rx_only` artifacts.
+- **Privacy responsibility:** Do not publish raw captures, IQ snapshots, or third-party identifiers; see [evidence_policy.md](evidence_policy.md) and [publication_privacy.md](publication_privacy.md).
+
+---
+
+## 6. Troubleshooting
+
+| Symptom | First Check / Recovery Action |
 | --- | --- |
-| No ESP32 response | Correct S3 image, UART TX/RX direction, common ground, adequate supply and no CH343 contention |
-| FAP fails to open | Flipper firmware/FAP target/API match; do not assume third-party firmware support |
-| Action unavailable | Capability, approved lab scope and release profile; do not bypass a missing or unqualified action |
-| Missing/truncated output | Session completeness, UART counters, SD free space and checksums |
-| SDR absolute amplitude disagrees with instrument | Verify frequency/sampling/gain; the alpha is not calibrated instrumentation |
-| Firmware update fails | Stop and use verified board-specific recovery/rollback; avoid repeated blind flashing |
+| **No ESP32-S3 response on Flipper** | Confirm `public_unified` / `rx_only` S3 image is flashed, verify TX=13→GPIO44 and RX=14←GPIO43, verify common `GND` and `5V` OTG supply, and **unplug the S3 CH343 USB cable** (UART0 contention). |
+| **FAP fails to open / API mismatch** | Check Flipper firmware version matches the release FAP SDK/API (`f7` SDK `1.4.3`, API `87.1`). Do not assume third-party firmware compatibility. |
+| **Lab action shows unsupported / rejected** | Check `UINFO` / `FGCAP` (`rx_only` fails closed on TX), confirm `UTX_STATUS` is armed for the matching scope, and verify the action is admitted in the `public_release` FAP. Never bypass safety guards. |
+| **Brownout or unexpected S3 resets** | Check `UINFO boot_reason`. Power S3 via its regulated `5V`/`VIN` pin from Flipper Pin `1` (not Pin `9` `3V3`), shorten jumper wires, and verify no competing USB supply is connected. |
+| **Host stream port missing or drops on Windows** | Confirm you opened the secondary `MI_02` CDC port (not `MI_00` control) *after* launching FlipperGotchi. Re-open control port after `loader close` if Windows re-enumerated CDC. |
+| **Truncated logs or UART drops** | Check `uart_dropped` / `parser_errors` in `modules/module_N.jsonl`, confirm Flipper SD free space, and stay within bounded summary/dwell actions (`115200` baud ceiling). |
+| **SDR amplitude disagrees with RF instrument** | Expected: alpha SDR RX is uncalibrated relative power (`UNIT:CODE`); check center frequency, rate, and gain settings. |
+| **Firmware update fails or board stuck in download mode** | Stop immediately; disconnect S3 from Flipper and use **Path B (Direct USB Recovery & Rollback)** with `BOOT`+`RST` and `-b 115200`. |
 
-For development builds see [Unified S3](../firmware/esp32_firmware/unified/README.md), [Flipper app](../firmware/flipper_app/README.md) and [hardware guide](current_hardware_development_guide.md). See [contributing](../CONTRIBUTING.md) and [security](../SECURITY.md) for reporting issues.
+---
+
+## 7. Next Steps and Related Docs
+
+- **Developer / clean-clone builds:** [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [Flipper app README](../firmware/flipper_app/README.md), [Hardware development guide](current_hardware_development_guide.md), [Architecture](flippergotchi_architecture.md)
+- **Safety & release contracts:** [First public release gates](first_public_release.md), [Low-power TX contract](low_power_radio_tx.md), [Radio state restore acceptance](radio_state_restore_acceptance.md)
+- **Contributing, security, and licensing:** [CONTRIBUTING.md](../CONTRIBUTING.md), [SECURITY.md](../SECURITY.md), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), [LICENSE](../LICENSE)

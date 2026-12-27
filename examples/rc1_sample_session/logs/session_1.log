@@ -1,0 +1,41 @@
+[synthetic-example] FlipperGotchi RC1 controlled-source passive session fixture
+[synthetic-example] Provenance: synthetic (RFC 7042 / locally-administered MACs only; zero real captures)
+> fgcap
+FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE
+> UTX_STATUS
+UTX_STATUS enabled=1 armed=0 auto=0 scope=none remaining_ms=0
+#channel -s 1
+Channel set to 1
+#sniffbeacon
+-63 Ch: 1 02:00:00:00:00:02 ESSID: FG-LAB-REF-CH1
+-62 Ch: 1 02:00:00:00:00:02 ESSID: FG-LAB-REF-CH1
+-64 Ch: 1 02:00:00:00:00:02 ESSID: FG-LAB-REF-CH1
+#stopscan
+FGRADIO DONE STATUS:OK
+#channel -s 6
+Channel set to 6
+#sniffbeacon
+-47 Ch: 6 02:00:00:00:00:01 ESSID: FG-LAB-EXAMPLE
+-46 Ch: 6 02:00:00:00:00:01 ESSID: FG-LAB-EXAMPLE
+-48 Ch: 6 02:00:00:00:00:01 ESSID: FG-LAB-EXAMPLE
+-47 Ch: 6 02:00:00:00:00:01 ESSID: FG-LAB-EXAMPLE
+FGPKT_SUM CH:6 MGMT:14 CTRL:2 DATA:6 EAPOL:0 FCS_FAIL:0 UNIQUE_TX:2 UNIQUE_RX:2 RSSI_MIN:-48 RSSI_MAX:-46 RSSI_MEAN:-47
+#stopscan
+FGRADIO DONE STATUS:OK
+#channel -s 11
+Channel set to 11
+#sniffbeacon
+-72 Ch: 11 02:00:00:00:00:03 ESSID: FG-LAB-REF-CH11
+-71 Ch: 11 02:00:00:00:00:03 ESSID: FG-LAB-REF-CH11
+#stopscan
+FGRADIO DONE STATUS:OK
+#channel -s 6
+Channel set to 6
+> csi -start -sample 32
+CSI_SUM CH:6 RSSI:-47 MAC:02:00:00:00:00:01 LEN:128 AMP_MEAN_X100:1840 AMP_STD_X100:215 NF:-95 FWI:0 SRC:passive
+CSI_SUM CH:6 RSSI:-46 MAC:02:00:00:00:00:01 LEN:128 AMP_MEAN_X100:1865 AMP_STD_X100:220 NF:-95 FWI:0 SRC:passive
+CSI_SUM CH:6 RSSI:-48 MAC:02:00:00:00:00:01 LEN:128 AMP_MEAN_X100:1815 AMP_STD_X100:210 NF:-95 FWI:0 SRC:passive
+> csi -stop
+FGRADIO DONE STATUS:OK
+#stopscan
+FGRADIO DONE STATUS:OK
