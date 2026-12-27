@@ -137,8 +137,8 @@ bool flippergotchi_host_stream_send_line(FlipperGotchiHostStream* stream, const 
 
     size_t len = strlen(line);
     if(len == 0) return false;
-    if(len >= FLIPPERGOTCHI_HOST_STREAM_LINE_MAX) {
-        len = FLIPPERGOTCHI_HOST_STREAM_LINE_MAX - 1;
+    if(len >= FLIPPERGOTCHI_HOST_STREAM_LINE_MAX - 1U) {
+        len = FLIPPERGOTCHI_HOST_STREAM_LINE_MAX - 2U;
     }
 
     bool start_send = false;

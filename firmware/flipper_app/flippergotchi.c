@@ -72,7 +72,7 @@
 #define FLIPPERGOTCHI_SESSION_ID_SIZE (32)
 #define FLIPPERGOTCHI_PROFILE_PREVIEW_SIZE (48)
 #define FLIPPERGOTCHI_WIFI_COMMAND_SIZE (256)
-#define FLIPPERGOTCHI_LINE_SIZE (192)
+#define FLIPPERGOTCHI_LINE_SIZE (384)
 #define FLIPPERGOTCHI_JSON_BUF_SIZE (2048U)
 #define FLIPPERGOTCHI_SEEN_BSSID_HASH_COUNT (512)
 #define FLIPPERGOTCHI_WINDOW_BSSID_HASH_COUNT (64)
@@ -3072,9 +3072,9 @@ static void flippergotchi_process_rx_lines_locked(
             continue;
         } else if(app->line_len + 1 < line_cap) {
             line_buf[app->line_len++] = c;
-        } else {
-            app->line_len = 0;
         }
+        /* Excess tail bytes beyond line_cap - 1 are dropped until '\n' so the
+           record header and parsed prefix stay intact. */
     }
 }
 
