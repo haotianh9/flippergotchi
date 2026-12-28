@@ -240,9 +240,9 @@ Because `haotianh9/flippergotchi` is now **`PUBLIC`**, its historical GitHub Act
   gh api --paginate repos/haotianh9/flippergotchi/actions/caches --jq '.actions_caches[].id' |
     ForEach-Object { gh api -X DELETE "repos/haotianh9/flippergotchi/actions/caches/$_" }
   ```
-- [ ] **3. Reconcile staged draft pre-release (`ID 500097090`, targeting pre-rewrite `68c1bd6`):**
+- [ ] **3. Reconcile published pre-release `v1.0.0-alpha.1` (`ID 500097090`, targeting pre-rewrite `f4cd524`):**
   ```powershell
-  # Delete pre-rewrite staging draft before cutting a post-rewrite release from fresh CI artifacts
+  # Delete pre-rewrite published v1.0.0-alpha.1 pre-release (and reconcile tag) before cutting a post-rewrite release from fresh CI artifacts
   gh api -X DELETE repos/haotianh9/flippergotchi/releases/500097090
   ```
 - [ ] **4. Verify Issue `#1` & `#2` edit histories in GitHub web UI:** Confirm no deleted/edited comment revision ever contained raw SSIDs, MACs, credentials, or workstation paths; delete any sensitive edit revision if present.
@@ -339,7 +339,7 @@ git for-each-ref
 
 1. Freeze all concurrent pushes/branches on `origin`.
 2. Push rewritten `master` from `D:/tmp/fg-rewrite.git` with controlled force-push; verify `git ls-remote origin` lists only `HEAD` and `refs/heads/master`.
-3. Complete §5 (delete all `327` pre-rewrite artifacts, `144` pre-rewrite workflow runs, `1` Actions cache, and pre-rewrite draft release `500097090`; verify issue `#1`/`#2` edit histories; request GitHub Support unreachable-object cache purge).
+3. Complete §5 (delete all `327` pre-rewrite artifacts, `144` pre-rewrite workflow runs, `1` Actions cache, and pre-rewrite published pre-release `v1.0.0-alpha.1` (`500097090`); verify issue `#1`/`#2` edit histories; request GitHub Support unreachable-object cache purge).
 4. Re-clone fresh from `origin` into a brand-new directory (never merge old local history into rewritten history!) and re-run `python tools/audit_release_privacy.py --history --fail-on-current-sensitive`.
 5. Restore local ignored original research data into your local working checkout from the verified offline archive (`C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.zip` via [`tools/backup_local_originals.py`](../tools/backup_local_originals.py) or [`tools/preserve_private_evidence.py`](../tools/preserve_private_evidence.py)), keeping all restored raw data strictly gitignored.
 6. Complete [RC7 licensing sign-off](../THIRD_PARTY_NOTICES.md), run fresh post-rewrite CI & release packaging, and record RC9 approval in [docs/first_public_release.md](first_public_release.md) before changing repository visibility to Public.

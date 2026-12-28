@@ -23,6 +23,39 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
 import fgutil  # noqa: E402
 
+LEGACY_RX_BUFFER_BYTES = 2048
+DEFAULT_RX_BUFFER_BYTES = 4096
+RX_BUFFER_BYTES = DEFAULT_RX_BUFFER_BYTES
+LEGACY_CAP_RACE_MARGIN = 64
+
+
+def resolve_rx_buffer_bytes(
+    health: dict[str, Any] | None = None,
+    run_info: dict[str, Any] | None = None,
+    override: int | None = None,
+) -> int:
+    """Resolve the effective Flipper RX stream capacity (4096 B current vs legacy 2048 B)."""
+    if override is not None:
+        if override <= 0:
+            raise ValueError(f"rx_buffer_bytes must be positive, got {override}")
+        return int(override)
+    for source in (run_info, health):
+        if isinstance(source, dict) and source.get("rx_buffer_bytes"):
+            val = int(source["rx_buffer_bytes"])
+            if val > 0:
+                return val
+    peak = int((health or {}).get("rx_queue_peak") or 0)
+    dropped = int(
+        (health or {}).get("final_rx_dropped")
+        or (health or {}).get("uart_dropped")
+        or 0
+    )
+    if peak > LEGACY_RX_BUFFER_BYTES + LEGACY_CAP_RACE_MARGIN:
+        return DEFAULT_RX_BUFFER_BYTES
+    if dropped > 0 and LEGACY_RX_BUFFER_BYTES <= peak <= LEGACY_RX_BUFFER_BYTES + LEGACY_CAP_RACE_MARGIN:
+        return LEGACY_RX_BUFFER_BYTES
+    return RX_BUFFER_BYTES
+
 
 def parse_stress_lines(lines: list[str]) -> dict[str, Any]:
     """Pure parser: returns source metadata, frames, gaps and checksum errors."""
@@ -91,7 +124,11 @@ def parse_stress_lines(lines: list[str]) -> dict[str, Any]:
 def read_raw_logs(target: Path) -> list[str]:
     if target.is_file():
         return target.read_text(encoding="utf-8", errors="replace").splitlines()
-    logs = sorted((target / "flippergotchi" / "logs").glob("*.log"))
+    fg_logs = target / "flippergotchi" / "logs"
+    if fg_logs.is_dir():
+        logs = sorted(fg_logs.glob("*.log"))
+    else:
+        logs = sorted(target.rglob("logs/*.log"))
     lines: list[str] = []
     for path in logs:
         lines.extend(path.read_text(encoding="utf-8", errors="replace").splitlines())
@@ -100,9 +137,13 @@ def read_raw_logs(target: Path) -> list[str]:
 
 def read_module_health(target: Path) -> dict[str, Any]:
     root = target if target.is_dir() else target.parent
-    modules = root / "flippergotchi" / "modules"
+    fg_modules = root / "flippergotchi" / "modules"
+    if fg_modules.is_dir():
+        mod_paths = sorted(fg_modules.glob("*.jsonl"))
+    else:
+        mod_paths = sorted(root.rglob("modules/*.jsonl"))
     health: dict[str, Any] = {"final_rx_bytes": 0, "final_rx_dropped": 0, "rx_queue_peak": 0}
-    for path in sorted(modules.glob("*.jsonl")):
+    for path in mod_paths:
         for row in fgutil.load_jsonl(path, collect_parse_errors=True):
             if not isinstance(row, dict):
                 continue
@@ -114,6 +155,8 @@ def read_module_health(target: Path) -> dict[str, Any]:
                     ("rx_queue_peak", "rx_queue_peak"),
                 ):
                     health[dst] = max(health[dst], int(h.get(key) or 0))
+                if h.get("rx_buffer_bytes"):
+                    health["rx_buffer_bytes"] = int(h["rx_buffer_bytes"])
             if row.get("walk_event"):
                 health["final_rx_bytes"] = max(health["final_rx_bytes"], int(row.get("rx_bytes") or 0))
                 health["final_rx_dropped"] = max(
@@ -122,12 +165,24 @@ def read_module_health(target: Path) -> dict[str, Any]:
                 health["rx_queue_peak"] = max(
                     health["rx_queue_peak"], int(row.get("rx_queue_peak") or 0)
                 )
+                if row.get("rx_buffer_bytes"):
+                    health["rx_buffer_bytes"] = int(row["rx_buffer_bytes"])
     return health
 
 
-def analyse(target: Path) -> dict[str, Any]:
+def analyse(target: Path, rx_buffer_bytes: int | None = None) -> dict[str, Any]:
     parsed = parse_stress_lines(read_raw_logs(target))
     health = read_module_health(target) if target.is_dir() else {}
+    run_info: dict[str, Any] | None = None
+    if target.is_dir() and (target / "run_info.json").is_file():
+        try:
+            loaded = json.loads((target / "run_info.json").read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                run_info = loaded
+        except json.JSONDecodeError:
+            run_info = None
+    buf_bytes = resolve_rx_buffer_bytes(health, run_info, rx_buffer_bytes)
+    queue_peak = int(health.get("rx_queue_peak") or 0)
     start = parsed["start"] or {}
     end = parsed["end"] or {}
     elapsed_s = (end.get("elapsed_us", 0) or 0) / 1_000_000.0
@@ -150,6 +205,9 @@ def analyse(target: Path) -> dict[str, Any]:
         "gaps": parsed["gaps"],
         "checksum_or_length_errors": len(parsed["errors"]),
         "error_samples": parsed["errors"][:10],
+        "rx_buffer_bytes": buf_bytes,
+        "queue_hit_cap": queue_peak >= buf_bytes,
+        "queue_occupancy_pct": round(100.0 * queue_peak / buf_bytes, 1) if buf_bytes else 0.0,
         "flipper_health": health,
         "verdict": (
             "no_source_frames"
@@ -165,12 +223,13 @@ def analyse(target: Path) -> dict[str, Any]:
         ),
         "note": (
             "Sequence gaps localise loss; checksum/length errors localise corruption. "
-            "Compare queue peak with the 2048-byte RX cap to separate saturation from corruption."
+            f"Compare queue peak with the {buf_bytes}-byte RX cap to separate saturation from corruption."
         ),
     }
 
 
 def render_md(report: dict[str, Any]) -> str:
+    buf_bytes = int(report.get("rx_buffer_bytes") or RX_BUFFER_BYTES)
     return "\n".join(
         [
             "# Synthetic UART stress verification",
@@ -184,7 +243,7 @@ def render_md(report: dict[str, Any]) -> str:
             f"- Missing frames: {report['missing_frames']} · checksum/length errors: "
             f"{report['checksum_or_length_errors']}",
             f"- Flipper RX dropped: {report['flipper_health'].get('final_rx_dropped')} · "
-            f"queue peak: {report['flipper_health'].get('rx_queue_peak')} / 2048",
+            f"queue peak: {report['flipper_health'].get('rx_queue_peak')} / {buf_bytes}",
             f"- Verdict: **{report['verdict']}**",
             "",
             report["note"],
@@ -196,6 +255,12 @@ def render_md(report: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("target", help="Raw log file or export bundle directory")
+    p.add_argument(
+        "--rx-buffer-bytes",
+        type=int,
+        default=None,
+        help="Explicit Flipper RX stream buffer capacity in bytes (default: auto-detect 4096 vs legacy 2048)",
+    )
     p.add_argument("--json-out", required=True)
     p.add_argument("--md-out", required=True)
     args = p.parse_args(argv)
@@ -203,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     if not target.exists():
         print(f"error: target not found: {target}", file=sys.stderr)
         return 2
-    report = analyse(target)
+    report = analyse(target, rx_buffer_bytes=args.rx_buffer_bytes)
     json_out = ROOT / args.json_out
     md_out = ROOT / args.md_out
     json_out.parent.mkdir(parents=True, exist_ok=True)

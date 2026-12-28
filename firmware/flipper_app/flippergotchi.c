@@ -170,6 +170,9 @@ typedef enum {
    in the action menu can emit an extra short OK on release, which otherwise
    stops the run ~40 ms after it starts with no data collected. */
 #define FLIPPERGOTCHI_RUN_STOP_DEBOUNCE_MS (500U)
+/* Cap GUI redraws driven by FgUartRx to <= 10 Hz so high-rate bursts do not
+   stall UART draining on GUI mutex/redraw work. */
+#define FLIPPERGOTCHI_RX_VIEW_UPDATE_MIN_MS (100U)
 
 typedef struct {
     bool has_action;
@@ -246,6 +249,9 @@ typedef struct {
     FlipperGotchiActionKind running_action;
     FlipperGotchiOuterMode selected_outer_mode;
     bool outer_menu_visible;
+    bool walk_active;
+    uint32_t walk_marks;
+    uint32_t uart_dropped;
     uint16_t mgmt_frames;
     uint16_t data_frames;
     uint16_t eapol_frames;
@@ -324,6 +330,9 @@ typedef struct {
     bool keep_otg_on_exit;
     bool skip_stopscan_on_exit;
     uint32_t run_start_tick;
+    uint32_t last_rx_view_update_tick;
+    bool rx_view_updated;
+    uint32_t lab_status_tick_ms;
     /** Shared index for every artifact of the current run. */
     uint32_t log_session_index;
     /** True only while a strategy-independent reference scan is running. */
@@ -439,11 +448,17 @@ static void flippergotchi_log_tx_locked(
     const char* prefix,
     const char* line);
 static bool flippergotchi_action_uses_lab_view(FlipperGotchiActionKind action);
+static uint32_t flippergotchi_lab_remaining_sec_locked(const FlipperGotchiApp* app);
 static void flippergotchi_format_lab_lines_locked(
     const FlipperGotchiApp* app,
     char l1[40],
     char l2[40],
     char l3[40]);
+static void flippergotchi_flush_all_logs_locked(FlipperGotchiApp* app);
+static bool flippergotchi_query_sd_info(
+    Storage* storage,
+    uint64_t* sd_total,
+    uint64_t* sd_free);
 
 static FlipperGotchiApp* flippergotchi_callback_app = NULL;
 
@@ -500,6 +515,7 @@ static const char* flippergotchi_help_text =
     "U/D mode, OK open, Back exit\n"
     "L/R action, OK run, Hold OK params\n"
     "Run: OK/Back stop\n"
+    "Walk: Up=MARK\n"
     "\n"
     "SDR (receive-only)\n"
     "IQ Snapshot: 2048 samples, CRC-checked\n"
@@ -1847,22 +1863,32 @@ static void flippergotchi_open_lab_param_editor(
         app, header, min_len, flippergotchi_lab_param_ready, app->lab_text_buf, max_len, true);
 }
 
-static void flippergotchi_host_stream_send_locked(FlipperGotchiApp* app, const char* line) {
+static void flippergotchi_host_stream_send_locked(
+    FlipperGotchiApp* app,
+    const char* line,
+    bool wait_for_cdc) {
     if(!app || !app->host_stream || !line || line[0] == '\0') {
         return;
     }
 
-    flippergotchi_host_stream_send_line_wait(
-        app->host_stream, line, FLIPPERGOTCHI_HOST_STREAM_MIRROR_TIMEOUT_MS);
+    if(wait_for_cdc) {
+        flippergotchi_host_stream_send_line_wait(
+            app->host_stream, line, FLIPPERGOTCHI_HOST_STREAM_MIRROR_TIMEOUT_MS);
+    } else {
+        /* High-rate telemetry mirror from FgUartRx must never block on USB CDC drain;
+           the SD telemetry log remains lossless. */
+        flippergotchi_host_stream_send_line(app->host_stream, line);
+    }
 }
 
 /* Write a formatted JSON line to a storage log and mirror it to the host stream.
  * Uses the single run-scoped json_buf guarded by json_mutex. */
-static void flippergotchi_write_json_and_stream(
+static void flippergotchi_write_json_and_stream_v(
     FlipperGotchiApp* app,
     FlipperGotchiStorageLog* log,
+    bool wait_for_cdc,
     const char* fmt,
-    ...) {
+    va_list args) {
     if(!app || !app->run || !app->json_mutex || !log || !flippergotchi_storage_log_is_open(log)) {
         return;
     }
@@ -1871,19 +1897,38 @@ static void flippergotchi_write_json_and_stream(
 
     char* buf = app->run->json_buf;
     const size_t buf_size = sizeof(app->run->json_buf);
-    va_list args;
-    va_start(args, fmt);
     int len = vsnprintf(buf, buf_size, fmt, args);
-    va_end(args);
 
     if(len > 0) {
         size_t to_write = (size_t)len;
         if(to_write >= buf_size) to_write = buf_size - 1;
         flippergotchi_storage_log_write(log, (const uint8_t*)buf, to_write);
-        flippergotchi_host_stream_send_locked(app, buf);
+        flippergotchi_host_stream_send_locked(app, buf, wait_for_cdc);
     }
 
     furi_mutex_release(app->json_mutex);
+}
+
+static void flippergotchi_write_json_and_stream(
+    FlipperGotchiApp* app,
+    FlipperGotchiStorageLog* log,
+    const char* fmt,
+    ...) {
+    va_list args;
+    va_start(args, fmt);
+    flippergotchi_write_json_and_stream_v(app, log, true, fmt, args);
+    va_end(args);
+}
+
+static void flippergotchi_write_json_and_stream_nowait(
+    FlipperGotchiApp* app,
+    FlipperGotchiStorageLog* log,
+    const char* fmt,
+    ...) {
+    va_list args;
+    va_start(args, fmt);
+    flippergotchi_write_json_and_stream_v(app, log, false, fmt, args);
+    va_end(args);
 }
 
 /* Explicit radio-cleanup event. The privileged-agent lesson is that teardown
@@ -2001,6 +2046,7 @@ static void flippergotchi_model_set_status(
 static void flippergotchi_model_reset_counts(FlipperGotchiApp* app) {
     char profile_preview[FLIPPERGOTCHI_PROFILE_PREVIEW_SIZE];
     flippergotchi_profile_preview(app->wifi_profiles, profile_preview, sizeof(profile_preview));
+    bool walk_active = (app->walk && app->walk->active);
 
     with_view_model(
         app->view,
@@ -2008,6 +2054,7 @@ static void flippergotchi_model_reset_counts(FlipperGotchiApp* app) {
         {
             memset(model, 0, sizeof(*model));
             model->active_channel = flippergotchi_channel_scheduler_current(&app->scheduler);
+            model->walk_active = walk_active;
             flippergotchi_model_apply_selection(app, model, profile_preview, NULL);
             flippergotchi_model_apply_parameter_preview(app, model);
         },
@@ -2799,7 +2846,7 @@ static FG_NOINLINE void flippergotchi_write_telemetry_locked(
 
     const FlipperGotchiActionDescriptor* desc =
         flippergotchi_action_descriptor(app->running_action);
-    flippergotchi_write_json_and_stream(
+    flippergotchi_write_json_and_stream_nowait(
         app,
         app->telemetry_log,
         "{\"type\":\"event\",\"record_type\":\"%s\",\"kind\":\"%s\",\"outer_mode\":\"%s\","
@@ -3012,6 +3059,7 @@ static void flippergotchi_window_finish_locked(FlipperGotchiApp* app, const char
             app->active_policy_reason);
     }
 
+    flippergotchi_flush_all_logs_locked(app);
     flippergotchi_window_reset_locked(app);
 }
 
@@ -3044,8 +3092,18 @@ static FG_NOINLINE void flippergotchi_process_line_locked(FlipperGotchiApp* app,
         app->sdr_capabilities = merged;
     }
 
+    uint32_t prev_rem_ms = app->lab_state.tx_remaining_ms;
+    bool prev_armed = app->lab_state.tx_armed;
+    bool prev_status_seen = app->lab_state.tx_status_seen;
     if(flippergotchi_lab_parse_line(line, &app->lab_state, &app->capabilities)) {
         app->telemetry_events++;
+        if(strstr(line, "UTX_STATUS") != NULL || strstr(line, "UTX_ARM") != NULL ||
+           strstr(line, "UTX_DISARM") != NULL || strstr(line, "FGLAB") != NULL ||
+           app->lab_state.tx_remaining_ms != prev_rem_ms ||
+           app->lab_state.tx_armed != prev_armed ||
+           (!prev_status_seen && app->lab_state.tx_status_seen)) {
+            app->lab_status_tick_ms = furi_get_tick();
+        }
     }
 
     FlipperGotchiTelemetry telemetry;
@@ -3109,6 +3167,7 @@ static void flippergotchi_process_rx_lines_locked(
 static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void* context) {
     FlipperGotchiApp* app = context;
     bool wrote_raw = false;
+    bool should_redraw = false;
     uint8_t filtered_rx[FLIPPERGOTCHI_UART_RX_CHUNK_MAX];
     size_t filtered_len = 0;
     uint32_t telemetry_events = 0;
@@ -3119,6 +3178,8 @@ static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void
     FlipperGotchiActionKind running_action = FlipperGotchiActionKindAutoAgent;
     FlipperGotchiOuterMode selected_outer_mode = FlipperGotchiOuterModeAuto;
     bool outer_menu_visible = false;
+    bool walk_active = false;
+    uint32_t walk_marks = 0;
     uint16_t mgmt_frames = 0;
     uint16_t data_frames = 0;
     uint16_t eapol_frames = 0;
@@ -3144,6 +3205,8 @@ static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void
         len = sizeof(filtered_rx);
     }
 
+    uint32_t now_tick = furi_get_tick();
+
     fg_lock(app);
     if(app->running && flippergotchi_storage_log_is_open(app->raw_log)) {
         flippergotchi_storage_log_write(app->raw_log, data, len);
@@ -3156,43 +3219,68 @@ static void flippergotchi_uart_rx_callback(const uint8_t* data, size_t len, void
             flippergotchi_process_rx_lines_locked(app, filtered_rx, filtered_len);
         }
     }
-    telemetry_events = app->telemetry_events;
-    windows = app->windows;
-    last_score_x100 = app->last_score_x100;
-    cycle_count = app->cycle_count;
-    active_channel = app->active_channel;
-    running_action = app->running_action;
-    selected_outer_mode = app->selected_outer_mode;
-    outer_menu_visible = app->outer_menu_visible;
-    mgmt_frames = app->window.mgmt_frames;
-    data_frames = app->window.data_frames;
-    eapol_frames = app->window.eapol;
-    unique_transmitters = app->window.unique_transmitter_count;
-    if(app->window.rssi_count > 0) {
-        window_rssi_valid = true;
-        window_rssi_min = app->window.rssi_min;
-        window_rssi_max = app->window.rssi_max;
+    should_redraw =
+        !app->rx_view_updated ||
+        ((uint32_t)(now_tick - app->last_rx_view_update_tick) >=
+         FLIPPERGOTCHI_RX_VIEW_UPDATE_MIN_MS);
+    if(should_redraw) {
+        app->rx_view_updated = true;
+        app->last_rx_view_update_tick = now_tick;
+        telemetry_events = app->telemetry_events;
+        windows = app->windows;
+        last_score_x100 = app->last_score_x100;
+        cycle_count = app->cycle_count;
+        active_channel = app->active_channel;
+        running_action = app->running_action;
+        selected_outer_mode = app->selected_outer_mode;
+        outer_menu_visible = app->outer_menu_visible;
+        if(app->walk && app->walk->active) {
+            walk_active = true;
+            walk_marks = app->walk->marks;
+        }
+        mgmt_frames = app->window.mgmt_frames;
+        data_frames = app->window.data_frames;
+        eapol_frames = app->window.eapol;
+        unique_transmitters = app->window.unique_transmitter_count;
+        if(app->window.rssi_count > 0) {
+            window_rssi_valid = true;
+            window_rssi_min = app->window.rssi_min;
+            window_rssi_max = app->window.rssi_max;
+        }
+        link_rssi_valid = app->latest_link_rssi_seen;
+        link_rssi = (int16_t)app->latest_link_rssi;
+        ping_valid = app->latest_ping_seen;
+        ping_rtt_ms = app->latest_ping_rtt_ms;
+        ping_loss_pct = app->latest_ping_loss_pct;
+        throughput_valid = app->latest_speed_test_seen;
+        throughput_mbps_x100 = app->latest_speed_test_mbps_x100;
+        lab_view_active = flippergotchi_action_uses_lab_view(running_action);
+        if(lab_view_active) {
+            flippergotchi_format_lab_lines_locked(app, lab_line1, lab_line2, lab_line3);
+        }
+        strlcpy(running_label, flippergotchi_running_short_name(app), sizeof(running_label));
+        flippergotchi_profile_preview(app->wifi_profiles, profile_preview, sizeof(profile_preview));
     }
-    link_rssi_valid = app->latest_link_rssi_seen;
-    link_rssi = (int16_t)app->latest_link_rssi;
-    ping_valid = app->latest_ping_seen;
-    ping_rtt_ms = app->latest_ping_rtt_ms;
-    ping_loss_pct = app->latest_ping_loss_pct;
-    throughput_valid = app->latest_speed_test_seen;
-    throughput_mbps_x100 = app->latest_speed_test_mbps_x100;
-    lab_view_active = flippergotchi_action_uses_lab_view(running_action);
-    if(lab_view_active) {
-        flippergotchi_format_lab_lines_locked(app, lab_line1, lab_line2, lab_line3);
-    }
-    strlcpy(running_label, flippergotchi_running_short_name(app), sizeof(running_label));
-    flippergotchi_profile_preview(app->wifi_profiles, profile_preview, sizeof(profile_preview));
     fg_unlock(app);
+
+    if(!should_redraw) {
+        return;
+    }
+
+    FlipperGotchiUartStats uart_stats;
+    memset(&uart_stats, 0, sizeof(uart_stats));
+    if(app->uart) {
+        flippergotchi_uart_link_get_stats(app->uart, &uart_stats);
+    }
 
     with_view_model(
         app->view,
         FlipperGotchiViewModel * model,
         {
-            model->rx_bytes += len;
+            model->rx_bytes = uart_stats.rx_consumed_bytes;
+            model->uart_dropped = uart_stats.rx_dropped;
+            model->walk_active = walk_active;
+            model->walk_marks = walk_marks;
             model->telemetry_events = telemetry_events;
             model->windows = windows;
             model->last_score_x100 = last_score_x100;
@@ -3298,12 +3386,25 @@ static void flippergotchi_set_stage(
     uint32_t dwell_ms,
     uint32_t cycle_count,
     const char* status) {
+    bool walk_active = false;
+    uint32_t walk_marks = 0;
+    FlipperGotchiUartStats uart_stats;
+    memset(&uart_stats, 0, sizeof(uart_stats));
+
     fg_lock(app);
     app->active_channel = channel;
     app->dwell_ms = dwell_ms;
     app->cycle_count = cycle_count;
-        strlcpy(app->active_mode, mode ? mode : "", sizeof(app->active_mode));
+    strlcpy(app->active_mode, mode ? mode : "", sizeof(app->active_mode));
+    if(app->walk && app->walk->active) {
+        walk_active = true;
+        walk_marks = app->walk->marks;
+    }
     fg_unlock(app);
+
+    if(app->uart) {
+        flippergotchi_uart_link_get_stats(app->uart, &uart_stats);
+    }
 
     with_view_model(
         app->view,
@@ -3311,6 +3412,10 @@ static void flippergotchi_set_stage(
         {
             model->active_channel = channel;
             model->cycle_count = cycle_count;
+            model->walk_active = walk_active;
+            model->walk_marks = walk_marks;
+            model->uart_dropped = uart_stats.rx_dropped;
+            model->rx_bytes = uart_stats.rx_consumed_bytes;
             strlcpy(model->status, status ? status : "", sizeof(model->status));
         },
         true);
@@ -3401,18 +3506,32 @@ static uint64_t flippergotchi_walk_sd_bytes_locked(const FlipperGotchiApp* app) 
            (uint64_t)flippergotchi_storage_log_bytes_written(app->raw_frame_log);
 }
 
+static bool flippergotchi_query_sd_info(
+    Storage* storage,
+    uint64_t* sd_total,
+    uint64_t* sd_free) {
+    if(sd_total) *sd_total = 0;
+    if(sd_free) *sd_free = 0;
+    if(!storage) return false;
+    if(storage_common_fs_info(storage, EXT_PATH("apps_data"), sd_total, sd_free) == FSE_OK) {
+        return true;
+    }
+    return storage_common_fs_info(storage, STORAGE_EXT_PATH_PREFIX, sd_total, sd_free) == FSE_OK;
+}
+
+/* Always query sd_total/sd_free via flippergotchi_query_sd_info() BEFORE
+   acquiring fg_lock(app) so FAT free-cluster scans never block FgUartRx. */
 static FG_NOINLINE void flippergotchi_write_walk_event_locked(
     FlipperGotchiApp* app,
     const char* event,
-    const char* detail) {
+    const char* detail,
+    uint64_t sd_total,
+    uint64_t sd_free) {
     if(!app->walk || !app->walk->active || !flippergotchi_storage_log_is_open(app->action_log)) {
         return;
     }
 
     FlipperGotchiWalkSession* w = app->walk;
-    uint64_t sd_total = 0;
-    uint64_t sd_free = 0;
-    storage_common_fs_info(app->storage, EXT_PATH("apps_data"), &sd_total, &sd_free);
 
     FlipperGotchiUartStats uart_stats;
     flippergotchi_uart_link_get_stats(app->uart, &uart_stats);
@@ -3524,21 +3643,54 @@ static FG_NOINLINE void flippergotchi_write_walk_event_locked(
     w->last_rx_callbacks = uart_stats.rx_callbacks;
     w->last_parser_errors = app->parser_errors;
     w->last_sd_written = sd_written;
+    flippergotchi_flush_all_logs_locked(app);
 }
 
-static void flippergotchi_write_walk_mark_locked(FlipperGotchiApp* app, const char* source) {
-    if(!app || !app->walk || !app->walk->active) return;
-    app->walk->marks++;
-    char detail[64];
-    snprintf(
-        detail,
-        sizeof(detail),
-        "mark #%lu segment %u arm %s source=%s",
-        (unsigned long)app->walk->marks,
-        (unsigned)app->walk->segments,
-        flippergotchi_walk_arm_name(app->walk->arm),
-        source ? source : "unknown");
-    flippergotchi_write_walk_event_locked(app, "mark", detail);
+static void flippergotchi_record_walk_mark(FlipperGotchiApp* app, const char* source) {
+    if(!app) return;
+    uint64_t sd_total = 0;
+    uint64_t sd_free = 0;
+    flippergotchi_query_sd_info(app->storage, &sd_total, &sd_free);
+
+    uint32_t marks = 0;
+    bool recorded = false;
+    fg_lock(app);
+    if(app->walk && app->walk->active) {
+        app->walk->marks++;
+        marks = app->walk->marks;
+        char detail[64];
+        snprintf(
+            detail,
+            sizeof(detail),
+            "mark #%lu segment %u arm %s source=%s",
+            (unsigned long)marks,
+            (unsigned)app->walk->segments,
+            flippergotchi_walk_arm_name(app->walk->arm),
+            source ? source : "unknown");
+        flippergotchi_write_walk_event_locked(app, "mark", detail, sd_total, sd_free);
+        recorded = true;
+    }
+    fg_unlock(app);
+
+    if(!recorded) return;
+
+    FlipperGotchiUartStats uart_stats;
+    memset(&uart_stats, 0, sizeof(uart_stats));
+    if(app->uart) {
+        flippergotchi_uart_link_get_stats(app->uart, &uart_stats);
+    }
+
+    with_view_model(
+        app->view,
+        FlipperGotchiViewModel * model,
+        {
+            model->walk_active = true;
+            model->walk_marks = marks;
+            model->uart_dropped = uart_stats.rx_dropped;
+            model->rx_bytes = uart_stats.rx_consumed_bytes;
+            snprintf(model->status, sizeof(model->status), "MARK #%lu recorded", (unsigned long)marks);
+        },
+        true);
 }
 
 static FG_NOINLINE void flippergotchi_write_walk_window_locked(
@@ -4196,6 +4348,20 @@ static bool flippergotchi_action_uses_lab_view(FlipperGotchiActionKind action) {
         ;
 }
 
+static uint32_t flippergotchi_lab_remaining_sec_locked(const FlipperGotchiApp* app) {
+    if(!app || !app->lab_state.tx_armed || app->lab_state.tx_remaining_ms == 0U) {
+        return 0U;
+    }
+    uint32_t elapsed = 0U;
+    if(app->lab_status_tick_ms > 0U) {
+        elapsed = (uint32_t)(furi_get_tick() - app->lab_status_tick_ms);
+    }
+    if(elapsed >= app->lab_state.tx_remaining_ms) {
+        return 0U;
+    }
+    return ((app->lab_state.tx_remaining_ms - elapsed) + 999U) / 1000U;
+}
+
 static void flippergotchi_format_lab_lines_locked(
     const FlipperGotchiApp* app,
     char l1[40],
@@ -4209,6 +4375,7 @@ static void flippergotchi_format_lab_lines_locked(
     const FlipperGotchiLabState* st = &app->lab_state;
     const FlipperGotchiLabOpResult* op = &st->last_op;
     FlipperGotchiActionKind act = app->running_action;
+    uint32_t rem_s = flippergotchi_lab_remaining_sec_locked(app);
 
     int8_t wq = op->wifi_pwr_valid ? op->wifi_pwr_qdbm : st->wifi_actual_qdbm;
     int w_whole = wq / 4;
@@ -4229,7 +4396,7 @@ static void flippergotchi_format_lab_lines_locked(
             "%s %s %lus",
             flippergotchi_lab_profile_name(st->profile),
             st->tx_armed ? "ARM" : "DIS",
-            (unsigned long)(st->tx_remaining_ms / 1000U));
+            (unsigned long)rem_s);
         snprintf(
             l2,
             40,
@@ -4268,18 +4435,32 @@ static void flippergotchi_format_lab_lines_locked(
                 "GATT Srv (%s) wait",
                 app->lab_config.ble_auth_mitm ? "mitm" : "enc");
         }
-        snprintf(l2, 40, "BLE:%ddBm sc:%s", (int)bp, st->tx_scope_name);
+        snprintf(
+            l2,
+            40,
+            "BLE:%ddBm %s %lus",
+            (int)bp,
+            st->tx_scope_name[0] ? st->tx_scope_name : "none",
+            (unsigned long)rem_s);
         snprintf(l3, 40, "OK/Back: STOP now");
         return;
     }
 
     if(!op->valid) {
-        snprintf(
-            l1,
-            40,
-            "%s %s",
-            flippergotchi_lab_profile_name(st->profile),
-            st->tx_armed ? "ARMED" : "DISARMED");
+        if(st->tx_armed) {
+            snprintf(
+                l1,
+                40,
+                "%s ARM %lus",
+                flippergotchi_lab_profile_name(st->profile),
+                (unsigned long)rem_s);
+        } else {
+            snprintf(
+                l1,
+                40,
+                "%s DISARMED",
+                flippergotchi_lab_profile_name(st->profile));
+        }
         snprintf(l2, 40, "W:%d.%02ddBm B:%ddBm", w_whole, w_frac, (int)bp);
         snprintf(l3, 40, "Owner:%s OK:STOP", st->rf_owner);
         return;
@@ -4322,8 +4503,13 @@ static void flippergotchi_format_lab_lines_locked(
     } else if(act == FlipperGotchiActionKindBleLabAdv) {
         snprintf(l1, 40, "Adv:%s B:%ddBm", op->ok ? "OK" : "FAIL", (int)bp);
         snprintf(l2, 40, "Stop:%s", stop_or_step);
-        snprintf(
-            l3, 40, "Own:%.14s Arm:%u G:%c", owner, op->tx_armed ? 1U : 0U, op->guard_ok ? 'Y' : 'N');
+        if(st->tx_armed && rem_s > 0U) {
+            snprintf(
+                l3, 40, "Own:%.10s %lus G:%c", owner, (unsigned long)rem_s, op->guard_ok ? 'Y' : 'N');
+        } else {
+            snprintf(
+                l3, 40, "Own:%.14s Arm:%u G:%c", owner, op->tx_armed ? 1U : 0U, op->guard_ok ? 'Y' : 'N');
+        }
 #if !FLIPPERGOTCHI_PUBLIC_RELEASE
     } else if(act == FlipperGotchiActionKindWifiLabSoftAp) {
         snprintf(
@@ -5280,6 +5466,7 @@ static void flippergotchi_write_action_outcome_locked(
         (unsigned long)(digest ? digest->total_exposure_ms : 0),
         (unsigned long)(digest ? digest->novelty_count : 0),
         (long)(digest ? digest->best_score_x100 : 0));
+    flippergotchi_flush_all_logs_locked(app);
 }
 
 /* Phase 4 — Owned-Link autonomous mission.
@@ -5742,11 +5929,12 @@ FG_NOINLINE static int32_t flippergotchi_lab_tx_status_worker(void* context) {
     } else if(app->lab_state.profile == FlipperGotchiBackendProfileUnknown) {
         strlcpy(status_msg, "Unsupported backend", sizeof(status_msg));
     } else if(app->lab_state.tx_armed) {
+        uint32_t rem_s = flippergotchi_lab_remaining_sec_locked(app);
         snprintf(
             status_msg,
             sizeof(status_msg),
             "ARMED %lus (%s)",
-            (unsigned long)(app->lab_state.tx_remaining_ms / 1000U),
+            (unsigned long)rem_s,
             app->lab_state.tx_scope_name);
     } else {
         strlcpy(status_msg, "DISARMED (OK close)", sizeof(status_msg));
@@ -5833,12 +6021,14 @@ FG_NOINLINE static int32_t flippergotchi_lab_tx_gate_worker(void* context) {
     fg_lock(app);
     armed = app->lab_state.tx_armed;
     if(armed) {
+        uint32_t rem_s = flippergotchi_lab_remaining_sec_locked(app);
+        if(rem_s == 0U) rem_s = (lease_ms + 999U) / 1000U;
         snprintf(
             status_msg,
             sizeof(status_msg),
             "Armed %s %lus",
             app->lab_state.tx_scope_name,
-            (unsigned long)(lease_ms / 1000U));
+            (unsigned long)rem_s);
     } else {
         app->skip_stopscan_on_exit = false;
         strlcpy(status_msg, "Lab TX arm rejected", sizeof(status_msg));
@@ -6025,6 +6215,9 @@ FG_NOINLINE static int32_t flippergotchi_standard_lab_worker(void* context) {
         }
         furi_delay_ms(50);
         waited += 50;
+        if((waited % 1000U) == 0U) {
+            flippergotchi_update_lab_view(app, NULL);
+        }
     }
 
     /* Post-op restore verification: confirm RF owner is IDLE and read gate state. */
@@ -6178,17 +6371,17 @@ static int32_t flippergotchi_automation_worker(void* context) {
     while(!app->stop_requested) {
         if(flippergotchi_check_mission_stop(app)) break;
 
+        uint64_t walk_sd_total = 0;
+        uint64_t walk_sd_free = 0;
         if(walk_mode) {
             char safety_reason[128] = "";
-            uint64_t sd_total = 0;
-            uint64_t sd_free = 0;
-            storage_common_fs_info(app->storage, EXT_PATH("apps_data"), &sd_total, &sd_free);
+            flippergotchi_query_sd_info(app->storage, &walk_sd_total, &walk_sd_free);
             if(flippergotchi_walk_safety_stop(
                    app->walk,
                    (uint32_t)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick()),
                    furi_hal_power_get_pct(),
                    furi_hal_power_is_charging(),
-                   sd_free,
+                   walk_sd_free,
                    safety_reason,
                    sizeof(safety_reason))) {
                 fg_lock(app);
@@ -6197,7 +6390,8 @@ static int32_t flippergotchi_automation_worker(void* context) {
                     app->active_policy_reason,
                     safety_reason,
                     sizeof(app->active_policy_reason));
-                flippergotchi_write_walk_event_locked(app, "safety-stop", safety_reason);
+                flippergotchi_write_walk_event_locked(
+                    app, "safety-stop", safety_reason, walk_sd_total, walk_sd_free);
                 flippergotchi_write_module_metadata_locked(app, "safety-stop");
                 fg_unlock(app);
                 app->stop_requested = true;
@@ -6209,9 +6403,7 @@ static int32_t flippergotchi_automation_worker(void* context) {
             uint32_t elapsed_ms =
                 (uint32_t)flippergotchi_mission_elapsed_ms(&app->mission, furi_get_tick());
             if(elapsed_ms >= app->scripted_marks_ms[app->scripted_mark_next]) {
-                fg_lock(app);
-                flippergotchi_write_walk_mark_locked(app, "scripted");
-                fg_unlock(app);
+                flippergotchi_record_walk_mark(app, "scripted");
                 app->scripted_mark_next++;
             }
         }
@@ -6222,7 +6414,8 @@ static int32_t flippergotchi_automation_worker(void* context) {
             if(app->run) flippergotchi_belief_reset(&app->run->belief);
             flippergotchi_auto_policy_reset(&app->auto_policy);
             fg_lock(app);
-            flippergotchi_write_walk_event_locked(app, "arm-start", app->walk->arm_order);
+            flippergotchi_write_walk_event_locked(
+                app, "arm-start", app->walk->arm_order, walk_sd_total, walk_sd_free);
             fg_unlock(app);
         }
         bool walk_baseline_arm =
@@ -6431,6 +6624,14 @@ static int32_t flippergotchi_automation_worker(void* context) {
            scans / device health. On-device segmentation is advisory; the offline
            analyser uses the reference fingerprints as the authoritative split. */
         if(walk_mode) {
+            bool emit_walk_event =
+                is_reference ||
+                (app->mission.cycles % FLIPPERGOTCHI_WALK_HEALTH_INTERVAL_CYCLES) == 0;
+            uint64_t event_sd_total = 0;
+            uint64_t event_sd_free = 0;
+            if(emit_walk_event) {
+                flippergotchi_query_sd_info(app->storage, &event_sd_total, &event_sd_free);
+            }
             fg_lock(app);
             flippergotchi_write_walk_window_locked(
                 app,
@@ -6450,12 +6651,15 @@ static int32_t flippergotchi_automation_worker(void* context) {
                     app->walk->segments++;
                 }
             }
-            if(is_reference ||
-               (app->mission.cycles % FLIPPERGOTCHI_WALK_HEALTH_INTERVAL_CYCLES) == 0) {
+            if(emit_walk_event) {
                 flippergotchi_write_walk_event_locked(
                     app,
                     is_reference ? "reference" : "health",
-                    decision.reason);
+                    decision.reason,
+                    event_sd_total,
+                    event_sd_free);
+            } else {
+                flippergotchi_flush_all_logs_locked(app);
             }
             fg_unlock(app);
         }
@@ -6499,6 +6703,14 @@ static bool flippergotchi_module_allowlist_ready(
 
     return flippergotchi_active_trials_target_configured(
         &app->active_targets_config, reason, reason_size);
+}
+
+static void flippergotchi_flush_all_logs_locked(FlipperGotchiApp* app) {
+    FlipperGotchiStorageLog* logs[] = {
+        app->raw_log, app->raw_frame_log, app->telemetry_log, app->windows_log, app->action_log};
+    for(size_t i = 0; i < COUNT_OF(logs); i++) {
+        flippergotchi_storage_log_flush(logs[i]);
+    }
 }
 
 static void flippergotchi_close_all_logs_locked(FlipperGotchiApp* app) {
@@ -6584,6 +6796,13 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
         }
     }
 
+    bool walk_active = action == FlipperGotchiActionKindWalkSurvey;
+    uint64_t walk_sd_total = 0;
+    uint64_t walk_sd_free = 0;
+    if(walk_active) {
+        flippergotchi_query_sd_info(app->storage, &walk_sd_total, &walk_sd_free);
+    }
+
     fg_lock(app);
     if(app->running) {
         fg_unlock(app);
@@ -6591,7 +6810,6 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     }
 
     flippergotchi_free_run_state_locked(app);
-    bool walk_active = action == FlipperGotchiActionKindWalkSurvey;
     app->run = calloc(1, sizeof(FlipperGotchiRunCtx));
     if(walk_active && app->run) {
         app->walk = calloc(1, sizeof(FlipperGotchiWalkSession));
@@ -6604,6 +6822,9 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
     }
 
     app->stop_requested = false;
+    app->rx_view_updated = false;
+    app->last_rx_view_update_tick = 0U;
+    app->lab_status_tick_ms = 0U;
     app->telemetry_events = 0;
     app->parser_errors = 0;
     app->rx_snapshot = 0;
@@ -6684,8 +6905,10 @@ static void flippergotchi_start_run(FlipperGotchiApp* app, FlipperGotchiActionKi
             app->startup_recovery_sent = false;
         }
         if(app->walk && app->walk->active) {
-            flippergotchi_write_walk_event_locked(app, "header", "walk session header");
-            flippergotchi_write_walk_event_locked(app, "start", "walk survey started");
+            flippergotchi_write_walk_event_locked(
+                app, "header", "walk session header", walk_sd_total, walk_sd_free);
+            flippergotchi_write_walk_event_locked(
+                app, "start", "walk survey started", walk_sd_total, walk_sd_free);
         }
         app->running = true;
         app->run_start_tick = furi_get_tick();
@@ -6730,6 +6953,9 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
     fg_lock(app);
     bool was_running = app->running;
     app->stop_requested = true;
+    FlipperGotchiActionKind stopped_action = app->running_action;
+    bool skip_stop_for_dl = app->keep_otg_on_exit || app->skip_stopscan_on_exit;
+    bool router_legacy_fallback = app->router_legacy_fallback_active;
     fg_unlock(app);
 
     if(!was_running) return;
@@ -6741,16 +6967,18 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
        the disconnect races two teardown paths on the ESP32 and can brown it
        out, so only send the scan-stop for non-router actions. */
     bool router_teardown_by_worker =
-        flippergotchi_action_descriptor(app->running_action)->transport_kind ==
+        flippergotchi_action_descriptor(stopped_action)->transport_kind ==
         FlipperGotchiActionTransportRouter;
+    bool is_lab_arm_or_status =
+        (stopped_action == FlipperGotchiActionKindLabTxArm ||
+         stopped_action == FlipperGotchiActionKindLabTxStatus);
     bool lab_tx_teardown_by_worker =
-        flippergotchi_action_uses_lab_view(app->running_action) &&
-        app->running_action != FlipperGotchiActionKindLabTxArm;
-    bool skip_stop_for_dl = app->keep_otg_on_exit || app->skip_stopscan_on_exit;
+        flippergotchi_action_uses_lab_view(stopped_action) && !is_lab_arm_or_status;
     bool stop_command_sent =
-        !router_teardown_by_worker && !lab_tx_teardown_by_worker && !skip_stop_for_dl;
+        !router_teardown_by_worker && !lab_tx_teardown_by_worker &&
+        !skip_stop_for_dl && !is_lab_arm_or_status;
     const char* disconnect_command =
-        router_teardown_by_worker && !app->router_legacy_fallback_active ?
+        router_teardown_by_worker && !router_legacy_fallback ?
             flippergotchi_router_session_disconnect_command(&app->capabilities) :
             (lab_tx_teardown_by_worker ? "STOP" : FLIPPERGOTCHI_STOP_COMMAND);
     if(stop_command_sent) {
@@ -6758,7 +6986,8 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
     } else if(lab_tx_teardown_by_worker) {
         flippergotchi_tx_line(app, "STOP");
     }
-    if(app->running_action == FlipperGotchiActionKindLabTxArm) {
+    fg_lock(app);
+    if(stopped_action == FlipperGotchiActionKindLabTxArm) {
         /* Keep bounded arm lease only for closing the LabArm view itself;
            subsequent runs restore normal stop behavior. */
         app->skip_stopscan_on_exit = false;
@@ -6770,12 +6999,22 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
         stop_command_sent,
         router_teardown_by_worker,
         disconnect_command);
+    fg_unlock(app);
 
     if(app->automation_thread) {
         furi_thread_join(app->automation_thread);
         furi_thread_free(app->automation_thread);
         app->automation_thread = NULL;
     }
+
+    uint64_t walk_sd_total = 0;
+    uint64_t walk_sd_free = 0;
+    if(app->walk && app->walk->active) {
+        flippergotchi_query_sd_info(app->storage, &walk_sd_total, &walk_sd_free);
+    }
+
+    char idle_status[FLIPPERGOTCHI_STATUS_SIZE];
+    strlcpy(idle_status, "Stopped, logs closed", sizeof(idle_status));
 
     fg_lock(app);
     app->running = false;
@@ -6786,6 +7025,17 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
         stop_command_sent,
         router_teardown_by_worker,
         disconnect_command);
+    if(is_lab_arm_or_status && app->lab_state.tx_armed) {
+        uint32_t rem_s = flippergotchi_lab_remaining_sec_locked(app);
+        if(rem_s > 0U) {
+            snprintf(
+                idle_status,
+                sizeof(idle_status),
+                "Armed %lus (%s)",
+                (unsigned long)rem_s,
+                app->lab_state.tx_scope_name[0] ? app->lab_state.tx_scope_name : "lab");
+        }
+    }
     app->running_action = app->selected_action;
     flippergotchi_window_finish_locked(app, "stop");
     flippergotchi_write_module_metadata_locked(app, "stop");
@@ -6806,8 +7056,10 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
             (unsigned long)app->walk->segments,
             (unsigned long)app->walk->marks,
             (unsigned long)app->walk->arm_index);
-        flippergotchi_write_walk_event_locked(app, "stop", app->walk->stop_reason);
-        flippergotchi_write_walk_event_locked(app, "footer", footer_detail);
+        flippergotchi_write_walk_event_locked(
+            app, "stop", app->walk->stop_reason, walk_sd_total, walk_sd_free);
+        flippergotchi_write_walk_event_locked(
+            app, "footer", footer_detail, walk_sd_total, walk_sd_free);
         app->walk->active = false;
     }
 
@@ -6850,8 +7102,7 @@ static void flippergotchi_stop_run(FlipperGotchiApp* app) {
     flippergotchi_free_run_state_locked(app);
     fg_unlock(app);
 
-    flippergotchi_model_set_status(
-        app, FlipperGotchiRunStateIdle, "Stopped, logs closed");
+    flippergotchi_model_set_status(app, FlipperGotchiRunStateIdle, idle_status);
 }
 
 static uint32_t flippergotchi_profiles_previous_callback(void* context) {
@@ -7150,6 +7401,13 @@ static void flippergotchi_draw_outer_menu(Canvas* canvas, FlipperGotchiViewModel
     canvas_draw_str(canvas, 2, 10, "FlipperGotchi v" FLIPPERGOTCHI_APP_VERSION);
 
     canvas_set_font(canvas, FontSecondary);
+    snprintf(
+        line,
+        sizeof(line),
+        "%u/%u",
+        (unsigned int)(selected + 1U),
+        (unsigned int)FlipperGotchiOuterModeCount);
+    canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, line);
     canvas_draw_str(canvas, 2, 21, model->status);
 
     for(size_t row = 0; row < visible; row++) {
@@ -7213,6 +7471,14 @@ static void flippergotchi_draw_callback(Canvas* canvas, void* context) {
             if(model->lab_line1[0] != '\0') canvas_draw_str(canvas, 2, 43, model->lab_line1);
             if(model->lab_line2[0] != '\0') canvas_draw_str(canvas, 2, 54, model->lab_line2);
             if(model->lab_line3[0] != '\0') canvas_draw_str(canvas, 2, 64, model->lab_line3);
+        } else if(model->walk_active) {
+            snprintf(
+                line,
+                sizeof(line),
+                "MK:%lu DRP:%lu [Up:MK]",
+                (unsigned long)model->walk_marks,
+                (unsigned long)model->uart_dropped);
+            canvas_draw_str(canvas, 2, 42, line);
         } else if(descriptor->transport_kind == FlipperGotchiActionTransportRouter) {
             if(model->throughput_valid) {
                 snprintf(
@@ -7281,24 +7547,35 @@ static void flippergotchi_draw_callback(Canvas* canvas, void* context) {
         canvas_draw_str(canvas, 2, 43, line);
     }
     if(!model->lab_view_active && is_active) {
-        snprintf(
-            line,
-            sizeof(line),
-            "%s  RX:%lu AP:%lu",
-            model->profile,
-            (unsigned long)model->rx_bytes,
-            (unsigned long)model->telemetry_events);
-        canvas_draw_str(canvas, 2, 54, line);
+        if(model->walk_active) {
+            snprintf(
+                line,
+                sizeof(line),
+                "RX:%lu AP:%lu W:%lu",
+                (unsigned long)model->rx_bytes,
+                (unsigned long)model->telemetry_events,
+                (unsigned long)model->windows);
+            canvas_draw_str(canvas, 2, 51, line);
+        } else {
+            snprintf(
+                line,
+                sizeof(line),
+                "%s  RX:%lu AP:%lu",
+                model->profile,
+                (unsigned long)model->rx_bytes,
+                (unsigned long)model->telemetry_events);
+            canvas_draw_str(canvas, 2, 54, line);
 
-        snprintf(
-            line,
-            sizeof(line),
-            "Cycle:%lu Win:%lu Score:%lu.%02lu",
-            (unsigned long)model->cycle_count,
-            (unsigned long)model->windows,
-            (unsigned long)(model->last_score_x100 / 100U),
-            (unsigned long)(model->last_score_x100 % 100U));
-        canvas_draw_str(canvas, 2, 64, line);
+            snprintf(
+                line,
+                sizeof(line),
+                "Cycle:%lu Win:%lu Score:%lu.%02lu",
+                (unsigned long)model->cycle_count,
+                (unsigned long)model->windows,
+                (unsigned long)(model->last_score_x100 / 100U),
+                (unsigned long)(model->last_score_x100 % 100U));
+            canvas_draw_str(canvas, 2, 64, line);
+        }
     } else if(
         !model->params_visible &&
         (descriptor->requires_profile || descriptor->transport_kind == FlipperGotchiActionTransportRouter ||
@@ -7531,7 +7808,33 @@ static void flippergotchi_start_selected_action(FlipperGotchiApp* app) {
     }
 
     if(flippergotchi_action_opens_logs(app->selected_action)) {
-        flippergotchi_model_set_status(app, FlipperGotchiRunStateIdle, "See apps_data/flippergotchi");
+        uint32_t next_idx = flippergotchi_storage_log_next_session_index(app->raw_log);
+        uint64_t sd_total = 0;
+        uint64_t sd_free = 0;
+        bool fs_ok = flippergotchi_query_sd_info(app->storage, &sd_total, &sd_free);
+        uint32_t free_mb = (uint32_t)(sd_free / (1024ULL * 1024ULL));
+        char status_msg[FLIPPERGOTCHI_STATUS_SIZE];
+        if(next_idx > 0U && next_idx <= FLIPPERGOTCHI_MAX_LOG_INDEX) {
+            if(fs_ok) {
+                snprintf(
+                    status_msg,
+                    sizeof(status_msg),
+                    "Last:#%lu SD:%luMB",
+                    (unsigned long)(next_idx - 1U),
+                    (unsigned long)free_mb);
+            } else {
+                snprintf(
+                    status_msg,
+                    sizeof(status_msg),
+                    "Last:#%lu SD:--",
+                    (unsigned long)(next_idx - 1U));
+            }
+        } else if(fs_ok) {
+            snprintf(status_msg, sizeof(status_msg), "Last:none SD:%luMB", (unsigned long)free_mb);
+        } else {
+            strlcpy(status_msg, "Last:none SD:--", sizeof(status_msg));
+        }
+        flippergotchi_model_set_status(app, FlipperGotchiRunStateIdle, status_msg);
         return;
     }
 
@@ -7591,9 +7894,7 @@ static bool flippergotchi_input_callback(InputEvent* event, void* context) {
     /* Walk Survey: Up = MARK while running, without stopping collection. */
     if(event->type == InputTypeShort && event->key == InputKeyUp && app->running &&
        app->walk && app->walk->active) {
-        fg_lock(app);
-        flippergotchi_write_walk_mark_locked(app, "button");
-        fg_unlock(app);
+        flippergotchi_record_walk_mark(app, "button");
         return true;
     }
 

@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define FLIPPERGOTCHI_LOG_PATH_SIZE (80)
 
@@ -10,6 +11,8 @@ struct FlipperGotchiStorageLog {
     File* file;
     char path[FLIPPERGOTCHI_LOG_PATH_SIZE];
     size_t bytes_written;
+    uint8_t* write_buf;
+    size_t buf_len;
 };
 
 FlipperGotchiStorageLog* flippergotchi_storage_log_alloc(Storage* storage) {
@@ -22,6 +25,8 @@ FlipperGotchiStorageLog* flippergotchi_storage_log_alloc(Storage* storage) {
     log->file = NULL;
     log->path[0] = '\0';
     log->bytes_written = 0;
+    log->write_buf = NULL;
+    log->buf_len = 0;
 
     return log;
 }
@@ -191,6 +196,9 @@ bool flippergotchi_storage_log_open_at(
     bool opened = storage_file_open(log->file, log->path, FSAM_WRITE, FSOM_CREATE_ALWAYS);
     if(opened) {
         log->bytes_written = 0;
+        log->buf_len = 0;
+        /* Best-effort 512 B sector coalescing buffer; falls back to direct writes if OOM. */
+        log->write_buf = malloc(FLIPPERGOTCHI_STORAGE_LOG_BUFFER_SIZE);
     } else {
         storage_file_free(log->file);
         log->file = NULL;
@@ -199,26 +207,89 @@ bool flippergotchi_storage_log_open_at(
     return opened;
 }
 
+bool flippergotchi_storage_log_flush(FlipperGotchiStorageLog* log) {
+    if(!log || !log->file || !storage_file_is_open(log->file)) return false;
+    if(!log->write_buf || log->buf_len == 0U) return true;
+
+    size_t pending = log->buf_len;
+    size_t written = storage_file_write(log->file, log->write_buf, pending);
+    log->bytes_written += written;
+    if(written == pending) {
+        log->buf_len = 0U;
+        return true;
+    }
+    if(written > 0U && written < pending) {
+        memmove(log->write_buf, log->write_buf + written, pending - written);
+        log->buf_len = pending - written;
+    }
+    return false;
+}
+
 size_t flippergotchi_storage_log_write(
     FlipperGotchiStorageLog* log,
     const uint8_t* data,
     size_t len) {
-    if(!log || !data || !log->file || !storage_file_is_open(log->file)) return 0;
+    if(!log || !data || len == 0U || !log->file || !storage_file_is_open(log->file)) return 0;
 
-    size_t written = storage_file_write(log->file, data, len);
-    log->bytes_written += written;
-    return written;
+    if(!log->write_buf) {
+        size_t written = storage_file_write(log->file, data, len);
+        log->bytes_written += written;
+        return written;
+    }
+
+    size_t total_accepted = 0U;
+    const uint8_t* ptr = data;
+    size_t remaining = len;
+
+    if(log->buf_len > 0U) {
+        size_t space = FLIPPERGOTCHI_STORAGE_LOG_BUFFER_SIZE - log->buf_len;
+        if(remaining < space) {
+            memcpy(log->write_buf + log->buf_len, ptr, remaining);
+            log->buf_len += remaining;
+            return len;
+        }
+        memcpy(log->write_buf + log->buf_len, ptr, space);
+        log->buf_len = FLIPPERGOTCHI_STORAGE_LOG_BUFFER_SIZE;
+        ptr += space;
+        remaining -= space;
+        total_accepted += space;
+        if(!flippergotchi_storage_log_flush(log)) {
+            return total_accepted;
+        }
+    }
+
+    if(remaining >= FLIPPERGOTCHI_STORAGE_LOG_BUFFER_SIZE) {
+        size_t written = storage_file_write(log->file, ptr, remaining);
+        log->bytes_written += written;
+        total_accepted += written;
+        return total_accepted;
+    }
+
+    if(remaining > 0U) {
+        memcpy(log->write_buf, ptr, remaining);
+        log->buf_len = remaining;
+        total_accepted += remaining;
+    }
+
+    return total_accepted;
 }
 
 void flippergotchi_storage_log_close(FlipperGotchiStorageLog* log) {
-    if(!log || !log->file) return;
+    if(!log) return;
 
-    if(storage_file_is_open(log->file)) {
-        storage_file_sync(log->file);
-        storage_file_close(log->file);
+    if(log->file) {
+        if(storage_file_is_open(log->file)) {
+            flippergotchi_storage_log_flush(log);
+            storage_file_sync(log->file);
+            storage_file_close(log->file);
+        }
+        storage_file_free(log->file);
+        log->file = NULL;
     }
-    storage_file_free(log->file);
-    log->file = NULL;
+
+    free(log->write_buf);
+    log->write_buf = NULL;
+    log->buf_len = 0U;
 }
 
 bool flippergotchi_storage_log_is_open(const FlipperGotchiStorageLog* log) {
@@ -230,5 +301,5 @@ const char* flippergotchi_storage_log_path(const FlipperGotchiStorageLog* log) {
 }
 
 size_t flippergotchi_storage_log_bytes_written(const FlipperGotchiStorageLog* log) {
-    return log ? log->bytes_written : 0;
+    return log ? (log->bytes_written + log->buf_len) : 0;
 }

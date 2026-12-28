@@ -4,6 +4,7 @@
 #include <furi_hal.h>
 
 #define FLIPPERGOTCHI_UART_RX_CHUNK_MAX (256)
+#define FLIPPERGOTCHI_UART_STREAM_SIZE (4096)
 
 typedef struct FlipperGotchiUartLink FlipperGotchiUartLink;
 

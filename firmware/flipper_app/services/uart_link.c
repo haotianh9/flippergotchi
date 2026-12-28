@@ -3,8 +3,6 @@
 #include <furi_hal_serial.h>
 #include <furi_hal_serial_control.h>
 
-#define FLIPPERGOTCHI_UART_STREAM_SIZE (2048)
-
 typedef enum {
     FlipperGotchiUartWorkerEventStop = (1 << 0),
     FlipperGotchiUartWorkerEventRx = (1 << 1),
@@ -37,24 +35,35 @@ static void flippergotchi_uart_link_on_irq(
     FuriHalSerialRxEvent event,
     void* context) {
     FlipperGotchiUartLink* uart = context;
+    if(!uart || !uart->rx_stream) return;
 
     if(event & FuriHalSerialRxEventData) {
-        uint8_t data = furi_hal_serial_async_rx(handle);
-        uart->rx_bytes++;
-        /* Non-blocking send: a full stream buffer means the RX worker is not
-           keeping up, which is a real overflow. Count the drop instead of
-           silently losing the byte. */
-        if(furi_stream_buffer_send(uart->rx_stream, &data, 1, 0) != 1) {
-            uart->rx_dropped++;
-        } else {
+        uint32_t pushed = 0;
+        bool received_any = false;
+        while(furi_hal_serial_async_rx_available(handle)) {
+            uint8_t data = furi_hal_serial_async_rx(handle);
+            received_any = true;
+            uart->rx_bytes++;
+            /* Non-blocking send: a full stream buffer means the RX worker is not
+               keeping up, which is a real overflow. Count the drop instead of
+               silently losing the byte. */
+            if(furi_stream_buffer_send(uart->rx_stream, &data, 1, 0) != 1) {
+                uart->rx_dropped++;
+            } else {
+                pushed++;
+            }
+        }
+        if(pushed > 0U) {
             uint32_t queued =
-                __atomic_fetch_add(&uart->rx_queued_bytes, 1U, __ATOMIC_RELAXED) + 1U;
+                __atomic_fetch_add(&uart->rx_queued_bytes, pushed, __ATOMIC_RELAXED) + pushed;
             if(queued > uart->rx_queue_high_watermark) {
                 uart->rx_queue_high_watermark = queued;
             }
         }
-        furi_thread_flags_set(
-            furi_thread_get_id(uart->worker_thread), FlipperGotchiUartWorkerEventRx);
+        if(received_any && uart->worker_thread) {
+            furi_thread_flags_set(
+                furi_thread_get_id(uart->worker_thread), FlipperGotchiUartWorkerEventRx);
+        }
     }
 }
 

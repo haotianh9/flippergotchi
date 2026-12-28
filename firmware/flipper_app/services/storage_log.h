@@ -12,6 +12,8 @@
 #define FLIPPERGOTCHI_RAW_FRAMES_FOLDER FLIPPERGOTCHI_APP_FOLDER "/raw_frames"
 #define FLIPPERGOTCHI_SESSION_INDEX_FILE FLIPPERGOTCHI_APP_FOLDER "/session_index.txt"
 #define FLIPPERGOTCHI_MAX_LOG_INDEX (10000)
+/** One SD sector write-coalescing buffer to avoid per-chunk FatFs RPC stalls. */
+#define FLIPPERGOTCHI_STORAGE_LOG_BUFFER_SIZE (512U)
 
 typedef struct FlipperGotchiStorageLog FlipperGotchiStorageLog;
 
@@ -45,6 +47,8 @@ size_t flippergotchi_storage_log_write(
     FlipperGotchiStorageLog* log,
     const uint8_t* data,
     size_t len);
+
+bool flippergotchi_storage_log_flush(FlipperGotchiStorageLog* log);
 
 void flippergotchi_storage_log_close(FlipperGotchiStorageLog* log);
 
