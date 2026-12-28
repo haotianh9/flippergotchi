@@ -54,7 +54,7 @@ Verifier: `python tools/test_unified_r7.py --log tmp/r8_s3_hw_2026-12-25/r8_ble_
 - **4-Service Coexistence (`UCYCLE3`: Wi-Fi RX -> SDR RX -> BLE RX -> Wi-Fi CSI):**
   - Run #1 (`UCYCLE3 count=5`): `ok=1`, `ble_enabled=1`, `wifi_ok=5 sdr_ok=5 ble_ok=5 csi_ok=5`, `ramp_hits=0`, `cd0c_last=0x00000007`, `heap_int_start=122800`, `heap_int_end=122800`, `heap_int_delta=0`, `guard_ok=1` (`ble_adv=16,20,31,21,26`; `csi_frames=21,16,17,17,20`).
   - Run #2 (`UCYCLE3 count=5`): `ok=1`, `ble_enabled=1`, `wifi_ok=5 sdr_ok=5 ble_ok=5 csi_ok=5`, `ramp_hits=0`, `cd0c_last=0x00000007`, `heap_int_start=122800`, `heap_int_end=122800`, `heap_int_delta=0`, `guard_ok=1` (`ble_adv=29,26,27,33,27`; `csi_frames=16,34,17,18,22`).
-- **Multi-Burst OTA Cellular Sweeps (honest `detected=0`, `status=-5`):**
+- **Multi-Burst OTA Cellular Sweeps (`detected=0`, `status=-5`):**
 
 | Scan | Freq (MHz) | Bursts | `best_papr_db` | `best_corr` | `best_nid2` | `crc32` | `capture_us` | `elapsed_us` |
 |---|---|---|---|---|---|---|---|---|
@@ -77,7 +77,9 @@ Verifier: `python tools/test_unified_r7.py --log tmp/r8_s3_hw_2026-12-25/r8_ble_
 - Restore bundle `release/esp_flasher/flippergotchi_s3_espsdr/` left untouched (`Firmware.bin` `675,056 B`, `d0b40288...`).
 - Synced `/ext/apps_data/esp_flasher/flippergotchi_s3_unified/` onto Flipper Zero SD (`COM5`): **4/4 exact byte-size match** (`bootloader.bin=18832`, `partitions.bin=3072`, `Firmware.bin=813264`, `README.txt=1282`). Both `COM9` and `COM5` closed cleanly.
 
-## 5. Caveats & Honest Limits
+<a name="5-caveats--honest-limits"></a>
+
+## 5. Limitations
 
 - RF power values are **uncalibrated**; indoor OTA LTE/NR scans returned `detected=0 status=-5` (expected without resonant cellular antenna/strong downlink; `2140 MHz` LTE reached `best_papr_db=22.62` with `best_corr=0.071`, properly rejected).
 - BLE is strictly **passive observer-only** (`CONFIG_BT_NIMBLE_ROLE_OBSERVER=y`, all TX/connect/GATT/SM roles disabled); no advertising or connection symbols are linked.

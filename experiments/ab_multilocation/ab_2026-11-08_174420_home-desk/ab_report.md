@@ -4,7 +4,7 @@ Bundles analysed: 1
 Comparison scope: not declared
 
 Discovery metric: **new BSSIDs per minute** at a fixed wall-clock budget.
-A win is claimed only when the pooled 95% CI of (adaptive − baseline) excludes zero
+A discovery advantage requires a pooled 95% CI of (adaptive − baseline) that excludes zero
 **and** the trials cover at least 3 distinct locations with comparable UART reliability.
 
 ## home-desk
@@ -36,7 +36,7 @@ Difference (adaptive − baseline): **+9.00 BSSID/min**, 95% CI [+5.33, +13.00] 
 - adaptive: 0/3 trials had UART drops (0 bytes dropped in total)
 - baseline: 3/3 trials had UART drops (5573 bytes dropped in total)
 
-The arms did not share the same transport reliability. The observed rate difference therefore mixes policy quality with RX-overflow avoidance; it is **not** a pure measure of algorithm benefit. Re-run with matched drop-free transport before claiming a discovery win.
+The arms had different transport reliability. The observed rate difference mixes policy quality with RX-overflow avoidance. Matched drop-free runs are needed to estimate the policy effect.
 
 ## Policy-only view (drop-free trials)
 
@@ -44,8 +44,8 @@ The arms did not share the same transport reliability. The observed rate differe
 - baseline: 0 drop-free trial(s)
 - comparison: insufficient drop-free trials in one or both arms
 
-## Honest conclusion
+## Result
 
 **pilot signal only (adaptive leads, CI > 0; 1/3 locations) — not a discovery win (UART reliability confounded)**
 
-This report does not claim a discovery win unless the pooled 95% CI excludes zero, at least 3 locations contributed randomised trials, and the arms were UART-reliability-matched. A single location is a pilot, not proof.
+Establishing a discovery advantage requires a pooled 95% CI that excludes zero, randomised trials at at least 3 locations, and matched UART reliability. Single-location results are pilots.

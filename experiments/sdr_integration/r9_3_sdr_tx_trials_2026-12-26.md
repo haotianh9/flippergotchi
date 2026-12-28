@@ -1,6 +1,6 @@
 # Live `unified-r9-3` Clean-Room S3 SDR DAC TX, Auto-TX Policy & Two-Board Trials (2026-12-26)
 
-Status: **PASS (with 2 honest tooling/bench findings)** — Zero-touch `230400` flash (`6d681bca...`, 3/3 hashes verified); **`USDR_TX_CAPS` + `USDR_TX_SELFTEST ok=1`**; **`stopscan` preserves `lab_auto`**; **5/5 fail-closed rejects** (disarmed, wrong-scope, `4000`/`5180 MHz` HW limit, `2140 MHz` unshielded OOB, `gain=7`); **5/5 live `2437 MHz gain=0` waveforms** (`cw`, `twotone`, `bpsk`, `lte_pss`, `nr_pss`, all `pll_ok=1 guard_ok=1`); **`test_unified_r9.py --require-cell-e2e --restore-auto` 14/14 PASS (`boot_auto_arm: true`)**; **`test_unified_r7.py --cell --lab-tx` 14/14 PASS**; **5/5 native Flipper `SDRTx` actions (`session_585..589.log`, `0` drops, `0` parser errors)**; live two-board `S3 -> S2` (`COM11`, `S2SDR 6`) ran `11/11` `SPEC` + `186/186` `CAP16` TX bursts cleanly on open-bench CH6 (`2437 MHz gain=0`).
+Status: **PASS (with 2 tooling/bench findings)** — Zero-touch `230400` flash (`6d681bca...`, 3/3 hashes verified); **`USDR_TX_CAPS` + `USDR_TX_SELFTEST ok=1`**; **`stopscan` preserves `lab_auto`**; **5/5 fail-closed rejects** (disarmed, wrong-scope, `4000`/`5180 MHz` HW limit, `2140 MHz` unshielded OOB, `gain=7`); **5/5 live `2437 MHz gain=0` waveforms** (`cw`, `twotone`, `bpsk`, `lte_pss`, `nr_pss`, all `pll_ok=1 guard_ok=1`); **`test_unified_r9.py --require-cell-e2e --restore-auto` 14/14 PASS (`boot_auto_arm: true`)**; **`test_unified_r7.py --cell --lab-tx` 14/14 PASS**; **5/5 native Flipper `SDRTx` actions (`session_585..589.log`, `0` drops, `0` parser errors)**; live two-board `S3 -> S2` (`COM11`, `S2SDR 6`) ran `11/11` `SPEC` + `186/186` `CAP16` TX bursts cleanly on open-bench CH6 (`2437 MHz gain=0`).
 
 > Open-bench safety & sanitization note: Live RF emission occurred **exclusively** at `2437 MHz` (`2.4 GHz` ISM) at the weakest ladder setting (`gain=0`). Out-of-ISM (`4000`, `5180`, `2140 shielded=0`) and `gain=7` commands were exercised **strictly as fail-closed rejections**. All raw serial transcripts remain under gitignored `tmp/runs/2026-12-s3-unified/r9_3_sdr_tx_2026-12-26/`. Zero SSIDs, BSSIDs, MACs, passphrases, or raw IQ payloads appear in this report.
 
@@ -24,7 +24,7 @@ Status: **PASS (with 2 honest tooling/bench findings)** — Zero-touch `230400` 
 ## 2. Physical 4G LTE / 5G NR Coverage & Hardware Limit (`1842–2700 MHz`)
 
 - `USDR_TX_CAPS`: `enabled=1 freq_min_mhz=1842 freq_max_mhz=2700 ism_min_mhz=2402 ism_max_mhz=2480 ism_max_gain=6 oob_max_gain=3 max_samples=16380 max_bursts=200 max_total_us=100000 bands_4ghz_5ghz_hw_supported=0 rates=40,80 waveforms=cw,twotone,bpsk,lte_pss,nr_pss`.
-- **Honest silicon coverage:** Consistent with upstream ESP-SDR `NoModem` and `newmodem` studies, the ESP32-S3 RFPLL locks only across **`1842–2700 MHz`** (using the 5/6 LO divider below `2210 MHz`), which covers **mid-band FDD/TDD 4G LTE and 5G NR bands inside `1842–2700 MHz`** (e.g., B3/n3 ~1845–1870, B1/n1 ~2120–2160, B40/n40 ~2320–2350, B7/n7 ~2630–2660 MHz — OOB TX requires a shielded fixture, `shielded=1`, `gain<=3`). **4 GHz and 5 GHz bands (`>2700 MHz`, e.g., `4000 MHz`, `5180 MHz`, n77/n78/n79, 5 GHz Wi-Fi) are physically unsupported by ESP32-S3 RF silicon** and fail closed with `step=freq_hw_limit`.
+- **silicon coverage:** Consistent with upstream ESP-SDR `NoModem` and `newmodem` studies, the ESP32-S3 RFPLL locks only across **`1842–2700 MHz`** (using the 5/6 LO divider below `2210 MHz`), which covers **mid-band FDD/TDD 4G LTE and 5G NR bands inside `1842–2700 MHz`** (e.g., B3/n3 ~1845–1870, B1/n1 ~2120–2160, B40/n40 ~2320–2350, B7/n7 ~2630–2660 MHz — OOB TX requires a shielded fixture, `shielded=1`, `gain<=3`). **4 GHz and 5 GHz bands (`>2700 MHz`, e.g., `4000 MHz`, `5180 MHz`, n77/n78/n79, 5 GHz Wi-Fi) are physically unsupported by ESP32-S3 RF silicon** and fail closed with `step=freq_hw_limit`.
 
 ## 3. Clean-Room SDR DAC TX Gate, Rejects & 5 Waveforms (`r9_3_tx_transcript.log`)
 
@@ -56,7 +56,7 @@ Saved in `tmp/runs/2026-12-s3-unified/r9_3_sdr_tx_2026-12-26/two_board_rf_proof.
 | `SPEC` max (`256` bins, `0` drops) | `11 / 11` | `139` / `139` / `20` codes (`715` frames) | `141` / `144` / `20` codes (`1,189` frames) | `139` / `145` / `20` codes (`714` frames) | **`+2.0` / `+5.0` codes** |
 | `CAP16` FFT (`4096` smp, `100%` CRC32) | `186 / 186` | `45.58` / `41.34` / `-6.74` dB (`16/16`) | `46.99` / `45.93` / `-6.64` dB (`32/32`) | `35.22` / `35.41` / `-6.97` dB (`16/16`) | **`+1.40` / `+4.58` dB** |
 
-- **Honest RF interpretation:** All `197/197` concurrent S3 DAC TX calls succeeded with zero hangs, faults, or S2 drops. At the weakest open-bench `gain=0` setting on **active Wi-Fi Channel 6 (`2437 MHz`)**, strong ambient Wi-Fi bursts (`139`–`145` codes, `35`–`47 dB`) dominate the max-hold spectrum, leaving only a modest `+1.4` to `+4.6 dB` delta. A clean high-SNR CW peak demonstration requires either a shielded coax fixture or a quiet ISM channel (outside active CH6 traffic, subject to test policy).
+- **RF interpretation:** All `197/197` concurrent S3 DAC TX calls succeeded with zero hangs, faults, or S2 drops. At the weakest open-bench `gain=0` setting on **active Wi-Fi Channel 6 (`2437 MHz`)**, strong ambient Wi-Fi bursts (`139`–`145` codes, `35`–`47 dB`) dominate the max-hold spectrum, leaving only a modest `+1.4` to `+4.6 dB` delta. A clean high-SNR CW peak demonstration requires either a shielded coax fixture or a quiet ISM channel (outside active CH6 traffic, subject to test policy).
 
 ## 5. `r9` / `r7` Regressions & 5/5 Native Flipper Zero `SDRTx` Proof
 
@@ -72,7 +72,9 @@ Saved in `tmp/runs/2026-12-s3-unified/r9_3_sdr_tx_2026-12-26/two_board_rf_proof.
 | 4 | `arm_30s` | `LabArm` | `session_588.log` | `0 / 0` | **PASS:** `FGCAP` -> `FGLAB ARMED SCOPE:all MS:30000`, `DONE STATUS:OK` |
 | 5 | `armed_tx` | `SDRTx` | `session_589.log` | `0 / 0` | **PASS:** **`FGSDR TX FREQ:2437 WF:cw GAIN:0 BURSTS:20 PLL:1 TX_US:1090`**, `DONE STATUS:OK` |
 
-## 6. Two Honest Minor Findings for Follow-Up
+<a name="6-two-honest-minor-findings-for-follow-up"></a>
+
+## 6. Two Minor Findings for Follow-Up
 
 1. **`sdr_tx_selftest()` clears `auto_arm`:** Verified live on `COM6` — before `USDR_TX_SELFTEST`: `armed=1 auto_arm=1 reason=lab_auto`; immediately after: `armed=0 auto_arm=0 reason=selftest`. Unlike `fg_tx_gate_selftest()`, `sdr_tx_selftest()` does not save/restore the prior gate state.
 2. **`tools/test_sdr_tx_trial.py` `_s2_spec_peak()`:** Sends sequential `SPEC 2437 256 16` (invalid args on `S2SDR 6`, which expects `FREQ 2437` + `SPEC <ms> 1 1 <det> <rate_code> <bins>` overlapped concurrently with S3 TX).

@@ -1,6 +1,6 @@
 # Live `unified-r9-4` P0 Closure: RAM Headroom, `auto_arm` Preserve, Two-Board RF, OTA Loopback & `N=5` R9 A/B Stats (2026-12-26)
 
-Status: **PASS (with honest quantified margins/follow-ups)** — Zero-touch `230400` flash (`a675c273...`, `clear_dl_rc=0`, `esptool_rc=0`, `3/3` hashes verified); **`heap_int_min_floor` jumped `26,244 B -> 59,960 B` (+33,716 B / +128%, `40 B` shy of `60,000 B`, `0 B` net leak over `608.57 s` / `15` cycles)**; **`USDR_TX_SELFTEST` preserves `auto_arm=1` (`AUTO_ARM_PRESERVED: True`)**; **two-board `S3 -> S2` (`2472 MHz gain=4`) `+21.0` / `+51.0` / `+47.0` SPEC codes** returning cleanly below baseline on TX-OFF; **honest 2.4 GHz ISM bench two-board OTA loopback (`8/8` CRC32 OK; `lte_cell` `2/4` PSS hits, `0/4` `PCI=149` match; `nr_ssb` `0/4`)**; **`N=5` randomized R9 A/B (`15/15` OK, `EDF` `1.0` vs `RR` `6.0` misses `p=0.0625`, `UCB` `92.8%` median duty)**; **`r9` 14/14 PASS**, **`r7` 14/14 PASS**, and **6/6 native Flipper actions incl. `R9Sched` + `SDRTx` (`0` drops, `0` parse errors)**.
+Status: **PASS (with quantified margins/follow-ups)** — Zero-touch `230400` flash (`a675c273...`, `clear_dl_rc=0`, `esptool_rc=0`, `3/3` hashes verified); **`heap_int_min_floor` jumped `26,244 B -> 59,960 B` (+33,716 B / +128%, `40 B` shy of `60,000 B`, `0 B` net leak over `608.57 s` / `15` cycles)**; **`USDR_TX_SELFTEST` preserves `auto_arm=1` (`AUTO_ARM_PRESERVED: True`)**; **two-board `S3 -> S2` (`2472 MHz gain=4`) `+21.0` / `+51.0` / `+47.0` SPEC codes** returning cleanly below baseline on TX-OFF; **2.4 GHz ISM bench two-board OTA loopback (`8/8` CRC32 OK; `lte_cell` `2/4` PSS hits, `0/4` `PCI=149` match; `nr_ssb` `0/4`)**; **`N=5` randomized R9 A/B (`15/15` OK, `EDF` `1.0` vs `RR` `6.0` misses `p=0.0625`, `UCB` `92.8%` median duty)**; **`r9` 14/14 PASS**, **`r7` 14/14 PASS**, and **6/6 native Flipper actions incl. `R9Sched` + `SDRTx` (`0` drops, `0` parse errors)**.
 
 > Privacy & safety note: Live RF emission occurred **exclusively** in the `2.4 GHz` ISM band (`2402–2480 MHz`, `gain <= 5`). Out-of-ISM (`4000`, `5180`, `2140 shielded=0`) and `gain=7` commands were exercised **strictly as fail-closed rejections**. All raw transcripts remain under gitignored `tmp/runs/2026-12-s3-unified/r9_4_p0_closure_2026-12-26/`. This report contains only portable paths, aggregate metrics, hashes, and verification outcomes (zero personal workstation paths, MACs, SSIDs, or passphrases).
 
@@ -48,14 +48,16 @@ Command: `python -B tools/run_r8_soak.py --port COM5 --minutes 10 --restore-auto
 
 - **`tools/test_sdr_tx_trial.py --port COM5 --s2-port COM11 --restore-auto` (`sdr_tx_11of11.json`):** `7/11` checks true — all 5/5 waveforms (`cw`, `twotone`, `bpsk`, `lte_pss`, `nr_pss`), `USDR_TX_CAPS`, `USDR_TX_SELFTEST`, boot auto-arm + disarmed reject, wrong-scope, `4000`/`5180 MHz`, `2140 shielded=0`, and `gain=7` all passed; the 4 `false` checks are minor runner grader assumptions (`fw == "unified-r9-3"` instead of `unified-r9-*`; `2472 gain=4` TX line flagged `bad=1` by the `2437 gain=0` check; `--restore-auto` left `armed=1` against `final_disarmed`; `post_peak=112` on busy tail). Clean standalone proof above verified `DELTA_POS2=+21.0`, `DELTA_NEG2=+51.0`, `DELTA_PEAK=+47.0` with TX-OFF returning below baseline (`75`/`72`/`108`).
 
-## 4. Honest *2.4 GHz ISM Bench Two-Board RF Loopback* (`ota_cell_loopback.json`)
+<a name="4-honest-24-ghz-ism-bench-two-board-rf-loopback-ota_cell_loopbackjson"></a>
+
+## 4. *2.4 GHz ISM Bench Two-Board RF Loopback* (`ota_cell_loopback.json`)
 
 > **Important scope note:** This test runs strictly in the **`2.4 GHz` ISM band (`2472 MHz`, `gain=5`)** between two local ESP32 boards (`S3 -> S2`, `CAP16 12,284` samples @ `16 MS/s`). It does **NOT** transmit on or receive from licensed outdoor cellular towers.
 
 - **Captures:** `8/8` CRC32-verified `12,284`-sample `CAP16` frames (`4` `lte_cell` + `4` `nr_ssb`).
 - **`lte_cell` (expected `PCI=149, SF=0`):** `2/4` frames crossed the PSS PAPR detector (`papr_db=10.20, pci=22, cfo=-7.5 kHz`, `papr_db=11.09, pci=439, cfo=+40.0 kHz`), **`0/4` matched `PCI=149`** (`sss_corr=null`, `pci_match=false`).
 - **`nr_ssb` (expected `PCI=507, SFN=612, SCS=15`):** `0/4` detected (`best_papr_db=0.0`, `mib_ok=false`, `pci_match=false`).
-- **Root-cause hypothesis:** Uncoupled ESP32-S3/S2 crystal tolerances (±40 ppm each × 2.472 GHz ≈ ±100–200 kHz combined CFO) can exceed the runner's `±50 kHz` CFO sweep, and `12,284 / 16e6 = 768 us` is shorter than one `nr_ssb` burst cycle. Reported honestly as **open-bench partial PSS trigger / not yet decoded end-to-end**.
+- **Root-cause hypothesis:** Uncoupled ESP32-S3/S2 crystal tolerances (±40 ppm each × 2.472 GHz ≈ ±100–200 kHz combined CFO) can exceed the runner's `±50 kHz` CFO sweep, and `12,284 / 16e6 = 768 us` is shorter than one `nr_ssb` burst cycle. Observed as **open-bench partial PSS trigger / not yet decoded end-to-end**.
 
 ## 5. Statistical `N=5` Randomized Matched-Block R9 A/B Benchmark (`r9_ab_stats.json`)
 
@@ -96,7 +98,9 @@ Paired exact sign-flip permutation tests (note: `p = 0.0625` is the minimum poss
 | 5 | `arm_30s` | `LabArm` | `session_594.log` | `0 / 0` | **PASS:** `FGLAB ARMED SCOPE:all MS:30000`, `DONE STATUS:OK` |
 | 6 | `armed_tx` | `SDRTx` | `session_595.log` | `0 / 0` | **PASS:** **`FGSDR TX FREQ:2437 WF:cw GAIN:0 BURSTS:20 PLL:1 TX_US:1085`**, `DONE STATUS:OK` |
 
-## 7. Honest Follow-Up Items
+<a name="7-honest-follow-up-items"></a>
+
+## 7. Follow-Up Items
 
 1. Setting `CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50` (minimum allowed by IDF 6.1.1) frees `~1.75 KB`, lifting `heap_int_min` from **`59,960 B`** (`40 B` below `60,000 B`) cleanly above `61,700 B`.
 2. `test_unified_r2._coerce_value()` coerces hex `boot_id=82e07587` to float `inf` (already fixed in `run_r8_soak.py`, still seen in `test_unified_r7.py` / `test_sdr_tx_trial.py`).

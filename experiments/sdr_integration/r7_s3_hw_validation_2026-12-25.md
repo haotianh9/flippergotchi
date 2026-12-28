@@ -99,7 +99,9 @@ Note: Earlier `r7-3` sanity run (`task-770`, `boot_id=0c4cba86`) also passed Ses
 - Restore bundle `release/esp_flasher/flippergotchi_s3_espsdr/` left untouched (`Firmware.bin` `675,056 B`, `d0b40288...`).
 - Synced `/ext/apps_data/esp_flasher/flippergotchi_s3_unified/` onto Flipper Zero SD (`COM5`): **4/4 exact byte-size match** (`bootloader.bin=18832`, `partitions.bin=3072`, `Firmware.bin=677840`, `README.txt=1280`). Both `COM9` and `COM5` closed cleanly.
 
-## 6. Caveats & Honest Limits
+<a name="6-caveats--honest-limits"></a>
+
+## 6. Limitations
 
 - RF power values are **uncalibrated**; cellular scans (`ULTE_SCAN`, `UNR_SCAN`) at `2140/2650/2437 MHz` returned `detected=0 status=-5` (expected indoors without resonant external cellular antenna/strong downlink on ESP32-S3 RF front end).
 - `BLE` remains disabled under the memory guard (`ble=0`, `ENOTSUP`).

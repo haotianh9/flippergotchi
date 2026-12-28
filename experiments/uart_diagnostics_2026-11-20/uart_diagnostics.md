@@ -51,5 +51,5 @@ The 2048-byte RX queue saturates under Packet Sniffer on the confirmed-active ch
 - no per-byte sequence numbers or CRC failure counters in these logs
 - sustained average-rate limit vs short burst vs slow consumer cannot be separated here
 - host-stream on/off comparison and wider dwell sweep not yet run
-- single location only; no cross-environment claim
+- The measurements cover one location; cross-environment performance remains untested.
 - synthetic ESP32→Flipper framed throughput test (Experiment 2) not yet executed

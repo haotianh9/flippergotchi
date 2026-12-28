@@ -20,7 +20,7 @@ import sys
 
 DEFAULT_ROOTS = (
     "experiments", "learning", "pentest", "docs/generated",
-    ".workbuddy-ai", "out", "tmp", "release", "private",
+    ".agents", ".workbuddy-ai", "out", "tmp", "release", "private",
 )
 RAW_SUFFIXES = {".log", ".ndjson", ".jsonl", ".pcap", ".pcapng", ".csv", ".iq", ".raw", ".part"}
 
@@ -180,6 +180,8 @@ def private_history_path(rel):
     p = PurePosixPath(rel)
     if rel.startswith(("tests/fixtures/", "vendor/")) or rel == "learning/notes/c2_owned_link/data/handshake_audit/selfcheck.hc22000":
         return False
+    if rel.startswith(".agents/") and not rel.startswith(".agents/skills/"):
+        return True
     if rel.startswith(("private/", ".workbuddy-ai/memory/", ".workbuddy-ai/tmp_", "out/", "tmp/", "release/")):
         return True
     if p.name.startswith("wifi_profiles") and p.suffix.lower() not in {".c", ".h", ".cpp", ".hpp", ".py", ".md"}:

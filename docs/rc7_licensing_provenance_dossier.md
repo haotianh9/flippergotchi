@@ -256,7 +256,7 @@ Per [docs/first_public_release.md](first_public_release.md) §3 RC7, clearance c
 | `experiments_evidence` (`experiments/`) | 454 | 0 | 0 | 0 | No (raw gitignored) | Original sanitized experiment reports, manifests, and SVGs (`LicenseRef-MITNC-1.0`). |
 | `learning_curriculum` (`learning/`) | 73 | 0 | 0 | 0 | No | Original lesson notes and synthetic self-check fixture (`LicenseRef-MITNC-1.0`). |
 | `pentest_notes` (`pentest/`) | 5 | 0 | 0 | 0 | No | Historical design notes (`LicenseRef-MITNC-1.0`); intrusive actions excluded from RC1. |
-| `ci_and_agent_config` (`.github/`, `.workbuddy-ai/`) | 6 | 0 | 0 | 0 | No | Original CI workflow and developer skill docs (`LicenseRef-MITNC-1.0`). |
+| `ci_and_agent_config` (`.github/` and historical agent skill directory) | 6 | 0 | 0 | 0 | No | Original CI workflow and developer skill docs (`LicenseRef-MITNC-1.0`). |
 | `root_repo_files` (13 root files) | 13 | 0 | 0 | 0 | `LICENSE`/`THIRD_PARTY_NOTICES.md` | Original governance, license, notices, and READMEs. |
 | `vendor_gitlinks` + `vendor_readme` (`vendor/`) | 10 (`9` gitlinks + `README.md`) | 0 | 0 | 0 | No (all 9 uninitialized) | All 9 gitlink pins & upstream licenses verified in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) §6. |
 | **Total Tracked Source Tree** | **888** | **236** | **37** | **198 missing + 1 malformed** | — | **100% Inventoried (`0` uninventoried); RC7 = `NO-GO` pending owner sign-off** |

@@ -30,7 +30,9 @@ All S3 raw-IQ images enforce the same 192 KiB `SOC_RESERVE_MEMORY_REGION` at
 | `unified` R2 + `flipper_compat` (`337f06f3...`) | 650,272 B | — | — | 78,293 B (22.91%) | 100,390 B | 85,504 B | 122,112 B |
 | **`unified-r4-1` (R2 + compat + R3 + R4, `f8ef672d...`)** | **660,400 B** | **490,696 B** | **89,744 B** | **82,309 B (24.08%)** | **100,374 B** | **81,488 B** | **122,112 B** |
 
-### Feasibility Assessment (Honest Bounds)
+<a name="feasibility-assessment-honest-bounds"></a>
+
+### Feasibility assessment and limits
 
 - **Flash:** `unified-r4-1` (660,400 B) + `cell_scan` (327,104 B) sums to **987,504 B**
   before deduplicating shared ESP-IDF/FreeRTOS/PHY objects — easily fits a 1,920 KiB

@@ -1,6 +1,6 @@
 # Current Hardware Development Guide
 
-This is the engineering guide for development and recovery, not a public installation promise. For the planned disarmed-by-default public unified S3 pair with qualified standard low-power lab communication, see [quickstart](quickstart.md), [first-release gates](first_public_release.md) and [low-power TX contract](low_power_radio_tx.md). Current private r9-3 bench images are not the release candidate.
+This guide covers hardware deployment and recovery. The current tested S3 baseline is `unified-rc1-2` ([M26 report](../experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md)). Use [Quickstart](quickstart.md) for ordinary installation, [first release](first_public_release.md) for the remaining work, and [power policy](low_power_radio_tx.md) for communication settings.
 
 Use it together with:
 
@@ -20,7 +20,7 @@ The current product supports this stack; the established Wi-Fi curriculum remain
 - `Flipper Zero`
 - ESP32-S2 reference board and ESP32-S3 integration board (both available per operator)
 - `current v1.0 FlipperGotchi app`
-- separate S2 Marauder-compatible Wi-Fi and ESP-SDR receive-only firmware images
+- Unified S3 RC1-2 and separate historical S2 reference images
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
 
@@ -33,12 +33,9 @@ out of scope for the current-hardware completion line and belongs in `learning/s
 | --- | --- | --- |
 | S2 Marauder | Validated Wi-Fi baseline | Existing release workflow below; [dependency pin](../firmware/esp32_firmware/DEPENDENCIES.md) |
 | S2 ESP-SDR | Direct USB Phase 1 and Flipper UART Phase 2 passed | `tools/build_espsdr_s2.ps1`, `tools/build_espsdr_flipper.ps1`; [build notes](../experiments/sdr_integration/build_notes.md) |
-| S3 / Unified Radio OS | **Live deployed (`unified-r9-4` Lab, `a675c273...`, `866,272 B`, `auto_tx=1` + FAP `CE5FD66D...`, `141,816 B`, `R9Sched` + `SDRTx`, `manifest.json` `unified-r9-4`):** fresh-boot 10-min soak (`heap_int_min=59,960 B`, `+33,716 B` vs `r9-2`, `40 B` shy of `60,000 B`, `0 B` delta), `AUTO_ARM_PRESERVED: True`, concurrent S3→S2 `2472 MHz gain=4` CW (`+21/+51/+47` SPEC codes), *2.4 GHz ISM bench two-board RF loopback* (`8/8` CRC32; `lte_cell` `2/4` PSS, `0/4` `PCI=149`; `nr_ssb` `0/4`), **`N=5` R9 A/B (`15/15` OK, `EDF` `1.0` vs `RR` `6.0` misses `p=0.0625`, `UCB` `92.8%` med duty)**, **`r9` 14/14**, **`r7` 14/14**, **6/6 native actions (`session_590..595`)** | `tools/flash_s3_via_flipper.py`, `tools/run_r8_soak.py`, `tools/run_r9_ab_stats.py`, `tools/test_sdr_tx_trial.py`, `tools/test_ota_cell_loopback.py`, `tools/test_unified_r9.py`, [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [M22 report](../experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md) |
+| S3 / Unified Radio OS | RC1-2: two 60-minute tests, Wi-Fi STA, authenticated BLE server, RX-only and rollback passed on the exact CI pair | [Unified S3](../firmware/esp32_firmware/unified/README.md), [M26 report](../experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md) |
 
-Before unified firmware acceptance, independently characterize both boards with direct USB and
-Flipper paths; see [RF0–RF6](sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6).
-S2 is the stable reference, S3 is the integration target. Verify the actual S3 module, antenna,
-board pinout and power requirements before electrical connection. Availability is not hardware acceptance.
+The S3 unified runtime is the primary target. RF0–RF6 covers separate reference measurements; the first alpha uses the existing hardware. Verify board revision, antenna, pinout and supply requirements before connecting hardware.
 
 Keep firmware provenance and rollback artifacts distinct. Installing the FAP alone does not
 change the ESP32 backend. Building/staging does not authorize flashing.
@@ -110,7 +107,11 @@ That is the clean practical split:
 - `without password` -> passive environment observation
 - `with known password` -> owned-link validation and link measurement
 
-## Highest-Value Next Work
+## Historical Wi-Fi development priorities
+
+<a name="highest-value-next-work"></a>
+
+These priorities record the earlier Wi-Fi curriculum and S2 development. The active release checklist covers RC1-2.
 
 The `P*` labels below are historical Wi-Fi engineering work-tracks. Current system priorities are
 in [README](../README.md); the R0–R8 gates are in [the integration roadmap](sdr_lte_integration_plan.md).
@@ -239,7 +240,9 @@ Current editable parameters:
 - secondary lab-target `SSID / BSSID / client MAC / channel` for `EAPOL Capture Deauth Lab` and
   `Active Deauth`
 
-## Updating Real Hardware (Marauder)
+<a name="updating-real-hardware-marauder"></a>
+
+## Historical S2/Marauder update procedure
 
 The default field update path is:
 

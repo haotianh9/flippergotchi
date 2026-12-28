@@ -62,7 +62,9 @@ Removed `3` legacy S2 root files (`00/01/02_flippergotchi_*.bin`) and verified *
 - `loader close` tore down `COM6` cleanly (only `COM5` remained enumerated).
 - After re-opening `COM5`, `power 5v 0` and `loader info` (`No application is running`) succeeded cleanly. Both ports left closed/idle.
 
-## 3. Caveats & Honest Notes
+<a name="3-caveats--honest-notes"></a>
+
+## 3. Limitations
 
 - **Windows USB CDC re-enumeration behavior:** Switching Flipper between single-CDC and dual-CDC (`loader open ... bridge=1` and `loader close`) causes Windows to re-enumerate `COM5`, raising `ClearCommError failed` on any previously open `COM5` serial handle. Callers (including `tools/flash_s3_via_flipper.py`) should close and reopen `COM5` after those two transitions rather than reusing an open handle across them.
 - Live Flipper-mediated flashing (`tools/flash_s3_via_flipper.py --method bridge`) and live Flipper `--action LTEScan` / `--action NRScan` over GPIO43/44 await unplugging `COM9` PC USB.

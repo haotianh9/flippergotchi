@@ -1,14 +1,14 @@
 # M25 / `unified-rc1-1` Final Qualification Report, 53.6-Min Hang RCA & RC5/RC6/RC7 Closeout (2026-12-28)
 
-**Status:** **PHASES 1–3 & RC5/RC6/RC7 NON-DESTRUCTIVE DELIVERABLES VERIFIED — PHASE 4A 60-MIN PASSIVE ENDURANCE HONEST `FAIL` (53.51-MIN S3 HANG AT `seq=2721`); PHASE 4B & PHASE 5 `BLOCKED_S3_HUNG_NEEDS_PHYSICAL_RST`; RC6/RC7 `NO-GO`; REPOSITORY REMAINS `PRIVATE`**
+**Status:** **PHASES 1–3 & RC5/RC6/RC7 NON-DESTRUCTIVE DELIVERABLES VERIFIED — PHASE 4A 60-MIN PASSIVE ENDURANCE `FAIL` (53.51-MIN S3 HANG AT `seq=2721`); PHASE 4B & PHASE 5 `BLOCKED_S3_HUNG_NEEDS_PHYSICAL_RST`; RC6/RC7 `NO-GO`; REPOSITORY REMAINS `PRIVATE`**
 
 - **Frozen binary baseline (zero firmware/FAP edits):** Exact GitHub Actions [CI run 52178448469](https://github.com/haotianh9/flippergotchi/actions/runs/52178448469) (`283c3b947510f703f4e4e147ff728e08a8aa2a67`) pair — S3 `public_unified` (`995,024 B`, SHA-256 `482bf3c6eedc9a01...`, MD5 `3f13700f526a3bdd...`), optional S3 `rx_only` (`806,688 B`, SHA-256 `b0a043c3caea303a...`), and Flipper `public_release` FAP (`157,856 B`, SHA-256 `5da073b925b186e4...`, live Flipper `storage md5` `f2f0e06dbf965157e30e56d1ac31d9a9`). Zero diffs under `firmware/esp32_firmware/`, `firmware/flipper_app/`, or `LICENSE`.
 - **Hardware qualification summary on frozen `283c3b9` / CI `52178448469`:**
   - **Phase 1 — TX-C Real Wi-Fi STA (`UWIFI_JOIN` ↔ PC LAN `sta-peer-server`, zero host Wi-Fi disruption):** **`9/10` PASS** (`5/5` UDP + `4/5` TCP, `27/27` S3 TX/RX IEEE CRC32 `FGECHO`/`FGACK` packets, `0` CRC errors, `tx_pwr_qdbm=8` [`2.0 dBm` nominal], `10/10` post-TX `UCSI ramp_detected=0`, `heap_int_min_floor=60,088 B`; Trial 10 transient 3 s `step=tcp_connect` timeout with clean fail-closed restore).
   - **Phase 2A — TX-D Real BLE Server (`UBLE_GATT_SRV` ↔ Windows Intel BT LE `bleak-3.1.0`, 10× repeatability):** **`10/10` PASS** (`10/10` unauthenticated `ATT 0x05` Read/Write rejects, in-window re-advertising, paired LE SC, `30/30` writes, `60/60` reads, `30/30` notifies, `0` CRC errors, RTT `56.516–241.011 ms`, median-of-means `65.146 ms`, `ble_pwr_dbm=-9`, `10/10` clean disconnect + post-stop RF silence + post-TX `UCSI ramp_detected=0`).
-  - **Phase 2B — TX-D Real BLE Client (`UBLE_GATT_CLI` ↔ WinRT `GattServiceProvider`):** Honestly **`BLOCKED_NO_BLE_PERIPHERAL_PEER`** (Windows Intel AX211 supports Peripheral Role `STARTED=2`, but advertises an OS-managed BLE Privacy 1.2 RPA not exposed via WinRT APIs while frozen `UBLE_GATT_CLI` connects only by literal `addr=`).
+  - **Phase 2B — TX-D Real BLE Client (`UBLE_GATT_CLI` ↔ WinRT `GattServiceProvider`):** **`BLOCKED_NO_BLE_PERIPHERAL_PEER`** (Windows Intel AX211 supports Peripheral Role `STARTED=2`, but advertises an OS-managed BLE Privacy 1.2 RPA not exposed via WinRT APIs while frozen `UBLE_GATT_CLI` connects only by literal `addr=`).
   - **Phase 3 — Flipper `public_release` Workflow & Adverse/Fault/Recovery:** **`100%` PASS** (`12/12` FAP actions & fail-closed negative exclusions + single-session interactive Flipper UI `LabArm → BLEAdv [mid-op STOP 201.9 ms] → LabDisarm` + `12/12` adverse serial recovery checks, `0` UART drops, `0` parser errors, `0` Flipper reboots).
-  - **Phase 4A — Fresh-Boot 60-Min Passive Endurance (`boot_id=06ded3f1`, `uptime_ms_start=9,385 ms`):** **HONEST `FAIL` + Grader Blindspot Fixed (`265380b`)** — ran cleanly for **`53.51 min` (`3,210.604 s` S3 uptime, `2,720/2,720` cmds OK, `1,087` transitions, `6,508` leases, `heap_int_min_floor=80,428 B`, `0 B` drift, `0` ramps/guards/faults)** before permanently hanging silently on **`seq=2721`** (`USCHED policy=rr budget_ms=6000 profile=4service`, `129` subsequent unanswered `lines: []` cmds). **Phase 4B** (60-min mixed endurance) and **Phase 5** (`rx_only` spot-check + rollback) are **`BLOCKED_S3_HUNG_NEEDS_PHYSICAL_RST`**.
+  - **Phase 4A — Fresh-Boot 60-Min Passive Endurance (`boot_id=06ded3f1`, `uptime_ms_start=9,385 ms`):** **`FAIL` + Grader Blindspot Fixed (`265380b`)** — ran cleanly for **`53.51 min` (`3,210.604 s` S3 uptime, `2,720/2,720` cmds OK, `1,087` transitions, `6,508` leases, `heap_int_min_floor=80,428 B`, `0 B` drift, `0` ramps/guards/faults)** before permanently hanging silently on **`seq=2721`** (`USCHED policy=rr budget_ms=6000 profile=4service`, `129` subsequent unanswered `lines: []` cmds). **Phase 4B** (60-min mixed endurance) and **Phase 5** (`rx_only` spot-check + rollback) are **`BLOCKED_S3_HUNG_NEEDS_PHYSICAL_RST`**.
 - **Root-cause diagnosis of the 53.6-min hang (read-only code & SDK audit — no firmware modified):** `app_main` is never subscribed to ESP-IDF's Task Watchdog (`0` calls to `esp_task_wdt_add()`), so `IDLE0`/`IDLE1` satisfy the `15 s` TWDT forever while `app_main` blocks indefinitely in `esp_nimble_hci_deinit()` (`xSemaphoreTake(vhci_send_sem, portMAX_DELAY)` at `esp_nimble_hci.c:387`) or `nimble_port_stop()` (`BLE_NPL_TIME_FOREVER` at `nimble_port.c:437,444`) across `1,627+` full BT/NimBLE init/deinit cycles (§6).
 - **Non-destructive RC5, RC6 & RC7 deliverables merged onto `master`:** RC5 clean-host onboarding rehearsal & Quickstart fix (`bd571e8`), RC6 `13,679`-file local-originals backup + restore proof & `78dced9` `0`-leak history dry-run (`8d07cc3`), RC7 forensic licensing/provenance dossier + `check_source_provenance.py` (`ed7890e`), and fail-closed endurance grader fix (`265380b`) (§7).
 
@@ -36,13 +36,13 @@ Executed 10 alternating UDP/TCP real owned-LAN STA exchange trials (`5` UDP + `5
 
 | Metric | Measured Result | Assessment |
 | --- | --- | --- |
-| Overall trial pass rate | **`9 / 10` PASS** (`5/5` UDP + `4/5` TCP) | Real bidirectional STA exchange proven; 1 transient TCP connect failure recorded honestly |
+| Overall trial pass rate | **`9 / 10` PASS** (`5/5` UDP + `4/5` TCP) | Real bidirectional STA exchange proven; 1 transient TCP connect failure recorded |
 | S3 ↔ host `FGECHO`/`FGACK` CRC32 packets | **`27 / 27` TX & `27 / 27` RX**, **`0` CRC errors** | `100%` payload & CRC32 integrity on all 9 connected exchanges |
 | Nominal Wi-Fi TX power policy | **`tx_pwr_qdbm=8` (`2.0 dBm`, `10/10` trials)** | Driver readback verified (`sdr_calibrated=0`, not external RF instrument) |
 | S3 `UWIFI_JOIN` elapsed time | min `3,322.22 ms` / median `4,863.15 ms` / max `6,307.45 ms` | Bounded association, DHCP, exchange, and teardown |
 | Post-TX passive CSI restore (`UCSI`) | **`10 / 10` `ramp_detected=0`**, `cd0c=0x00000007`, `guard_ok=1` | Clean Wi-Fi/SDR/RF state restore even after Trial 10 timeout |
 | Minimum internal free heap floor | **`heap_int_min_floor = 60,088 B >= 60,000 B`** | Preserved across all 10 trials |
-| Trial 10 honest failure analysis | `proto=tcp`: `connected=1`, `ip_acquired=1`, `rssi=-32`, `step=tcp_connect`, `stop_reason=timeout`, `err=263` (`6,307.45 ms`) | Transient 3 s TCP connect timeout; **clean fail-closed restore** (`rf_owner=IDLE`, `tx_armed=0`, `guard_ok=1`, post-TX `UCSI` `35` frames / `ramp_detected=0`) |
+| Trial 10 failure analysis | `proto=tcp`: `connected=1`, `ip_acquired=1`, `rssi=-32`, `step=tcp_connect`, `stop_reason=timeout`, `err=263` (`6,307.45 ms`) | Transient 3 s TCP connect timeout; **clean fail-closed restore** (`rf_owner=IDLE`, `tx_armed=0`, `guard_ok=1`, post-TX `UCSI` `35` frames / `ramp_detected=0`) |
 
 ---
 
@@ -64,7 +64,7 @@ Executed 10 consecutive full-cycle encrypted BLE GATT server trials (`C:\fg\rc1_
 
 ### 3.2 Phase 2B — Real BLE Client (`UBLE_GATT_CLI` ↔ WinRT `GattServiceProvider`)
 
-- **Honest verdict:** **`BLOCKED_NO_BLE_PERIPHERAL_PEER`** (`C:\fg\rc1_1_final_qual\phase2b_ble_cli.json`).
+- **verdict:** **`BLOCKED_NO_BLE_PERIPHERAL_PEER`** (`C:\fg\rc1_1_final_qual\phase2b_ble_cli.json`).
 - **Root cause:** Windows Intel AX211 supports BLE Peripheral Role (`is_peripheral_role_supported=true`, `advertisement_status=STARTED=2`), but Windows advertises using an OS-managed **BLE Privacy 1.2 Resolvable Private Address (RPA)** that WinRT does not expose to applications. Frozen `283c3b9` `UBLE_GATT_CLI` connects strictly by literal `addr=` without scan-by-UUID discovery.
 - **Fail-closed safety verified:** All 4 address-format probes (`BE`/`LE` × `addr_type=0/1`; `2` recorded in `phase2b_ble_cli.json`) cleanly terminated at `step=connect_timeout` (`err=263`, `10,011 ms`, `ble_pwr_dbm=-9`, `guard_ok=1`, `rf_owner=IDLE`, `post_csi_ok=true`, `heap_int_min=60,088 B`). Qualifying `UBLE_GATT_CLI` requires either a dedicated non-RPA BLE peripheral peer (e.g., second ESP32-S3 or Linux BlueZ static-address peripheral) or adding scan-by-UUID discovery in a future firmware revision (`unified-rc1-2`).
 
@@ -75,7 +75,7 @@ Executed 10 consecutive full-cycle encrypted BLE GATT server trials (`C:\fg\rc1_
 Executed live on Flipper Zero (`COM5`, `flippergotchi.fap` `157,856 B` MD5 `f2f0e06d...`) ↔ ESP32-S3 `public_unified` (`C:\fg\rc1_1_final_qual\phase3_adverse_and_fap.json`, `phase3b_interactive_lab_seq.json`):
 
 - **`12 / 12` Flipper `public_release` FAP actions & fail-closed negative exclusions PASS:**
-  - Admitted actions verified (`session_659..668`): `LabStat`, `LabArm`, `BLEAdv`, `LabDisarm`, `APScan`, `CSIPSum`, `BLEObs`, `SDRSpec`, `SDRPwr`, and `R9Sched` *(honest note: `R9Sched` `session_668.log` was stopped before its 15 s summary line arrived, recording `rx_bytes=0`, `0` drops/errors)*.
+  - Admitted actions verified (`session_659..668`): `LabStat`, `LabArm`, `BLEAdv`, `LabDisarm`, `APScan`, `CSIPSum`, `BLEObs`, `SDRSpec`, `SDRPwr`, and `R9Sched` *(note: `R9Sched` `session_668.log` was stopped before its 15 s summary line arrived, recording `rx_bytes=0`, `0` drops/errors)*.
   - Excluded intrusive/experimental actions verified fail-closed: **`Deauth`** and **`SDRTx`** rejected with **`0` session logs** created.
 - **Single-session interactive Flipper UI lab sequence PASS (`phase3b_interactive_lab_seq.json`, `session_675..677`):**
   - `LabArm` (`UTX_ARM ok=1`) → `BLEAdv` (armed at `-9 dBm`, interactive mid-operation `STOP` at **`201.9 ms`**, `step=cancelled`, `tx_armed=0`, `rf_owner=IDLE`) → `LabDisarm` (`UTX_DISARM ok=1`) completed with **`0` UART drops** and **`0` parser errors**.
@@ -87,7 +87,9 @@ Executed live on Flipper Zero (`COM5`, `flippergotchi.fap` `157,856 B` MD5 `f2f0
 
 ## 5. Phase 4A — Fresh-Boot 60-Min Passive Endurance (`FAIL`), Grader Bug Fix & Phase 4B/5 Blocker
 
-### 5.1 Fresh-Boot 60-Min Passive Soak Execution & Honest `FAIL`
+<a name="51-fresh-boot-60-min-passive-soak-execution--honest-fail"></a>
+
+### 5.1 Fresh-Boot 60-Min Passive Soak Execution & `FAIL`
 
 Before starting Phase 4A, ESP32-S3 was reset cleanly via the Flipper bridge (`11f7e31e` `471,824 ms` → fresh **`boot_id=06ded3f1`**, `uptime_ms=2,507 ms` post-reset; `uptime_ms_start=9,385 ms < 20,000 ms` at soak start `seq=2`; `heap_int_free=127,108 B`, `heap_int_min=127,020 B`). Raw log preserved offline at `C:\fg\rc1_1_final_qual\endurance_passive_60m\endurance_raw.jsonl` (SHA-256 `29e6122587874553a4cf2fa7420680fce71cbd02cc037edc39563ffe1353d6be`, `3,135` rows / `2,849` commands).
 
@@ -100,7 +102,7 @@ Before starting Phase 4A, ESP32-S3 was reset cleanly via the Flipper bridge (`11
 | Internal heap baseline & net drift | **`126,496 → 126,496 B` (`0 B` drift)** | Teardown `UINFO`/`UMEM`/`USTATUS` unanswered | Pre-hang `0 B` leak; teardown **FAIL** |
 | Internal heap minimum floor | **`heap_int_min_floor = 80,428 B >= 60,000 B`** (`largest_min = 55,296 B`) | — | Pre-hang PASS (`+20,428 B` headroom) |
 | Stack HWM / ramps / guards / faults / UART drops | `stack_hwm_min = 1,960 B`, `0` ramps, `0` guard fails, `0` faults, `0` UART overflows | — | Pre-hang PASS |
-| **Overall Phase 4A Verdict** | — | — | **HONEST `FAIL`** |
+| **Overall Phase 4A Verdict** | — | — | **`FAIL`** |
 
 ### 5.2 Critical Endurance Grader Bug Caught & Fixed (`265380b`)
 
@@ -127,7 +129,7 @@ After `seq=2721`, ESP32-S3 returned **`0` bytes on UART0 across all 6 software r
 5. Full Flipper Zero CLI `power reboot` → `power 5v 1` → bridge `UINFO` (`0 B`).
 6. `5V`-off + `bridge=1` `9600`-baud TX-LOW drain → `loader close` → `power 5v 1` → bridge `UINFO` (`0 B`).
 
-Flipper Zero (`COM5`) remained 100% healthy (`100%` battery `4,153 mV`, `30 C`, `142,560 B` free heap, single-CDC idle). As already documented in [docs/quickstart.md](../../docs/quickstart.md) §2.1, UART TX parasitic back-powering prevents software cold POR on a 4-wire harness once ESP32-S3 UART0 wedges; a **physical `RST` tap or 4-wire harness power reseat** is required. Accordingly, **Phase 4B (fresh-boot 60-min MIXED endurance with `--ble-peer`)** and **Phase 5 (`rx_only` flash spot-check + verified rollback to `public_unified`)** are honestly recorded as **`BLOCKED_S3_HUNG_NEEDS_PHYSICAL_RST`**.
+Flipper Zero (`COM5`) remained 100% healthy (`100%` battery `4,153 mV`, `30 C`, `142,560 B` free heap, single-CDC idle). As already documented in [docs/quickstart.md](../../docs/quickstart.md) §2.1, UART TX parasitic back-powering prevents software cold POR on a 4-wire harness once ESP32-S3 UART0 wedges; a **physical `RST` tap or 4-wire harness power reseat** is required. Accordingly, **Phase 4B (fresh-boot 60-min MIXED endurance with `--ble-peer`)** and **Phase 5 (`rx_only` flash spot-check + verified rollback to `public_unified`)** are recorded as **`BLOCKED_S3_HUNG_NEEDS_PHYSICAL_RST`**.
 
 ---
 
@@ -152,7 +154,7 @@ Flipper Zero (`COM5`) remained 100% healthy (`100%` battery `4,153 mV`, `30 C`, 
 
 ## 7. Non-Destructive RC5, RC6 & RC7 Deliverables Integrated in M25
 
-| Work Package | Merged Commit | Verified Deliverables | Honest Gate Status |
+| Work Package | Merged Commit | Verified Deliverables | Gate Status |
 | --- | --- | --- | --- |
 | **RC5 — Clean-Host Onboarding QA** | `bd571e8` | [RC5 onboarding rehearsal report](rc5_onboarding_rehearsal_2026-12-28.md), `tests/test_rc5_onboarding_rehearsal.py`, and [docs/quickstart.md](../../docs/quickstart.md) §3.0 `candidate_manifest.json` fix. Verified CI `52186559618` (`78dced9`) `6/6` GREEN; isolated `C:\fg\rc5_clean_rehearsal\` verbatim PowerShell `Get-FileHash` (`7/7` top-level, `3/3` `public_unified`, `3/3` `rx_only`); `esptool image-info`, `gen_esp32part.py` (`3,072 B` identical), FAP ELF `.fapmeta` (`f7`, API `87.1`, `157,856 B`, `0` intrusive menu/action strings); clean `git archive` example reproduction (`3,733 B` LF verbatim); `0` privacy leaks. | **Host-side PASS**; physical blank-second-board USB flash/recovery remains **PENDING** |
 | **RC6 — Local Originals Backup, Restore Proof & Privacy Audit** | `8d07cc3` | [`tools/backup_local_originals.py`](../../tools/backup_local_originals.py), `tests/test_backup_local_originals.py`, and refreshed [docs/publication_privacy.md](../../docs/publication_privacy.md). Archived `13,679 / 13,679` gitignored/untracked originals (`1,163,853,223 B` → `152,671,405 B` ZIP, SHA-256 `9f61c395...`) + clean-temp restore proof (`0` mismatches); refreshed `78dced9` bare mirror (`fsck` OK), bundle (`2,939,545 B`, `9a4c6f50...`), disposable `git-filter-repo 2.47.0` dry-run (`206` commits, exact `HEAD^{tree}` parity `4d95cee9...`, `0` effective leaks / `0` cross-seed matches); read-only GitHub cleanup inventory (`134` runs, `279` artifacts, `1` cache, `2` issues, `1` draft). | **NO-GO** (non-destructive readiness complete; owner credential rotation, live rewrite, and GitHub cleanup open) |

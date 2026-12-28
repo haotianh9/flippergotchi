@@ -49,7 +49,7 @@ on channel *m*, so the scheduler is fundamentally an **exploration vs exploitati
 - **Exploitation** — stay on a channel that is currently producing evidence, because a second dwell
   there yields more than a first dwell somewhere else.
 
-Two properties keep this honest and debuggable:
+Two properties make the scheduler traceable:
 
 - **`policy_reason` / `choice_reason`** — every cycle records *why* the action and channel were chosen.
   A decision that cannot be explained in one line is treated as a bug, not as emergent intelligence.

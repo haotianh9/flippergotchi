@@ -311,14 +311,9 @@ sends your SSID and handshake to a third party. Keep it local.
 
 #### Comparing Implementations, Not Hardware
 
-Every method below attacks the **same** quantity — the PMK, `PBKDF2-HMAC-SHA1(passphrase, SSID, 4096)` —
-so they all pay the same per-candidate cost. The useful comparison is therefore not "which hardware
-tier", but **which real implementation** and **which candidate strategy**.
+Each implementation derives the same PMK, `PBKDF2-HMAC-SHA1(passphrase, SSID, 4096)`. The algorithm fixes the per-candidate work; implementation and hardware affect the measured rate.
 
-All numbers here are measured on this machine by `analysis/bench_pmk.py`, and every backend is checked
-against the published 802.11i test vector (`password` / `IEEE`) before it is timed. `hashcat`,
-`aircrack-ng`, `cowpatty` and `john` are **not installed here**, so they are not claimed — only
-implementations that actually ran appear below.
+The rates come from `analysis/bench_pmk.py` on the test machine. Each measured backend passed the published 802.11i test vector before timing. The table contains the implementations that ran.
 
 **Measured PMK derivation rate (one process unless noted):**
 
@@ -452,9 +447,7 @@ cluster, but the question "why can't the Flipper + ESP32 stack do them?" deserve
 
 ### Is a more advanced *algorithm* needed?
 
-Hardware alone does not explain the gap, so it is fair to ask whether a better algorithm would close
-it. The honest answer: the algorithmic work that exists is real, but it changes constant factors and
-attack *ordering* — it does not turn SAE into a single-capture offline problem.
+Algorithmic improvements change constant factors and the ordering of candidate tests. SAE retains its interactive authentication structure.
 
 **What the standard already changed.** WPA3 originally used *hunting-and-pecking* to derive the
 password element: hash a counter, test whether the result is a valid curve point, retry. The number of

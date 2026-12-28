@@ -44,6 +44,9 @@ def path_category(path: str) -> str | None:
         return "private_local_archive"
     if path.startswith("tests/fixtures/") or path == SYNTHETIC:
         return None
+    if path.startswith(".agents/") and not path.startswith(".agents/skills/"):
+        return "private_agent_record"
+    # Historical local-agent paths remain part of the history audit.
     if path.startswith(".workbuddy-ai/memory/") or path.startswith(".workbuddy-ai/tmp_"):
         return "private_agent_record"
     data_track = path.startswith(("experiments/", "learning/", "pentest/"))

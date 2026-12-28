@@ -63,10 +63,12 @@
 
 *(For comparison, the earlier synthetic `analysis/radio_os_scheduler.py` simulation reported `+71.42%` `mixed_dynamic`, `+332.64%` `lte_sparse`, and `+2.54%` `uniform_control` vs `round_robin` — also strictly `"simulated": true`.)*
 
-## 5. Honest Open Items
+<a name="5-honest-open-items"></a>
+
+## 5. Open Items
 
 1. **60-minute continuous thermal/endurance soak:** not yet executed (longest verified runs so far: 10-min Walk, 5×60 s `SDRSpec`, 202-transition `UCYCLE`).
-2. **Live over-the-air cellular cell decode:** indoor scans with no resonant cellular antenna honestly returned `detected=0 status=-5` (expected; requires Band 1/3/7/40 antenna or strong downlink / wired vector bench).
+2. **Live over-the-air cellular cell decode:** indoor scans with no resonant cellular antenna returned `detected=0 status=-5` (expected; requires Band 1/3/7/40 antenna or strong downlink / wired vector bench).
 3. **On-device R9 adaptive scheduler A/B trials:** `analysis/r9_hardware_replay.py` and `analysis/radio_os_scheduler.py` are offline replays/simulations (`"simulated": true`); deploying the winning policy onto `radio_kernel` for live A/B evaluation remains future work.
 4. **Licensing (§8.13):** `sdr_rx.c` references undocumented S3 RF dump registers informed by read-only `vendor/` analysis; confirm provenance/distribution license gate before any external binary redistribution.
 5. **Stack headroom & calibration:** `r8-3` BLE `stack_hwm` reached `2,488 B` (`heap_int_min=64,600 B`); monitor stack depth before adding larger frames. All RF power metrics remain **uncalibrated**.
@@ -77,7 +79,7 @@ Detailed report: [flipper_s3_self_update_and_cell_2026-12-25.md](flipper_s3_self
 
 - **Live Proof 1 (`bridge`, `app-only`, `115200`):** **PASS** (`RC=0`, `72.98 s`, `0x10000` `822,016 B` in `53.2 s` @ `123.7 kbit/s`, `Hash of data verified.`, `watchdog-reset`, `verify: {'uinfo_ok': True, 'fgcap_ok': True}`, `boot_reason=WDT`, `boot_id=3f130d38`, **zero `RST` tap**).
 - **Live Proof 2 (`bridge`, `full`, `230400`):** **PASS** (`RC=0`, `59.10 s`, dynamic baud upgrade to `230400`, `0x0` `18,832 B` `0.8 s` + `0x8000` `3,072 B` `0.0 s` + `0x10000` `822,016 B` `30.4 s` @ `216.1 kbit/s`, **3/3 `Hash of data verified.`**, `clear_dl_rc=0`, `reset_path='watchdog-reset'`, `verify: {'uinfo_ok': True, 'fgcap_ok': True}`, `boot_reason=TASK_WDT`, `boot_id=14e8ec1b`, **zero `RST` tap**). Recommended zero-touch 4-wire Flipper→S3 update path.
-- **Live Proof 3 (`esp-flasher`, `app-only`, `--flash-wait 180`):** **HONEST PARTIAL** (`RC=0`, `215.53 s`; picker indices `(2, 1)` matched live FAT order `[2] flippergotchi_s3_unified` / `[1] Firmware.bin`, but post-exit `clear-force-dl` returned `rc=2` `No serial data received` and `verify: {'uinfo_ok': False, 'fgcap_ok': False}` — likely `esp_flasher.fap` drops 5V OTG on exit triggering the same back-powered silent state as `power 5v 0/1`, awaiting one physical `RST` tap / screen check).
+- **Live Proof 3 (`esp-flasher`, `app-only`, `--flash-wait 180`):** **PARTIAL** (`RC=0`, `215.53 s`; picker indices `(2, 1)` matched live FAT order `[2] flippergotchi_s3_unified` / `[1] Firmware.bin`, but post-exit `clear-force-dl` returned `rc=2` `No serial data received` and `verify: {'uinfo_ok': False, 'fgcap_ok': False}` — likely `esp_flasher.fap` drops 5V OTG on exit triggering the same back-powered silent state as `power 5v 0/1`, awaiting one physical `RST` tap / screen check).
 - **Live Proof 4A (Standalone `3× LTEScan` + `3× NRScan`, `session_529..534`):** **6/6 PASS** (`CELL_SUM` raw + `cell_summary` JSONL; `LTEScan` `BURSTS:12` `PAPR_X10: 188/175/169`, `CORR_X1000: 31/85/157`; `NRScan` `BURSTS:8` `PAPR_X10: 7/14/9`, `CORR_X1000: 96/104/97`; `0` drops, `0` parse errors).
 - **Live Proof 4B (27-run 9-action 4-radio coexistence loop, `session_535..561`):** **27/27 PASS** (`3 × {APScan, Beacon, CSIPSum, SDRSpec, SDRPwr, SDRIQ, BLEObs, LTEScan, NRScan}`, `0` drops, `0` parse errors, `0` `rx_zero`, `0` reboots):
   - `CSIPSum`: **3/3** (`4` frames: `1066/613`, `1031/726`, `896/609`, `1014/612`, **`0` ramp hits**)

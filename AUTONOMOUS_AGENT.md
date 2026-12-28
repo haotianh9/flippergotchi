@@ -5,8 +5,7 @@
 > the authoritative per-action permission table is
 > [`docs/agent_action_contract.md`](docs/agent_action_contract.md).
 
-This is the decision record for what ships as the **autonomous agent**. There are two layers, and
-both are frozen for **v1.0**.
+The on-device policy and contributor workflow are separate parts of the project. The current public-release profile uses passive automatic observation and explicit, bounded authorization for supported laboratory communication. See the [release checklist](docs/first_public_release.md). The Layer A development catalog below includes historical Wi-Fi research and is filtered by the current release profile.
 
 - **Layer A — on-device autonomous agent**: the FlipperGotchi `Auto Agent` action and its policy
   engine (`auto_policy.c`). Runs on the Flipper with no PC attached.
@@ -15,10 +14,11 @@ both are frozen for **v1.0**.
 
 ---
 
-## Layer A — On-device Auto Agent (what is IN)
+<a name="layer-a--on-device-auto-agent-what-is-in"></a>
 
-The agent is a **readiness-gated, interval-scheduled policy engine** over a subset of the unified
-action catalog. There are no separate compile-time enable/disable flags, but auto-eligibility is
+## Layer A — On-device policy
+
+The development policy selects actions according to readiness and scheduling intervals. There are no separate compile-time enable/disable flags, but auto-eligibility is
 **not universal**: `action_registry.c` marks eight descriptors `auto_eligible = true`, and
 `auto_policy.c` then applies runtime gates. A descriptor with `auto_eligible = false`, `runnable =
 false`, an unmet capability/profile/session/allowlist requirement, an unsatisfied mission gate, or
@@ -110,46 +110,23 @@ review these results:
 
 Runbook and acceptance criteria: [`docs/walk_survey.md`](docs/walk_survey.md).
 
-### Next system milestone — Radio OS feasibility
+<a name="next-system-milestone--radio-os-feasibility"></a>
 
-ESP-SDR Phase 1 and Phase 2 passed on hardware (see
-[`docs/sdr_lte_integration_plan.md`](docs/sdr_lte_integration_plan.md)). The next milestone is
-the §8 **Unified Radio OS** feasibility work: ESP32-S3 bring-up, common SDK, static memory
-layout, and raw-ADC/Wi-Fi coexistence. This does not change the current auto policy: SDR actions
-remain manual-only until their own reliability evidence exists, and the autonomous scheduler is
-frozen until the Radio Resource Kernel can enforce RF, memory, CPU, and timing constraints. The future passive cross-protocol agent is R9; R8 is multi-service validation, and neither changes the current v1.0 Wi-Fi policy.
+### Current system milestone
 
----
+The M26 RC1-2 S3 runtime passed both 60-minute tests and standard communication checks. The [release checklist](docs/first_public_release.md) defines current acceptance. [Walk Survey](docs/walk_survey.md) and the [optimization specification](AUTONOMOUS_AGENT_OPTIMIZATION.md) govern scientific policy evaluation.
 
-## Layer B — Host-side Agent Workflow (what is IN)
+<a name="layer-b--host-side-agent-workflow-what-is-in"></a>
 
-| Component | Role |
-|---|---|
-| `AGENTS.md` | single source of truth for any agent working on the repo |
-| `PROJECT_STRUCTURE.md` | `firmware/` · `tools/` · `analysis/` buckets + content tracks |
-| skill `hardware-connect` | port detection, wiring, CLI key-injection protocol, troubleshooting |
-| skill `run-action` | run any action unattended, capture the live stream |
-| skill `analyze-logs` | pull, analyze, Wireshark export/inspect, LaTeX report |
-| skill `build-firmware` | Flipper build, ESP32 build, release packaging, flashing |
-| skill `audit-own-network` | Lesson 21 own-AP handshake audit (guardrailed) |
-| `tools/` | build · flash · push · pull · run · stream · provision (host ↔ hardware) |
-| `analysis/` | analyze · wireshark · report · handshake extract + audit (no hardware) |
+## Layer B — Host workflow
 
-### The one new capability added in v0.8
-**Authorized own-network handshake audit** (Lesson 21):
-`analysis/extract_handshake.py` (raw 802.11 → mode 22000) →
-`analysis/audit_handshake.py` (offline-only, bounded dictionary, optional
-`--use-hashcat`).
+[AGENTS.md](AGENTS.md) defines the common workflow. All task-specific instructions live in [.agents/skills/](.agents/skills): hardware connection, firmware builds, supported action runs, evidence analysis and offline owned-network teaching review. [Project structure](PROJECT_STRUCTURE.md) separates firmware, host tools, offline analysis and retained evidence.
 
+Use the current supported-action profile and retain original private data. Historical development actions require their own scope and authorization.
 
-### Explicitly OUT of the host workflow
-- uploading own-network hashes to online cracking services (wpa-sec / OnlineHashCrack)
-- any capture/audit against a network the operator does not own
-- committed real handshakes or real passphrases (never committed; kept local only)
+## Historical v1.0 checklist
 
----
-
-## Definition of Done for v1.0
+<a name="definition-of-done-for-v10"></a>
 
 - [x] `firmware/` builds clean and passes APPCHK (Target 7, API 87.1)
 - [x] no compile-time auto-allow gating flags; no dead `auto_allowed` field

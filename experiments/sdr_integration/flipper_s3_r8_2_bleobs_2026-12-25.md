@@ -59,7 +59,9 @@ Note: Combined with Step 2 (`SEQ:0..99`), the S3 maintained an unbroken `SEQ:0..
 - `tools/report_walk_bundle.py`: `discoveries/min=17.165`, `uart_drops=0`, `cleanup=yes`, `scheduler=available`.
 - Raw `session_524.log` audit: `4/4` `FGCAP ... BLE:1 FLAGS:CSI,SDR,BLE`, **`44` `CSI_SUM` frames (`AMP_MEAN_X100: 1144..2791`, `AMP_STD_X100: 876..2344`), `0` `4527/2611` ramp hits**.
 
-## 5. Combined Totals & Honest Caveats
+<a name="5-combined-totals--honest-caveats"></a>
+
+## 5. Combined results and limitations
 
 | Metric | Result |
 |---|---|
@@ -70,7 +72,7 @@ Note: Combined with Step 2 (`SEQ:0..99`), the S3 maintained an unbroken `SEQ:0..
 | Unbroken `SDRSpec` frames (`4.00 FPS`) | **`820/820` (`SEQ:0..819`)** (Step 2: `100`, Step 3: `720`) |
 | UART drops / parse errors / S3 reboots | **`0 / 0 / 0`** |
 
-Honest limits:
+Limits:
 - `BLEObs` is strictly passive aggregate observer-only (`BLE_SUM` emits only counts and aggregate RSSI, zero MACs/payloads).
 - New offline `fgcell` / `CELL_SUM` (`fw=unified-r8-3`, `C:\fg\b_unified_s3_r8_cell_ble`) and Flipper `LTEScan`/`NRScan` FAP (`134,260 B`, `BBD49FEA...`) were built offline and have not yet been flashed onto S3 or pushed to Flipper SD; both boards remain on silicon-verified `unified-r8-2` (`786bec72...`) and `BLEObs` FAP (`80456D1E...`).
 - Walk Survey ran stationary indoors (`segments=1`, scripted `MARK`s); RF power values remain uncalibrated.

@@ -1,6 +1,6 @@
 # Live `unified-r9-0` Lab TX Safety Gate & On-Silicon R9 Scheduler A/B Benchmark (2026-12-26)
 
-Status: **PASS (Zero-touch `45.95 s` @ `230400` baud flash; Lab TX gate 100% fail-closed; 12/12 live `USCHED` runs `0 B` drift / `0` ramp hits; 7/7 native Flipper actions; 2 honest findings documented)**
+Status: **PASS (Zero-touch `45.95 s` @ `230400` baud flash; Lab TX gate 100% fail-closed; 12/12 live `USCHED` runs `0 B` drift / `0` ramp hits; 7/7 native Flipper actions; 2 findings documented)**
 
 > Sanitization note: All raw serial logs (including active Wi-Fi scan SSIDs/BSSIDs), raw binary IQ payloads, and advertising payloads remain strictly under gitignored `tmp/r9_lab_validation_2026-12-26/`. This report contains only sanitized aggregate counts, RSSI ranges, timings, CRC32s, and verification outcomes.
 
@@ -34,7 +34,7 @@ Status: **PASS (Zero-touch `45.95 s` @ `230400` baud flash; Lab TX gate 100% fai
 
 ## 3. First Live On-Silicon R9 `USCHED` Matched A/B Benchmark (`tmp/r9_lab_validation_2026-12-26/r9_usched_ab.log`, 32 lines)
 
-- `USCHED_SELFTEST`: **`ok=0 parse=1 rr=1 edf=0 ucb=1 deadline=1`** *(honest finding: selftest `edf` check failed while all 4 live `edf` runs executed cleanly with `ok=1` and `0/0/0/1` misses — flagged for `@r2-unified` follow-up)*.
+- `USCHED_SELFTEST`: **`ok=0 parse=1 rr=1 edf=0 ucb=1 deadline=1`** *(finding: selftest `edf` check failed while all 4 live `edf` runs executed cleanly with `ok=1` and `0/0/0/1` misses — recorded for follow-up)*.
 - All **12/12 live runs**: `ok=1`, `guard_ok=1`, **`ramp_hits=0`**, **`heap_start=122704 heap_end=122704 heap_delta=0`**, invariant `boot_id=f096f8a5`.
 
 | Profile | Policy | Rep | Elapsed (ms) | Steps | Dwell (ms) | Overhead (ms) | Duty (%) | Overhead (%) | Misses | `utility_x100` | `svc_steps` |
@@ -75,7 +75,9 @@ Key empirical insights:
 
 - **Final `UMEM` (`boot_id=f096f8a5`, `uptime_ms=228304`):** `iram_end=0x40387d00` (`99,072 B`), `data_end=0x3fc9d752` (`75,950 B`), `bss_end=0x3fca2520` (`56,032 B`), `heap_int_free=122,704 B`, `heap_int_min=64,488 B`, `stack_hwm=3,048 B`, `guard_ok=1`, `guard_b0=b1=b2=1`.
 
-## 5. Honest Open Items
+<a name="5-honest-open-items"></a>
+
+## 5. Open Items
 
 1. `USCHED_SELFTEST` reported `edf=0` (`ok=0`) even though all 4 live `edf` runs succeeded (`0/0/0/1` misses); fix the selftest assertion or EDF tie-break in `components/radio_kernel/`.
 2. Per-step `ucb` thrashes on fast SDR bursts (`75.4%–84.5%` overhead); switch reward normalization to utility per wall-clock ms.

@@ -60,6 +60,8 @@ class TestPrivacyScanner(unittest.TestCase):
         self.assertEqual(privacy.classify_path("learning/run1/start_debug.txt"), "private_debug_or_config")
         self.assertEqual(privacy.classify_path("experiments/run1/active_targets.txt"), "private_debug_or_config")
         self.assertEqual(privacy.classify_path(".workbuddy-ai/memory/notes.md"), "private_agent_record")
+        self.assertEqual(privacy.classify_path(".agents/memory/notes.md"), "private_agent_record")
+        self.assertIsNone(privacy.classify_path(".agents/skills/build-firmware/SKILL.md"))
         self.assertEqual(privacy.classify_path("out/capture.log"), "private_scratch_or_build")
         self.assertEqual(privacy.classify_path("config/wifi_profiles.txt"), "secret_file_candidate")
         self.assertEqual(privacy.classify_path("..gitignore.un~"), "editor_undo_artifact")

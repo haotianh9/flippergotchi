@@ -195,6 +195,8 @@ def categorize_path(rel_posix: str) -> str:
         if len(parts) >= 2 and parts[1] in {"runs", "archive", "esp_flasher"}:
             return f"tmp/{parts[1]}"
         return "tmp"
+    if top == ".agents":
+        return "local_agent_state"
     if top == ".workbuddy-ai":
         return ".workbuddy-ai"
     if top.startswith("."):

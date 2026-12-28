@@ -1,6 +1,6 @@
 # Live 4-Wire Flipper Zero -> ESP32-S3 Flashing & 9-Action 4-Radio Coexistence (2026-12-25)
 
-Status: **PASS on `bridge` flashing (Proof 1 `app-only` @ `115200` + Proof 2 `full` @ `230400`) & 33/33 live Flipper `LTEScan`/`NRScan`/9-action loop; HONEST PARTIAL on `esp-flasher` UI automation (Proof 3)**
+Status: **PASS on `bridge` flashing (Proof 1 `app-only` @ `115200` + Proof 2 `full` @ `230400`) & 33/33 live Flipper `LTEScan`/`NRScan`/9-action loop; PARTIAL on `esp-flasher` UI automation (Proof 3)**
 
 > Sanitization note: All raw session logs, raw binary IQ payloads, Wi-Fi SSIDs, BSSIDs/MAC addresses, and BLE advertising payloads remain strictly under gitignored `tmp/flipper_s3_m15_2026-12-25/`. This report contains only sanitized metrics, sequence ranges, CRC32s, register addresses, and verification outcomes.
 
@@ -47,7 +47,9 @@ Order per cycle: `APScan`, `Beacon`, `CSIPSum`, `SDRSpec`, `SDRPwr`, `SDRIQ`, `B
 - **`LTEScan` (3/3 PASS):** `session_542` `PAPR_X10=178`, `session_551` `168`, `session_560` `170` (`BURSTS:12`).
 - **`NRScan` (3/3 PASS):** `session_543` `PAPR_X10=6`, `session_552` `6`, `session_561` `12` (`BURSTS:8`).
 
-## 5. Honest Caveats & Open Items
+<a name="5-honest-caveats--open-items"></a>
+
+## 5. Caveats & Open Items
 
 - **Recommended Flipper-to-S3 update method:** `--method bridge` (`--mode full --baud 230400`, `59.10 s`, zero-wire `watchdog-reset`) is **100% verified end-to-end** on silicon.
 - **`--method esp-flasher` (`0xchocolate` `esp_flasher.fap`):** picker navigation `(2, 1)` matched live FAT directory order exactly, and the script exited cleanly, but post-exit `clear-force-dl` and `UINFO`/`fgcap` returned no serial data (likely `esp_flasher.fap` drops 5V OTG on exit, triggering the same back-powered silent state as `power 5v 0/1`, or slow uncompressed write requires on-screen confirmation + physical `RST` tap).

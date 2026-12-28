@@ -92,7 +92,7 @@ CREDENTIAL_RULE_EXEMPT_FILES = {
 # Synthetic documentation RFC 1918 IPs used by Wireshark pseudo-PCAP exporter.
 SYNTHETIC_WIRESHARK_IP_FILES = {
     "analysis/export_wireshark.py",
-    ".workbuddy-ai/skills/analyze-logs/SKILL.md",
+    ".workbuddy-ai/skills/analyze-logs/SKILL.md",  # historical synthetic-IP example
     "docs/publication_privacy.md",
     "tools/audit_release_privacy.py",
 }
@@ -212,6 +212,9 @@ def classify_path(rel_path: str) -> str | None:
         return None
     if p.suffix.lower() == ".un~" or p.name.endswith(".un~"):
         return "editor_undo_artifact"
+    if rel_path.startswith(".agents/") and not rel_path.startswith(".agents/skills/"):
+        return "private_agent_record"
+    # Preserve detection of legacy private agent records in historical commits.
     if rel_path.startswith(".workbuddy-ai/memory/") or rel_path.startswith(".workbuddy-ai/tmp_"):
         return "private_agent_record"
     data_track = rel_path.startswith(("experiments/", "learning/", "pentest/"))

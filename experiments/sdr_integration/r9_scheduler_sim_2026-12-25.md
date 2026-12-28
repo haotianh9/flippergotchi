@@ -55,7 +55,9 @@ Seed-0 `adaptive` modality time shares:
 - `lte_sparse`: `wifi_rx 20.54%`, `sdr_rx 20.02%`, `lte_pss 59.44%`
 - `uniform_control`: `wifi_rx 40.94%`, `sdr_rx 31.47%`, `lte_pss 27.59%`
 
-## 3. Honest Limitations & What This Does *Not* Prove
+<a name="3-honest-limitations--what-this-does-not-prove"></a>
+
+## 3. Limitations
 
 - Synthetic Poisson/burst arrivals and assigned `info_value` weights favor heterogeneous
   environments by construction; the `uniform_control` negative control confirms the gain

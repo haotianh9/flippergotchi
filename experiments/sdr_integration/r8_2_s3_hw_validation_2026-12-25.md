@@ -17,7 +17,7 @@ Status: **PASS (Phase A `r8-1` 15/15; Phase B `r8-2` 17/17 `tools/test_unified_r
 - **Flashed hashes (`C:\fg\b_unified_s3_r8_mib_ble`, `--flash-size 4MB`):** `bootloader.bin` `18,832 B` (`090567275f45728723d7e12716ae07fb418a8e1c6d20fa0cb788d6634c0d6fb0`), `partitions.bin` `3,072 B` (`c9a826e85500d14d1854ce78e47452d4614a1be371bbd056278d2cb3398fbbfd`), `unified_r2.bin` `816,736 B` (`ade2b4b0c067ffb98e88472ba46607a11c053c97502a842debd68d3d901d598a`).
 - **Key results:** `FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE`; `ULTE_MIB_SELFTEST ok=1` (`mib0/1/2_ok=1`, `neg_pci_ok=1`, `neg_crc_ok=1`, `scratch_bytes=6552`, `elapsed_us=82561`); `ble -start 2000` -> `BLE_SUM ADV:88 UNIQ:20 RSSI_MIN:-96 RSSI_MAX:-23 RSSI_MEAN:-65` (`FGRADIO DONE STATUS:OK`); `UBLE ms=1500` `ok=1 adv=74 unique_addr=20`; `UCYCLE3 count=3` warm `heap_int_delta=0 ramp_hits=0 cd0c_last=0x00000007`; `UCYCLE count=5 order=wifi_first` `heap_int_delta=0`; `UCSI channel=6 ms=3000` `frames=18 distinct_means=18 ramp_detected=0 cd0c=0x00000007`; `UBOOTLOADER` no-confirm -> `EINVAL`.
 - **Verifier:** `python tools/test_unified_r7.py --log tmp/r8_1_s3_hw_2026-12-25/r8_1_ble_hw_transcript.log` -> **`"passed": true` (15/15, `ramp_hits: 0`)**.
-- **Honest cold-boot note:** Earlier cold runs before `UTASK wifi_rx` confirmed the one-time `-412 B` lazy LwIP/Wi-Fi init (`123212 -> 122800`) on whichever Wi-Fi command ran first; all subsequent warm `UCYCLE` and `UCYCLE3` runs held `heap_int_delta=0`.
+- **Cold-boot note:** Earlier cold runs before `UTASK wifi_rx` confirmed the one-time `-412 B` lazy LwIP/Wi-Fi init (`123212 -> 122800`) on whichever Wi-Fi command ran first; all subsequent warm `UCYCLE` and `UCYCLE3` runs held `heap_int_delta=0`.
 
 ## 3. Phase B — `unified-r8-2` (`BLE:1`) Full 8-Selftest Live Validation (`COM9`)
 
@@ -56,7 +56,7 @@ Memory margins (`+0 B` DIRAM/IRAM/`.data`/`.bss` vs `r8_ble` / `r8_mib_ble`):
 - **2x `UCYCLE3 count=5` (4-way `Wi-Fi -> SDR -> BLE -> CSI`):**
   - Run #1: `ok=1`, `wifi=5/5 sdr=5/5 ble=5/5 csi=5/5`, `ramp_hits=0`, `cd0c_last=0x00000007`, `heap_int_start=122800 heap_int_end=122800 heap_int_delta=0 guard_ok=1` (`ble_adv=19..23`).
   - Run #2: `ok=1`, `wifi=5/5 sdr=5/5 ble=5/5 csi=5/5`, `ramp_hits=0`, `cd0c_last=0x00000007`, `heap_int_start=122800 heap_int_end=122800 heap_int_delta=0 guard_ok=1` (`ble_adv=16..27`, `csi_frames=0..295`).
-- **Multi-burst OTA cellular scans (honest `detected=0 status=-5`):**
+- **Multi-burst OTA cellular scans (`detected=0 status=-5`):**
   - `ULTE_SCAN freq=2140 bursts=12`: `best_papr_db=16.91 best_corr=0.150 best_nid2=0 crc32=8e5cd4b7 capture_us=6438 elapsed_us=423988`.
   - `UNR_SCAN freq=2140 bursts=8`: `best_papr_db=1.77 best_corr=0.122 best_nid2=0 crc32=56764415 capture_us=2153 elapsed_us=127589`.
 - **Soak, CSI & Guard:** `UCYCLE count=10 order=wifi_first` `ok=1 wifi=11/11 sdr=10/10 fault_count=0 cleanup_count=71 heap_int_delta=0 heap_int_min=57952 guard_ok=1`; post-cycle `UCSI channel=6 ms=3000` `frames=7 len=128 amp_mean_x100=895 amp_std_x100=511 distinct_means=7 ramp_detected=0 cd0c=0x00000007`; `UBOOTLOADER` no-confirm -> `EINVAL msg=ubootloader_confirm_required`.
@@ -75,7 +75,9 @@ Memory margins (`+0 B` DIRAM/IRAM/`.data`/`.bss` vs `r8_ble` / `r8_mib_ble`):
   - `/ext/apps/GPIO/flippergotchi.fap`: **`132,500 B`** (rebuilt `BLEObs` FAP, SHA-256 `80456D1EC41170E37E5DDBC08BDBE70CBF4618225B3CD8C960E8BE076D162A0B`, `Target: 7, API: 87.1`).
   - Both `COM9` and `COM5` closed cleanly.
 
-## 5. Caveats & Honest Limits
+<a name="5-caveats--honest-limits"></a>
+
+## 5. Limitations
 
 - RF power values are **uncalibrated**; indoor OTA LTE/NR scans returned `detected=0 status=-5` (expected indoors without resonant cellular antenna/strong downlink).
 - BLE is strictly **passive observer-only** (`BLE_SUM` emits only counts and aggregate RSSI, zero MACs/payloads).

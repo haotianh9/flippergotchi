@@ -1,8 +1,7 @@
 # Multi-location A/B — survey policy
 
 This directory holds the randomised multi-location A/B that the roadmap calls for
-(`AUTONOMOUS_AGENT_OPTIMIZATION.md` §9.1 experiment A, §9.3). Its purpose is to answer one
-question honestly:
+(`AUTONOMOUS_AGENT_OPTIMIZATION.md` §9.1 experiment A, §9.3). The experiment asks:
 
 > Does the belief-driven **adaptive** survey policy discover more of the environment per unit time
 > than the **v0.8 periodic baseline**, once run order is randomised across locations?
@@ -65,9 +64,11 @@ trial-level CI, the ≥3-location gate and the reliability gate. New manifests f
 `run_ab_trials.py` record `comparison_scope`, `git_head`, a config SHA-256 and the control port;
 the historical bundle predates that metadata and is reported as `not declared`.
 
-## Honest reporting rule
+## Acceptance criteria
 
-A win is claimed **only** when the bootstrap 95% confidence interval of
+<a name="honest-reporting-rule"></a>
+
+The adaptive policy establishes a discovery advantage when the bootstrap 95% confidence interval of
 `(adaptive − baseline)` in new BSSIDs/min excludes zero, the pooled trials cover at least
 three distinct locations with ≥3 trials per arm, **and** the arms have comparable UART
 reliability. A positive CI at one or two locations is reported as **pilot signal only — not a
@@ -92,8 +93,7 @@ location and still reliability-confounded.
 
 Still needed: two more locations at ≥3 trials/arm each with matched UART reliability (120 s budget
 recommended), then pool with `analysis/analyze_ab_trials.py experiments/ab_multilocation`. Use
-`--data-root <dir>` if the raw captures are relocated. No "beats baseline" claim exists until the
-pooled CI excludes zero across those locations **and** the reliability gate passes. Raw `devrun_*`
+`--data-root <dir>` if the raw captures are relocated. Establishing an advantage requires a pooled CI that excludes zero across those locations and matched UART reliability. Raw `devrun_*`
 trial captures are ignored by git; the manifest, report and pooled summary are retained. Manifests
 store `run_dir` relative to their bundle (`run_dir_style: bundle-relative`) so the summary is
 reproducible from another clone once captures are restored.
@@ -105,8 +105,7 @@ records. [`uart_health_audit.md`](uart_health_audit.md) and `uart_health_audit.j
 All three baseline trials first dropped bytes in the **Packet Sniffer** cycle (cycle 5,
 9.7–10.3 kB/s, 1,374–2,182 bytes dropped each); adaptive trials dropped none. The audit explicitly
 lists missing evidence (per-byte sequence numbers, RX-buffer occupancy, SD and host-stream rates),
-so it does not claim burst-level causation. This is the measurement basis for PR `uart-health-audit`;
-it does not replace the planned synthetic ESP32→Flipper throughput test. The firmware now records
+so burst-level causation remains unresolved. The audit supports the UART-health analysis; the synthetic ESP32-to-Flipper throughput test addresses the remaining question. The firmware now records
 `rx_consumed`, `rx_callbacks`, `rx_queue_peak` and `rx_max_chunk` for the next capture; those
 counters are build-verified only, so the committed audit still reports RX-buffer occupancy as
 missing for the **historical 2026-11-08 logs** until a new hardware run exists. The audit tool

@@ -1,6 +1,6 @@
 # Live `unified-r9-2` E2E OFDM PBCH/MIB, Band Sweeps & 10-Min R8 Endurance Soak (2026-12-26)
 
-Status: **PASS (with 1 honest watermark note)** — Zero-touch `230400` flash (`b56e06f6...`, 3/3 hashes verified); **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`)** & **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`)**; 9-channel LTE/NR sweeps + `fgcell sweep` + disarmed `join` `TX_DISARMED`; **`test_unified_r9.py --require-cell-e2e` 14/14 PASS**; **`test_unified_r7.py --cell --lab-tx` 14/14 PASS**; **10-min R8 endurance soak** (`605.87 s`, `15` cycles, `30` `USCHED`, `15` `UCYCLE3`, `15` `UCSI`, **`0 B` net heap delta**, `0` reboots, `0` ramp hits, `0` guard failures, `tx_always_disarmed: true`, **11/12 grader checks true** — transient `heap_int_min` watermark dipped to `26,244 B` vs `60,000 B` floor).
+Status: **PASS (with 1 watermark note)** — Zero-touch `230400` flash (`b56e06f6...`, 3/3 hashes verified); **`ULTE_E2E_SELFTEST ok=1` (`80.9 ms`)** & **`UNR_E2E_SELFTEST ok=1` (`72.8 ms`)**; 9-channel LTE/NR sweeps + `fgcell sweep` + disarmed `join` `TX_DISARMED`; **`test_unified_r9.py --require-cell-e2e` 14/14 PASS**; **`test_unified_r7.py --cell --lab-tx` 14/14 PASS**; **10-min R8 endurance soak** (`605.87 s`, `15` cycles, `30` `USCHED`, `15` `UCYCLE3`, `15` `UCSI`, **`0 B` net heap delta**, `0` reboots, `0` ramp hits, `0` guard failures, `tx_always_disarmed: true`, **11/12 grader checks true** — transient `heap_int_min` watermark dipped to `26,244 B` vs `60,000 B` floor).
 
 > Sanitization note: All raw serial transcripts (including active Wi-Fi scan results inside `r9_2_live.json` runs) remain strictly under gitignored `tmp/runs/2026-12-s3-unified/r9_2_soak_2026-12-26/`. This report contains only sanitized aggregate metrics, hashes, timings, and verification statuses. Zero real Wi-Fi credentials were used (`join -s test_lab -p test_pass` tested strictly while disarmed).
 
@@ -47,7 +47,7 @@ Status: **PASS (with 1 honest watermark note)** — Zero-touch `230400` flash (`
 
 - `UCELL_SWEEP rat=lte bursts=4`: `ok=1 channels=9 detected=0 best_freq=1870 best_papr_db=18.74 elapsed_us=1707793 guard_ok=1` (`1.71 s`).
 - `UCELL_SWEEP rat=nr bursts=4`: `ok=1 channels=9 detected=0 best_freq=2160 best_papr_db=4.98 elapsed_us=1637302 guard_ok=1` (`1.64 s`).
-- Honest RF note: `0/9` ambient indoor detections on both LTE and NR (expected with an uncalibrated bare S3 antenna indoors; RF power values remain uncalibrated).
+- RF note: `0/9` ambient indoor detections on both LTE and NR (expected with an uncalibrated bare S3 antenna indoors; RF power values remain uncalibrated).
 - Memory after E2E selftests + sweeps: `heap_int_free=123,140 B`, `heap_int_min=45,336 B`, `stack_hwm=2,552 B`, `iram_margin=99,072 B`, `bss_margin=56,032 B`, `guard_ok=1`.
 
 ## 3. Live `r9` & `r7` Regressions on `COM6`
@@ -83,7 +83,9 @@ Command: `python -B tools/run_r8_soak.py --port COM5 --minutes 10 --out-dir tmp/
 | 14 | `565.50` | `676c213b` | `122,696` | `26,244` | `99,072` | `56,032` | `1` | `0` |
 | 15 | `605.86` | `676c213b` | `122,696` | `26,244` | `99,072` | `56,032` | `1` | `0` |
 
-## 5. Honest Follow-Up Notes
+<a name="5-honest-follow-up-notes"></a>
+
+## 5. Follow-Up Notes
 
 1. `tools/run_r8_soak.py` sets `heap_int_min_floor >= 60,000 B`, which is exceeded transiently (`30,420 B` after E2E/r9/r7, `26,244 B` at cycle 11) during multi-service Wi-Fi/BLE/SDR/OFDM peak allocations; steady-state leak is **`0 B`** across `10.1 min`.
 2. `tools/package_unified_s3_flash_bundle.py` still stamps `"firmware_version": "unified-r9-1 (lab_tx=1)"` in `manifest.json` instead of `unified-r9-2 (lab_tx=1)`.

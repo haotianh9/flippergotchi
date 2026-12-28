@@ -10,11 +10,11 @@ records: cycles, telemetry events, new BSSIDs (``novelty``), and the Phase-1
 ``health`` object. The primary discovery metric is **new BSSIDs per minute** at
 a fixed wall-clock budget.
 
-Honest reporting rule
----------------------
-A win is claimed only when the bootstrap 95% confidence interval of
-(adaptive - baseline) excludes zero, the trials cover at least three locations,
-and the arms do not differ in UART reliability. A positive CI from an arm that
+Acceptance criteria
+-------------------
+A discovery advantage requires a bootstrap 95% confidence interval of
+(adaptive - baseline) that excludes zero, at least three trial locations,
+and matched UART reliability. A positive CI from an arm that
 dropped bytes while the other did not is reported as reliability-confounded,
 not as a pure discovery-policy win.
 """
@@ -365,7 +365,7 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
         lines.append(f"Comparison scope: {'; '.join(scopes)}")
     lines.append("")
     lines.append("Discovery metric: **new BSSIDs per minute** at a fixed wall-clock budget.")
-    lines.append("A win is claimed only when the pooled 95% CI of (adaptive − baseline) excludes zero")
+    lines.append("A discovery advantage requires a pooled 95% CI of (adaptive − baseline) that excludes zero")
     lines.append(
         f"**and** the trials cover at least {MIN_LOCATIONS_FOR_WIN} distinct locations with "
         "comparable UART reliability."
@@ -450,10 +450,9 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
                 )
             lines.append("")
             lines.append(
-                "The arms did not share the same transport reliability. The observed rate difference "
-                "therefore mixes policy quality with RX-overflow avoidance; it is **not** a pure "
-                "measure of algorithm benefit. Re-run with matched drop-free transport before "
-                "claiming a discovery win."
+                "The arms had different transport reliability. The observed rate difference "
+                "mixes policy quality with RX-overflow avoidance. "
+                "Matched drop-free runs are needed to estimate the policy effect."
             )
             lines.append("")
 
@@ -478,7 +477,7 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
                 )
             lines.append("")
 
-    lines.append("## Honest conclusion")
+    lines.append("## Result")
     lines.append("")
     if overall is not None:
         lines.append(f"**{overall['verdict']}**")
@@ -486,9 +485,9 @@ def write_report(bundle: Path, results: list[dict[str, Any]], overall: dict[str,
         lines.append("**Insufficient bundles for an overall verdict.**")
     lines.append("")
     lines.append(
-        f"This report does not claim a discovery win unless the pooled 95% CI excludes zero, "
-        f"at least {MIN_LOCATIONS_FOR_WIN} locations contributed randomised trials, and the arms "
-        "were UART-reliability-matched. A single location is a pilot, not proof."
+        f"Establishing a discovery advantage requires a pooled 95% CI that excludes zero, "
+        f"randomised trials at at least {MIN_LOCATIONS_FOR_WIN} locations, and matched UART reliability. "
+        "Single-location results are pilots."
     )
     lines.append("")
 

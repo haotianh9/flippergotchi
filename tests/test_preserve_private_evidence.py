@@ -71,6 +71,8 @@ class PreservePrivateEvidenceTests(unittest.TestCase):
         self.assertTrue(preserve.private_history_path("experiments/raw.log"))
         self.assertTrue(preserve.private_history_path("experiments/wifi_profiles.txt"))
         self.assertTrue(preserve.private_history_path(".workbuddy-ai/memory/sample.md"))
+        self.assertTrue(preserve.private_history_path(".agents/memory/sample.md"))
+        self.assertFalse(preserve.private_history_path(".agents/skills/build-firmware/SKILL.md"))
         self.assertTrue(preserve.private_history_path("private/notes/local.md"))
         self.assertFalse(preserve.raw_restore_path("experiments/wifi_profiles.txt"))
         self.assertFalse(preserve.raw_restore_path("experiments/active_targets.txt"))

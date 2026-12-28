@@ -75,7 +75,9 @@ Ran 3× `--action SDRSpec --channel 6 --dwell-ms 60000 --wait-seconds 64 --contr
 | 3 | `session_438.log` | `240` | `500..739` (contig) | `4.00` | `136,494` | `0` | `0` | `318 B` | Yes | `2` |
 | **Total** | — | **`720`** | **`20..739`** | **`4.00`** | **`409,402`** | **`0`** | **`0`** | **`339 B`** | **`3/3`** | **`6`** |
 
-## Caveats & honest observations
+<a name="caveats--honest-observations"></a>
+
+## Observations and limits
 
 - All RF metrics (RSSI, `POWER MEAN/PEAK`, FFT codes, `AMP_MEAN_X100`/`AMP_STD_X100`) are **uncalibrated, relative values** — not dBm.
 - In standalone `CSIPSum` (`session_403..405`), sampled `csi_summary` records all reported `AMP_MEAN_X100:4527 AMP_STD_X100:2611` across `csi_len=256` and `128` at `RSSI=-46` — worth checking `wifi_rx` CSI summary scaling/refresh in a future pass.

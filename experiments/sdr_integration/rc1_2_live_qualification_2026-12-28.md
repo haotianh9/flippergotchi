@@ -43,7 +43,7 @@ All **6 / 6 jobs** in [CI run 52259810259](https://github.com/haotianh9/flipperg
 
 ## 2. Phase 0 & Phase 1 — Post-Reset Recovery & Exact-CI Flash Verification
 
-- **Phase 0 (`phase0_post_reset.json`):** After physical ESP32-S3 recovery from the M25 Phase 4A hang, S3 responded cleanly on Flipper bridge `COM5 → COM6` (`boot_reason=BROWNOUT`, `boot_id=6e2a1342`, `fw=unified-rc1-1`). Secondary ESP32-S2 (`COM11`, `VID:PID=303A:0002`) was in ROM bootloader and hit a USB-OTG descriptor error (`Unknown USB Device`) after watchdog-reset, so `--s2-port` two-board RF probing could not run without physical S2 USB replug (honestly recorded as open).
+- **Phase 0 (`phase0_post_reset.json`):** After physical ESP32-S3 recovery from the M25 Phase 4A hang, S3 responded cleanly on Flipper bridge `COM5 → COM6` (`boot_reason=BROWNOUT`, `boot_id=6e2a1342`, `fw=unified-rc1-1`). Secondary ESP32-S2 (`COM11`, `VID:PID=303A:0002`) was in ROM bootloader and hit a USB-OTG descriptor error (`Unknown USB Device`) after watchdog-reset, so `--s2-port` two-board RF probing could not run without physical S2 USB replug (recorded as open).
 - **Phase 1 (`phase1_flash.json`, `phase1_flash_stdout.log`):**
   - Uploaded exact CI `public_release` FAP (`157,860 B`, SHA-256 `3e175ff9...`, MD5 `e674c77c...`) to Flipper SD and verified `size_ok=True`, `md5_ok=True`.
   - Flashed exact CI `public_unified` S3 bundle (`1,007,440 B`, SHA-256 `f0b3f9f6...`) over Flipper bridge at `230400` baud in **`51.03 s`** with **`3/3 Hash of data verified.`**.
@@ -74,7 +74,7 @@ All Phase 2 tests ran on unbroken boot `ec143a3f` (`152` leases, `0` reboots, `r
 
 - **`phase2c_ble_srv_10x.json`:** **`9/10` PASS**:
   - **Trials 1–9 strict PASS:** `9/9` unauthenticated Read & Write `ATT 0x05` rejections, in-window re-advertising, paired LE SC, **`27` writes / `27` reads / `27` notifies**, **`crc_err=0`**, RTT `58.116–360.702 ms` (median-of-means `79.862 ms`), `ble_pwr_dbm=-9`.
-  - **Trial 10 (honest host scan miss):** S3 CI firmware advertised and restored cleanly (`ok=1, conn=0, auth=0, err=0, rf_owner=IDLE`), while host `bleak` returned `BLOCKED_NO_PEER`.
+  - **Trial 10 (host scan miss):** S3 CI firmware advertised and restored cleanly (`ok=1, conn=0, auth=0, err=0, rf_owner=IDLE`), while host `bleak` returned `BLOCKED_NO_PEER`.
   - **`10/10` post-stop RF silence**, **`10/10` post-TX `UCSI ramp_detected=0`**, `rf_uncertain_any=False`, **`heap_int_min_floor = 75,176 B >= 60,000 B`**.
   - Complemented by **`149/150`** real authenticated encrypted BLE GATT Server passes (`298` W / `298` R / `298` N, `0` CRC errors) during the Phase 3B 60-min mixed endurance soak (§4.2).
 
@@ -134,14 +134,18 @@ Both endurance runs started from **distinct fresh S3 boots** (`uptime_ms_start <
 
 ---
 
-## 6. Independent Audit Summary & Honestly Remaining Pre-Public Gates
+<a name="6-independent-audit-summary--honestly-remaining-pre-public-gates"></a>
+
+## 6. Independent Audit Summary & Remaining Pre-Public Gates
 
 An independent read-only audit of all 27 offline files in `C:\fg\rc1_2_hw_runs\` verified:
 - Exact `9/9` CI `SHA256SUMS.txt` match against CI `52259810259` (`68c1bd6`), `3/3` flash hash verifications across all three flash operations, and 100% JSON/MD re-grade parity on both 60-minute endurance logs.
 - Zero leaked SSIDs, passphrases, hardware MACs, or private IPs across all 27 files (and raw `phase1_flash.json` workstation `s3_flash.cmd` paths excluded from all tracked docs and release assets).
 - MITNC Gate G5 (`tools/check_source_provenance.py --fail-on-g5-advisory`) **`CLEAR` (`0/95` `.py`)**, `0` malformed/unexpected SPDX, `0` uninventoried files.
 
-**Gates that remain honestly OPEN before any public release or visibility flip (repository remains `PRIVATE`, `0` public tags):**
+**Open evidence at the end of M26:**
+
+The [current release checklist](../../docs/first_public_release.md) sets the subsequent alpha scope. Additional instruments and a second board are deferred; the observations below record the M26 test status.
 
 | Gate | Open Item | Current Status |
 | --- | --- | --- |

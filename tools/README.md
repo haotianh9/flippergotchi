@@ -27,11 +27,12 @@ All commands below run from the repository root unless noted. Flashing and live 
 | `build_espsdr_s3.ps1` | Build standalone receive-only ESP-SDR firmware for ESP32-S3 (E04) |
 | `build_espsdr_flipper.ps1` | Build Phase 2 FlipperGotchi ESP-SDR bridge firmware for ESP32-S2 |
 | `build_rf_benchmark.ps1` | Build shared passive Wi-Fi RF benchmark firmware (`rf_benchmark/`) for S2 and S3 |
-| `build_unified_s3.ps1` | Build ESP-IDF 6.1.1 Unified S3 Radio OS (`firmware/esp32_firmware/unified/`; `-Ble` / `-LabTx` profiles) |
+| `build_unified_s3.ps1` | Build ESP-IDF 6.1.1 Unified S3 Radio OS (`firmware/esp32_firmware/unified/`; `-Profile public_unified` / `rx_only` / `private_lab`) |
 
 ```powershell
-# Build Unified S3 Radio OS (field RX-only BLE profile)
-pwsh tools/build_unified_s3.ps1 -Ble
+# Build the two release candidate profiles
+pwsh tools/build_unified_s3.ps1 -Profile public_unified
+pwsh tools/build_unified_s3.ps1 -Profile rx_only
 ```
 
 ## Packaging, Deployment & Flashing (9)

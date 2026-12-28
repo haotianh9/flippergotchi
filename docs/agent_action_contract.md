@@ -1,6 +1,6 @@
 # Agent Action Contract (authoritative)
 
-**Release boundary:** this document describes the existing development action catalog, not authorization of those actions in the future public build. The revised public alpha must remain passive by default and may admit qualified normal low-power Wi-Fi/BLE lab tasks through explicit bounded permission only. Public auto/survey cannot initiate TX, and legacy intrusive actions are excluded from public admission. The [low-power TX contract](low_power_radio_tx.md) defines the prospective power, gate and lifecycle requirements; the current source behavior below is not proof of those requirements.
+**Release admission:** `public_release` uses the current supported-action list in the [release checklist](first_public_release.md). Automatic observation stays passive; standard laboratory communication requires explicit bounded authorization. The development action catalog below records the broader implementation and historical research. See [power and lifecycle rules](low_power_radio_tx.md).
 
 `firmware/flipper_app/services/action_registry.c` is the single source of truth.
 Do not infer permission from a menu label or an action's English name. Four
@@ -19,6 +19,8 @@ transport yet not require an allowlist when it is an undirected broadcast
 require one. The old phrase "all Active actions require allowlist" was wrong.
 
 ## Mission contracts
+
+The table describes the development catalog. The current public-release profile filters it at registry, launch and dispatch boundaries.
 
 | Mission | Autonomous scope | Default stop |
 |---|---|---|

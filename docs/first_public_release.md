@@ -16,7 +16,7 @@ Use the existing ESP32-S3, Flipper Zero and Windows setup. Release the tested ca
 | Wi-Fi active discovery / STA owned-link exchange | Retain tested normal standard communication with nominal conservative driver power and bounded explicit authorization |
 | BLE advertising / encrypted GATT server | Retain; M26 9/10 standalone + 149/150 mixed peer exchanges, 0 CRC errors. Accept evidence of functionality and record two unsuccessful host discovery attempts, not 10/10 success. |
 | BLE central/client and SoftAP | One focused test using existing compatible peer if available; if unavailable or unsuccessful, defer as unsupported, not a blocking dependency on new equipment |
-| ESP-NOW peer exchange | Deferred; no second compatible device. No claim of bidirectional validation. |
+| ESP-NOW peer exchange | Deferred: a second compatible device is needed for bidirectional testing. |
 | SDR spectrum/power/bounded IQ | Retain relative RX only if G2 rights cleared |
 | Advanced SDR TX, live cellular TX, legacy intrusive/credential workflows | Outside first public admission; preserve lawful private research, no unrestricted TX |
 | RX-only | Separately tested optional build; no normal switching required |
@@ -43,40 +43,51 @@ Use the available equipment. Keep optional protocols, external calibration and c
 
 ## 3. Next work order — RC1-2 and MITNC-preserving publication
 
-### Step 1 — Freeze the tested baseline
+The current release baseline is the M26 CI pair (`68c1bd6`). The two 60-minute tests, Wi-Fi STA, BLE server, RX-only and rollback have passed. Use existing equipment and preserve the original research data. The following checklist covers the remaining work.
 
-- [x] M26 exact CI pair (`68c1bd6`) and two 60-minute tests, Wi-Fi STA 10/10, BLE server real exchanges, RX-only and rollback, private draft.
-- [ ] Keep that pair as reference; verify current identity, passive/disarmed boot, driver defaults, final idle/disarm and existing host-fix regression. Do not re-open RC1-3 for a documentation-only change.
+### Step 1 — Repository presentation
 
-### Step 2 — Finish only feasible communication checks (RC1/RC4)
+- [x] Same-page bilingual README; the old Chinese file redirects to the Chinese section.
+- [x] Shared `AGENTS.md` and [.agents/skills/](../.agents/skills) guide all contributors.
+- [ ] Set the About fields from the authenticated local GitHub CLI:
 
-- [ ] Use existing Windows/owned equipment; check ordinary STA, BLE advertising/server and passive observations. Reuse M26 results; one focused BLE-server repeat after the host fix is useful, not an endless 10/10 pursuit. Preserve all unsuccessful attempts and error labels.
-- [ ] Try SoftAP client and BLE central encrypted exchange once if an already available compatible peer can be used without disrupting primary network or bypassing authentication. If blocked, explicitly defer. ESP-NOW peer validation and S2 external reference replug are deferred. No instrument or new board required.
-- [ ] At freeze, enforce the included/unsupported capability list in FAP, UART and host/automation dispatch. Use existing build/profile gates; no new architecture. Unsupported/unauthorized operations fail closed; repeat affected hardware/CI tests if gating changes binaries. Keep power readback and low nominal defaults; no power escalation.
+```powershell
+gh repo edit haotianh9/flippergotchi `
+  --description "A portable radio research platform for Flipper Zero and ESP32-S3: Wi-Fi, BLE, SDR observation, and controlled lab communications." `
+  --homepage "https://github.com/haotianh9/flippergotchi/blob/master/docs/quickstart.md" `
+  --add-topic "flipper-zero,esp32-s3,esp-idf,wifi,bluetooth-low-energy,software-defined-radio,embedded-systems,radio-research"
 
-### Step 3 — One installation/recovery check (RC5)
+gh repo view haotianh9/flippergotchi --json description,homepageUrl,repositoryTopics,visibility
+```
 
-- [ ] With existing S3, preserve verified recovery pair and any local state, confirm direct USB path, perform one approved safe install/rollback if feasible. No second board or destructive erase for the sake of a test. Record supported board/host and actual first-use results. Existing clean-host/bridge evidence is retained; explicitly disclose if physical blank-board onboarding remains unverified.
+Show Releases in About. Hide unused Packages and Deployments if the repository UI offers those options. Firmware downloads use the existing GitHub Release draft.
 
-### Step 4 — Close the minimum distribution boundary (RC7)
+### Step 2 — Local hardware check
 
-- [ ] Use existing [MITNC clearance checklist](mitnc_permissions_and_clearance_pack.md), [forensic dossier](rc7_licensing_provenance_dossier.md) and [notices](../THIRD_PARTY_NOTICES.md). Do not send permission/counsel request emails, apply GPL conversion patches, or initiate a large speculative rewrite. Review existing applicable permissions and the actual source/linkage. Record only supported conclusions.
-- [ ] For G1 FAP, G2 SDR RX/TX and historical S2 overlay, retain only material for which distribution under the chosen terms is established. If adequate basis is unavailable, withhold affected source and binaries from public distribution, including reachable history, while preserving all local originals. G4 accurate SPDX/notices follow actual rights; G5 already passed. Submodule conversion leaves existing copyright and linkage obligations unchanged.
-- [ ] If this means omitting a core FAP/SDR component, present one explicit minimum rights-cleared scope for owner approval rather than repeatedly waiting for permission. Full project stays private if full scope cannot be cleared. If the release contains only cleared tools or source files, label that scope explicitly. Retain MITNC on eligible original material, original third-party terms and attribution. Official Apps Catalog deferred. No emails.
-- [ ] Leave optional pinned vendor gitlinks uninitialized; only convert to link-only if an actual layout/dependency need arises. Preserve pinned references and local checkouts. Retain references unless the project layout needs a change.
+- [ ] Confirm the actual S3 and FAP identities, driver settings, disarmed boot and idle state. Run one focused BLE-server smoke test after the host fix and retain the result. The existing M26 evidence covers the unchanged binaries.
+- [ ] Try SoftAP client exchange and BLE central encrypted exchange only with an available compatible peer. Defer either function if the equipment or test fails. ESP-NOW peer exchange and independent RF calibration remain deferred.
+- [ ] Apply the final supported-action list to FAP, UART and host/automation dispatch. Test unavailable and unauthorized actions for fail-closed behavior.
+- [ ] Check direct USB installation/recovery on the existing S3 if feasible. Preserve the recovery pair and local state, obtain flashing approval, and avoid a mass erase. Otherwise document the demonstrated bridge path. Repeat only tests affected by actual binary/configuration changes, keeping the 60,000 B and 3,600 s endurance requirements.
 
-### Step 5 — Approved cleanup once after scope freeze (RC6)
+### Step 3 — Distribution scope
 
-- [ ] Rotate historically exposed credentials now. Freeze intended final source/ref set and concurrent pushes. Refresh the verified 13,679-file archive and RC1-2 bundle with new local/ignored originals, archive draft assets/evidence outside Git, confirm restoration.
-- [ ] Use [publication privacy runbook](publication_privacy.md) on a fresh disposable mirror with updated rules and all aliases. Review intended exclusions if rights-cleared scope is reduced. Verify exact approved final tree, all refs, no confirmed sensitive findings and tests. Preserve attribution and third-party rights during cleanup.
-- [ ] Owner executes controlled live update only after final backup/dry-run verification, under AGENTS.md. No automated force-push, no backup ref pushed. Remove affected old Actions/logs/artifacts/caches/issue histories and stale draft references after archiving required evidence. Re-clone, restore local ignored data and re-audit; keep original repository private.
+- [ ] Review the existing [MITNC checklist](mitnc_permissions_and_clearance_pack.md), [forensic dossier](rc7_licensing_provenance_dossier.md) and [notices](../THIRD_PARTY_NOTICES.md). Use existing rights and provenance evidence. The owner has chosen MITNC retention, with no permission emails or GPL conversion.
+- [ ] Resolve actual FAP (G1), SDR RX/TX and historical overlay (G2) distribution rights. Apply accurate source notices (G4). G5 has passed. Keep uncleared material in the private local archive and out of the intended public source, reachable history and binaries. If a core component must be withheld, record one proposed minimum release scope for owner approval.
+- [ ] Keep the nine optional pinned references. Convert them to link-only entries only if project layout requires it. Preserve all attribution and local checkouts.
 
-### Step 6 — Minimal repository presentation and release (RC8/RC9)
+### Step 4 — Final offline backup and history cleanup
 
-- [x] Same-page bilingual README with in-page language anchors; old Chinese filename is only a compatibility pointer.
-- [ ] Set repository About: description `A portable radio research platform for Flipper Zero and ESP32-S3: Wi-Fi, BLE, SDR observation, and controlled lab communications.`; website `https://github.com/haotianh9/flippergotchi/blob/master/docs/quickstart.md`; topics `flipper-zero, esp32-s3, esp-idf, wifi, bluetooth-low-energy, software-defined-radio, embedded-systems, radio-research`. In About settings keep Releases visible, hide unused Packages/Deployments if offered. No separate site or registry package. For authenticated owner CLI: `gh repo edit haotianh9/flippergotchi --description "A portable radio research platform for Flipper Zero and ESP32-S3: Wi-Fi, BLE, SDR observation, and controlled lab communications." --homepage "https://github.com/haotianh9/flippergotchi/blob/master/docs/quickstart.md" --add-topic "flipper-zero,esp32-s3,esp-idf,wifi,bluetooth-low-energy,software-defined-radio,embedded-systems,radio-research"`. No visibility flag.
-- [ ] Rebuild from clean final history, reconcile old/new source mapping and exact executable hashes, requalify affected changes. Refresh existing draft only with cleared artifacts, correct notices/SBOM/manifest/checksums, supported scope and known limitations. Verify download and documented installation. Distribute assets through Releases.
-- [ ] Owner separately approves final source/binary scope, tag and visibility after all applicable gates. Keep the existing draft private until RC6 and RC7 close.
+- [ ] Rotate the exposed credentials. Freeze the final source and stop concurrent pushes.
+- [ ] Refresh both Git and local-originals backups, including recent ignored and untracked evidence. Verify hashes and restoration; archive the existing draft assets and experiment records outside Git.
+- [ ] Follow the [privacy runbook](publication_privacy.md) on a fresh disposable mirror of the exact final refs. Apply reviewed privacy rules and any approved source exclusions. Verify the resulting tree, all refs, full history scan, notices and repository tests.
+- [ ] The owner performs the approved live history update after checking the exact old and new refs. Archive required evidence before clearing affected remote Actions/logs/artifacts/caches, issue histories and stale draft references. Re-clone the cleaned repository, restore ignored local data, and repeat the privacy scan.
+
+### Step 5 — Rebuild and release
+
+- [ ] Build from the cleaned source; verify six CI jobs, exact artifact identities and changed-executable hardware evidence. Refresh the manifest, notices, SBOM, checksums and existing private draft against the cleaned source. Check the README, Quickstart and examples against the actual scope.
+- [ ] The owner approves the final source/binary scope, tag and visibility after the applicable gates pass. Publish the release as `v1.0.0-alpha.1` and verify downloaded assets.
+
+The repository stays private while the distribution or privacy gate remains open.
 
 ## 4. Historical milestone evidence
 

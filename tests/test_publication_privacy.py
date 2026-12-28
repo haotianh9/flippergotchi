@@ -21,6 +21,8 @@ class PublicationPrivacyTests(unittest.TestCase):
         self.assertEqual(audit.path_category("experiments/example/run.log"), "raw_evidence")
         self.assertEqual(audit.path_category("learning/example/raw.ndjson"), "raw_evidence")
         self.assertEqual(audit.path_category(".workbuddy-ai/memory/example.md"), "private_agent_record")
+        self.assertEqual(audit.path_category(".agents/memory/example.md"), "private_agent_record")
+        self.assertIsNone(audit.path_category(".agents/skills/build-firmware/SKILL.md"))
         self.assertIsNone(audit.path_category("tests/fixtures/minimal_run/logs/session_901.log"))
         self.assertIsNone(audit.path_category(audit.SYNTHETIC))
         self.assertEqual(audit.path_category("learning/example/start_debug.txt"), "private_debug_or_config")

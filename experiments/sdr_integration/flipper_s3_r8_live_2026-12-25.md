@@ -55,7 +55,9 @@ Result: **1,200/1,200 contiguous frames across 300 s at exact `4.00 FPS` (`SEQ:0
 - `tools/report_walk_bundle.py`: `discoveries/min=16.827`, `uart_drops=0`, `cleanup=yes`, `scheduler=available`.
 - Raw `session_481.log` audit: `4/4` `FGCAP ... BLE:1 FLAGS:CSI,SDR,BLE`, **`100` `CSI_SUM` frames (`AMP_MEAN_X100: 1040..2770`, `AMP_STD_X100: 567..2340`), `0` `4527/2611` ramp hits**.
 
-## 6. Combined Totals & Honest Caveats
+<a name="6-combined-totals--honest-caveats"></a>
+
+## 6. Combined results and limitations
 
 | Metric | Result |
 |---|---|
@@ -66,7 +68,7 @@ Result: **1,200/1,200 contiguous frames across 300 s at exact `4.00 FPS` (`SEQ:0
 | `SDRSpec` contiguous frames (`4.00 FPS`) | **`1,320/1,320`** (Step 1: `20`, Step 2: `100`, Step 3: `1,200`) |
 | UART drops / parse errors / S3 reboots | **`0 / 0 / 0`** |
 
-Honest limits:
+Limits:
 - This run exercised **existing FAP actions** (`CSIPSum`, `Beacon`, `Packet`, `SDRSpec`, `SDRPwr`, `SDRIQ`, `Walk`) against `unified-r8-0` (`BLE:1`); the new `ble -start [ms]` (`BLE_SUM`) Flipper-compat command and `ULTE_MIB_SELFTEST` were built offline in `unified-r8-1` (`C:\fg\b_unified_s3_r8_mib_ble`) and have not yet been flashed onto S3.
 - Legacy `Beacon` and `Packet` actions do not send `fgcap`, so `BLE:1` is verified on all `fgcap`-issuing actions (`33/33`) rather than `Beacon`/`Packet`.
 - Walk Survey ran stationary indoors (`segments=1`, scripted `MARK`s); RF power values remain uncalibrated.

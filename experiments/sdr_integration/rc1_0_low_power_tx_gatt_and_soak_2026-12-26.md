@@ -1,6 +1,6 @@
 # Live `unified-rc1-0` RC1 Validation: 3 Profiles, Low-Power TX, BLE GATT, SoftAP, ESP-NOW & `12/12` Endurance Soak (2026-12-27)
 
-Status: **PASS (with honest ambient-RF & 2nd-BLE-peer notes)** — All **3 explicit profiles** staged (`public_unified` `8c7a2eb7...`, `rx_only` `d373139f...`, `private_lab` `b69fd146...`); **`public_unified` flashed zero-touch (`230400`, `FLASH_RC=0`, `3/3` hashes)**; **unbroken single-binary 10-min RC3/R8 soak on `8c7a2eb7...` `12/12 PASSED` (`heap_int_min_floor=61,312 B >= 60,000 B`, `0 B` delta)**; **`test_rc1_tx_suite.py` `10/11` (all `10/10` S3 checks TRUE, incl. `UBLE_GATT_SRV ok=1`, `UBLE_ADV ok=1`, `UWIFI_AP ch=11 ok=1`, `UESPNOW ch=11 5/5 ok=1`, `UCSI ramp_detected=0`)**; **`test_unified_r9.py --require-cell-e2e` `14/14 PASS` (`boot_auto_arm=false`)**; **`test_unified_r7.py --cell --lab-tx` `14/14 PASS`**; **8/8 native Flipper Zero actions (`session_596..603.log`, `0` drops, `0` parse errors)**.
+Status: **PASS (with ambient-RF & 2nd-BLE-peer notes)** — All **3 explicit profiles** staged (`public_unified` `8c7a2eb7...`, `rx_only` `d373139f...`, `private_lab` `b69fd146...`); **`public_unified` flashed zero-touch (`230400`, `FLASH_RC=0`, `3/3` hashes)**; **unbroken single-binary 10-min RC3/R8 soak on `8c7a2eb7...` `12/12 PASSED` (`heap_int_min_floor=61,312 B >= 60,000 B`, `0 B` delta)**; **`test_rc1_tx_suite.py` `10/11` (all `10/10` S3 checks TRUE, incl. `UBLE_GATT_SRV ok=1`, `UBLE_ADV ok=1`, `UWIFI_AP ch=11 ok=1`, `UESPNOW ch=11 5/5 ok=1`, `UCSI ramp_detected=0`)**; **`test_unified_r9.py --require-cell-e2e` `14/14 PASS` (`boot_auto_arm=false`)**; **`test_unified_r7.py --cell --lab-tx` `14/14 PASS`**; **8/8 native Flipper Zero actions (`session_596..603.log`, `0` drops, `0` parse errors)**.
 
 > Privacy & safety note: All raw transcripts remain strictly under gitignored `tmp/runs/2026-12-s3-unified/rc1_0_validation_2026-12-26/`. Live Wi-Fi SoftAP and ESP-NOW ran strictly at minimum legal power (`2.0 dBm`, `wifi_req_qdbm=8`) on `ch=11` (`2462 MHz`); BLE GATT server and non-connectable advertising ran at `-9 dBm`. Zero personal workstation paths, real MACs, SSIDs, or passphrases appear in this report.
 
@@ -56,9 +56,9 @@ All 3 profiles were staged with `tools/package_rc1_release.py` alongside `firmwa
 | `armed_wifi_ap_ok` | **PASS** | **`UWIFI_AP ok=1 lease_id=9 ch=11 ms=3000 sta_joined=0 tx_pwr_qdbm=8 elapsed_us=3062558 guard_ok=1`** |
 | `armed_espnow_ok` | **PASS** | **`UESPNOW ok=1 lease_id=10 ch=11 sent=5 req=5 tx_pwr_qdbm=8 elapsed_us=93352 guard_ok=1`** |
 | `post_tx_passive_restore` | **PASS** | **`UCSI ok=1 frames=9 ramp_detected=0 guard_ok=1 cd0c=0x00000007`**, final `UTX_STATUS armed=0 reason=manual` |
-| `two_board_s2_rf_ok` | **HONEST MISS** | `freq=2462 MHz` (`ch=11`), `base_peak=158.0`, `ap_peak=156.0`, `post_peak=162.0`, `delta_peak_codes=-2.0`, `return_to_baseline=1` — busy ambient CH11 Wi-Fi beacons (`158–162` codes) mask a minimum-power `2.0 dBm` SoftAP beacon in an unshielded room. |
+| `two_board_s2_rf_ok` | **MISS** | `freq=2462 MHz` (`ch=11`), `base_peak=158.0`, `ap_peak=156.0`, `post_peak=162.0`, `delta_peak_codes=-2.0`, `return_to_baseline=1` — busy ambient CH11 Wi-Fi beacons (`158–162` codes) mask a minimum-power `2.0 dBm` SoftAP beacon in an unshielded room. |
 
-- **Honest scope notes:**
+- **scope notes:**
   - `UTX_POWER` reports **controller/driver readback values** (`wifi_actual_qdbm=8`, `ble_actual_dbm=-9`); conducted RF output power has **not** been externally calibrated (`sdr_calibrated=0`).
   - Bidirectional **OTA BLE peer GATT Write/Read** (`UBLE_GATT_CLI` -> `UBLE_GATT_SRV` echo round-trip) awaits a second BLE peer board.
 

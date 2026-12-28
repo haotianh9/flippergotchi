@@ -1,6 +1,6 @@
 # FlipperGotchi Flipper Zero App (`firmware/flipper_app/`)
 
-Flipper Zero FAP (`v1.0`, built with `ufbt` for `Target: 7, API: 87.1`) providing one action catalog, two-level UI, UART transport, dual-CDC USB-UART bridge (`bridge=1`), structured SD logging, host streaming, and fail-closed RC1-1 low-power Wi-Fi/BLE/ESP-NOW lab controls.
+Flipper Zero FAP (`v1.0`, built with `ufbt` for `Target: 7, API: 87.1`) providing one action catalog, two-level UI, UART transport, dual-CDC USB-UART bridge (`bridge=1`), structured SD logging, host streaming, and scoped Wi-Fi/BLE laboratory controls. M26 RC1-2 is the current tested baseline; the [release checklist](../../docs/first_public_release.md) defines supported functions.
 
 ## Build Profiles (`ufbt`)
 
@@ -42,6 +42,8 @@ Output: `firmware/flipper_app/dist/flippergotchi.fap` (do NOT run `ufbt launch` 
 - **Storage, profiles & policy:** `storage_log.{h,c}`, `wifi_profiles.{h,c}`, `agent_belief.{h,c}`, `auto_policy.{h,c}`, `channel_scheduler.{h,c}`, `mission_state.{h,c}`, `text_util.{h,c}`
 
 ## Standard Low-Power Lab UI (`public_release`)
+
+The menu inventory below describes implemented actions. The final supported list follows the release checklist; BLE client, SoftAP and ESP-NOW remain optional or deferred until their peer tests pass.
 
 All standard low-power TX actions probe `fgcap`, `UINFO`, `UTX_STATUS`, and `UTX_POWER` first and **fail closed** on `rx_only`, unknown/wrong backends, missing compiled capabilities, disarmed state, or out-of-scope leases:
 

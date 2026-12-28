@@ -346,7 +346,7 @@ Marauder compatibility remains the primary design constraint for CSI work. Inste
 \item FlipperGotchi already stores compact CSI summary telemetry structurally, including optional \texttt{csi\_source} metadata, while raw CSI remains intentionally preserved only in the raw UART log.
 \item The app now exposes one unified action catalog. Discovery, CSI, router, active, and utility actions all share the same selection, logging, and verification model.
 \item Local-only credential policy: durable Wi-Fi profiles now live on the Flipper SD card, the ESP32 only receives the selected profile for the active session, and tracked source files and reports remain secret-free.
-\item Dataset honesty: the parser and report path are CSI-aware now, but this captured dataset still contains \textbf{0} CSI summary events.
+\item CSI event count: the parser and report support CSI. This dataset contains \textbf{0} CSI summary events.
 \end{itemize}
 
 \subsection{Implemented Changes}

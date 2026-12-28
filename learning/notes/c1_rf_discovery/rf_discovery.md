@@ -660,9 +660,7 @@ Ethernet/IPv4/UDP packet whose payload is JSON. Reserved UDP ports: `57770` tele
 analysis windows, `57772` channel summaries, `57773` AP summaries. Suggested filters:
 `udp.dstport == 57770`, `udp.dstport == 57771`, `frame contains "NUMERICABLE"`.
 `analysis/inspect_wireshark.py` uses `pyshark + tshark` when available and a stdlib PCAP reader fallback,
-focusing on decoding JSON payloads and summarizing channels/BSSIDs/ports. The exporter is useful
-precisely because it is honest: source of truth remains JSONL; Wireshark becomes a visualization /
-filtering layer; the project does not pretend this is raw 802.11 monitor capture.
+focusing on decoding JSON payloads and summarizing channels/BSSIDs/ports. JSONL remains the source data. Wireshark provides visualization and filtering for the exported telemetry records.
 
 ### Data Figures
 

@@ -1,6 +1,6 @@
 # RC5 / RC8 Independent Clean-Environment Onboarding & Recovery Rehearsal (2026-12-28)
 
-**Verdict:** **HOST-SIDE CLEAN-ENVIRONMENT ONBOARDING & BINARY VERIFICATION PASS — PHYSICAL BLANK-SECOND-BOARD USB FLASH / RECOVERY HONESTLY PENDING LIVE HARDWARE EXECUTION**
+**Verdict:** **HOST-SIDE CLEAN-ENVIRONMENT ONBOARDING & BINARY VERIFICATION PASS — PHYSICAL BLANK-SECOND-BOARD USB FLASH / RECOVERY PENDING LIVE HARDWARE EXECUTION**
 
 - **Target gate:** [first_public_release.md](../../docs/first_public_release.md) §2 RC5/RC8 & §3 P1; [quickstart.md](../../docs/quickstart.md).
 - **Live CI verification (`78dced9`):** [CI run 52186559618](https://github.com/haotianh9/flippergotchi/actions/runs/52186559618) on `78dced9950cb5ba773dc58bc34079aed895cb8be` — **6/6 jobs GREEN** (`vendor/` uninitialized, `362` unit tests OK in `28.761 s`).
@@ -117,7 +117,7 @@ python C:\fg\esp-idf\components\partition_table\gen_esp32part.py <profile-dir>/p
 | `rx_only/bootloader.bin` | `18,832` | `0x0` | `9 (ESP32-S3)` | `DIO` / `80m` / `4MB` | `0x68` (valid) / `844b1ec2...` (valid) | `v6.1.1` | Bootloader v1 (`Dec 27 2026 22:07:25`) | n/a |
 | `rx_only/Firmware.bin` | `806,688` | `0x10000` | `9 (ESP32-S3)` | `DIO` / `80m` / `4MB` | `0x7d` (valid) / `5ed88d07...` (valid) | `v6.1.1` | `unified_r2` / `283c3b9` (`Dec 27 2026 22:09:10`) | `unified-rc1-1` (`1` hit in `.rodata`) |
 
-- **Exact `app_desc` honesty note:** `firmware/esp32_firmware/unified/CMakeLists.txt` sets `project(unified_r2)` without overriding `PROJECT_VER`, so ESP-IDF populates the binary `esp_app_desc_t.version` field (`App version` in `esptool image-info`) from `git describe` of the exact CI commit (`283c3b9`). The FlipperGotchi runtime version string `FW_VERSION = "unified-rc1-1"` (`app_main.c:48`) is embedded in `.rodata` of both images, reported at runtime by `UINFO fw=unified-rc1-1`, and recorded as `"firmware_version": "unified-rc1-1"` in `manifest.json` and `candidate_manifest.json`.
+- **Exact `app_desc` note:** `firmware/esp32_firmware/unified/CMakeLists.txt` sets `project(unified_r2)` without overriding `PROJECT_VER`, so ESP-IDF populates the binary `esp_app_desc_t.version` field (`App version` in `esptool image-info`) from `git describe` of the exact CI commit (`283c3b9`). The FlipperGotchi runtime version string `FW_VERSION = "unified-rc1-1"` (`app_main.c:48`) is embedded in `.rodata` of both images, reported at runtime by `UINFO fw=unified-rc1-1`, and recorded as `"firmware_version": "unified-rc1-1"` in `manifest.json` and `candidate_manifest.json`.
 - **Profile binary sanity check:** `FG-GATT-LAB` appears `1` time in `public_unified/Firmware.bin` and **`0` times** in `rx_only/Firmware.bin`.
 - **`esptool v5.2.0` CLI syntax verification:** Verified via `python -m esptool --help`, `write-flash --help`, and `erase-flash --help` that every flag in `docs/quickstart.md` Path A and Path B (`--chip esp32s3`, `--before default-reset`, `--after hard-reset`, `write-flash --flash-mode dio --flash-freq 80m --flash-size 4MB`, `erase-flash`, and Path C `--after watchdog-reset`) is natively accepted by `esptool v5.2.0`.
 
@@ -191,14 +191,16 @@ Executing `docs/quickstart.md` literally against the actual CI `52178448469` dow
 
 1. **Schema mismatch in §3.0 item 3 (`flipper_fap.sha256`):** Individual unpacked S3 bundle `manifest.json` files contain `"flipper_fap": null`; the matched `.fap` SHA-256 and cross-artifact commit check live in top-level `candidate_manifest.json` (`provenance.all_artifacts_same_commit: true` and `flipper_fap[0].sha256`). Updated §3.0 item 3 to instruct inspecting both `manifest.json` and `candidate_manifest.json`.
 2. **Download layout & two-stage `SHA256SUMS.txt` (§3.0 items 1–2, 5):** Clarified that release downloads arrive as top-level versioned assets (`flippergotchi-v1.0.0-alpha.1.fap`, `flippergotchi-s3-*-v1.0.0-alpha.1.zip`, `candidate_manifest.json`, `sbom_rc1.spdx.json`, `THIRD_PARTY_NOTICES.md`, top-level `SHA256SUMS.txt`), that `SHA256SUMS.txt` is verified both at the downloads level and inside the unpacked S3 ZIP folder, and that `flippergotchi-v1.0.0-alpha.1.fap` is renamed to `/ext/apps/GPIO/flippergotchi.fap` on the Flipper SD card.
-3. **Standalone example ZIP path note (§4.6) & honest Path A verification status:** Clarified passing the unpacked `rc1_sample_session` directory from `flippergotchi-example-v1.0.0-alpha.1.zip` to `analysis/analyze_flippergotchi.py`, and updated the Path A verification banner to distinguish passed clean-host verification from pending physical blank-second-board flashing.
+3. **Standalone example ZIP path note (§4.6) & Path A verification status:** Clarified passing the unpacked `rc1_sample_session` directory from `flippergotchi-example-v1.0.0-alpha.1.zip` to `analysis/analyze_flippergotchi.py`, and updated the Path A verification banner to distinguish passed clean-host verification from pending physical blank-second-board flashing.
 
 ---
 
-## 9. Honest Boundary — What Remains Open for Full RC5 Closure
+<a name="9-honest-boundary--what-remains-open-for-full-rc5-closure"></a>
+
+## 9. Boundary — What Remains Open for Full RC5 Closure
 
 - **Passed in this rehearsal:** Clean-host onboarding without private maintainer files or initialized `vendor/` submodules; top-level and internal `SHA256SUMS.txt` verification via verbatim Quickstart PowerShell `Get-FileHash` (both `pwsh` and Windows PowerShell 5.1); `esptool image-info` + `gen_esp32part.py` binary/partition parity for both `public_unified` and `rx_only`; FAP ELF `.fapmeta` (`f7`, API `87.1`, `157,856 B`) and intrusive-exclusion audit; clean `git archive` verbatim example reproduction; Path C `--dry-run`; and zero-leak privacy audit.
-- **Honestly PENDING live hardware execution (NOT claimed closed here):**
+- **PENDING live hardware execution (NOT claimed closed here):**
   - Physical direct-USB `erase-flash` and `write-flash` (Path A) on a **blank second ESP32-S3 board** (or owner-approved erase of a recoverable board), followed by 4-wire Flipper harness bring-up and live `fgcap`/`UINFO`/`UTX_STATUS`/`UTX_POWER` identity check.
   - Physical direct-USB recovery and rollback (Path B) from a deliberately erased/faulted state back to the known-good image.
   - Independent Linux/macOS host onboarding verification (Windows host verified here).

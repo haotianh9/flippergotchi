@@ -121,7 +121,7 @@ After unplugging the ESP32-S3 PC USB cable (`COM9` CH343 contention cleared), **
 ### Cross-service no-reboot sequence (`session_339..345`) & 30 s soaks (`session_346..347`)
 
 - 7-step alternating sequence (`Beacon(ch6) → SDRSpec → SDRPwr → SDRIQ → Beacon(ch6) → APScan → SDRSpec`, 8 s each): **7/7 PASS**, `uart_dropped=0`, `parser_errors=0`, `SEQ:8..11` → `SEQ:12..15` contiguous across Wi-Fi/APScan/SDR transitions, `SDRIQ` CRC32 `b27540c7` OK.
-- **30 s `SDRSpec` soak (`session_346`):** `rx=2,436`, `drop=0`, `perr=0`, `qpk=178`, `SEQ:16..19` (4 frames; honest caveat: current Flipper `sdr_worker` runs a single 1000 ms `fgsdr spectrum 1000` shot per launch then idles until operator stop).
+- **30 s `SDRSpec` soak (`session_346`):** `rx=2,436`, `drop=0`, `perr=0`, `qpk=178`, `SEQ:16..19` (4 frames; caveat: current Flipper `sdr_worker` runs a single 1000 ms `fgsdr spectrum 1000` shot per launch then idles until operator stop).
 - **30 s `Beacon` (`--channel 6`) soak (`session_347`):** `rx=3,867`, `drop=0`, `perr=0`, `qpk=145`, `76` beacons parsed cleanly.
 
 ### E20 — Direct PC `COM9` vs Flipper `COM5` comparison (115200 baud)
