@@ -228,7 +228,7 @@ Use **owned or controlled radio test sources only**. Open **Apps → GPIO → Fl
 
 Before taking measurements, verify the running S3 firmware matches your checked `manifest.json` and `SHA256SUMS.txt` (via Flipper UI capability/status view or over direct/bridge `115200`-baud UART):
 
-- **`fgcap`** → expected response on Unified S3 (`fw=unified-rc1-1`):
+- **`fgcap`** → expected response on Unified S3 (`fw=unified-rc1-2`):
   - `public_unified`:
     ```text
     FGCAP API:2 CHIP:ESP32S3 PROFILE:public_unified SDR:1 BLE:1 LTE_RX:0 LAB_TX:1 TX_ARMED:0 GATT:1 WIFI_AP:1 ESPNOW:1 SDR_TX:0 FLAGS:CSI,SDR,BLE,WIFI_TX,BLE_ADV,BLE_GATT,WIFI_AP,ESPNOW
@@ -238,7 +238,7 @@ Before taking measurements, verify the running S3 firmware matches your checked 
     FGCAP API:2 CHIP:ESP32S3 PROFILE:rx_only SDR:1 BLE:1 LTE_RX:0 LAB_TX:0 TX_ARMED:0 GATT:0 WIFI_AP:0 ESPNOW:0 SDR_TX:0 FLAGS:CSI,SDR,BLE
     ```
   *(Note: `LTE_RX:0` explicitly means **no full cellular modem/attach stack**; clean-room passive LTE/NR sync & MIB selftests are separate offline/research tools.)*
-- **`UINFO`** → confirm `fw=unified-rc1-1`, `target=esp32s3`, `profile=public_unified` (`rx_only=0 lab_tx=1 sdr_tx=0 auto_tx=0 ble=1 gatt=1 wifi_ap=1 espnow=1`) OR `profile=rx_only` (`rx_only=1 lab_tx=0 sdr_tx=0 auto_tx=0`), and normal `boot_reason=POWERON` / `SW` / `WDT` (not `BROWNOUT` or `PANIC`).
+- **`UINFO`** → confirm `fw=unified-rc1-2`, `target=esp32s3`, `profile=public_unified` (`rx_only=0 lab_tx=1 sdr_tx=0 auto_tx=0 ble=1 gatt=1 wifi_ap=1 espnow=1`) OR `profile=rx_only` (`rx_only=1 lab_tx=0 sdr_tx=0 auto_tx=0`), and normal `boot_reason=POWERON` / `SW` / `WDT` (not `BROWNOUT` or `PANIC`).
 - **`UTX_STATUS`** → confirm **`armed=0`**, **`auto_arm=0`**, `scope=none`, `remaining_ms=0`, and `rf_owner=IDLE` (passive/disarmed at boot).
 - **`UTX_POWER`** → confirm conservative default nominal caps (`wifi_req_qdbm=8` / `2.0 dBm`, range `8..34`; `ble_req_dbm=-9` / `-9 dBm`, range `-12..0`; `sdr_calibrated=0`).
 - **Verify SDR TX exclusion:** `USDR_TX` on both `public_unified` and `rx_only` must fail closed with `ok=0 step=build_disabled stop_reason=build_disabled err=262`.
