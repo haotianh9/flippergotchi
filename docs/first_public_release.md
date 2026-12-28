@@ -1,10 +1,10 @@
 # First public release — S3 Unified RC1
 
-**Target:** `v1.0.0-alpha.1`, GitHub pre-release.
+**Status (2026-12-28):** [`v1.0.0-alpha.1`](https://github.com/haotianh9/flippergotchi/releases/tag/v1.0.0-alpha.1) published as a GitHub Pre-Release on the now-**`PUBLIC`** repository (`haotianh9/flippergotchi`).
 
-**Current plan (2026-12-28):** release the tested RC1-2 system using existing equipment. Keep MITNC and the existing repository. The owner has approved history cleanup. M26 `unified-rc1-2` passed the two strict 60-min endurance runs and the tested standard communications on exact [CI 52259810259](https://github.com/haotianh9/flippergotchi/actions/runs/52259810259) (`68c1bd6`); final M26 [CI 52300741124](https://github.com/haotianh9/flippergotchi/actions/runs/52300741124) (`2cb3d1e`) 6/6 green, 407 tests reported. The [M26 report](../experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md) retains all measurements and failures. The private draft contains eight assets. RC6 and RC7 remain open.
+**Release record and honest governance disclosure (2026-12-28):** The tested `unified-rc1-2` S3 firmware (`68c1bd6`, `0 B` S3 firmware/config diff to `v1.0.0-alpha.1`) and scoped `public_release` Flipper FAP (`152,812 B`, live verified at `ccde099` / [CI 52333375347](https://github.com/haotianh9/flippergotchi/actions/runs/52333375347)) are published with MITNC retained on rights-cleared original material. The [M26 report](../experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md) retains all measurements and failures. **Open post-public advisories:** The repository owner flipped `haotianh9/flippergotchi` to `PUBLIC` and authorized publishing `v1.0.0-alpha.1` *before* executing the live `git-filter-repo` history rewrite / Actions cleanup (Step 4, RC6) and *before* closing Gate G1/G2/FAP-G4 rights approval (Step 3, RC7). Rotate any historically exposed Wi-Fi credentials immediately ([publication_privacy.md](publication_privacy.md)); Step 3 and Step 4 remain explicitly open below.
 
-This is the release checklist. The [Radio OS roadmap](sdr_lte_integration_plan.md) covers longer-term research.
+This is the release checklist. The [Radio OS roadmap](sdr_lte_integration_plan.md) and [7-stage post-release development plan](sdr_lte_integration_plan.md#9-post-release-development-plan) govern ongoing work on `develop`.
 
 ## 1. Release promise and product scope
 
@@ -49,7 +49,7 @@ The current release baseline is the M26 CI pair (`68c1bd6`). The two 60-minute t
 
 - [x] Same-page bilingual README; the old Chinese file redirects to the Chinese section.
 - [x] Shared `AGENTS.md` and [.agents/skills/](../.agents/skills) guide all contributors; legacy `.workbuddy-ai/` skills and memory records are archived outside Git under ignored local `private/` storage (`0` tracked files).
-- [x] Set and verified the GitHub About description, homepage (`docs/quickstart.md`), and all eight topics via `gh repo edit` / `gh repo view` while keeping repository visibility `PRIVATE`. Hiding unused Packages and Deployments in the About sidebar remains a GitHub Web UI toggle. Firmware downloads use the private GitHub Release draft until publication.
+- [x] Set and verified the GitHub About description, homepage (`docs/quickstart.md`), and all eight topics via `gh repo edit` / `gh repo view`. Repository visibility is now `PUBLIC` (owner-flipped on 2026-12-28), and `v1.0.0-alpha.1` is published as a GitHub Pre-Release. Hiding unused Packages and Deployments in the About sidebar remains a GitHub Web UI toggle.
 
 ### Step 2 — Local hardware check
 
@@ -64,19 +64,20 @@ The current release baseline is the M26 CI pair (`68c1bd6`). The two 60-minute t
 - [ ] Obtain explicit owner approval for Gate G1 (FAP), Gate G2 (S3 `components/sdr_rx/*` and historical S2 `sdr_bridge` overlay), and FAP Gate G4 under [Scope A vs Scope B](mitnc_permissions_and_clearance_pack.md#5-proposed-minimum-public-release-scope-for-owner-approval). Keep uncleared material in the private local archive and out of any public source, reachable history, and binaries.
 - [x] Kept the nine optional pinned `vendor/` references uninitialized in clean CI with upstream attribution preserved ([vendor/README.md](../vendor/README.md)).
 
-### Step 4 — Final offline backup and history cleanup
+### Step 4 — Offline backup, urgent credential rotation, and owner history cleanup (OPEN POST-PUBLIC ADVISORY)
 
-- [ ] Rotate the exposed credentials. Freeze the final source and stop concurrent pushes.
-- [ ] Refresh final Git and local-originals backups at the frozen pre-rewrite commit (pre-merge `ede834f` `13,684`-file archive + clean-temp restore proof with `0` mismatches and Git bundle are verified; refresh once final commits freeze and archive existing draft assets outside Git).
+- [ ] **URGENT — Rotate the exposed Wi-Fi credentials immediately** (repository is now `PUBLIC` while pre-rewrite history including commit `c53df16ab5` remains reachable; see [publication_privacy.md](publication_privacy.md#4-credential-rotation-checklist-immediate-owner-action-required)). Freeze the final source and stop concurrent pushes before rewriting history.
+- [ ] Refresh final Git and local-originals backups at the frozen pre-rewrite commit (pre-merge `ede834f` `13,684`-file archive + clean-temp restore proof with `0` mismatches and `ccde099` Git bundle are verified; refresh once ready to rewrite).
 - [ ] Follow the [privacy runbook](publication_privacy.md) on a fresh disposable mirror of the exact final refs (the `ede834f` `git-filter-repo` dry-run confirmed `0` effective true-sensitive leaks and exact tree parity; repeat on the final frozen refs with any approved scope exclusions).
-- [ ] The owner performs the approved live history update after checking the exact old and new refs. Archive required evidence before clearing affected remote Actions/logs/artifacts/caches, issue histories and stale draft references. Re-clone the cleaned repository, restore ignored local data, and repeat the privacy scan.
+- [ ] The owner performs the approved live history update after checking the exact old and new refs. Archive required evidence before clearing affected remote Actions/logs/artifacts/caches, issue histories and stale release references, request GitHub Support unreachable-object purge, re-clone the cleaned repository, restore ignored local data, and repeat the privacy scan.
 
-### Step 5 — Rebuild and release
+### Step 5 — Publish `v1.0.0-alpha.1` and transition to `develop`
 
-- [ ] Build from the cleaned source; verify six CI jobs, exact artifact identities and changed-executable hardware evidence. Refresh the manifest, notices, SBOM, checksums and existing private draft against the cleaned source. Check the README, Quickstart and examples against the actual scope.
-- [ ] The owner approves the final source/binary scope, tag and visibility after the applicable gates pass. Publish the release as `v1.0.0-alpha.1` and verify downloaded assets.
+- [x] Built from clean-checkout 6-job CI on `master` (all 9 `vendor/` submodules uninitialized, `0 B` S3/FAP/LICENSE source diff vs hardware-verified `ccde099`, `17/17` CI `SHA256SUMS.txt` verified), refreshed `docs/sbom_rc1.spdx.json`, assembled the 8 allowlisted release assets (`7/7` `SHA256SUMS.txt`, `0` privacy leaks across unpacked files), and reconciled README, CHANGELOG, Quickstart, and examples with the actual `v1.0.0-alpha.1` scope.
+- [x] Created annotated tag `v1.0.0-alpha.1` on `master`, published GitHub Pre-Release `v1.0.0-alpha.1` (converted from staging draft `500097090`; `0` leftover drafts), independently verified downloaded assets (`7/7` SHA-256 + verbatim `examples/rc1_sample_session/` analyzer reproduction), and created `develop` from `v1.0.0-alpha.1`.
+- [ ] **Post-rewrite follow-up:** After the owner executes Step 3 (RC7) and Step 4 (RC6) live history sanitization, rebuild from the rewritten source and re-verify release assets/manifests against the cleaned history.
 
-The repository stays private while the distribution or privacy gate remains open. After the first release, create `develop` from the cleaned `master` and follow the [post-release development plan](sdr_lte_integration_plan.md#9-post-release-development-plan).
+Ongoing work proceeds on `develop` (branched from `v1.0.0-alpha.1`) under the [post-release development plan](sdr_lte_integration_plan.md#9-post-release-development-plan). Keep Step 3 and Step 4 tracked until closed by the owner.
 
 ## 4. Historical milestone evidence
 
@@ -106,32 +107,32 @@ The entries below record previous qualification snapshots. The active minimum ch
   - **Phases 2 & 4 live hardware:** Phase 2A `14/15` (`UFAULT_SELFTEST ok=1` all 7 sub-checks, real BLE Server PASS; host WinRT `ABORTED→STARTED` race fixed post-run); Phase 2B Wi-Fi STA **`10/10`** (`5/5` UDP + `5/5` TCP, `30/30` CRC32, `0` timeouts, `75,468 B` floor); Phase 2C BLE Server `9/10` (`27` W / `27` R / `27` N, `75,176 B` floor; Trial 10 S3 `ok=1`, host `bleak` scan miss; + `149/150` mixed); Phase 2D BLE Client `0/1` (`discovered=1, connected=1`, Win11 WinRT `auth_reject`); Phase 2E R7/R9 **`14/14`** + `11/11` CI-FAP (`idle_before=142,632 B`, `running_csipsum=39,432 B`, `idle_after=25,816 B`, `Deauth`/`SDRTx` fail-closed); Phase 4 live CI `rx_only` **`6/6`** + Flipper `LabStat` `PROFILE:rx_only LAB_TX:0` + verified `3/3` rollback to `public_unified` (`boot_id=802dfb84`).
 - **Historical M26 staging and then-open evidence (superseded by the minimum scope above):** Private draft pre-release refreshed to `68c1bd6` / CI `52259810259` (`8/8` assets) and offline RC6 backup bundle refreshed. Remaining gates before public publication: calibrated external RF power instrument (`sdr_calibrated=0`, TX-B), BLE Client encrypted round-trip on non-Win32 peripheral peer & dedicated `10/10` BLE Server repeat (`9/10` + `149/150` mixed achieved), SoftAP client (`sta_joined=0`) & 2nd ESP-NOW peer (TX-C/TX-D/TX-F), S2 `COM11` physical replug, physical blank-board USB install & recovery (RC5), owner-executed credential rotation + live history rewrite + GitHub log cleanup (RC6 `NO-GO`), and owner RC7 MITNC G1/G2/G4 clearance (`NO-GO`) + RC9 sign-off.
 
-## 5. Proposed release assets and version identity
+## 5. Published release assets and version identity (`v1.0.0-alpha.1`)
 
-- `flippergotchi-v1.0.0-alpha.1.fap`
-- `flippergotchi-s3-unified-v1.0.0-alpha.1.zip`: primary unified image, disarmed by default with qualified standard lab capabilities, matched bootloader/partitions, generated manifest, verified installation/recovery instructions and applicable notices.
-- Optional `flippergotchi-s3-rx-only-v1.0.0-alpha.1.zip`: only if a genuinely compile-time RX-only build is qualified; no routine switching required. Advanced experimental lab assets are separately reviewed and not a mandatory public download.
-- `flippergotchi-example-v1.0.0-alpha.1.zip`: synthetic or cleared controlled-source dataset, expected output and analysis instructions.
-- `SHA256SUMS.txt`, release notes and actual third-party notices/SBOM.
+- `flippergotchi-v1.0.0-alpha.1.fap` (`public_release` FAP, `152,812 B`, Target `f7`, SDK `1.4.3`, API `87.1`)
+- `flippergotchi-s3-unified-v1.0.0-alpha.1.zip`: primary `public_unified` image, disarmed by default with qualified standard lab capabilities, matched bootloader/partitions, generated `manifest.json`, `SHA256SUMS.txt`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
+- `flippergotchi-s3-rx-only-v1.0.0-alpha.1.zip`: optional compile-time RX-only image (`0` TX symbols), matched bootloader/partitions, `manifest.json`, `SHA256SUMS.txt`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
+- `flippergotchi-example-v1.0.0-alpha.1.zip`: 100% synthetic controlled-source dataset (`rc1_sample_session/`), expected output, and reproduction instructions.
+- `candidate_manifest.json`, `sbom_rc1.spdx.json`, `THIRD_PARTY_NOTICES.md`, and `SHA256SUMS.txt` (`7/7` verified).
 
-These names are proposed final public assets; the existing private draft is staged. Publish only items whose source/distribution rights and supported scope are established. Manifest records source commit, release/runtime version, SDK/toolchain, FAP target/API, board/flash/PSRAM, actual capabilities/profile, compiled TX vs boot authorization, supported nominal driver power-policy table and explicit lack of physical calibration, binary sizes/hashes/offsets and evidence references. Internal FAP version 1.0 and milestones R0–R10 are not public tags.
+Manifest records source commit, release/runtime version, SDK/toolchain, FAP target/API, board/flash/PSRAM, actual capabilities/profile, compiled TX vs boot authorization, supported nominal driver power-policy table and explicit lack of physical calibration, binary sizes/hashes/offsets, and evidence references. Internal FAP version 1.0 and milestones R0–R10 are not public tags.
 
 ## 6. Publication and license boundary
 
-**Decision: keep the current repository.** It remains private until all reachable history, refs, discussions, workflow logs/artifacts and contents are reviewed and sensitive material is removed. Archive originals outside Git, rewrite only after verified backup, re-audit and resolve remote caches/old refs. See [publication privacy review](publication_privacy.md). A new branch alone does not hide history.
+**Decision: keep the current repository.** On 2026-12-28 the owner changed `haotianh9/flippergotchi` to **`PUBLIC`** and published `v1.0.0-alpha.1` prior to live history rewriting. Archive originals outside Git, rotate any historically exposed credentials immediately, and execute the owner-only history rewrite, remote Actions/artifact cleanup, GitHub Support purge, and fresh-clone re-audit under [publication privacy review](publication_privacy.md). A new branch alone does not hide history.
 
-Current [LICENSE](../LICENSE) is a custom source-available license with an excluded-party clause, not an OSI-approved open-source license. The owner requested review and correction; the license is now explicitly scoped to rights-cleared original material. Preserve upstream licenses and resolve the SDR/FAP combined-distribution gates before release. Do not market the project as OSI open source under that license. See [OSI definition](https://opensource.org/osd), [GitHub visibility consequences](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility) and the [pinned-license and provenance inventory](../THIRD_PARTY_NOTICES.md).
+Current [LICENSE](../LICENSE) is a custom source-available license with an excluded-party clause, not an OSI-approved open-source license. The license is explicitly scoped to rights-cleared original material. Preserve upstream licenses and complete the open owner review of the SDR/FAP combined-distribution gates (G1/G2/FAP-G4) in [mitnc_permissions_and_clearance_pack.md](mitnc_permissions_and_clearance_pack.md). Do not market the project as OSI open source under that license. See [OSI definition](https://opensource.org/osd), [GitHub visibility consequences](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility) and the [pinned-license and provenance inventory](../THIRD_PARTY_NOTICES.md).
 
 ## 7. Go/no-go record
 
-| Record | Current status |
+| Record | Current status (2026-12-28) |
 | --- | --- |
-| RC1/RC2/RC3 baseline | M26 exact pair verified, pinned CI and both strict endurance runs passed |
-| RC4 nominal software policy and peer communication | Driver readback, Wi-Fi STA (`10/10`), and BLE server (`158/160` + post-fix `14/14` & `rf_stopped_confirmed=True` smoke) passed; external calibration deferred. `LabAP`, `GattCli`, and `LabESPNow` deferred and excluded fail-closed from `public_release` FAP (kept in `dev`). |
-| RC5 | Existing clean-host rehearsal, RX-only, and rollback pass; direct S3 USB absent on current harness, so 4-wire bridge workflow is documented and blank-board USB install stays marked unverified |
-| RC6 | Owner approved cleanup; `ede834f` local-originals archive/restore proof (`13,684` files, `0` mismatches), Git bundle, and `0`-leak disposable dry-run verified; credential rotation, final freeze, and owner-only live rewrite/remote cleanup pending |
-| RC7 | MITNC retained, no permission emails; G5 `CLEAR`, G4 original Python SPDX `141/141` (`100%`) complete, Scope A/B table recorded; G1/G2 & FAP G4 stay `NO-GO` pending owner scope approval |
-| RC8 | Bilingual same-page README, GitHub About, Quickstart, and examples reconciled with final `public_release` FAP scope |
-| RC9 | Private draft staged; final post-rewrite assets, tag and visibility pending owner approval |
+| RC1/RC2/RC3 baseline | PASS — M26 exact S3 pair (`68c1bd6`, `0 B` diff) + scoped FAP (`ccde099`) verified; pinned 6-job CI and both strict 60-min endurance runs passed |
+| RC4 nominal software policy and peer communication | PASS (scoped) — Driver readback, Wi-Fi STA (`10/10`), and BLE server (`158/160` + post-fix `14/14` & `rf_stopped_confirmed=True` smoke) passed; external calibration deferred. `LabAP`, `GattCli`, and `LabESPNow` deferred and excluded fail-closed from `public_release` FAP (kept in `dev`). |
+| RC5 | PASS (bridge path) — Existing clean-host rehearsal, RX-only, and rollback pass; direct S3 USB absent on current harness, so 4-wire bridge workflow is documented and blank-board USB install stays marked unverified |
+| RC6 | **OPEN POST-PUBLIC ADVISORY** — Current `HEAD` and all `v1.0.0-alpha.1` assets have `0` privacy/metadata leaks, and `ede834f`/`ccde099` backups + `0`-leak disposable dry-run are verified; **owner flipped repo to `PUBLIC` before live history rewrite — rotate exposed Wi-Fi credentials immediately** and execute owner-only history/remote cleanup |
+| RC7 | **OPEN POST-PUBLIC ADVISORY** — MITNC retained, no permission emails; G5 `CLEAR`, G4 original Python SPDX `141/141` (`100%`) complete, Scope A/B table recorded; owner clearance for G1/G2 & FAP G4 remains open |
+| RC8 | PASS — Bilingual same-page README, CHANGELOG, GitHub About, Quickstart, post-release roadmap, and synthetic examples reconciled with published `v1.0.0-alpha.1` scope |
+| RC9 | **PUBLISHED PRE-RELEASE (`v1.0.0-alpha.1`)** — Annotated tag pushed, GitHub Pre-Release published (draft `500097090` converted; `0` leftover drafts), `8/8` assets live-download verified (`7/7` SHA-256 + example repro), `develop` branched from `v1.0.0-alpha.1`; post-rewrite rebuild remains open pending Step 4 |
 
-No public release until the applicable technical, rights and privacy gates are satisfied. Preserve all private research and local originals.
+Preserve all private research and local originals strictly outside Git.

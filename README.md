@@ -6,15 +6,16 @@
 
 A portable radio research platform for Flipper Zero and ESP32-S3. It combines Wi-Fi, Bluetooth LE, SDR observations, and laboratory communications in one radio runtime.
 
-**Status:** RC1-2 hardware tests complete; first release in preparation.
+**Status:** [`v1.0.0-alpha.1` GitHub Pre-Release](https://github.com/haotianh9/flippergotchi/releases/tag/v1.0.0-alpha.1) published (public repository; ESP32-S3 `unified-rc1-2` + scoped `public_release` Flipper FAP). Ongoing integration moves to the `develop` branch under the [7-stage Post-Release Development Plan](docs/sdr_lte_integration_plan.md#9-post-release-development-plan).
 
 ## Start here
 
 | Task | Guide |
 | --- | --- |
+| Download `v1.0.0-alpha.1` pre-release | [Release `v1.0.0-alpha.1`](https://github.com/haotianh9/flippergotchi/releases/tag/v1.0.0-alpha.1) |
 | Install and use | [Quickstart](docs/quickstart.md) |
-| Download firmware when published | [Releases](https://github.com/haotianh9/flippergotchi/releases) |
-| Supported scope and limitations | [First public release](docs/first_public_release.md) |
+| Supported scope, limits, and governance | [First public release](docs/first_public_release.md) |
+| Post-release 7-stage roadmap & `develop` workflow | [Post-release development plan](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) |
 | Build or contribute | [Build](#build), [Contributing](CONTRIBUTING.md) |
 
 ## Features
@@ -33,11 +34,15 @@ The firmware starts in passive receive mode. Users can authorize Wi-Fi and BLE c
 
 You need a Flipper Zero, microSD card, ESP32-S3 board, UART wiring, and a computer. See [Quickstart](docs/quickstart.md) and the [hardware guide](docs/current_hardware_development_guide.md) for the tested setup and firmware installation.
 
-## Development evidence (2026-12-28)
+## Release evidence (`v1.0.0-alpha.1`, 2026-12-28)
 
-The M26 RC1-2 S3 firmware (`68c1bd6`, unchanged on hardware) completed two 60-minute tests from separate boots (passive 24/24; mixed 28/28), Wi-Fi STA 10/10, BLE server 158/160 real peer exchanges across standalone and mixed runs plus post-fix BLE server smoke verification (`14/14` suite pass and focused `rf_stopped_confirmed` silence check), and live RX-only 6/6 with verified rollback. The mixed test held a minimum free internal heap of 75,584 B with zero net leak and zero unintended resets. SoftAP client exchange (`LabAP`), BLE GATT client encryption (`GattCli`), and ESP-NOW (`LabESPNow`) are deferred and excluded fail-closed from the `public_release` Flipper FAP (retained in the `dev` FAP profile). Original Python files across `tools/`, `analysis/`, and `tests/` carry `100%` (`141/141`) `LicenseRef-MITNC-1.0` SPDX headers, and Gate G5 is `CLEAR`. See the [M26 report](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md) and [validation matrix](docs/flippergotchi_validation_matrix.md) for exact evidence and failures.
+The M26 RC1-2 ESP32-S3 firmware (`68c1bd6`, `0 B` S3 source/config diff to `v1.0.0-alpha.1`) passed two independent 60-minute runs from separate boots (passive `24/24`, `3,613.356 s`, `80,380 B` heap floor; mixed `--ble-peer` `28/28`, `3,609.633 s`, `75,584 B` heap floor, `0 B` net leak, `0` unintended resets), Wi-Fi STA `10/10` (`30/30` CRC32), BLE GATT server `158/160` real peer exchanges (`9/10` standalone + `149/150` mixed) plus post-fix `14/14` smoke and `rf_stopped_confirmed` silence verification, and live `rx_only` `6/6` with verified rollback. The scoped `public_release` Flipper FAP (`152,812 B`, `36` qualified actions) passed live `8/8` qualified actions and `5/5` fail-closed exclusions (`LabAP`, `GattCli`, `LabESPNow`, `Deauth`, `SDRTx`). SoftAP client exchange (`LabAP`), BLE GATT client (`GattCli`), and ESP-NOW (`LabESPNow`) are deferred to the `dev` FAP profile; `sdr_calibrated=0`, `LTE_RX:0`, and blank-board direct USB install remains unverified (4-wire Flipper bridge demonstrated).
 
-See the [release checklist](docs/first_public_release.md) for the remaining owner privacy and licensing gates toward `v1.0.0-alpha.1`.
+Original Python files across `tools/`, `analysis/`, and `tests/` carry `100%` (`141/141`) `LicenseRef-MITNC-1.0` SPDX headers and Gate G5 is `CLEAR`. See the [M26 report](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md), [validation matrix](docs/flippergotchi_validation_matrix.md), [release checklist](docs/first_public_release.md), and [publication privacy audit](docs/publication_privacy.md) for measured evidence, failures, and open post-public governance advisories (including owner history sanitization / credential rotation and RC7 G1/G2 clearance).
+
+## Post-release development and branching
+
+`master` tracks validated release tags (`v1.0.0-alpha.1`); active development integrates on `develop` (branched from `v1.0.0-alpha.1`) via short-lived `feature/*` branches under the same 6-job CI and privacy rules. The [7-stage Post-Release Development Plan](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) orders next work: Stage 1 (`alpha.2` standard communications), Stage 2 (`alpha.2` portable `3 × 30 min` Walk Survey integrity), Stage 3 (`alpha.3` shared 16k IQ & DSP), Stage 4 (`alpha.3–alpha.4` live LTE/NR Band 1/7 broadcast decoding), Stage 5 (`alpha.4` local Radio Observatory & Flipper Sub-GHz CC1101), Stage 6 (`beta.1` autonomous multi-protocol scheduling), and Stage 7 (conditional hardware extensions).
 
 ## Build
 
@@ -75,15 +80,16 @@ We acknowledge the Flipper SDK, ESP-IDF and the nine peer references: Flipper Ze
 
 FlipperGotchi 是面向 Flipper Zero 和 ESP32-S3 的便携式无线电研究平台。项目将 Wi-Fi、低功耗蓝牙（BLE）、SDR 观测及实验室通信整合到同一套无线电固件中。
 
-**当前状态：** RC1-2 实机测试完成，正在准备首发版本。
+**当前状态：** 已发布 [`v1.0.0-alpha.1` GitHub 预发布版](https://github.com/haotianh9/flippergotchi/releases/tag/v1.0.0-alpha.1)（公开仓库；ESP32-S3 `unified-rc1-2` 固件 + 范围受控的 `public_release` Flipper 应用）。后续集成在 `develop` 分支按 [7 阶段首发后开发计划](docs/sdr_lte_integration_plan.md#9-post-release-development-plan)推进。
 
 ### 快速开始
 
 | 需求 | 文档 |
 | --- | --- |
+| 下载 `v1.0.0-alpha.1` 预发布版 | [Release `v1.0.0-alpha.1`](https://github.com/haotianh9/flippergotchi/releases/tag/v1.0.0-alpha.1) |
 | 安装与使用 | [快速入门](docs/quickstart.md) |
-| 发行后下载固件 | [Releases](https://github.com/haotianh9/flippergotchi/releases) |
-| 首发功能范围与限制 | [首发计划](docs/first_public_release.md) |
+| 首发功能范围、限制与治理状态 | [首发计划](docs/first_public_release.md) |
+| 首发后 7 阶段路线图与 `develop` 分支流程 | [首发后开发计划](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) |
 | 构建和参与开发 | [构建](#构建)、[贡献指南](CONTRIBUTING.md) |
 
 ### 功能
@@ -102,11 +108,15 @@ FlipperGotchi 是面向 Flipper Zero 和 ESP32-S3 的便携式无线电研究平
 
 准备 Flipper Zero、microSD 卡、ESP32-S3 开发板、UART 接线和电脑。已测试的硬件及固件安装流程见[快速入门](docs/quickstart.md)和[硬件指南](docs/current_hardware_development_guide.md)。
 
-### 开发验证（2026-12-28）
+### 发布验证（`v1.0.0-alpha.1`，2026-12-28）
 
-RC1-2 的 S3 固件（`68c1bd6`，实机保持未改动）通过两次独立启动的 60 分钟测试（被动 24/24、混合 28/28）、Wi-Fi STA 10/10、BLE 服务端独立与混合实验合计 158/160 次真实通信及修复后冒烟验证（`14/14` 套件通过并确认停发静默），以及纯接收固件的 6 项测试和回滚验证。混合测试最低内部堆为 75,584 B，无净内存泄漏或非预期重启。SoftAP 客户端通信（`LabAP`）、BLE GATT 客户端加密（`GattCli`）和 ESP-NOW（`LabESPNow`）已延后并在 `public_release` Flipper 应用中默认拒绝（保留于 `dev` 应用配置）。`tools/`、`analysis/` 和 `tests/` 下全部原创 Python 文件已完成 `100%`（`141/141`）`LicenseRef-MITNC-1.0` SPDX 声明，Gate G5 为 `CLEAR`。具体实验及失败记录见 [M26 报告](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md)及[验证矩阵](docs/flippergotchi_validation_matrix.md)。
+M26 RC1-2 的 ESP32-S3 固件（`68c1bd6`，与 `v1.0.0-alpha.1` 之间 S3 源码与配置差异为 `0 B`）通过两次独立启动的 60 分钟实机测试（被动 `24/24`、`3,613.356 s`、最低内部堆 `80,380 B`；混合 `--ble-peer` `28/28`、`3,609.633 s`、最低内部堆 `75,584 B`，无净泄漏、无非预期重启）、Wi-Fi STA `10/10`（`30/30` CRC32）、BLE GATT 服务端合计 `158/160` 次真实通信（独立 `9/10` + 混合 `149/150`）及修复后 `14/14` 套件与停发静默验证，以及 `rx_only` `6/6` 与回滚验证。范围受控的 `public_release` Flipper 应用（`152,812 B`、`36` 项已验证动作）通过实机 `8/8` 已支持动作与 `5/5` 默认拒绝测试（`LabAP`、`GattCli`、`LabESPNow`、`Deauth`、`SDRTx`）。SoftAP 客户端通信（`LabAP`）、BLE GATT 客户端（`GattCli`）和 ESP-NOW（`LabESPNow`）延后并保留在 `dev` 应用配置中；`sdr_calibrated=0`、`LTE_RX:0`，空白板直连 USB 安装仍未独立实机验证（已验证四线 Flipper 桥接路径）。
 
-首发版本拟定为 `v1.0.0-alpha.1`，剩余的所有者隐私与许可证闸门见[首发计划](docs/first_public_release.md)。
+`tools/`、`analysis/` 和 `tests/` 下全部原创 Python 文件已完成 `100%`（`141/141`）`LicenseRef-MITNC-1.0` SPDX 声明，Gate G5 为 `CLEAR`。完整实验数据、失败记录及公开后待办治理项（包括所有者历史清理/凭据轮换与 RC7 G1/G2 权利确认）见 [M26 报告](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md)、[验证矩阵](docs/flippergotchi_validation_matrix.md)、[首发计划](docs/first_public_release.md)与[公开发布隐私审查](docs/publication_privacy.md)。
+
+### 首发后开发与分支流程
+
+`master` 保存已验证发布标签（`v1.0.0-alpha.1`），日常开发在从 `v1.0.0-alpha.1` 切出的 `develop` 分支及短期 `feature/*` 分支集成，并沿用相同的 6 项 CI 与隐私规则。[7 阶段首发后开发计划](docs/sdr_lte_integration_plan.md#9-post-release-development-plan)按序推进：阶段 1（`alpha.2` 标准通信补齐）、阶段 2（`alpha.2` 便携式 `3 × 30 min` Walk Survey 完整性）、阶段 3（`alpha.3` 16k IQ 与共享 DSP）、阶段 4（`alpha.3–alpha.4` Band 1/7 真实 LTE/NR 广播解码）、阶段 5（`alpha.4` 本地无线电观测站与 Flipper Sub-GHz CC1101）、阶段 6（`beta.1` 跨协议自主观测调度）以及阶段 7（按需硬件扩展）。
 
 ### 构建
 

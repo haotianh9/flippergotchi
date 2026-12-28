@@ -683,7 +683,7 @@ Start from the actual rights-cleared first public release. The version labels be
 | 6 | Autonomous cross-protocol observation and scientific comparison | beta.1 |
 | 7 | Conditional hardware extensions and advanced laboratory research | later |
 
-After the approved history cleanup and first release, create `develop` from the cleaned `master`. Keep `master` for validated releases, `develop` for integration, and short-lived `feature/*` branches for individual changes. Use the existing six-job CI, the common [AGENTS.md](../AGENTS.md) and [.agents/skills/](../.agents/skills) on all branches. Merge after relevant tests pass and preserve exact release tags. All remote branches will be public: keep private captures, credentials, unresolved third-party material and private agent state in protected local archives. A distribution problem in the first release remains a problem on a public development branch; use [RC7](mitnc_permissions_and_clearance_pack.md) before publishing affected code. Retain the MITNC license on rights-cleared original material. Use independent reference tools under their own terms.
+After `v1.0.0-alpha.1`, create `develop` from the `v1.0.0-alpha.1` release tag on `master`. Keep `master` for validated releases, `develop` for integration, and short-lived `feature/*` branches for individual changes. Use the existing six-job CI, the common [AGENTS.md](../AGENTS.md) and [.agents/skills/](../.agents/skills) on all branches. Merge after relevant tests pass and preserve exact release tags. All remote branches on `haotianh9/flippergotchi` are public: keep private captures, credentials, unresolved third-party material and private agent state in protected local archives. Open pre-rewrite history cleanup, immediate credential rotation, and [RC7](mitnc_permissions_and_clearance_pack.md) G1/G2 rights items tracked in [first_public_release.md](first_public_release.md) and [publication_privacy.md](publication_privacy.md) remain active governance requirements on public branches. Retain the MITNC license on rights-cleared original material and use independent reference tools under their own terms.
 
 Keep four evidence states in reports: implemented, synthetic/offline tested, hardware tested, and qualified for the supported release scope. A successful service start is distinct from a successful data exchange. An unavailable instrument or peer is a recorded constraint and does not prevent work on unrelated capabilities.
 
@@ -769,7 +769,11 @@ Acceptance for the first observatory milestone: reproducible local display of re
 
 Integrate accepted measurement tasks into the existing resource kernel and policy framework. Reuse `analysis/radio_os_scheduler.py`, `analysis/replay_scheduler.py`, [optimization specification](../AUTONOMOUS_AGENT_OPTIMIZATION.md), and the [Walk Survey experiment](walk_survey.md).
 
-Define a task by instrument, frequency, observation length and resource requirements. A policy chooses among feasible tasks with measured setup/capture/restore cost, valid coverage and uncertainty. Compare fixed sweep / round robin, EDF and the existing UCB policy before adding more advanced methods. Keep automatic observation receive-only; manual communication tasks use their separate explicit authorization.
+Parameterize each candidate receive-only observation task as $a = (m, f, B, \tau)$ — modality/instrument $m$, center frequency $f$, effective bandwidth $B$, and dwell duration $\tau$ — with measured resource cost and coverage. Over the feasible receive-only task set $\mathcal{A}_{\text{feas}}$, evaluate policies against the constrained expected information-rate objective
+
+$$J(a) = \frac{\mathbb{E}[\Delta I(a)]}{T_{\text{obs}}(a) + T_{\text{switch}}(a)}$$
+
+subject to hard RF-ownership, deadline, memory, and authorization constraints (hard constraints precede utility optimization). Compare fixed sweep / round robin, EDF and the existing UCB policy before adding more advanced methods. Keep automatic observation receive-only; manual communication tasks use their separate explicit authorization.
 
 1. Record decision inputs, available actions, selection reason, timing, outcome and missing observations in the common schema. The same trace should replay deterministically offline.
 2. Measure task cost and measurement quality from accepted stage 2–5 data. Model a missed or invalid observation separately from a valid quiet band. Compare policies on identical replay inputs before on-device tests.
@@ -793,14 +797,17 @@ The core plan uses the existing S3, S2 reference and Flipper. Reconsider additio
 
 Keep releases small and maintain the existing core. Update the bilingual README, Quickstart, validation matrix and affected learning lessons with actual results after each milestone. The [learning track](../learning/README.md) should connect RF sampling, IQ/FFT, frequency synchronization, public broadcast decoding, orbital predictions and autonomous measurement to the actual experiments. Place new code in existing firmware, tools and analysis owners; introduce a new module only when its responsibility and interface are clear.
 
-### 9.9 First work after the alpha tag
+### 9.9 First-round post-release task order
 
-Run these in order, with independent software tasks in parallel:
+Execute these eight priorities in order, running independent host/offline tasks in parallel while keeping `master` clean and integrating work through `develop`:
 
-1. Create `develop` from the cleaned first-release commit and verify the existing CI on that branch. Retain the released pair for recovery.
-2. Triage remaining core communication bugs and finish available-peer tests (stage 1).
-3. Reproduce the portable UART-loss condition and run the first complete manual-MARK Walk Survey (stage 2).
-4. Run the independent Space Observatory synthetic/demo baseline and document measured compatibility with our existing vector and IQ formats (stages 3–4).
-5. Implement and test the common IQ capture metadata and full-burst host path; measure actual USB/UART throughput before further decoder integration.
-6. Perform the first local passive LTE broadcast experiment. Use the result to decide the timing, frequency-error and signal-quality work.
-7. Update the current milestone evidence and release feature list. Keep the first-public-release checklist unchanged until its own gates close.
+| Priority | Stage / Track | Target | Deliverable and next action | Exit check |
+| ---: | --- | --- | --- | --- |
+| 1 | Release / CI | `develop` setup | Create `develop` from `v1.0.0-alpha.1`, verify 6-job CI on `develop`, and retain the released `alpha.1` binary pair for rollback | `develop` CI 6/6 green; rollback bundle checksums verified |
+| 2 | Governance (`RC6`/`RC7`) | Immediate (owner) | Rotate historically exposed Wi-Fi credentials immediately; execute owner-only history sanitization/remote cleanup and resolve G1/G2/FAP-G4 rights clearance ([publication_privacy.md](publication_privacy.md), [RC7 pack](mitnc_permissions_and_clearance_pack.md)) | Exposed passphrase rotated; history clean on fresh clone; owner scope signed off |
+| 3 | Stage 1 — Standard comms | `alpha.2` | Triage `alpha.1` bug reports; run real authenticated SoftAP (`LabAP`) and non-Win32 BLE Central (`GattCli`) peer exchanges | Reproducers + `>=10` recorded attempts per newly supported mode with CRC integrity and clean restore |
+| 4 | Stage 2 — Walk Survey | `alpha.2` | Reproduce the historical portable UART-loss condition deterministically, bound SD/export resilience, and execute `3 × 30 min` independent manual-MARK Walk Survey runs | `3` complete portable runs, zero unexplained drops, verified export checksums, zero unintended resets |
+| 5 | Stages 3–4 — Reference baseline | `alpha.3` | Run [ESP32 Space Observatory `98ee134`](https://github.com/Keven-Crick/esp32-space-observatory/tree/98ee134872ca3ba3571f590fac893993c30dae36) in a separate gitignored checkout (GPLv3 preserved) on its synthetic fixtures and document format compatibility with `analysis/lte_pss_vectors.py` and `analysis/cell_nr_vectors.py` | Independent synthetic decode comparison recorded; zero GPL code copied into MITNC files |
+| 6 | Stage 3 — 16k IQ & DSP | `alpha.3` | Implement common IQ metadata and bounded `16,380`-sample host capture over CH343 `1 Mbaud` (or native USB if exposed); measure real goodput and capture duty cycle | `100` repeated CRC-checked captures, measured heap `>=60,000 B`, clean RF restoration |
+| 7 | Stage 4 — Live LTE/NR RX | `alpha.3–alpha.4` | Run the first passive European Band 1 / Band 7 LTE broadcast captures on the existing S3, measure board-specific LO frequency error, and close the RF-to-MIB/SIB1 gap | Repeatable live PSS/SSS and CRC-valid MIB decodes with recorded board LO error and gap metadata |
+| 8 | Stage 5 & docs sync | `alpha.4` & ongoing | Build the loopback-only local Radio Observatory viewer, evaluate bounded Flipper Sub-GHz CC1101 RX on an owned reference signal, and sync `learning/` lessons, validation matrix, and bilingual `README.md` after each milestone | Reproducible local viewer (`synthetic`/`replay`/`live` labeled), CC1101 reference log, docs and lessons in sync |
