@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Aggregate randomised multi-location A/B manifests into a comparison report.
 
 Reads one or more ``ab_<ts>_<location>`` bundles produced by

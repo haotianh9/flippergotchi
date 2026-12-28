@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Convert a raw 802.11 pcap (FlipperGotchi / Marauder captures) to hashcat mode 22000.
 
 This removes the hcxtools dependency for the Lesson 21 audit: the FlipperGotchi

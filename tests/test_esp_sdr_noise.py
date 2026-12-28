@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline tests for the import-safe ESP-SDR relative noise/SNR analysis."""
 from __future__ import annotations
 

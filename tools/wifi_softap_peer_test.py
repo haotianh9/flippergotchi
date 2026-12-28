@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Independent host Wi-Fi SoftAP/STA bidirectional socket peer driver (TX-C).
 
 LicenseRef-MITNC-1.0, 100% stdlib. Never logs SSIDs, passphrases, or peer MACs.

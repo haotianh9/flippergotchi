@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Regenerate the synthetic, credential-free minimal evidence fixture.
 
 The fixture exists so a fresh clone can run analysis tools and manifest checks

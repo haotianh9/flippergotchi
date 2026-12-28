@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Run paired S2 and S3 CAP16 sweeps (E15, E12, E13, E21) plus S2 native-USB 60 s SPEC E21.
 
 Read-only captures over each board's current transport (S2 native USB CDC,

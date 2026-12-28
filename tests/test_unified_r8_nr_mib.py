@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline contract, parity, and safety-guard tests for embedded 5G NR Polar PBCH/MIB."""
 
 from __future__ import annotations

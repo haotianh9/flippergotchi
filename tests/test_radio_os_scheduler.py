@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for the R9 passive sensing scheduler simulator."""
 
 from __future__ import annotations

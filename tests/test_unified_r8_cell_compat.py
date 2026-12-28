@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline contract and safety-guard tests for fgcell / CELL_SUM / CELL_SELFTEST (r8-3)."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Dependency-free definitions for FlipperGotchi framed file export."""
 
 from __future__ import annotations

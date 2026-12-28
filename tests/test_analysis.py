@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Small dependency-free regression tests for the host-side analysis tools.
 
 CI runs these with ``python -m unittest discover -s tests -p 'test_*.py'``.

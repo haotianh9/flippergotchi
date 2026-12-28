@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Shadow evaluation of the marginal-value stop rule on Walk Survey logs (P3).
 
 This tool never changes firmware behaviour. It replays candidate `(floor, streak)`

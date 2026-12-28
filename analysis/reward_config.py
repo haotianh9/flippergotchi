@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Single Python-side source of truth for scheduler reward constants.
 
 The C firmware remains authoritative; `tools/check_reward_parity.py` verifies

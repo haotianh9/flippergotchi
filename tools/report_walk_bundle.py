@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Build one honest offline review report for an operator-selected Walk bundle.
 
 The command deliberately composes the existing tools instead of inventing a

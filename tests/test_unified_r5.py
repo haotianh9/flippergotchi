@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit & contract tests for R5a CSI, R5b BLE observer guard, and R6/R7 cell_abi."""
 
 from __future__ import annotations

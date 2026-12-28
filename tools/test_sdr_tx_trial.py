@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Host runner, two-board RF verifier, and transcript grader for S3 SDR DAC TX.
 
 LicenseRef-MITNC-1.0, stdlib-only (``pyserial`` imported lazily only for live

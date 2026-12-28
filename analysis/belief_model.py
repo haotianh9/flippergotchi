@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Reference model for the agent belief state.
 
 Mirrors `firmware/flipper_app/services/agent_belief.c` exactly, including its

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Listen to the FlipperGotchi host USB NDJSON stream."""
 
 from __future__ import annotations

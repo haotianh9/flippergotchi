@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Generate the paired S2/S3 figure set and summary report from sanitized manifests.
 
 Reproducible and dependency-free. Reads the committed paired S2/S3 rf-bench-v1

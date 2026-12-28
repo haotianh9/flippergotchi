@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Simple LAN receiver for FlipperGotchi Router Speed Test.
 
 Runs a UDP sink and an optional TCP sink on the local host so the ESP32

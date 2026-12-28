@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Calibrate the optional low-marginal-value stop rule from retained runs.
 
 The firmware stop rule is *disabled by default* (``AUTO_MARGINAL_FLOOR_X100=0``).

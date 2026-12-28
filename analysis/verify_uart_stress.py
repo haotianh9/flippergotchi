@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Verify a synthetic ESP32→Flipper UART stress capture (Issue #1 P0).
 
 The ESP32 sketch in ``firmware/esp32_firmware/uart_stress`` emits numbered,

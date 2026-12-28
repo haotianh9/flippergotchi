@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Create an ESP Flasher bundle for FlipperGotchi v0.8."""
 
 from __future__ import annotations

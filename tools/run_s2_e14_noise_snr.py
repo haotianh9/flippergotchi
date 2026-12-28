@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Run S2 E14 (relative noise floor and SNR) on a live ESP-SDR board.
 
 Read-only spectrum captures over native USB CDC; no flash write. Drives the

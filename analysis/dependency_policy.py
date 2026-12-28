@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """On-demand dependency checks with explicit, reportable degradation.
 
 Optional tools must never make an offline analysis fail at startup. Each tool

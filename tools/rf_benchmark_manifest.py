@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Shared manifest schema for the S2/S3 RF characterization campaign.
 
 One JSON manifest per run. Manifests are sanitized: they keep configuration,

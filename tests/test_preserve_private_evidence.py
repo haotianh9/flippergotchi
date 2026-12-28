@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Synthetic repository only: no access to real evidence or remote services."""
 import importlib.util
 from pathlib import Path

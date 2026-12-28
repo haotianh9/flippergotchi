@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Check tracked Markdown inline links and known stale path literals.
 
 Run from anywhere: ``python tools/check_doc_links.py``. The check is deliberately

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for analysis/r9_hardware_replay.py."""
 
 from __future__ import annotations

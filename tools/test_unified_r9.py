@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Host driver and offline transcript grader for FlipperGotchi Radio OS R9.
 
 LicenseRef-MITNC-1.0, stdlib-only (pyserial imported lazily only for ``--port``).

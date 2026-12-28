@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Clean-room 3GPP TS 36.212 / TS 36.211 LTE PBCH/MIB golden vectors.
 
 LicenseRef-MITNC-1.0, stdlib-only Python. No radio I/O, no third-party

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Safe, non-destructive workspace hygiene reporter and cleaner.
 
 LicenseRef-MITNC-1.0, stdlib-only.

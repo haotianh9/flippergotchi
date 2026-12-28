@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Write data-driven LaTeX fragments for the FlipperGotchi report."""
 
 from __future__ import annotations

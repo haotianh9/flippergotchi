@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Read-only privacy triage. No matched values are printed or stored.
 
 Run in a private full clone. The optional JSON is for private local review.

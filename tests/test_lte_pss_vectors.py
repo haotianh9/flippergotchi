@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline tests for the clean-room 3GPP TS 36.211 LTE PSS vector suite."""
 
 from __future__ import annotations

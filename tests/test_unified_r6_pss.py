@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline parity & contract tests for R6 clean-room LTE PSS component (cell_pss)."""
 
 from __future__ import annotations

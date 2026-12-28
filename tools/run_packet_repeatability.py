@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Run repeated Packet Sniffer experiments and collect a grouped Lesson 19 bundle."""
 
 from __future__ import annotations

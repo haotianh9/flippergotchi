@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for tools/package_rc1_release.py and RC2 build/CI invariants."""
 
 from __future__ import annotations

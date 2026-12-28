@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for analysis/analyze_r9_ondevice_ab.py."""
 
 from __future__ import annotations

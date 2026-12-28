@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for tools/run_r8_soak.py (no serial hardware)."""
 
 from __future__ import annotations

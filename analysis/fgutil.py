@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Shared helpers for the FlipperGotchi host-side analysis scripts.
 
 The PCAP reader, 802.11 frame helpers, JSONL I/O and window-record parser below

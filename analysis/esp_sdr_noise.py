@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Dependency-free relative noise / SNR statistics for ESP-SDR spectrum captures.
 
 Computes uncalibrated relative noise floor and signal-to-noise contrast from

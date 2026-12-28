@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Verify analysis/reward_config.py still matches the shipped C scheduler."""
 
 from __future__ import annotations

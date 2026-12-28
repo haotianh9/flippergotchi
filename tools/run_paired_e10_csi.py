@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Run concurrent paired S2/S3 E10 passive CSI + E05/E07 RSSI measurements.
 
 Both boards run passive Wi-Fi `rf_benchmark` with CSI enabled (`RBCAPS ... CSI:1`)

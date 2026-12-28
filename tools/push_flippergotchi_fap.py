@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Push the latest FlipperGotchi .fap onto Flipper storage over USB."""
 
 from __future__ import annotations

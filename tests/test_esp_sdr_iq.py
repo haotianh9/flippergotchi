@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline tests for the dependency-free ESP-SDR IQ-burst spectrum analysis."""
 from __future__ import annotations
 

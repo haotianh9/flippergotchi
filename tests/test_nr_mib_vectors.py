@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline tests for clean-room TS 38.212 / TS 38.211 5G NR PBCH/MIB Polar vectors."""
 
 from __future__ import annotations

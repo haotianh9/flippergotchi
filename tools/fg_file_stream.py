@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Framed SD file export over the Flipper Gotchi host-stream CDC port.
 
 The Flipper app supports a launch token ``stream=<device-path>``. In that mode

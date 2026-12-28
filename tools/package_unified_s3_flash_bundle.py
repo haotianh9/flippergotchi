@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Package Flipper Zero ESP Flasher bundles for ESP32-S3 unified images.
 
 Stages Flipper ESP Flasher bundles under ``release/esp_flasher/`` (never flashes):

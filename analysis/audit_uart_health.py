@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Audit retained A/B outcomes for UART-drop attribution.
 
 This tool uses only committed manifests and locally retained outcome records.

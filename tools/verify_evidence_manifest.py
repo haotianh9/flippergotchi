@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Verify a run_info.json manifest and its artifact checksums.
 
 A fresh GitHub clone contains no JSONL/PCAP/CSV hardware captures (they are

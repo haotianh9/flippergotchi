@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Minimal PC-side probe client for ESP-SDR firmware (Phase 1 of the SDR plan).
 
 Speaks the upstream line-based protocol (docs/protocol.md in ESPARGOS/esp-sdr)

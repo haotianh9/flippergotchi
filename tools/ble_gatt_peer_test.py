@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Independent host BLE Central/GATT peer verification driver for FlipperGotchi RC1-1.
 
 LicenseRef-MITNC-1.0. Stdlib-only for offline/mock operation; imports ``bleak``

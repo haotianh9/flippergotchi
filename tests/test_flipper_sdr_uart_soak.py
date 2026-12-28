@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline tests for the sanitized SDR soak summary."""
 from __future__ import annotations
 

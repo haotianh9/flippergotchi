@@ -72,6 +72,7 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
     def test_real_repo_is_100_percent_inventoried_and_honestly_no_go(self):
         report = prov.audit_source_provenance(ROOT)
         self.assertEqual(report["uninventoried_count"], 0, f"uninventoried: {report['uninventoried_files']}")
+        self.assertEqual(report["spdx_malformed_total"], 0, f"malformed: {report['spdx_malformed_files']}")
         self.assertEqual(report["spdx_unexpected_total"], 0, f"unexpected: {report['spdx_unexpected_files']}")
         self.assertEqual(report["missing_required_docs"], [])
         self.assertEqual(report["undocumented_vendor_gitlinks"], [])
@@ -83,31 +84,60 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         self.assertFalse(report["flipper_app_license_present"])
         self.assertEqual(report["sdr_rx_files_count"], 6)
 
+        # Gate G4 original Python SPDX coverage: 100% in tools/ & analysis/, and all
+        # non-FAP-scope-gate tests/ Python files (tests/test_fap_release_admission.py optional).
+        py_summary = report["python_spdx_summary"]
+        py_dirs = py_summary["directories"]
+        self.assertEqual(py_dirs["tools"]["missing"], 0, f"tools missing: {py_dirs['tools']['missing_files']}")
+        self.assertEqual(py_dirs["tools"]["malformed"], 0)
+        self.assertEqual(py_dirs["tools"]["valid"], py_dirs["tools"]["total"])
+        self.assertGreaterEqual(py_dirs["tools"]["total"], 58)
+
+        self.assertEqual(
+            py_dirs["analysis"]["missing"],
+            0,
+            f"analysis missing: {py_dirs['analysis']['missing_files']}",
+        )
+        self.assertEqual(py_dirs["analysis"]["malformed"], 0)
+        self.assertEqual(py_dirs["analysis"]["valid"], py_dirs["analysis"]["total"])
+        self.assertGreaterEqual(py_dirs["analysis"]["total"], 37)
+
+        self.assertEqual(py_dirs["tests"]["malformed"], 0)
+        self.assertLessEqual(
+            set(py_dirs["tests"]["missing_files"]),
+            {"tests/test_fap_release_admission.py"},
+        )
+        self.assertGreaterEqual(py_dirs["tests"]["valid"], 45)
+        self.assertEqual(py_summary["malformed_py_files"], 0)
+
         # RC7 must honestly stay NO-GO until owner resolves G1/G2/G4 clearance.
         self.assertEqual(report["rc7_status"], "NO-GO")
         open_gate_ids = {g["gate"] for g in report["open_gates"]}
         self.assertEqual(open_gate_ids, {"G1", "G2", "G4"})
 
-        # Gate G5 AST scan reports CLEAR once 0 in-process flipper imports remain,
-        # or ADVISORY while any remain (compatible before and after G5 decoupling merges).
-        self.assertIn(report["gate_g5_status"], ("CLEAR", "ADVISORY"))
-        self.assertGreater(report["gate_g5_scanned_files_count"], 50)
-        if report["gate_g5_inprocess_flipper_count"] == 0:
-            self.assertEqual(report["gate_g5_status"], "CLEAR")
-            self.assertEqual(report["gate_g5_inprocess_flipper_files"], [])
-            self.assertEqual(report["gate_g5_inprocess_flipper_imports"], [])
-            self.assertEqual(prov.evaluate_exit_code(report, fail_on_g5_advisory=True), 0)
-        else:
-            self.assertEqual(report["gate_g5_status"], "ADVISORY")
-            self.assertEqual(
-                len(report["gate_g5_inprocess_flipper_files"]),
-                report["gate_g5_inprocess_flipper_count"],
-            )
-            self.assertGreaterEqual(
-                len(report["gate_g5_inprocess_flipper_imports"]),
-                report["gate_g5_inprocess_flipper_count"],
-            )
-            self.assertEqual(prov.evaluate_exit_code(report, fail_on_g5_advisory=True), 1)
+        # Gate G5 AST scan must be strictly CLEAR (0 in-process flipper imports).
+        self.assertEqual(report["gate_g5_status"], "CLEAR")
+        self.assertEqual(report["gate_g5_inprocess_flipper_count"], 0)
+        self.assertEqual(report["gate_g5_inprocess_flipper_files"], [])
+        self.assertEqual(report["gate_g5_inprocess_flipper_imports"], [])
+        self.assertGreaterEqual(report["gate_g5_scanned_files_count"], 95)
+        self.assertEqual(prov.evaluate_exit_code(report, fail_on_g5_advisory=True), 0)
+
+        # Advisory boundaries explicitly inventory G5, S2 ESP-SDR overlay, and S2 Marauder.
+        advisories = {a["id"]: a for a in report["advisory_boundaries"]}
+        self.assertEqual(advisories["G5_inprocess_flipper_rpc"]["status"], "CLEAR")
+        self.assertEqual(advisories["esp_sdr_bridge_overlay"]["status"], "ADVISORY")
+        self.assertEqual(advisories["esp_sdr_bridge_overlay"]["files_count"], 3)
+        self.assertIn(
+            "firmware/esp32_firmware/sdr_bridge/flipper_bridge.h",
+            advisories["esp_sdr_bridge_overlay"]["files"],
+        )
+        self.assertIn(
+            "firmware/esp32_firmware/sdr_bridge/apply_overlay.py",
+            advisories["esp_sdr_bridge_overlay"]["files"],
+        )
+        self.assertEqual(advisories["s2_marauder_external_fork"]["status"], "CLEAR")
+        self.assertEqual(advisories["s2_marauder_external_fork"]["files_count"], 0)
 
         # Default exit code passes inventory/unexpected checks; strict flags fail honestly.
         self.assertEqual(prov.evaluate_exit_code(report), 0)
@@ -127,8 +157,32 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         payload = json.loads(buf.getvalue())
         self.assertEqual(payload["rc7_status"], "NO-GO")
         self.assertEqual(payload["uninventoried_count"], 0)
+        self.assertEqual(payload["spdx_malformed_total"], 0)
+        self.assertEqual(payload["spdx_unexpected_total"], 0)
         self.assertEqual(payload["flipper_app_ch_count"], 50)
-        self.assertIn(payload["gate_g5_status"], ("CLEAR", "ADVISORY"))
+        self.assertEqual(payload["gate_g5_status"], "CLEAR")
+        self.assertEqual(payload["python_spdx_summary"]["directories"]["tools"]["missing"], 0)
+        self.assertEqual(payload["python_spdx_summary"]["directories"]["analysis"]["missing"], 0)
+
+    def test_write_router_speed_test_config_cleaned_and_cli_works(self):
+        script = ROOT / "tools" / "write_router_speed_test_config.py"
+        spdx, malformed = prov.extract_spdx_header(script)
+        self.assertEqual(spdx, "LicenseRef-MITNC-1.0")
+        self.assertIsNone(malformed)
+        text = script.read_text(encoding="utf-8")
+        self.assertNotIn("UFBT_SCRIPTS", text)
+        self.assertNotIn(".ufbt", text)
+
+        proc = subprocess.run(
+            [sys.executable, "-B", str(script), "--help"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--target-ip", proc.stdout)
+        self.assertIn("--clear", proc.stdout)
 
 
 class TestSourceProvenanceSyntheticRepos(unittest.TestCase):
@@ -281,6 +335,22 @@ class TestSourceProvenanceSyntheticRepos(unittest.TestCase):
             self.assertEqual(report["vendor_gitlinks_count"], 1)
             self.assertEqual(len(report["undocumented_vendor_gitlinks"]), 1)
             self.assertEqual(report["undocumented_vendor_gitlinks"][0]["path"], "vendor/unlisted-lib")
+            self.assertEqual(prov.evaluate_exit_code(report), 1)
+
+    def test_flags_tracked_s2_marauder_file_as_uninventoried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_minimal_repo(Path(tmp))
+            marauder_dir = repo / "firmware" / "esp32_firmware" / "ESP32Marauder"
+            marauder_dir.mkdir(parents=True)
+            (marauder_dir / "configs.h").write_text("// legacy s2 marauder\n", encoding="utf-8")
+            _git(repo, "add", "firmware/esp32_firmware/ESP32Marauder/configs.h")
+            report = prov.audit_source_provenance(repo)
+            self.assertEqual(report["uninventoried_count"], 1)
+            self.assertIn(
+                "firmware/esp32_firmware/ESP32Marauder/configs.h",
+                report["uninventoried_files"],
+            )
+            self.assertEqual(report["rc7_status"], "NO-GO")
             self.assertEqual(prov.evaluate_exit_code(report), 1)
 
     def test_cli_writes_json_report_to_out_file(self):

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for tools/flash_s3_via_flipper.py and push_unified_s3_to_flipper.py."""
 
 from __future__ import annotations
