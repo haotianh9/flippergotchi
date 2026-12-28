@@ -15,6 +15,14 @@ if(always_tx)
   message(FATAL_ERROR "no_tx: always-forbidden TX symbol(s) linked:${always_tx}")
 endif()
 
+# Always required across ALL profiles (RC1-2 TWDT + rf_uncertain lockout + fault selftest).
+foreach(req_all fg_wdt_subscribe_self fg_fault_mark_rf_uncertain fg_fault_selftest)
+  string(REGEX MATCH " [Tt] ${req_all}\n" has_req "${syms}")
+  if(NOT has_req)
+    message(FATAL_ERROR "no_tx: image missing mandatory RC1-2 reliability symbol ${req_all}")
+  endif()
+endforeach()
+
 if(NOT FG_LAB_TX)
   string(REGEX MATCHALL " [TtWw] (esp_wifi_connect|esp_now_init|esp_now_send|ble_gap_adv_start|ble_gap_connect|ble_gatts_add_svcs|esp_netif_create_default_wifi_ap|force_tx_gain|rom_pbus_xpd_tx_on|sdr_tx_run)\n" field_tx "${syms}")
   if(field_tx)

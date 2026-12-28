@@ -42,10 +42,11 @@
 #include "fg_lte_pss.h"
 #include "fg_nr_sync.h"
 #include "fg_phy_abi.h"
+#include "fg_fault_diag.h"
 #include "fg_tx_gate.h"
 #include "fg_tx_power.h"
 
-#define FW_VERSION "unified-rc1-1"
+#define FW_VERSION "unified-rc1-2"
 #include "flipper_compat.h"
 #include "obs.h"
 #include "radio_hal.h"
@@ -85,6 +86,7 @@ static void uart_write_str(const char *s, void *ctx)
 static bool uart_poll_stop(void *ctx)
 {
     (void)ctx;
+    fg_wdt_feed();
     uint8_t ch = 0;
     while (uart_read_bytes(CONSOLE_UART, &ch, 1, 0) > 0) {
         if (ch == '\r') {
@@ -121,6 +123,7 @@ static bool uart_poll_stop(void *ctx)
 static bool uart_poll_tx_cancel(void *ctx, const char **reason_out)
 {
     (void)ctx;
+    fg_wdt_feed();
     uint8_t ch = 0;
     while (uart_read_bytes(CONSOLE_UART, &ch, 1, 0) > 0) {
         if (ch == '\r') {
@@ -173,7 +176,7 @@ static const char *current_rf_owner_name(void)
 
 static void replyf(const char *fmt, ...)
 {
-    char buf[512];
+    char buf[640];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -295,6 +298,33 @@ static const char *profile_name(void)
     return "rx_only";
 }
 
+static esp_err_t run_sdr_rx_guarded(uint32_t freq_mhz, uint32_t samples, uint32_t rate_msps,
+                                    int32_t gain_code, sdr_rx_result_t *out)
+{
+    fg_wdt_feed();
+    if (fg_fault_is_rf_uncertain()) {
+        if (out != NULL) {
+            memset(out, 0, sizeof(*out));
+            out->freq_mhz = freq_mhz;
+            out->samples = samples;
+            out->rate_msps = rate_msps;
+            out->gain_manual = (gain_code >= 0);
+            out->gain_code = gain_code;
+            out->guard = radio_hal_check_guard(true);
+            out->step = "rf_uncertain";
+            out->err = ESP_ERR_INVALID_STATE;
+            out->ok = false;
+        }
+        return ESP_ERR_INVALID_STATE;
+    }
+    fg_fault_set_stage(FG_SVC_SDR_RX, FG_STAGE_SDR_RUN, 0U,
+                       (uint8_t)RADIO_OWNER_SDR_RX, fg_tx_gate_is_armed());
+    esp_err_t err = sdr_rx_run(freq_mhz, samples, rate_msps, gain_code, out);
+    fg_fault_set_idle();
+    fg_wdt_feed();
+    return err;
+}
+
 static void cmd_uinfo(void)
 {
     bool lab_tx = fg_tx_gate_is_build_enabled();
@@ -302,16 +332,24 @@ static void cmd_uinfo(void)
     bool auto_tx = fg_tx_gate_is_auto_arm_enabled();
     bool ble_en = ble_rx_is_enabled();
     bool gatt_en = ble_gatt_is_enabled();
+    fg_fault_diag_status_t diag;
+    fg_fault_get_status(&diag);
     replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d"
            " ble=%d gatt=%d wifi_ap=%d espnow=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
-           " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64 "\n",
+           " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64
+           " stage=%s rf_uncertain=%d teardown_faults=%" PRIu32
+           " prev_fault_svc=%s prev_fault_stage=%s prev_fault_uptime_ms=%" PRIu32
+           " prev_fault_lease=%" PRIu32 "\n",
            profile_name(),
            esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
            sdr_tx ? 1 : 0, auto_tx ? 1 : 0,
            ble_en ? 1 : 0, gatt_en ? 1 : 0, lab_tx ? 1 : 0, lab_tx ? 1 : 0,
            (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
-           reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000);
+           reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000,
+           diag.stage, diag.rf_uncertain ? 1 : 0, diag.teardown_faults,
+           diag.prev_fault_svc, diag.prev_fault_stage,
+           diag.prev_fault_uptime_ms, diag.prev_fault_lease);
 }
 
 static void cmd_fgcap(void)
@@ -355,20 +393,29 @@ static void cmd_ustatus(void)
     radio_hal_get_status(&st);
     fg_tx_gate_status_t tx;
     fg_tx_gate_get_status(&tx);
+    fg_fault_diag_status_t diag;
+    fg_fault_get_status(&diag);
+    uint32_t total_faults = st.fault_count + diag.extra_fault_count;
     replyf("USTATUS owner=%s lease_id=%" PRIu32 " total_leases=%" PRIu32
            " wifi_leases=%" PRIu32 " sdr_leases=%" PRIu32 " ble_leases=%" PRIu32
            " overlap_rejects=%" PRIu32 " fault_count=%" PRIu32 " cleanup_count=%" PRIu32
            " last_release_ms=%" PRId64
            " guard_ok=%d guard_b0=%d guard_b1=%d guard_b2=%d uptime_ms=%" PRId64
-           " tx_armed=%d tx_scope=%s uart_overflows=%" PRIu32 "\n",
+           " tx_armed=%d tx_scope=%s uart_overflows=%" PRIu32
+           " stage=%s rf_uncertain=%d teardown_faults=%" PRIu32
+           " prev_fault_svc=%s prev_fault_stage=%s prev_fault_uptime_ms=%" PRIu32
+           " prev_fault_lease=%" PRIu32 "\n",
            radio_hal_owner_name(st.owner), st.lease_id, st.total_leases,
            st.wifi_leases, st.sdr_leases, st.ble_leases,
-           st.overlap_rejects, st.fault_count, st.cleanup_count,
+           st.overlap_rejects, total_faults, st.cleanup_count,
            st.last_release_ms,
            st.guard.all_ok ? 1 : 0, st.guard.bank0_ok ? 1 : 0,
            st.guard.bank1_ok ? 1 : 0, st.guard.bank2_ok ? 1 : 0,
            st.uptime_ms,
-           tx.armed ? 1 : 0, fg_tx_gate_scope_name(tx.scope_mask), s_uart_overflows);
+           tx.armed ? 1 : 0, fg_tx_gate_scope_name(tx.scope_mask), s_uart_overflows,
+           diag.stage, diag.rf_uncertain ? 1 : 0, diag.teardown_faults,
+           diag.prev_fault_svc, diag.prev_fault_stage,
+           diag.prev_fault_uptime_ms, diag.prev_fault_lease);
 }
 
 static void cmd_umem(void)
@@ -434,7 +481,7 @@ static void cmd_usdr(char *args)
         return;
     }
     sdr_rx_result_t res;
-    (void)sdr_rx_run(freq, samples, rate, gain, &res);
+    (void)run_sdr_rx_guarded(freq, samples, rate, gain, &res);
     print_sdr_result(&res);
 }
 
@@ -488,6 +535,10 @@ static void cmd_ucycle(char *args)
     bool guard_all_ok = mem_start.guard.all_ok;
 
     for (uint32_t i = 1; i <= count; i++) {
+        fg_wdt_feed();
+        if (fg_fault_is_rf_uncertain()) {
+            break;
+        }
         if (!sdr_first) {
             wifi_rx_result_t wr;
             replyf("UEVT cycle=%" PRIu32 " phase=wifi_rx\n", i);
@@ -499,7 +550,7 @@ static void cmd_ucycle(char *args)
 
             sdr_rx_result_t sr;
             replyf("UEVT cycle=%" PRIu32 " phase=sdr_rx\n", i);
-            (void)sdr_rx_run(freq, samples, rate, gain, &sr);
+            (void)run_sdr_rx_guarded(freq, samples, rate, gain, &sr);
             print_sdr_result(&sr);
             sdr_runs++;
             if (sr.ok) sdr_ok++;
@@ -507,7 +558,7 @@ static void cmd_ucycle(char *args)
         } else {
             sdr_rx_result_t sr;
             replyf("UEVT cycle=%" PRIu32 " phase=sdr_rx\n", i);
-            (void)sdr_rx_run(freq, samples, rate, gain, &sr);
+            (void)run_sdr_rx_guarded(freq, samples, rate, gain, &sr);
             print_sdr_result(&sr);
             sdr_runs++;
             if (sr.ok) sdr_ok++;
@@ -524,6 +575,7 @@ static void cmd_ucycle(char *args)
     }
 
     /* Trailing leg closes the A->B->A sandwich without reboot. */
+    fg_wdt_feed();
     if (!sdr_first) {
         wifi_rx_result_t wr;
         replyf("UEVT cycle=tail phase=wifi_rx\n");
@@ -535,7 +587,7 @@ static void cmd_ucycle(char *args)
     } else {
         sdr_rx_result_t sr;
         replyf("UEVT cycle=tail phase=sdr_rx\n");
-        (void)sdr_rx_run(freq, samples, rate, gain, &sr);
+        (void)run_sdr_rx_guarded(freq, samples, rate, gain, &sr);
         print_sdr_result(&sr);
         sdr_runs++;
         if (sr.ok) sdr_ok++;
@@ -654,14 +706,23 @@ static fg_phy_status_t phy_host_acquire(void *ctx, uint32_t freq_khz, uint32_t r
 
 static fg_phy_status_t phy_host_capture(void *ctx, uint32_t *out_words, size_t max_words, size_t *got_words)
 {
+    fg_wdt_feed();
+    if (fg_fault_is_rf_uncertain()) {
+        if (got_words != NULL) *got_words = 0U;
+        return FG_PHY_ERR_BUSY;
+    }
     sdr_decim_ctx_t *dc = (sdr_decim_ctx_t *)ctx;
     dc->out_words = out_words;
     dc->max_words = max_words;
     dc->dec_got = 0U;
     sdr_rx_result_t sr;
     /* Capture directly into bank 0 at 16 MS/s and decimate inside callback (zero 64 KiB heap copy). */
+    fg_fault_set_stage(FG_SVC_SDR_RX, FG_STAGE_CELL_SCAN, 0U,
+                       (uint8_t)RADIO_OWNER_SDR_RX, fg_tx_gate_is_armed());
     esp_err_t err = sdr_rx_capture_cb(dc->freq_mhz, dc->raw_samples, 16U,
                                       dc->gain_code, sdr_decim_burst_cb, dc, &sr);
+    fg_fault_set_idle();
+    fg_wdt_feed();
     if (got_words != NULL) {
         *got_words = dc->dec_got;
     }
@@ -729,6 +790,10 @@ static fg_phy_status_t run_cell_scan(bool is_nr, uint32_t freq_mhz, int32_t gain
 static esp_err_t rk_backend_exec(const rk_task_record_t *task, uint32_t *obs_id_out, void *ctx)
 {
     (void)ctx;
+    fg_wdt_feed();
+    if (task->type != RK_TASK_FAKE_VEC && fg_fault_is_rf_uncertain()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     obs_v1_t obs;
     memset(&obs, 0, sizeof(obs));
     obs.boot_id = task->boot_id;
@@ -754,8 +819,8 @@ static esp_err_t rk_backend_exec(const rk_task_record_t *task, uint32_t *obs_id_
     if (task->type == RK_TASK_SDR_RX || task->type == RK_TASK_SDR_SPEC || task->type == RK_TASK_SDR_POWER) {
         uint32_t samples = (task->spec.samples >= 256U) ? task->spec.samples : 1024U;
         sdr_rx_result_t sr;
-        esp_err_t err = sdr_rx_run(task->spec.freq_mhz, samples, task->spec.rate_msps,
-                                   task->spec.gain_code, &sr);
+        esp_err_t err = run_sdr_rx_guarded(task->spec.freq_mhz, samples, task->spec.rate_msps,
+                                           task->spec.gain_code, &sr);
         obs.source_kind = OBS_SRC_SDR_RX;
         obs.freq_mhz = sr.freq_mhz;
         obs.bw_khz = sr.rate_msps * 1000U;
@@ -1159,6 +1224,12 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
     out->status = (int)FG_PHY_ERR_NO_SYNC;
     out->best_papr_db = -999.0f;
 
+    if (fg_fault_is_rf_uncertain()) {
+        out->status = (int)FG_PHY_ERR_BUSY;
+        out->best_papr_db = 0.0f;
+        return;
+    }
+
     const size_t n_dec = is_nr ? 1536U : 1280U;
     const size_t scratch_len = is_nr ? fg_nr_rx_scratch_bytes() : fg_lte_rx_scratch_bytes();
     uint8_t *sbuf = (uint8_t *)malloc(scratch_len);
@@ -1195,7 +1266,10 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
     }
 
     bool sess_ok = true;
+    fg_fault_set_stage(is_nr ? FG_SVC_CELL_NR : FG_SVC_CELL_LTE, FG_STAGE_CELL_SCAN,
+                       sess.lease_id, (uint8_t)RADIO_OWNER_SDR_RX, fg_tx_gate_is_armed());
     for (uint32_t b = 0U; b < bursts; b++) {
+        fg_wdt_feed();
         int64_t cap_us = 0;
         err = sdr_rx_session_capture(&sess, raw_samples, cell_multi_decim_cb, &dctx, &cap_us, NULL);
         if (err != ESP_OK) {
@@ -1323,6 +1397,8 @@ static void run_cell_scan_multi(bool is_nr, uint32_t freq_mhz, int32_t gain_code
     }
 
     (void)sdr_rx_session_close(&sess, sess_ok, is_nr ? "nr_scan_multi" : "lte_scan_multi", NULL);
+    fg_fault_set_idle();
+    fg_wdt_feed();
     out->elapsed_us = esp_timer_get_time() - t0;
     if (out->best_papr_db < -900.0f) {
         out->best_papr_db = 0.0f;
@@ -1430,6 +1506,11 @@ static void cmd_ucell_sweep(char *args)
     float best_papr = -999.0f;
     bool all_ok = true;
     for (size_t i = 0U; i < sizeof(k_freqs) / sizeof(k_freqs[0]); i++) {
+        fg_wdt_feed();
+        if (fg_fault_is_rf_uncertain()) {
+            all_ok = false;
+            break;
+        }
         uint32_t f = k_freqs[i];
         if (f < SDR_RX_FREQ_MIN_MHZ || f > SDR_RX_FREQ_MAX_MHZ) {
             continue;
@@ -1588,7 +1669,18 @@ static esp_err_t run_ucsi_window(uint32_t channel, uint32_t ms, ucsi_diag_state_
     memset(&st, 0, sizeof(st));
     portMUX_INITIALIZE(&st.mux);
 
-    esp_err_t err = wifi_rx_csi_start((uint8_t)channel, ucsi_diag_cb, &st, NULL);
+    if (fg_fault_is_rf_uncertain()) {
+        if (snap_out != NULL) memset(snap_out, 0, sizeof(*snap_out));
+        if (cd0c_out != NULL) *cd0c_out = 0U;
+        if (dump_ctrl_out != NULL) *dump_ctrl_out = 0U;
+        if (dump_cfg_out != NULL) *dump_cfg_out = 0U;
+        if (sram_u3_out != NULL) *sram_u3_out = 0U;
+        if (guard_out != NULL) *guard_out = radio_hal_check_guard(true);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint32_t csi_lease = 0U;
+    esp_err_t err = wifi_rx_csi_start((uint8_t)channel, ucsi_diag_cb, &st, &csi_lease);
     if (err != ESP_OK) {
         if (snap_out != NULL) memset(snap_out, 0, sizeof(*snap_out));
         if (cd0c_out != NULL) *cd0c_out = 0U;
@@ -1599,8 +1691,11 @@ static esp_err_t run_ucsi_window(uint32_t channel, uint32_t ms, ucsi_diag_state_
         return err;
     }
 
+    fg_fault_set_stage(FG_SVC_WIFI_CSI, FG_STAGE_WIFI_RUN, csi_lease,
+                       (uint8_t)RADIO_OWNER_WIFI_RX, fg_tx_gate_is_armed());
     uint32_t remaining = ms;
     while (remaining > 0U) {
+        fg_wdt_feed();
         uint32_t step = (remaining > 20U) ? 20U : remaining;
         vTaskDelay(pdMS_TO_TICKS(step));
         remaining -= step;
@@ -1639,6 +1734,16 @@ static void cmd_ucsi(char *args)
     }
     if (channel < 1U || channel > 14U || ms < 100U || ms > 30000U) {
         replyf("UERR code=EINVAL msg=ucsi_range\n");
+        return;
+    }
+
+    if (fg_fault_is_rf_uncertain()) {
+        radio_guard_status_t g = radio_hal_check_guard(true);
+        replyf("UCSI ok=0 frames=0 len=0 first_word_invalid=0"
+               " b0..b15=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 b_end=0,0,0,0,0,0,0,0"
+               " amp_mean_x100=0 amp_std_x100=0 ramp_detected=0 distinct_means=0"
+               " guard_ok=%d step=rf_uncertain err=%d\n",
+               g.all_ok ? 1 : 0, (int)ESP_ERR_INVALID_STATE);
         return;
     }
 
@@ -1716,13 +1821,17 @@ static void cmd_ucycle3(char *args)
     bool guard_all_ok = mem_start.guard.all_ok;
 
     for (uint32_t i = 1U; i <= count; i++) {
+        fg_wdt_feed();
+        if (fg_fault_is_rf_uncertain()) {
+            break;
+        }
         wifi_rx_result_t wr;
         (void)wifi_rx_run((uint8_t)channel, ms, &wr);
         if (wr.ok) wifi_ok++;
         if (!wr.guard.all_ok) guard_all_ok = false;
 
         sdr_rx_result_t sr;
-        (void)sdr_rx_run(freq, samples, 80U, SDR_RX_GAIN_AUTO, &sr);
+        (void)run_sdr_rx_guarded(freq, samples, 80U, SDR_RX_GAIN_AUTO, &sr);
         if (sr.ok) sdr_ok++;
         if (!sr.guard.all_ok) guard_all_ok = false;
 
@@ -1784,14 +1893,15 @@ static void cmd_utx_status(void)
            " scope=%s scope_mask=0x%02" PRIx32 " remaining_ms=%" PRIu32
            " arm_count=%" PRIu32 " disarm_count=%" PRIu32
            " deny_count=%" PRIu32 " expiry_count=%" PRIu32 " cancel_count=%" PRIu32
-           " rf_owner=%s reason=%s\n",
+           " rf_owner=%s reason=%s rf_uncertain=%d\n",
            st.build_enabled ? 1 : 0, st.sdr_tx_build_enabled ? 1 : 0,
            ble_gatt_is_enabled() ? 1 : 0,
            st.armed ? 1 : 0, st.auto_arm_active ? 1 : 0,
            fg_tx_gate_scope_name(st.scope_mask), st.scope_mask,
            st.remaining_ms, st.arm_count, st.disarm_count,
            st.deny_count, st.expiry_count, st.cancel_count,
-           current_rf_owner_name(), st.last_reason ? st.last_reason : "?");
+           current_rf_owner_name(), st.last_reason ? st.last_reason : "?",
+           fg_fault_is_rf_uncertain() ? 1 : 0);
 }
 
 static void cmd_utx_arm(char *args)
@@ -1815,8 +1925,10 @@ static void cmd_utx_arm(char *args)
     }
     if (auto_req == 1U) {
         esp_err_t err = fg_tx_gate_set_lab_auto(s_boot_id);
-        replyf("UTX_ARM ok=%d scope=all auto_arm=%d err=%d\n",
-               (err == ESP_OK) ? 1 : 0, (err == ESP_OK) ? 1 : 0, (int)err);
+        replyf("UTX_ARM ok=%d scope=all auto_arm=%d err=%d%s\n",
+               (err == ESP_OK) ? 1 : 0, (err == ESP_OK) ? 1 : 0, (int)err,
+               (err == ESP_ERR_INVALID_STATE && fg_fault_is_rf_uncertain())
+                   ? " step=rf_uncertain" : "");
         return;
     }
     if (scope_str == NULL) {
@@ -1829,8 +1941,10 @@ static void cmd_utx_arm(char *args)
         return;
     }
     esp_err_t err = fg_tx_gate_arm(scope, ms, s_boot_id);
-    replyf("UTX_ARM ok=%d scope=%s ms=%" PRIu32 " err=%d\n",
-           (err == ESP_OK) ? 1 : 0, fg_tx_gate_scope_name(scope), ms, (int)err);
+    replyf("UTX_ARM ok=%d scope=%s ms=%" PRIu32 " err=%d%s\n",
+           (err == ESP_OK) ? 1 : 0, fg_tx_gate_scope_name(scope), ms, (int)err,
+           (err == ESP_ERR_INVALID_STATE && fg_fault_is_rf_uncertain())
+               ? " step=rf_uncertain" : "");
 }
 
 static void cmd_utx_disarm(void)
@@ -1858,6 +1972,21 @@ static void cmd_utx_selftest(void)
            st.sdr_scope_ok ? 1 : 0, st.ext_scopes_ok ? 1 : 0,
            st.expiry_ok ? 1 : 0, st.manual_disarm_ok ? 1 : 0,
            st.fault_disarm_ok ? 1 : 0, st.cancel_poll_ok ? 1 : 0);
+}
+
+static void cmd_ufault_selftest(void)
+{
+    fg_fault_selftest_t st;
+    (void)fg_fault_selftest(&st);
+    replyf("UFAULT_SELFTEST ok=%d wdt_ok=%d teardown_lockout_ok=%d tx_disarmed_ok=%d"
+           " admission_blocked_ok=%d bounded_timeout_ok=%d rtc_diag_ok=%d restore_ok=%d"
+           " rf_uncertain=%d rf_owner=%s tx_armed=%d guard_ok=%d\n",
+           st.ok ? 1 : 0, st.wdt_ok ? 1 : 0, st.teardown_lockout_ok ? 1 : 0,
+           st.tx_disarmed_ok ? 1 : 0, st.admission_blocked_ok ? 1 : 0,
+           st.bounded_timeout_ok ? 1 : 0, st.rtc_diag_ok ? 1 : 0,
+           st.restore_ok ? 1 : 0, st.rf_uncertain ? 1 : 0,
+           radio_hal_owner_name(st.rf_owner), st.tx_armed ? 1 : 0,
+           st.guard.all_ok ? 1 : 0);
 }
 
 static void cmd_usdr_tx_caps(void)
@@ -1947,7 +2076,25 @@ static void cmd_usdr_tx(char *args)
         .shielded = (shielded == 1U),
     };
     sdr_tx_result_t r;
-    (void)sdr_tx_run(&p, &r);
+    if (fg_fault_is_rf_uncertain()) {
+        memset(&r, 0, sizeof(r));
+        r.freq_mhz = p.freq_mhz;
+        r.waveform = p.waveform;
+        r.gain_step = p.gain_step;
+        r.rate_msps = p.rate_msps;
+        r.samples = p.samples;
+        r.bursts_requested = p.bursts;
+        r.guard = radio_hal_check_guard(true);
+        r.step = "rf_uncertain";
+        r.stop_reason = "rf_uncertain";
+        r.err = ESP_ERR_INVALID_STATE;
+    } else {
+        fg_fault_set_stage(FG_SVC_SDR_TX, FG_STAGE_SDR_TX, 0U,
+                           (uint8_t)RADIO_OWNER_SDR_TX, fg_tx_gate_is_armed());
+        (void)sdr_tx_run(&p, &r);
+        fg_fault_set_idle();
+        fg_wdt_feed();
+    }
     replyf("USDR_TX ok=%d lease_id=%" PRIu32 " freq=%" PRIu32 " wf=%s gain=%" PRIu32
            " rate=%" PRIu32 " samples=%" PRIu32 " bursts=%" PRIu32 " bursts_done=%" PRIu32
            " pll_ok=%d crc32=%08" PRIx32 " tx_us=%" PRId64
@@ -2231,14 +2378,20 @@ static bool parse_mac_str_be(const char *s, uint8_t out[6])
 static void cmd_uble_gatt_cli(char *args)
 {
     const char *addr_str = NULL;
+    const char *name_str = NULL;
     const char *msg = "ping";
     const char *auth_str = "mitm";
     uint32_t ms = 5000U;
+    uint32_t scan_ms = 0U;
+    uint32_t svc = 0U;
     uint32_t addr_type = 0U;
     uint32_t passkey = 0U;
     char *save = NULL;
     for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
         if (parse_str_kv(tok, "addr", &addr_str)) continue;
+        if (parse_u32_kv(tok, "svc", &svc)) continue;
+        if (parse_str_kv(tok, "name", &name_str)) continue;
+        if (parse_u32_kv(tok, "scan_ms", &scan_ms)) continue;
         if (parse_u32_kv(tok, "ms", &ms)) continue;
         if (parse_u32_kv(tok, "addr_type", &addr_type)) continue;
         if (parse_str_kv(tok, "msg", &msg)) continue;
@@ -2256,19 +2409,39 @@ static void cmd_uble_gatt_cli(char *args)
         replyf("UERR code=EINVAL msg=bad_uble_gatt_auth\n");
         return;
     }
-    uint8_t addr[6];
-    if (addr_str == NULL || !parse_mac_str_le(addr_str, addr) || addr_type > 1U || passkey > 999999U) {
-        replyf("UERR code=EINVAL msg=bad_uble_gatt_addr\n");
+    if (svc > 1U || passkey > 999999U) {
+        replyf("UERR code=EINVAL msg=bad_uble_gatt_cli_arg\n");
+        return;
+    }
+    bool use_discovery = (svc == 1U) || (name_str != NULL);
+    if (use_discovery && addr_str != NULL) {
+        replyf("UERR code=EINVAL msg=bad_uble_gatt_cli_mode\n");
         return;
     }
     ble_gatt_cli_result_t r;
-    (void)ble_gatt_client_ping_ex(addr, (uint8_t)addr_type, ms, msg, require_mitm, passkey, &r);
-    /* Never echo peer MAC address or passkey. */
+    if (use_discovery) {
+        uint32_t eff_scan_ms = (scan_ms != 0U) ? scan_ms : ((ms < 4000U) ? ms : 4000U);
+        if (eff_scan_ms < 500U || eff_scan_ms > 10000U ||
+            (name_str != NULL && strlen(name_str) > 24U)) {
+            replyf("UERR code=EINVAL msg=bad_uble_gatt_scan_arg\n");
+            return;
+        }
+        (void)ble_gatt_client_discover_and_ping_ex(
+            (svc == 1U), name_str, eff_scan_ms, ms, msg, require_mitm, passkey, &r);
+    } else {
+        uint8_t addr[6];
+        if (addr_str == NULL || !parse_mac_str_le(addr_str, addr) || addr_type > 1U) {
+            replyf("UERR code=EINVAL msg=bad_uble_gatt_addr\n");
+            return;
+        }
+        (void)ble_gatt_client_ping_ex(addr, (uint8_t)addr_type, ms, msg, require_mitm, passkey, &r);
+    }
+    /* Never echo peer MAC address, RPA, or passkey. */
     replyf("UBLE_GATT_CLI ok=%d connected=%d authenticated=%d auth_mode=%s svc=%d chr=%d"
            " subscribed=%d wrote=%d notify_ok=%d read_ok=%d echo_match=%d integrity_ok=%d"
            " read_len=%" PRIu32 " rx_bytes=%" PRIu32 " tx_bytes=%" PRIu32 " ble_pwr_dbm=%d"
            " elapsed_us=%" PRId64 " guard_ok=%d step=%s stop_reason=%s"
-           " rf_owner=%s tx_armed=%d err=%d\n",
+           " rf_owner=%s tx_armed=%d err=%d discovered=%d\n",
            r.ok ? 1 : 0, r.connected ? 1 : 0, r.authenticated ? 1 : 0,
            r.require_mitm ? "mitm" : "enc", r.svc_found ? 1 : 0, r.chr_found ? 1 : 0,
            r.subscribed ? 1 : 0, r.wrote ? 1 : 0, r.notify_ok ? 1 : 0,
@@ -2276,7 +2449,8 @@ static void cmd_uble_gatt_cli(char *args)
            r.read_len, r.rx_bytes, r.tx_bytes, (int)r.ble_pwr_dbm,
            r.elapsed_us, r.guard.all_ok ? 1 : 0,
            r.step ? r.step : "?", r.stop_reason ? r.stop_reason : "?",
-           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err);
+           current_rf_owner_name(), fg_tx_gate_is_armed() ? 1 : 0, (int)r.err,
+           r.discovered ? 1 : 0);
 }
 
 static void cmd_uwifi_tx_selftest(void)
@@ -2398,8 +2572,16 @@ static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
                              rk_sched_step_result_t *step_out, void *ctx)
 {
     (void)ctx;
+    fg_wdt_feed();
     memset(step_out, 0, sizeof(*step_out));
     step_out->dwell_ms = dwell_ms;
+    if (fg_fault_is_rf_uncertain()) {
+        step_out->executed = false;
+        step_out->ok = false;
+        step_out->guard_ok = radio_hal_check_guard(true).all_ok;
+        return false;
+    }
+    bool step_ok = false;
     switch (svc_idx) {
     case 0U: { /* wifi_rx */
         wifi_rx_result_t wr;
@@ -2408,23 +2590,26 @@ static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
         step_out->ok = wr.ok;
         step_out->guard_ok = wr.guard.all_ok;
         step_out->utility_x100 = wr.frames * 100U;
-        return wr.ok;
+        step_ok = wr.ok;
+        break;
     }
     case 1U: { /* sdr_rx */
         sdr_rx_result_t sr;
-        (void)sdr_rx_run(2437U, 4096U, 80U, SDR_RX_GAIN_AUTO, &sr);
+        (void)run_sdr_rx_guarded(2437U, 4096U, 80U, SDR_RX_GAIN_AUTO, &sr);
         step_out->executed = true;
         step_out->ok = sr.ok;
         step_out->guard_ok = sr.guard.all_ok;
         step_out->utility_x100 = sr.ok ? 120U : 0U;
-        return sr.ok;
+        step_ok = sr.ok;
+        break;
     }
     case 2U: { /* ble_rx */
         if (!ble_rx_is_enabled()) {
             step_out->executed = false;
             step_out->ok = true;
             step_out->guard_ok = true;
-            return true;
+            step_ok = true;
+            break;
         }
         ble_rx_result_t br;
         (void)ble_rx_run(dwell_ms, &br);
@@ -2432,7 +2617,8 @@ static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
         step_out->ok = br.ok;
         step_out->guard_ok = br.guard.all_ok;
         step_out->utility_x100 = br.adv_count * 25U;
-        return br.ok;
+        step_ok = br.ok;
+        break;
     }
     case 3U: { /* wifi_csi */
         ucsi_diag_state_t cs;
@@ -2445,7 +2631,8 @@ static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
         step_out->cd0c = cd0c;
         step_out->ramp_hits = cs.ramp_detected ? 1U : 0U;
         step_out->utility_x100 = cs.frames * 110U;
-        return step_out->ok;
+        step_ok = step_out->ok;
+        break;
     }
     case 4U: { /* lte_rx */
         cell_multi_result_t r;
@@ -2454,7 +2641,8 @@ static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
         step_out->ok = r.ok;
         step_out->guard_ok = radio_hal_check_guard(true).all_ok;
         step_out->utility_x100 = r.detected ? 250U : 50U;
-        return r.ok;
+        step_ok = r.ok;
+        break;
     }
     case 5U: { /* nr_rx */
         cell_multi_result_t r;
@@ -2463,11 +2651,15 @@ static bool rk_sched_exec_cb(uint32_t svc_idx, uint32_t dwell_ms,
         step_out->ok = r.ok;
         step_out->guard_ok = radio_hal_check_guard(true).all_ok;
         step_out->utility_x100 = r.detected ? 250U : 50U;
-        return r.ok;
+        step_ok = r.ok;
+        break;
     }
     default:
-        return false;
+        step_ok = false;
+        break;
     }
+    fg_wdt_feed();
+    return step_ok;
 }
 
 static void cmd_usched_selftest(void)
@@ -2506,8 +2698,24 @@ static void cmd_usched(char *args)
         replyf("UERR code=EINVAL msg=bad_usched_profile\n");
         return;
     }
+    if (fg_fault_is_rf_uncertain()) {
+        radio_hal_mem_t m;
+        radio_hal_get_mem(&m);
+        replyf("USCHED ok=0 policy=%s profile=%s budget_ms=%" PRIu32 " elapsed_ms=0"
+               " steps=0 dwell_ms=0 overhead_ms=0 duty_pct_x10=0 ov_pct_x10=0"
+               " misses=0 utility_x100=0 ramp_hits=0 svc_steps=0,0,0,0,0,0"
+               " heap_start=%" PRIu32 " heap_end=%" PRIu32 " heap_delta=0 guard_ok=%d"
+               " step=rf_uncertain err=%d\n",
+               rk_sched_policy_name(pol), include_cell ? "6service" : "4service",
+               budget_ms, m.heap_int_free, m.heap_int_free,
+               m.guard.all_ok ? 1 : 0, (int)ESP_ERR_INVALID_STATE);
+        return;
+    }
     rk_sched_summary_t s;
     (void)rk_sched_run(pol, budget_ms, include_cell, rk_sched_exec_cb, NULL, &s);
+    if (fg_fault_is_rf_uncertain()) {
+        s.ok = false;
+    }
     uint32_t duty_x10 = (s.elapsed_ms > 0U)
                             ? (uint32_t)(((uint64_t)s.active_dwell_ms * 1000ULL) / s.elapsed_ms)
                             : 0U;
@@ -2538,9 +2746,15 @@ static bool fc_sched_run_bridge(const char *policy, uint32_t budget_ms,
     if (!rk_sched_parse_policy(policy, &pol)) {
         return false;
     }
+    if (fg_fault_is_rf_uncertain()) {
+        return false;
+    }
     bool include_cell = (strcmp(profile, "6service") == 0);
     rk_sched_summary_t s;
     (void)rk_sched_run(pol, budget_ms, include_cell, rk_sched_exec_cb, NULL, &s);
+    if (fg_fault_is_rf_uncertain()) {
+        s.ok = false;
+    }
     if (out != NULL) {
         out->steps = s.total_steps;
         out->duty_x10 = (s.elapsed_ms > 0U)
@@ -2591,6 +2805,16 @@ static void handle_line(char *line)
     }
     if (strcmp(line, "STOP") == 0 || strcmp(line, "stop") == 0) {
         cmd_ustop();
+        return;
+    }
+
+    if (fg_fault_is_rf_uncertain() &&
+        (strncmp(line, "fgsdr", 5) == 0 || strncmp(line, "fgcell", 6) == 0 ||
+         strncmp(line, "fgscan", 6) == 0 || strncmp(line, "sniffbeacon", 11) == 0 ||
+         strncmp(line, "scanall", 7) == 0 || strncmp(line, "sniffraw", 8) == 0 ||
+         strncmp(line, "ble ", 4) == 0 || strncmp(line, "csi", 3) == 0 ||
+         strncmp(line, "join", 4) == 0 || strncmp(line, "fgradio sched", 13) == 0)) {
+        replyf("FGRADIO ERR rf_uncertain\n");
         return;
     }
 
@@ -2665,6 +2889,8 @@ static void handle_line(char *line)
         cmd_utx_disarm();
     } else if (strcmp(line, "UTX_SELFTEST") == 0) {
         cmd_utx_selftest();
+    } else if (strcmp(line, "UFAULT_SELFTEST") == 0) {
+        cmd_ufault_selftest();
     } else if (strcmp(line, "UTX_POWER") == 0) {
         cmd_utx_power();
     } else if (strcmp(line, "UTX_POWER_SET") == 0) {
@@ -2739,10 +2965,15 @@ static bool fc_cell_selftest_bridge(fc_cell_selftest_result_t *out, void *ctx)
     fg_nr_sync_selftest_t s4 = {0};
     fg_nr_mib_selftest_t s5 = {0};
     (void)fg_lte_pss_selftest(&s1);
+    fg_wdt_feed();
     (void)fg_lte_cell_selftest(&s2);
+    fg_wdt_feed();
     (void)fg_lte_mib_selftest(&s3);
+    fg_wdt_feed();
     (void)fg_nr_sync_selftest(&s4);
+    fg_wdt_feed();
     (void)fg_nr_mib_selftest(&s5);
+    fg_wdt_feed();
     if (out != NULL) {
         out->lte_pss_ok = s1.ok;
         out->lte_cell_ok = s2.ok;
@@ -2781,12 +3012,14 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_param_config(CONSOLE_UART, &ucfg));
 
     s_boot_id = esp_random();
+    fg_fault_diag_init(s_boot_id, esp_reset_reason());
     ESP_ERROR_CHECK(radio_hal_init());
     fg_tx_gate_init();
     fg_tx_gate_set_cancel_cb(uart_poll_tx_cancel, NULL);
     obs_init(s_boot_id);
     rk_init(s_boot_id, rk_backend_exec, NULL);
     ESP_ERROR_CHECK(wifi_rx_init());
+    ESP_ERROR_CHECK(fg_wdt_subscribe_self());
 
     flipper_compat_io_t fc_io = {
         .write_bytes = uart_write_all,
@@ -2805,6 +3038,7 @@ void app_main(void)
     size_t pos = 0;
     uint8_t ch = 0;
     for (;;) {
+        fg_wdt_feed();
         int r = uart_read_bytes(CONSOLE_UART, &ch, 1, pdMS_TO_TICKS(50));
         if (r <= 0) {
             continue;
@@ -2815,6 +3049,7 @@ void app_main(void)
         if (ch == '\n') {
             line[pos] = '\0';
             handle_line(line);
+            fg_wdt_feed();
             pos = 0;
             continue;
         }

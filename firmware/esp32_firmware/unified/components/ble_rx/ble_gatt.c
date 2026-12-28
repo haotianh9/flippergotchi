@@ -3,7 +3,7 @@
  *
  * FlipperGotchi Lab GATT Service: f9a00001-4647-4c41-4200-000000000001
  *   ECHO   (...0002): Encrypted (+MITM auth by default) Read / Write / Notify (<= 64 B)
- *   STATUS (...0003): Encrypted (+MITM auth by default) Read ("unified-rc1-1 pwr=<dbm> sec=<mitm|enc>")
+ *   STATUS (...0003): Encrypted (+MITM auth by default) Read ("unified-rc1-2 pwr=<dbm> sec=<mitm|enc>")
  *
  * Hardening (RC1-1):
  * - Enforces 128-bit encrypted (and MITM-authenticated by default) access at BOTH
@@ -27,6 +27,7 @@
 #include "esp_random.h"
 #include "esp_rom_crc.h"
 #include "esp_timer.h"
+#include "fg_fault_diag.h"
 #include "fg_tx_gate.h"
 #include "fg_tx_power.h"
 #include "freertos/FreeRTOS.h"
@@ -49,11 +50,20 @@
 
 /* Shared NimBLE host lifecycle helpers from ble_rx.c (stack StaticSemaphore_t, 0 B .bss). */
 extern uint8_t fg_ble_own_addr_type;
+extern int fg_ble_get_reset_reason(void);
 extern bool fg_ble_host_start_and_sync(StaticSemaphore_t *sync_buf,
                                        StaticSemaphore_t *exit_buf,
                                        SemaphoreHandle_t *exit_sem_out,
                                        uint32_t sync_timeout_ms);
-extern void fg_ble_host_stop_and_deinit(SemaphoreHandle_t exit_sem);
+extern esp_err_t fg_ble_cancel_disc_bounded(uint32_t timeout_ms, fg_svc_id_t svc, uint32_t lease_id);
+extern esp_err_t fg_ble_stop_adv_bounded(uint32_t timeout_ms, fg_svc_id_t svc, uint32_t lease_id);
+extern esp_err_t fg_ble_cancel_conn_bounded(uint32_t timeout_ms, fg_svc_id_t svc, uint32_t lease_id);
+extern esp_err_t fg_ble_terminate_conn_bounded(uint16_t conn_handle, uint8_t reason,
+                                               volatile bool *disconnected_flag,
+                                               uint32_t timeout_ms, fg_svc_id_t svc,
+                                               uint32_t lease_id);
+extern esp_err_t fg_ble_host_stop_and_deinit(SemaphoreHandle_t exit_sem, bool synced_ok,
+                                             fg_svc_id_t svc, uint32_t lease_id);
 
 #define FG_GATT_ECHO_MAX           64U
 #define FG_GATT_SRV_MIN_MS         1000U
@@ -335,7 +345,7 @@ static int status_access_cb(uint16_t conn_handle, uint16_t attr_handle,
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         srv->reads++;
         char msg[48];
-        int n = snprintf(msg, sizeof(msg), "unified-rc1-1 pwr=%d sec=%s",
+        int n = snprintf(msg, sizeof(msg), "unified-rc1-2 pwr=%d sec=%s",
                          (int)srv->status_pwr_dbm, srv->require_mitm ? "mitm" : "enc");
         if (n < 0) n = 0;
         if ((size_t)n >= sizeof(msg)) n = (int)(sizeof(msg) - 1U);
@@ -416,6 +426,15 @@ static int register_fg_gatt_svcs(bool require_mitm)
     return ble_gatts_add_svcs(svcs);
 }
 
+static void gatt_request_terminate_checked(uint16_t conn_handle, uint8_t reason, const char *ctx)
+{
+    int trc = ble_gap_terminate(conn_handle, reason);
+    if (trc != 0 && trc != BLE_HS_ENOTCONN && trc != BLE_HS_EALREADY) {
+        ESP_LOGW("ble_gatt", "%s terminate(hdl=%u) rc=%d",
+                 ctx ? ctx : "gatt", (unsigned)conn_handle, trc);
+    }
+}
+
 static int srv_gap_event_cb(struct ble_gap_event *event, void *arg)
 {
     (void)arg;
@@ -427,7 +446,8 @@ static int srv_gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             if (srv->done) {
-                (void)ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                gatt_request_terminate_checked(event->connect.conn_handle,
+                                               BLE_ERR_REM_USER_CONN_TERM, "srv_late_conn");
                 return 0;
             }
             srv->conn_handle = event->connect.conn_handle;
@@ -445,8 +465,16 @@ static int srv_gap_event_cb(struct ble_gap_event *event, void *arg)
             if (perr != ESP_OK) {
                 srv->pwr_err = perr;
                 srv->done = true;
-                (void)ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-                (void)ble_gap_adv_stop();
+                int trc = ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                if (trc != 0 && trc != BLE_HS_ENOTCONN && trc != BLE_HS_EALREADY) {
+                    ESP_LOGW("ble_gatt", "srv conn pwr terminate rc=%d", trc);
+                }
+                if (ble_gap_adv_active()) {
+                    int arc = ble_gap_adv_stop();
+                    if (arc != 0 && arc != BLE_HS_EALREADY) {
+                        ESP_LOGW("ble_gatt", "srv conn pwr adv_stop rc=%d", arc);
+                    }
+                }
                 fg_tx_gate_disarm("tx_power_fault");
                 return 0;
             }
@@ -467,7 +495,8 @@ static int srv_gap_event_cb(struct ble_gap_event *event, void *arg)
         } else {
             srv->authenticated = false;
             srv->unauth_rejects++;
-            (void)ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_AUTH_FAIL);
+            gatt_request_terminate_checked(event->enc_change.conn_handle,
+                                           BLE_ERR_AUTH_FAIL, "srv_enc_fail");
         }
         break;
     }
@@ -625,6 +654,12 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
     fg_tx_gate_snapshot_t snap;
     fg_tx_gate_save(&snap);
 
+    if (fg_fault_is_rf_uncertain()) {
+        out->guard = radio_hal_check_guard(true);
+        fg_tx_gate_restore(&snap);
+        return false;
+    }
+
     uint32_t lease_id = 0U;
     if (radio_hal_acquire(RADIO_OWNER_BLE_RX, &lease_id, "UBLE_GATT_ST") != ESP_OK) {
         out->guard = radio_hal_check_guard(true);
@@ -632,6 +667,9 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
         return false;
     }
 
+    bool td_ok = true;
+    fg_fault_set_stage(FG_SVC_SELFTEST, FG_STAGE_BLE_INIT, lease_id,
+                       (uint8_t)RADIO_OWNER_BLE_RX, false);
     if (nimble_port_init() == ESP_OK) {
         out->init_ok = true;
         configure_nimble_sm(true, false);
@@ -639,7 +677,10 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
         StaticSemaphore_t sync_buf;
         StaticSemaphore_t exit_buf;
         SemaphoreHandle_t host_exit_sem = NULL;
-        if (fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U)) {
+        fg_fault_set_stage(FG_SVC_SELFTEST, FG_STAGE_BLE_SYNC, lease_id,
+                           (uint8_t)RADIO_OWNER_BLE_RX, false);
+        bool synced = fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U);
+        if (synced) {
             enabled_invalid_ok =
                 (fg_tx_power_apply_ble_conn_handle(0xFFFFU, &dummy) == ESP_ERR_INVALID_ARG);
             int8_t pwr = 0;
@@ -648,15 +689,16 @@ bool ble_gatt_selftest(ble_gatt_selftest_t *out)
                 out->ble_pwr_dbm = pwr;
             }
         }
-        fg_ble_host_stop_and_deinit(host_exit_sem);
+        td_ok = (fg_ble_host_stop_and_deinit(host_exit_sem, synced, FG_SVC_SELFTEST, lease_id) == ESP_OK);
     }
 
     out->pwr_fail_closed_ok = idle_invalid_ok && idle_state_ok && enabled_invalid_ok;
 
     out->guard = radio_hal_check_guard(true);
-    out->ok = out->init_ok && out->svcs_ok && out->power_ok &&
+    out->ok = out->init_ok && out->svcs_ok && out->power_ok && td_ok &&
               out->auth_policy_ok && out->pwr_fail_closed_ok && out->guard.all_ok;
     (void)radio_hal_release(RADIO_OWNER_BLE_RX, out->ok, "gatt_selftest");
+    fg_fault_set_idle();
     fg_tx_gate_restore(&snap);
     return out->ok;
 }
@@ -678,6 +720,13 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
     if (duration_ms < FG_GATT_SRV_MIN_MS || duration_ms > FG_GATT_SRV_MAX_MS ||
         (passkey_provided && passkey > 999999U)) {
         out->err = ESP_ERR_INVALID_ARG;
+        return out->err;
+    }
+    if (fg_fault_is_rf_uncertain()) {
+        out->step = "rf_uncertain";
+        out->stop_reason = "rf_uncertain";
+        out->err = ESP_ERR_INVALID_STATE;
+        out->guard = radio_hal_check_guard(true);
         return out->err;
     }
     fg_tx_gate_clear_cancel();
@@ -711,10 +760,14 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
     StaticSemaphore_t sync_buf;
     StaticSemaphore_t exit_buf;
     SemaphoreHandle_t host_exit_sem = NULL;
+    fg_fault_set_stage(FG_SVC_BLE_GATT_SRV, FG_STAGE_BLE_INIT, lease_id,
+                       (uint8_t)RADIO_OWNER_BLE_RX, true);
     esp_err_t first_err = nimble_port_init();
     const char *first_step = "nimble_init";
     const char *stop_reason = "fault";
     bool nimble_inited = (first_err == ESP_OK);
+    bool synced = false;
+    bool teardown_clean = true;
     int64_t t0 = esp_timer_get_time();
 
     if (nimble_inited) {
@@ -725,7 +778,10 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
             stop_reason = "fault";
             goto teardown;
         }
-        if (!fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U)) {
+        fg_fault_set_stage(FG_SVC_BLE_GATT_SRV, FG_STAGE_BLE_SYNC, lease_id,
+                           (uint8_t)RADIO_OWNER_BLE_RX, true);
+        synced = fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U);
+        if (!synced) {
             first_err = ESP_ERR_TIMEOUT;
             first_step = "ble_sync_timeout";
             stop_reason = "timeout";
@@ -765,9 +821,18 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
         first_err = ESP_OK;
         first_step = "ok";
         stop_reason = "completed";
+        fg_fault_set_stage(FG_SVC_BLE_GATT_SRV, FG_STAGE_GATT_SRV, lease_id,
+                           (uint8_t)RADIO_OWNER_BLE_RX, true);
 
         int64_t deadline_us = esp_timer_get_time() + (int64_t)duration_ms * 1000LL;
         while (!srv.done && esp_timer_get_time() < deadline_us) {
+            fg_wdt_feed();
+            if (!ble_hs_synced() || fg_ble_get_reset_reason() != 0) {
+                first_err = ESP_ERR_INVALID_STATE;
+                first_step = "ble_reset";
+                stop_reason = "fault";
+                break;
+            }
             if (srv.pwr_err != ESP_OK) {
                 first_err = srv.pwr_err;
                 first_step = "tx_power_conn";
@@ -830,7 +895,7 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
                 cur_hdl != BLE_HS_CONN_HANDLE_NONE &&
                 (esp_timer_get_time() - srv.conn_ts_us) >= FG_GATT_AUTH_TIMEOUT_US) {
                 srv.unauth_rejects++;
-                (void)ble_gap_terminate(cur_hdl, BLE_ERR_AUTH_FAIL);
+                gatt_request_terminate_checked(cur_hdl, BLE_ERR_AUTH_FAIL, "srv_auth_timeout");
                 stop_reason = "auth_timeout";
                 break;
             }
@@ -852,17 +917,44 @@ esp_err_t ble_gatt_server_run_ex(uint32_t duration_ms, bool require_mitm,
         }
 
         srv.done = true;
-        (void)ble_gap_adv_stop();
+        esp_err_t adv_stop_err = fg_ble_stop_adv_bounded(500U, FG_SVC_BLE_GATT_SRV, lease_id);
+        if (adv_stop_err != ESP_OK) {
+            teardown_clean = false;
+            fg_fault_mark_rf_uncertain(FG_SVC_BLE_GATT_SRV, FG_STAGE_BLE_ADV_STOP, lease_id,
+                                       "gatt_srv_adv_stop_fail", false);
+            if (first_err == ESP_OK) {
+                first_err = adv_stop_err;
+                first_step = "adv_stop";
+                stop_reason = "fault";
+            }
+        }
         uint16_t term_hdl = srv.conn_handle;
         if (term_hdl != BLE_HS_CONN_HANDLE_NONE) {
-            (void)ble_gap_terminate(term_hdl, BLE_ERR_REM_USER_CONN_TERM);
-            vTaskDelay(pdMS_TO_TICKS(50));
+            esp_err_t term_err = fg_ble_terminate_conn_bounded(
+                term_hdl, BLE_ERR_REM_USER_CONN_TERM, &srv.peer_disconnected,
+                1500U, FG_SVC_BLE_GATT_SRV, lease_id);
+            if (term_err != ESP_OK) {
+                teardown_clean = false;
+                fg_fault_mark_rf_uncertain(FG_SVC_BLE_GATT_SRV, FG_STAGE_BLE_TERM, lease_id,
+                                           "gatt_srv_term_fail", false);
+                if (first_err == ESP_OK) {
+                    first_err = term_err;
+                    first_step = "ble_term";
+                    stop_reason = "fault";
+                }
+            }
         }
     }
 
 teardown:
     if (nimble_inited) {
-        fg_ble_host_stop_and_deinit(host_exit_sem);
+        esp_err_t td_err = fg_ble_host_stop_and_deinit(
+            host_exit_sem, synced && teardown_clean, FG_SVC_BLE_GATT_SRV, lease_id);
+        if (td_err != ESP_OK && first_err == ESP_OK) {
+            first_err = td_err;
+            first_step = "ble_teardown";
+            stop_reason = "fault";
+        }
     }
     s_srv = NULL;
     out->elapsed_us = esp_timer_get_time() - t0;
@@ -888,10 +980,11 @@ teardown:
     out->ok = (first_err == ESP_OK);
     if (!out->ok && strcmp(first_step, "tx_gate") != 0 &&
         strcmp(first_step, "expired") != 0 && strcmp(first_step, "cancelled") != 0 &&
-        strcmp(first_step, "disarmed") != 0) {
+        strcmp(first_step, "disarmed") != 0 && strcmp(first_step, "rf_uncertain") != 0) {
         fg_tx_gate_disarm(strcmp(stop_reason, "tx_power_fault") == 0 ? "tx_power_fault" : "fault");
     }
     (void)radio_hal_release(RADIO_OWNER_BLE_RX, out->ok, first_step);
+    fg_fault_set_idle();
     return first_err;
 }
 
@@ -910,18 +1003,28 @@ typedef struct {
     uint16_t cccd_handle;
     bool require_mitm;
     uint32_t passkey;
-    bool connected;
-    bool disconnected;
-    bool authenticated;
-    bool auth_failed;
-    bool svc_found;
-    bool chr_found;
-    bool cccd_found;
-    bool subscribed;
-    bool wrote;
-    bool notify_rx;
-    bool read_ok;
-    esp_err_t pwr_err;
+    bool match_svc;
+    const char *name_prefix;
+    size_t name_prefix_len;
+    ble_addr_t svc_candidate_addr;
+    ble_addr_t name_candidate_addr;
+    ble_addr_t discovered_addr;
+    volatile bool svc_candidate_valid;
+    volatile bool name_candidate_valid;
+    volatile bool peer_found;
+    volatile bool scan_done;
+    volatile bool connected;
+    volatile bool disconnected;
+    volatile bool authenticated;
+    volatile bool auth_failed;
+    volatile bool svc_found;
+    volatile bool chr_found;
+    volatile bool cccd_found;
+    volatile bool subscribed;
+    volatile bool wrote;
+    volatile bool notify_rx;
+    volatile bool read_ok;
+    volatile esp_err_t pwr_err;
     int8_t conn_pwr_dbm;
     uint8_t rx_buf[FG_GATT_ECHO_MAX];
     uint16_t rx_len;
@@ -941,6 +1044,11 @@ static bool cli_wait_gated(gatt_cli_ctx_t *cli, SemaphoreHandle_t sem, uint32_t 
     if (gate_failed_out != NULL) *gate_failed_out = false;
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000LL;
     for (;;) {
+        fg_wdt_feed();
+        if (!ble_hs_synced() || fg_ble_get_reset_reason() != 0) {
+            if (stop_reason_out != NULL) *stop_reason_out = "fault";
+            return false;
+        }
         if (cli->pwr_err != ESP_OK) {
             if (stop_reason_out != NULL) *stop_reason_out = "tx_power_fault";
             return false;
@@ -958,6 +1066,110 @@ static bool cli_wait_gated(gatt_cli_ctx_t *cli, SemaphoreHandle_t sem, uint32_t 
             return false;
         }
     }
+}
+
+static bool cli_ble_addr_eq(const ble_addr_t *a, const ble_addr_t *b)
+{
+    return (a->type == b->type) && (memcmp(a->val, b->val, 6U) == 0);
+}
+
+/* Zero-allocation BLE AD LTV scanner: matches 128-bit lab GATT service UUID and/or name prefix. */
+static void cli_adv_match_fields(const uint8_t *data, uint8_t len,
+                                 const char *name_prefix, size_t name_prefix_len,
+                                 bool *svc_hit_out, bool *name_hit_out)
+{
+    bool svc_hit = false;
+    bool name_hit = false;
+    size_t pos = 0U;
+    while (pos + 1U < (size_t)len) {
+        uint8_t flen = data[pos];
+        if (flen == 0U || pos + 1U + (size_t)flen > (size_t)len) {
+            break;
+        }
+        uint8_t ad_type = data[pos + 1U];
+        const uint8_t *val = &data[pos + 2U];
+        uint8_t vlen = (uint8_t)(flen - 1U);
+        if (ad_type == BLE_HS_ADV_TYPE_INCOMP_UUIDS128 ||
+            ad_type == BLE_HS_ADV_TYPE_COMP_UUIDS128) {
+            for (uint8_t off = 0U; off + 16U <= vlen; off += 16U) {
+                if (memcmp(val + off, k_svc_uuid.value, 16U) == 0) {
+                    svc_hit = true;
+                    break;
+                }
+            }
+        } else if (name_prefix != NULL && name_prefix_len > 0U &&
+                   (ad_type == BLE_HS_ADV_TYPE_INCOMP_NAME ||
+                    ad_type == BLE_HS_ADV_TYPE_COMP_NAME)) {
+            if ((size_t)vlen >= name_prefix_len &&
+                memcmp(val, name_prefix, name_prefix_len) == 0) {
+                name_hit = true;
+            }
+        }
+        pos += 1U + (size_t)flen;
+    }
+    *svc_hit_out = svc_hit;
+    *name_hit_out = name_hit;
+}
+
+static int cli_scan_gap_event_cb(struct ble_gap_event *event, void *arg)
+{
+    (void)arg;
+    gatt_cli_ctx_t *cli = s_cli;
+    if (cli == NULL) {
+        return 0;
+    }
+    if (event->type == BLE_GAP_EVENT_DISC) {
+        if (cli->peer_found) {
+            return 0;
+        }
+        /* Match only connectable advertisements or scan responses (supports WinRT RPAs). */
+        uint8_t ev = event->disc.event_type;
+        if (ev != BLE_HCI_ADV_RPT_EVTYPE_ADV_IND &&
+            ev != BLE_HCI_ADV_RPT_EVTYPE_DIR_IND &&
+            ev != BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP) {
+            return 0;
+        }
+        bool svc_hit = false;
+        bool name_hit = false;
+        cli_adv_match_fields(event->disc.data, event->disc.length_data,
+                             cli->name_prefix, cli->name_prefix_len,
+                             &svc_hit, &name_hit);
+        bool want_svc = cli->match_svc;
+        bool want_name = (cli->name_prefix != NULL && cli->name_prefix_len > 0U);
+        bool matched = false;
+        if (want_svc && want_name) {
+            if (svc_hit && name_hit) {
+                matched = true;
+            } else if (svc_hit) {
+                cli->svc_candidate_addr = event->disc.addr;
+                cli->svc_candidate_valid = true;
+                if (cli->name_candidate_valid &&
+                    cli_ble_addr_eq(&event->disc.addr, &cli->name_candidate_addr)) {
+                    matched = true;
+                }
+            } else if (name_hit) {
+                cli->name_candidate_addr = event->disc.addr;
+                cli->name_candidate_valid = true;
+                if (cli->svc_candidate_valid &&
+                    cli_ble_addr_eq(&event->disc.addr, &cli->svc_candidate_addr)) {
+                    matched = true;
+                }
+            }
+        } else if (want_svc) {
+            matched = svc_hit;
+        } else if (want_name) {
+            matched = name_hit;
+        }
+        if (matched) {
+            cli->discovered_addr = event->disc.addr;
+            cli->peer_found = true;
+            xSemaphoreGive(cli->done);
+        }
+    } else if (event->type == BLE_GAP_EVENT_DISC_COMPLETE) {
+        cli->scan_done = true;
+        xSemaphoreGive(cli->done);
+    }
+    return 0;
 }
 
 static int cli_mtu_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
@@ -1123,7 +1335,8 @@ static int cli_gap_event_cb(struct ble_gap_event *event, void *arg)
             esp_err_t perr = fg_tx_power_apply_ble_conn_handle(event->connect.conn_handle, &conn_pwr);
             if (perr != ESP_OK) {
                 cli->pwr_err = perr;
-                (void)ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                gatt_request_terminate_checked(event->connect.conn_handle,
+                                               BLE_ERR_REM_USER_CONN_TERM, "cli_pwr_fail");
                 fg_tx_gate_disarm("tx_power_fault");
                 cli->status = -1;
                 xSemaphoreGive(cli->done);
@@ -1144,7 +1357,8 @@ static int cli_gap_event_cb(struct ble_gap_event *event, void *arg)
             cli->authenticated = true;
         } else {
             cli->auth_failed = true;
-            (void)ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_AUTH_FAIL);
+            gatt_request_terminate_checked(event->enc_change.conn_handle,
+                                           BLE_ERR_AUTH_FAIL, "cli_enc_fail");
         }
         cli->status = event->enc_change.status;
         xSemaphoreGive(cli->done);
@@ -1162,6 +1376,14 @@ static int cli_gap_event_cb(struct ble_gap_event *event, void *arg)
             (void)ble_sm_inject_io(event->passkey.conn_handle, &pkey);
         }
         break;
+    }
+
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+            (void)ble_store_util_delete_peer(&desc.peer_id_addr);
+        }
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
 
     case BLE_GAP_EVENT_NOTIFY_RX:
@@ -1189,10 +1411,17 @@ static int cli_gap_event_cb(struct ble_gap_event *event, void *arg)
     return 0;
 }
 
-esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
-                                  uint32_t timeout_ms, const char *msg,
-                                  bool require_mitm, uint32_t passkey,
-                                  ble_gatt_cli_result_t *out)
+static esp_err_t ble_gatt_client_run_core(bool use_discovery,
+                                          bool match_svc,
+                                          const char *name_prefix,
+                                          uint32_t scan_ms,
+                                          const uint8_t *addr,
+                                          uint8_t addr_type,
+                                          uint32_t timeout_ms,
+                                          const char *msg,
+                                          bool require_mitm,
+                                          uint32_t passkey,
+                                          ble_gatt_cli_result_t *out)
 {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -1204,9 +1433,29 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
 
     const char *payload = (msg != NULL && msg[0] != '\0') ? msg : "ping";
     size_t msg_len = strlen(payload);
-    if (addr == NULL || addr_type > 1U || timeout_ms < 1000U || timeout_ms > 15000U ||
+    size_t name_len = (name_prefix != NULL) ? strlen(name_prefix) : 0U;
+    if (timeout_ms < 1000U || timeout_ms > 15000U ||
         msg_len == 0U || msg_len > 24U || passkey > 999999U) {
         out->err = ESP_ERR_INVALID_ARG;
+        return out->err;
+    }
+    if (use_discovery) {
+        if ((!match_svc && name_len == 0U) || name_len > 24U ||
+            scan_ms < 500U || scan_ms > 10000U) {
+            out->err = ESP_ERR_INVALID_ARG;
+            return out->err;
+        }
+    } else {
+        if (addr == NULL || addr_type > 1U) {
+            out->err = ESP_ERR_INVALID_ARG;
+            return out->err;
+        }
+    }
+    if (fg_fault_is_rf_uncertain()) {
+        out->step = "rf_uncertain";
+        out->stop_reason = "rf_uncertain";
+        out->err = ESP_ERR_INVALID_STATE;
+        out->guard = radio_hal_check_guard(true);
         return out->err;
     }
     fg_tx_gate_clear_cancel();
@@ -1235,6 +1484,9 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
     cli.conn_handle = BLE_HS_CONN_HANDLE_NONE;
     cli.require_mitm = require_mitm;
     cli.passkey = passkey;
+    cli.match_svc = match_svc;
+    cli.name_prefix = (name_len > 0U) ? name_prefix : NULL;
+    cli.name_prefix_len = name_len;
     cli.pwr_err = ESP_OK;
     cli.mtu = 23U;
     cli.done = xSemaphoreCreateBinaryStatic(&cli_sem_buf);
@@ -1244,15 +1496,22 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
     StaticSemaphore_t sync_buf;
     StaticSemaphore_t exit_buf;
     SemaphoreHandle_t host_exit_sem = NULL;
+    fg_fault_set_stage(FG_SVC_BLE_GATT_CLI, FG_STAGE_BLE_INIT, lease_id,
+                       (uint8_t)RADIO_OWNER_BLE_RX, true);
     esp_err_t first_err = nimble_port_init();
     const char *first_step = "nimble_init";
     const char *stop_reason = "fault";
     bool nimble_inited = (first_err == ESP_OK);
+    bool synced = false;
+    bool teardown_clean = true;
     int64_t t0 = esp_timer_get_time();
 
     if (nimble_inited) {
         configure_nimble_sm(require_mitm, true);
-        if (!fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U)) {
+        fg_fault_set_stage(FG_SVC_BLE_GATT_CLI, FG_STAGE_BLE_SYNC, lease_id,
+                           (uint8_t)RADIO_OWNER_BLE_RX, true);
+        synced = fg_ble_host_start_and_sync(&sync_buf, &exit_buf, &host_exit_sem, 3000U);
+        if (!synced) {
             first_err = ESP_ERR_TIMEOUT;
             first_step = "ble_sync_timeout";
             stop_reason = "timeout";
@@ -1276,8 +1535,62 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
             goto teardown;
         }
 
-        ble_addr_t peer = {.type = addr_type};
-        memcpy(peer.val, addr, 6U);
+        ble_addr_t peer;
+        memset(&peer, 0, sizeof(peer));
+        bool gate_fail = false;
+        const char *wait_reason = NULL;
+
+        if (use_discovery) {
+            /* Active scan AFTER BLE TX power policy & TX gate verification. */
+            fg_fault_set_stage(FG_SVC_BLE_GATT_CLI, FG_STAGE_GATT_CLI_SCAN, lease_id,
+                               (uint8_t)RADIO_OWNER_BLE_RX, true);
+            struct ble_gap_disc_params sparams;
+            memset(&sparams, 0, sizeof(sparams));
+            sparams.passive = 0; /* Active scan collects SCAN_RSP for complete name/UUIDs. */
+            sparams.filter_duplicates = 0;
+            sparams.itvl = 0x50;
+            sparams.window = 0x30;
+            (void)xSemaphoreTake(cli.done, 0);
+            int src = ble_gap_disc(fg_ble_own_addr_type, (int32_t)scan_ms, &sparams,
+                                   cli_scan_gap_event_cb, NULL);
+            if (src != 0) {
+                first_err = ESP_FAIL;
+                first_step = "scan_start";
+                stop_reason = "fault";
+                goto teardown;
+            }
+            (void)cli_wait_gated(&cli, cli.done, scan_ms + 100U, &wait_reason, &gate_fail);
+            esp_err_t scancel_err = fg_ble_cancel_disc_bounded(500U, FG_SVC_BLE_GATT_CLI, lease_id);
+            if (scancel_err != ESP_OK) {
+                teardown_clean = false;
+                fg_fault_mark_rf_uncertain(FG_SVC_BLE_GATT_CLI, FG_STAGE_BLE_DISC_CANCEL, lease_id,
+                                           "gatt_cli_scan_cancel_fail", false);
+                first_err = scancel_err;
+                first_step = "ble_disc_cancel";
+                stop_reason = "fault";
+                goto teardown;
+            }
+            if (gate_fail) {
+                first_err = ESP_ERR_INVALID_STATE;
+                first_step = wait_reason ? wait_reason : "disarmed";
+                stop_reason = first_step;
+                goto teardown;
+            }
+            if (!cli.peer_found) {
+                first_err = ESP_ERR_TIMEOUT;
+                first_step = "scan_not_found";
+                stop_reason = "timeout";
+                goto teardown;
+            }
+            peer = cli.discovered_addr;
+            out->discovered = true;
+        } else {
+            peer.type = addr_type;
+            memcpy(peer.val, addr, 6U);
+        }
+
+        fg_fault_set_stage(FG_SVC_BLE_GATT_CLI, FG_STAGE_GATT_CLI, lease_id,
+                           (uint8_t)RADIO_OWNER_BLE_RX, true);
         (void)xSemaphoreTake(cli.done, 0);
         if (ble_gap_connect(fg_ble_own_addr_type, &peer, (int32_t)timeout_ms,
                             NULL, cli_gap_event_cb, NULL) != 0) {
@@ -1286,11 +1599,14 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
             stop_reason = "fault";
             goto teardown;
         }
-        bool gate_fail = false;
-        const char *wait_reason = NULL;
         if (!cli_wait_gated(&cli, cli.done, timeout_ms + 500U, &wait_reason, &gate_fail) ||
             !cli.connected || cli.pwr_err != ESP_OK) {
-            (void)ble_gap_conn_cancel();
+            esp_err_t cerr = fg_ble_cancel_conn_bounded(500U, FG_SVC_BLE_GATT_CLI, lease_id);
+            if (cerr != ESP_OK) {
+                teardown_clean = false;
+                fg_fault_mark_rf_uncertain(FG_SVC_BLE_GATT_CLI, FG_STAGE_BLE_CONN_CANCEL, lease_id,
+                                           "gatt_cli_conn_cancel_fail", false);
+            }
             if (cli.pwr_err != ESP_OK) {
                 first_err = cli.pwr_err;
                 first_step = "tx_power_conn";
@@ -1299,6 +1615,10 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
                 first_err = ESP_ERR_INVALID_STATE;
                 first_step = wait_reason ? wait_reason : "disarmed";
                 stop_reason = first_step;
+            } else if (cerr != ESP_OK) {
+                first_err = cerr;
+                first_step = "conn_cancel";
+                stop_reason = "fault";
             } else {
                 first_err = ESP_ERR_TIMEOUT;
                 first_step = "connect_timeout";
@@ -1316,7 +1636,7 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
             stop_reason = "auth_reject";
             goto disc;
         }
-        if (!cli_wait_gated(&cli, cli.done, 5000U, &wait_reason, &gate_fail) ||
+        if (!cli_wait_gated(&cli, cli.done, 6000U, &wait_reason, &gate_fail) ||
             !cli.authenticated || cli.auth_failed) {
             if (gate_fail) {
                 first_err = ESP_ERR_INVALID_STATE;
@@ -1444,14 +1764,31 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
 
 disc:
         if (cli.conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-            (void)ble_gap_terminate(cli.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-            vTaskDelay(pdMS_TO_TICKS(50));
+            esp_err_t term_err = fg_ble_terminate_conn_bounded(
+                cli.conn_handle, BLE_ERR_REM_USER_CONN_TERM, &cli.disconnected,
+                1500U, FG_SVC_BLE_GATT_CLI, lease_id);
+            if (term_err != ESP_OK) {
+                teardown_clean = false;
+                fg_fault_mark_rf_uncertain(FG_SVC_BLE_GATT_CLI, FG_STAGE_BLE_TERM, lease_id,
+                                           "gatt_cli_term_fail", false);
+                if (first_err == ESP_OK) {
+                    first_err = term_err;
+                    first_step = "ble_term";
+                    stop_reason = "fault";
+                }
+            }
         }
     }
 
 teardown:
     if (nimble_inited) {
-        fg_ble_host_stop_and_deinit(host_exit_sem);
+        esp_err_t td_err = fg_ble_host_stop_and_deinit(
+            host_exit_sem, synced && teardown_clean, FG_SVC_BLE_GATT_CLI, lease_id);
+        if (td_err != ESP_OK && first_err == ESP_OK) {
+            first_err = td_err;
+            first_step = "ble_teardown";
+            stop_reason = "fault";
+        }
     }
     s_cli = NULL;
     out->elapsed_us = esp_timer_get_time() - t0;
@@ -1474,7 +1811,30 @@ teardown:
         fg_tx_gate_disarm("tx_power_fault");
     }
     (void)radio_hal_release(RADIO_OWNER_BLE_RX, out->ok, first_step);
+    fg_fault_set_idle();
     return first_err;
+}
+
+esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
+                                  uint32_t timeout_ms, const char *msg,
+                                  bool require_mitm, uint32_t passkey,
+                                  ble_gatt_cli_result_t *out)
+{
+    return ble_gatt_client_run_core(false, false, NULL, 0U, addr, addr_type,
+                                    timeout_ms, msg, require_mitm, passkey, out);
+}
+
+esp_err_t ble_gatt_client_discover_and_ping_ex(bool match_svc,
+                                               const char *name_prefix,
+                                               uint32_t scan_ms,
+                                               uint32_t timeout_ms,
+                                               const char *msg,
+                                               bool require_mitm,
+                                               uint32_t passkey,
+                                               ble_gatt_cli_result_t *out)
+{
+    return ble_gatt_client_run_core(true, match_svc, name_prefix, scan_ms, NULL, 0U,
+                                    timeout_ms, msg, require_mitm, passkey, out);
 }
 
 esp_err_t ble_gatt_client_ping(const uint8_t addr[6], uint8_t addr_type,
@@ -1544,6 +1904,27 @@ esp_err_t ble_gatt_client_ping(const uint8_t addr[6], uint8_t addr_type,
                                ble_gatt_cli_result_t *out)
 {
     return ble_gatt_client_ping_ex(addr, addr_type, timeout_ms, msg, true, 0U, out);
+}
+
+esp_err_t ble_gatt_client_discover_and_ping_ex(bool match_svc,
+                                               const char *name_prefix,
+                                               uint32_t scan_ms,
+                                               uint32_t timeout_ms,
+                                               const char *msg,
+                                               bool require_mitm,
+                                               uint32_t passkey,
+                                               ble_gatt_cli_result_t *out)
+{
+    (void)match_svc; (void)name_prefix; (void)scan_ms;
+    (void)timeout_ms; (void)msg; (void)require_mitm; (void)passkey;
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->step = "tx_disabled";
+        out->stop_reason = "build_disabled";
+        out->err = ESP_ERR_NOT_SUPPORTED;
+        out->guard = radio_hal_check_guard(true);
+    }
+    return ESP_ERR_NOT_SUPPORTED;
 }
 
 #endif
