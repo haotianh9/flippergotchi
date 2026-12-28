@@ -1,8 +1,8 @@
 # FlipperGotchi — Quickstart
 
-> **Pre-release notice (RC1-2):** M26 two strict 60-minute runs and live RX-only/rollback passed. The repository and draft remain private. First alpha uses existing equipment only; no independent calibrated RF or second-board test is required. Nominal driver power is not measured RF output or certification. Direct USB onboarding on existing board is a remaining check if feasible; independent blank-board install is not claimed. See [current minimum scope](first_public_release.md).
+> **RC1-2:** Both 60-minute tests, RX-only verification and rollback passed. The [release checklist](first_public_release.md) tracks the remaining steps.
 
-This guide walks a new user — with **zero private maintainer files and zero initialized `vendor/` submodules** — through supported hardware, 4-wire wiring, installation and rollback, runtime identity verification, passive radio observation, authorized low-power standard lab communication, RF shutdown, and reproducible offline analysis.
+This guide covers hardware, wiring, firmware installation, passive observations, authorized Wi-Fi/BLE communication, session export, and offline analysis.
 
 ---
 
@@ -198,7 +198,7 @@ Use Path B whenever an update fails, the S3 stops responding over UART, brownout
 > **Verification Status:**
 > - **4-wire PC-via-Flipper dual-CDC bridge (`--method bridge`):** **PROVEN** on a compatible already-running Unified S3 image (`0x0`/`0x8000`/`0x10000` verified at `230400` baud in `59.10 s`, using `watchdog-reset` to clear sticky `RTC_CNTL_FORCE_DOWNLOAD_BOOT`).
 > - **Blank-board installation:** not independently verified; optional existing-board direct USB check — do **not** use Path C on a blank or non-responsive board; use Path A or Path B.
-> - **Untethered on-device `ESP Flasher` (`--method esp-flasher`):** **Experimental / partial** (`esp_flasher.fap` drops 5 V OTG on exit, which can leave a 4-wire S3 silent until a physical `RST` tap). No unattended flashing claim is made.
+> - **Untethered on-device `ESP Flasher` (`--method esp-flasher`):** **Experimental / partial** (`esp_flasher.fap` drops 5 V OTG on exit, which can leave a 4-wire S3 silent until a physical `RST` tap). 
 
 Prerequisites: Flipper Zero running matching `flippergotchi.fap`, S3 already running a compatible Unified S3 image on the 4-wire harness, and **S3 CH343 USB cable UNPLUGGED** (`flash_s3_via_flipper.py` refuses automatically if CH343 `1A86:55D3` is present).
 
@@ -323,9 +323,9 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
 ![BLE Lab GATT Server menu in FlipperGotchi](assets/screenshots/08_ble_lab_gattsrv.png)
 *Live Flipper Zero capture (`public_release` FAP, `128×64`): `BLE Lab → BLE GATT Server` (`blab GattSrv actv/low ch:6`, `tx:Y`).*
 
-> **Screenshot honesty note (`LabSTA` & `rx_only` denial views):**
+> **Screenshots (`LabSTA` & `rx_only` denial views):**
 > - The `Lab TX → Lab TX Status` selector and live disarmed/power-policy readout are shown in §4.1 (`03_lab_tx_labstat.png`, `04_labstat_live.png`).
-> - An active `WiFi Lab → WiFi Lab STA` (`LabSTA`) screenshot was **deliberately omitted for privacy** because the live capture displayed a private local test-profile SSID and was deleted without entering Git (screenshots are never fabricated).
+> - An active `WiFi Lab → WiFi Lab STA` (`LabSTA`) screenshot was **deliberately omitted for privacy** because the live capture displayed a private local test-profile SSID and was deleted without entering Git (the screenshot was excluded from the documentation).
 > - Dedicated sanitized captures of an active connected GATT/SoftAP exchange readout and the fail-closed `rx_only` / unknown-backend denial screen remain pending live capture.
 
 ### 4.4 Stop and Verify Reported Idle/Disarmed State
@@ -362,7 +362,7 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
    ```
    Check `malformed_jsonl_lines == 0`, `action_outcomes` (`valid` vs `empty` vs `fault`), and `uart_dropped == 0` / `parser_errors == 0` in `module_N.jsonl`.
 
-> **Screenshot note (bounded session export):** A sanitized on-device capture of the Logs / session export screen is pending live capture and is not fabricated. Offline analysis reproduction can be verified immediately with zero hardware using the included synthetic dataset in §4.6.
+> **Screenshot note (bounded session export):** A sanitized on-device capture of the Logs / session export screen is pending. Offline analysis reproduction can be verified immediately with zero hardware using the included synthetic dataset in §4.6.
 
 ### 4.6 Reproduce the Included Example Dataset (Zero Hardware Required)
 
@@ -390,7 +390,7 @@ python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.jso
 
 ---
 
-## 5. Safety, Profile Scope, and Honest Limitations
+## 5. Safety and Profile Scope
 
 ### 5.1 Operating Contexts and Build Profiles
 
@@ -403,13 +403,13 @@ python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.jso
 
 > **Warning — Do Not Use Private Bench Images as Public Releases:** Never flash or redistribute a `private_lab` image, historical `unified-r*` image, or `dev` FAP as a public release. Always verify `profile`, `tx_flags`, and `SHA256SUMS.txt` against `manifest.json`.
 
-### 5.2 Honest Current Limitations
+### 5.2 Measurement and hardware limits
 
-- **No calibrated RF power meter claim:** SDR RX outputs uncalibrated relative codes (`UNIT:CODE`), and `UTX_POWER` (`sdr_calibrated=0`) reports driver-configured/readback nominal power levels only until independently measured on calibrated RF test equipment.
-- **No cellular modem or live cell-decode claim:** `FGCAP LTE_RX:0`. Clean-room LTE/5G NR sync and PBCH/MIB decoders pass synthetic vectors, not live OTA cellular reception or 4G/5G terminal operation.
-- **No multi-site scheduler superiority claim:** Passive scheduler policies (`RR`/`EDF`/`UCB`) and Walk Survey are experimental/research features, not statistically confirmed multi-site superiority claims.
-- **No simultaneous multi-service RF reception or full-rate raw streaming:** The ESP32-S3 shares one 2.4 GHz RF front end (exclusive time-sliced arbitration) and a `115200`-baud Flipper UART link (`32,768 B` bounded raw-frame cap).
-- **Hardware front-end scope:** ESP32-S3 supports 2.4 GHz Wi-Fi and BLE only — **no** 5 GHz Wi-Fi, Classic Bluetooth BR/EDR, LoRa, or Sub-GHz.
+- **RF measurement:** SDR RX reports relative power codes (`UNIT:CODE`). `UTX_POWER` reports nominal driver settings (`sdr_calibrated=0`).
+- **LTE/NR research:** The sync and PBCH/MIB decoders pass synthetic-vector tests. Live cell acquisition remains open (`FGCAP LTE_RX:0`).
+- **Scheduler research:** RR, EDF, UCB and Walk Survey are experimental features. Multi-site comparisons remain open.
+- **Radio and transport:** The ESP32-S3 time-shares one 2.4 GHz RF front end. The Flipper UART runs at `115200` baud with a `32,768 B` raw-frame cap.
+- **Hardware:** ESP32-S3 supports 2.4 GHz Wi-Fi and Bluetooth LE.
 - **Legacy intrusive workflows excluded:** Deauth, handshake/PMKID capture, beacon/probe spam, arbitrary raw 802.11 injection, and uncontrolled SDR TX are excluded from the public release FAP and `public_unified` / `rx_only` artifacts.
 - **Privacy responsibility:** Do not publish raw captures, IQ snapshots, or third-party identifiers; see [evidence_policy.md](evidence_policy.md) and [publication_privacy.md](publication_privacy.md).
 

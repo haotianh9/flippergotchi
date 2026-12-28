@@ -156,7 +156,7 @@ Current operator controls are:
 - `Utility -> Help`: on-device reminder page for button behavior and Utility functions
 
 The parameter pane is intentionally narrow and action-specific. It currently covers the settings
-that the Flipper-side execution path can honestly apply at runtime:
+that the Flipper execution path can apply at runtime:
 
 - fixed channel for channel-sensitive sensing actions
 - duration / dwell / trial time for most runnable actions
@@ -371,7 +371,7 @@ The current stack does support:
 - bounded raw-ish packet export
 - retained `.pcap` samples on the Flipper path
 
-It does not yet claim:
+Current capture limits:
 
 - unlimited raw frame retention
 - Linux-class monitor-mode completeness

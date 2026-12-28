@@ -10,7 +10,7 @@ No public downloadable release exists yet; the repository remains private while 
 | Optional `rx_only` S3 build | Planned optional compile-time RX build | Zero TX symbols linked (`no_tx.cmake`); verified independently from `public_unified`. |
 | `private_lab` S3 image, historical `unified-r*` builds, S2/Marauder, standalone ESP-SDR | **Not supported as public releases** | Engineering/research baselines only; never substitute them for a public release artifact. |
 
-FlipperGotchi is experimental radio research and laboratory software. It is **not** a security-certified, safety-critical, calibrated RF metrology, or regulatory type-approved product.
+FlipperGotchi is radio research software for laboratory use. Use equipment and configurations appropriate to your operating conditions.
 
 ## Reporting a Vulnerability (Coordinated Disclosure)
 
@@ -57,6 +57,6 @@ Because FlipperGotchi controls live 2.4 GHz radio hardware, **RF safety and tran
 ## Operator Responsibilities and Safe-Use Rules
 
 - **Verify before flashing:** check `SHA256SUMS.txt`, `manifest.json`, target chip/board, and post-flash runtime `UINFO` / `FGCAP` / `UTX_STATUS` identity before running any measurement.
-- **Lawful and authorized operation only:** passive observation is not authorization to transmit, connect, or publish third-party radio data. Arming a bounded lab session on the device is an operational interlock, **not** regional spectrum or equipment approval; verify local RF regulations for your country, band, antenna, and setup before any transmission.
+- **Lawful and authorized operation only:** Obtain authorization before transmitting, connecting, or publishing third-party radio data. Verify local RF regulations for your band, antenna and equipment before starting a lab session.
 - **Immediate stop on anomaly:** stop operation immediately (press **Back/OK** on Flipper, issue `stopscan` / `UTX_DISARM`, or disconnect power) upon unexpected RF behavior, loss of control, overheating, repeated watchdog/brownout resets, or suspected data exposure.
 - **Protect captures and credentials:** treat raw captures, IQ snapshots, and `wifi_profiles.txt` as sensitive local data. Rotate any credential ever exposed in logs or Git history. The repository's `tools/check_no_secrets.py` check is a narrow hygiene net, not a comprehensive security or privacy audit; see [publication privacy](docs/publication_privacy.md).

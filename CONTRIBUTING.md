@@ -75,7 +75,7 @@ Write new Python unit tests under `tests/test_*.py` using the Python standard li
 
 - Keep each PR focused on one problem or work package.
 - Explain the motivation, affected components, tests run, failure modes, compatibility impact, and exact evidence type (offline unit test, fake-radio simulation, or live hardware).
-- **Do not conflate compilation or simulation with hardware acceptance.** Never claim a hardware gate passed without recorded hardware evidence from the exact candidate binary hashes.
+- **Hardware tests:** record actual hardware evidence and the exact candidate binary hashes. Report build, simulation and hardware results separately.
 - **Preserve negative results and hard thresholds.** Do not relax pass/fail thresholds (such as the `60,000 B` internal free heap floor or `>= 100` cross-service transitions) after observing a failure. If an optional feature fails qualification, disable or omit it explicitly rather than weakening safety guards.
 - Avoid destructive Git operations (`reset --hard`, force-push) on shared branches.
 
@@ -94,7 +94,7 @@ Never attach Wi-Fi passphrases, private profiles, raw third-party frames or IQ c
 
 ## Licensing, Provenance, and Rights
 
-Original rights-cleared FlipperGotchi material is licensed under the custom source-available [`LICENSE`](LICENSE) (`LicenseRef-MITNC-1.0`, which is **not** an OSI-approved open-source license). Third-party libraries, SDKs, and upstream references retain their own licenses and copyright notices; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Original rights-cleared FlipperGotchi material is licensed under the custom source-available [`LICENSE`](LICENSE) (`LicenseRef-MITNC-1.0`). Third-party libraries, SDKs, and upstream references retain their own licenses and copyright notices; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 By submitting a contribution, you confirm that:
 

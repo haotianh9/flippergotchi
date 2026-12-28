@@ -3,6 +3,16 @@
 > This file is the primary instruction set for any AI agent working on this project.
 > It replaces the old `Agent.md` (which is now deleted — this is the canonical version).
 
+## Documentation and writing
+
+Apply this style to all Chinese and English documents, README files, reports, plans, tutorials, release notes, and user-facing messages.
+
+- Put the main result or action first. Use natural Chinese subject–verb–object sentences and plain, idiomatic English. Prefer active voice and short, connected sentences. Keep the project's terminology, equations, numerical results, and necessary context.
+- Describe implemented features directly. List supported capabilities in product introductions; place relevant limits, test failures, safety requirements and distribution conditions in their dedicated technical sections. Avoid repeating disclaimers or listing unrelated capabilities that the project does not offer.
+- Remove stock transitions, rhetorical contrasts, promotional adjectives, forced conclusions, and self-evaluation. Report evidence and uncertainty in concrete terms. Use tables or lists only when they help the reader.
+- Write a self-contained final report for the intended reader. Use stable file and section references, and avoid internal worker names, scratchpad shorthand, status chatter, or references that require reading prior messages.
+- Preserve scientific evidence, measured values, units, source citations, test outcomes, and actual operational constraints. Edit prose without changing experimental verdicts or the license. Keep both languages aligned in the single bilingual README.
+
 ## Quick Navigation
 
 | Need | Go to |
