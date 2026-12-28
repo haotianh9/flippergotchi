@@ -1,5 +1,7 @@
 #include "action_outcome_derive.h"
 
+#include "app_config.h"
+
 FlipperGotchiActionOutcome flippergotchi_action_outcome_from_signals(
     const FlipperGotchiOutcomeSignals* signals,
     FlipperGotchiActionKind action) {
@@ -50,11 +52,13 @@ FlipperGotchiActionOutcome flippergotchi_action_outcome_from_signals(
         break;
     case FlipperGotchiActionKindLabTxStatus:
     case FlipperGotchiActionKindWifiLabSta:
-    case FlipperGotchiActionKindWifiLabSoftAp:
     case FlipperGotchiActionKindBleLabAdv:
     case FlipperGotchiActionKindBleLabGattServer:
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
+    case FlipperGotchiActionKindWifiLabSoftAp:
     case FlipperGotchiActionKindBleLabGattClient:
     case FlipperGotchiActionKindEspNowPeer:
+#endif
         outcome.observation = (signals->telemetry_events > signals->event_snapshot) ?
                                   FlipperGotchiObservationValid :
                                   FlipperGotchiObservationEmpty;

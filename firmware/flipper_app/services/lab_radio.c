@@ -191,10 +191,14 @@ static const uint8_t lab_selectable_scopes[] = {
     FLIPPERGOTCHI_LAB_SCOPE_STD_ALL,
     FLIPPERGOTCHI_LAB_SCOPE_WIFI_SCAN,
     FLIPPERGOTCHI_LAB_SCOPE_WIFI_STA,
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
     FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP,
+#endif
     FLIPPERGOTCHI_LAB_SCOPE_BLE_ADV,
     FLIPPERGOTCHI_LAB_SCOPE_BLE_GATT,
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
     FLIPPERGOTCHI_LAB_SCOPE_ESPNOW,
+#endif
 };
 
 size_t flippergotchi_lab_selectable_scope_count(void) {
@@ -673,7 +677,8 @@ bool flippergotchi_lab_command_is_admitted(const char* line) {
     const char* s = lab_skip_ws(line);
     if(s[0] == '\0') return true;
 
-    /* Reject legacy intrusive / credential / injection / spam / uncontrolled SDR TX commands. */
+    /* Reject legacy intrusive / credential / injection / spam / uncontrolled SDR TX
+       and deferred public-alpha lab commands (`UWIFI_AP`, `UBLE_GATT_CLI`, `UESPNOW`). */
     static const char* const blocked_cmds[] = {
         "attack",
         "sniffpmkid",
@@ -684,6 +689,9 @@ bool flippergotchi_lab_command_is_admitted(const char* line) {
         "clearlist",
         "add",
         "USDR_TX",
+        "UWIFI_AP",
+        "UBLE_GATT_CLI",
+        "UESPNOW",
     };
     for(size_t i = 0; i < COUNT_OF(blocked_cmds); i++) {
         if(lab_istarts_with_word(s, blocked_cmds[i])) return false;
@@ -694,17 +702,23 @@ bool flippergotchi_lab_command_is_admitted(const char* line) {
         if(lab_istarts_with_word(rest, "tx")) return false;
     }
 
-    /* Reject auto-arm or SDR-TX / all-scope arming in public release. */
+    /* Reject auto-arm, SDR-TX / all-scope, or standalone deferred-scope arming in public release.
+       `std_all` remains permitted because S3 fg_tx_gate has no narrower combined Wi-Fi+BLE scope,
+       and the FAP blocks UWIFI_AP / UBLE_GATT_CLI / UESPNOW across menu, CLI, dispatch, and UART. */
     if(lab_istarts_with_word(s, "fglab")) {
         const char* rest = lab_skip_ws(s + 5);
         if(lab_istarts_with_word(rest, "auto")) return false;
         if(lab_istarts_with_word(rest, "arm")) {
-            if(strstr(rest, "sdr_tx") != NULL || strstr(rest, " all") != NULL) return false;
+            if(strstr(rest, "sdr_tx") != NULL || strstr(rest, " all") != NULL ||
+               strstr(rest, "wifi_ap") != NULL || strstr(rest, "espnow") != NULL) {
+                return false;
+            }
         }
     }
     if(lab_istarts_with_word(s, "UTX_ARM")) {
         if(strstr(s, "auto=1") != NULL || strstr(s, "scope=sdr_tx") != NULL ||
-           strstr(s, "scope=all") != NULL || strstr(s, "confirm=1") == NULL) {
+           strstr(s, "scope=all") != NULL || strstr(s, "scope=wifi_ap") != NULL ||
+           strstr(s, "scope=espnow") != NULL || strstr(s, "confirm=1") == NULL) {
             return false;
         }
     }
@@ -818,9 +832,14 @@ bool flippergotchi_lab_check_backend_admission(
 
     if(action == FlipperGotchiActionKindLabTxArm) {
 #if FLIPPERGOTCHI_PUBLIC_RELEASE
-        if(requested_arm_scope == FLIPPERGOTCHI_LAB_SCOPE_NONE ||
-           (requested_arm_scope & FLIPPERGOTCHI_LAB_SCOPE_SDR_TX) != 0U ||
-           (requested_arm_scope & ~FLIPPERGOTCHI_LAB_SCOPE_STD_ALL) != 0U) {
+        const uint32_t qual_mask = FLIPPERGOTCHI_LAB_SCOPE_WIFI_SCAN |
+                                   FLIPPERGOTCHI_LAB_SCOPE_WIFI_STA |
+                                   FLIPPERGOTCHI_LAB_SCOPE_BLE_ADV |
+                                   FLIPPERGOTCHI_LAB_SCOPE_BLE_GATT;
+        bool scope_ok = (requested_arm_scope == FLIPPERGOTCHI_LAB_SCOPE_STD_ALL) ||
+                        (requested_arm_scope != FLIPPERGOTCHI_LAB_SCOPE_NONE &&
+                         (requested_arm_scope & ~qual_mask) == 0U);
+        if(!scope_ok) {
             lab_set_reason(reason, reason_size, "Scope denied in release");
             return false;
         }
@@ -850,8 +869,10 @@ bool flippergotchi_lab_check_backend_admission(
         } cap_denials[] = {
             {FlipperGotchiActionCapBleGatt, (uint8_t)offsetof(FlipperGotchiCapabilityState, ble_gatt), "BLE GATT unsupported"},
             {FlipperGotchiActionCapBle, (uint8_t)offsetof(FlipperGotchiCapabilityState, ble), "BLE unsupported"},
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
             {FlipperGotchiActionCapWifiSoftAp, (uint8_t)offsetof(FlipperGotchiCapabilityState, wifi_softap), "SoftAP unsupported"},
             {FlipperGotchiActionCapEspNow, (uint8_t)offsetof(FlipperGotchiCapabilityState, espnow), "ESP-NOW unsupported"},
+#endif
         };
         const char* msg = "Backend cap missing";
         for(size_t i = 0; i < COUNT_OF(cap_denials); i++) {
@@ -963,9 +984,14 @@ bool flippergotchi_lab_build_arm_cmd(
         return false;
     }
 #if FLIPPERGOTCHI_PUBLIC_RELEASE
-    if(scope_mask == FLIPPERGOTCHI_LAB_SCOPE_NONE ||
-       (scope_mask & FLIPPERGOTCHI_LAB_SCOPE_SDR_TX) != 0U ||
-       (scope_mask & ~FLIPPERGOTCHI_LAB_SCOPE_STD_ALL) != 0U) {
+    const uint32_t qual_mask = FLIPPERGOTCHI_LAB_SCOPE_WIFI_SCAN |
+                               FLIPPERGOTCHI_LAB_SCOPE_WIFI_STA |
+                               FLIPPERGOTCHI_LAB_SCOPE_BLE_ADV |
+                               FLIPPERGOTCHI_LAB_SCOPE_BLE_GATT;
+    bool scope_ok = (scope_mask == FLIPPERGOTCHI_LAB_SCOPE_STD_ALL) ||
+                    (scope_mask != FLIPPERGOTCHI_LAB_SCOPE_NONE &&
+                     (scope_mask & ~qual_mask) == 0U);
+    if(!scope_ok) {
         return false;
     }
 #else
@@ -1043,6 +1069,15 @@ bool flippergotchi_lab_build_wifi_ap_cmd(
     uint8_t channel,
     uint32_t duration_ms,
     uint16_t port) {
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    if(out && out_size > 0) out[0] = '\0';
+    UNUSED(ssid);
+    UNUSED(pass);
+    UNUSED(channel);
+    UNUSED(duration_ms);
+    UNUSED(port);
+    return false;
+#else
     if(!out || out_size == 0 || !flippergotchi_lab_token_safe(ssid, 1U, 32U) ||
        !flippergotchi_lab_token_safe(pass, 8U, 32U) || channel < 1U || channel > 13U ||
        duration_ms < 1000U || duration_ms > 30000U) {
@@ -1061,6 +1096,7 @@ bool flippergotchi_lab_build_wifi_ap_cmd(
             (unsigned int)channel,
             (unsigned long)duration_ms,
             (unsigned int)p));
+#endif
 }
 
 bool flippergotchi_lab_build_ble_adv_cmd(char* out, size_t out_size, uint32_t duration_ms) {
@@ -1096,6 +1132,16 @@ bool flippergotchi_lab_build_ble_gatt_cli_cmd(
     const char* msg,
     bool mitm_auth,
     const char* passkey) {
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    if(out && out_size > 0) out[0] = '\0';
+    UNUSED(peer_mac);
+    UNUSED(addr_type);
+    UNUSED(duration_ms);
+    UNUSED(msg);
+    UNUSED(mitm_auth);
+    UNUSED(passkey);
+    return false;
+#else
     const char* payload = (msg && msg[0] != '\0') ? msg : "fg-lab-ping";
     if(!out || out_size == 0 || !flippergotchi_lab_mac_valid(peer_mac, false) || addr_type > 1U ||
        duration_ms < 1000U || duration_ms > 15000U ||
@@ -1114,6 +1160,7 @@ bool flippergotchi_lab_build_ble_gatt_cli_cmd(
     if(n <= 0 || (size_t)n >= out_size) return false;
     return lab_append_passkey_opt(out, out_size, mitm_auth, passkey) &&
            flippergotchi_lab_command_is_admitted(out);
+#endif
 }
 
 bool flippergotchi_lab_build_espnow_cmd(
@@ -1126,6 +1173,17 @@ bool flippergotchi_lab_build_espnow_cmd(
     const char* key,
     uint32_t duration_ms,
     const char* msg) {
+#if FLIPPERGOTCHI_PUBLIC_RELEASE
+    if(out && out_size > 0) out[0] = '\0';
+    UNUSED(channel);
+    UNUSED(count);
+    UNUSED(listen_mode);
+    UNUSED(peer_mac);
+    UNUSED(key);
+    UNUSED(duration_ms);
+    UNUSED(msg);
+    return false;
+#else
     const char* payload = (msg && msg[0] != '\0') ? msg : "FG-LAB-EN";
     if(!out || out_size == 0 || channel < 1U || channel > 13U || count < 1U || count > 10U ||
        duration_ms < 500U || duration_ms > 30000U ||
@@ -1148,4 +1206,5 @@ bool flippergotchi_lab_build_espnow_cmd(
             peer_mac,
             key,
             (unsigned long)duration_ms));
+#endif
 }

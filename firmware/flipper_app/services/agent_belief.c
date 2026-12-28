@@ -47,11 +47,13 @@ FlipperGotchiObservationClass flippergotchi_observation_class_for_action(
     case FlipperGotchiActionKindLabTxArm:
     case FlipperGotchiActionKindLabTxDisarm:
     case FlipperGotchiActionKindWifiLabSta:
-    case FlipperGotchiActionKindWifiLabSoftAp:
     case FlipperGotchiActionKindBleLabAdv:
     case FlipperGotchiActionKindBleLabGattServer:
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
+    case FlipperGotchiActionKindWifiLabSoftAp:
     case FlipperGotchiActionKindBleLabGattClient:
     case FlipperGotchiActionKindEspNowPeer:
+#endif
     case FlipperGotchiActionKindWiFiProfiles:
     case FlipperGotchiActionKindLogsSession:
     case FlipperGotchiActionKindHelp:

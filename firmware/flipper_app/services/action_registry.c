@@ -778,6 +778,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
     {
         .kind = FlipperGotchiActionKindWifiLabSoftAp,
         .name = "SoftAP Lab",
@@ -800,6 +801,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+#endif
     {
         .kind = FlipperGotchiActionKindBleLabAdv,
         .name = "BLE Advertising",
@@ -845,6 +847,7 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
     {
         .kind = FlipperGotchiActionKindBleLabGattClient,
         .name = "BLE GATT Client",
@@ -890,7 +893,6 @@ static const FlipperGotchiActionDescriptor flippergotchi_actions[] = {
         .opens_profiles = false,
         .opens_logs = false,
     },
-#if !FLIPPERGOTCHI_PUBLIC_RELEASE
     {
         .kind = FlipperGotchiActionKindSdrTxTrial,
         .name = "SDR TX Trial",
@@ -1052,6 +1054,9 @@ bool flippergotchi_action_is_excluded_in_release(FlipperGotchiActionKind kind) {
     case FlipperGotchiActionKindActiveDeauthTrial:
     case FlipperGotchiActionKindProtocolLabAgent:
     case FlipperGotchiActionKindSdrTxTrial:
+    case FlipperGotchiActionKindWifiLabSoftAp:
+    case FlipperGotchiActionKindBleLabGattClient:
+    case FlipperGotchiActionKindEspNowPeer:
         return true;
     default:
         return false;
@@ -1063,11 +1068,13 @@ bool flippergotchi_action_is_standard_lab_tx(FlipperGotchiActionKind kind) {
     case FlipperGotchiActionKindActiveScan:
     case FlipperGotchiActionKindDirectedActiveScan:
     case FlipperGotchiActionKindWifiLabSta:
-    case FlipperGotchiActionKindWifiLabSoftAp:
     case FlipperGotchiActionKindBleLabAdv:
     case FlipperGotchiActionKindBleLabGattServer:
+#if !FLIPPERGOTCHI_PUBLIC_RELEASE
+    case FlipperGotchiActionKindWifiLabSoftAp:
     case FlipperGotchiActionKindBleLabGattClient:
     case FlipperGotchiActionKindEspNowPeer:
+#endif
         return true;
     default:
         return false;
