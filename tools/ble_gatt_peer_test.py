@@ -1277,13 +1277,20 @@ class WinRtBlePeripheralAdapter:
 
     backend_name = "winrt"
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        adv_start_timeout_s: float = 1.5,
+        adv_poll_interval_s: float = 0.02,
+    ) -> None:
         self._provider: Any = None
         self._echo_char: Any = None
         self._status_char: Any = None
         self._tokens: list[tuple[Any, str, Any]] = []
         self._advertising = False
         self._adv_status_name = "CREATED"
+        self._adv_start_timeout_s = max(0.0, float(adv_start_timeout_s))
+        self._adv_poll_interval_s = max(0.005, float(adv_poll_interval_s))
 
     def is_advertising(self) -> bool:
         return self._advertising
@@ -1458,12 +1465,6 @@ class WinRtBlePeripheralAdapter:
         self._echo_char = echo_char
         self._status_char = status_char
 
-        adv_params = gatt.GattServiceProviderAdvertisingParameters()
-        adv_params.is_connectable = True
-        adv_params.is_discoverable = True
-        provider.start_advertising_with_parameters(adv_params)
-
-        adv_status = getattr(provider, "advertisement_status", None)
         started_vals = (
             gatt.GattServiceProviderAdvertisementStatus.STARTED,
             getattr(
@@ -1472,11 +1473,57 @@ class WinRtBlePeripheralAdapter:
                 gatt.GattServiceProviderAdvertisementStatus.STARTED,
             ),
         )
+        adv_started_ev = asyncio.Event()
+        latest_adv_status: list[Any] = [None]
+        add_status_changed = getattr(provider, "add_advertisement_status_changed", None)
+        if callable(add_status_changed):
+            def _on_adv_status_changed(sender: Any, args: Any) -> None:
+                try:
+                    st = getattr(args, "status", None)
+                    if st is None:
+                        st = getattr(sender, "advertisement_status", None)
+                    latest_adv_status[0] = st
+                    if st in started_vals:
+                        loop.call_soon_threadsafe(adv_started_ev.set)
+                except Exception:
+                    pass
+
+            try:
+                adv_tok = add_status_changed(_on_adv_status_changed)
+                self._tokens.append((provider, "remove_advertisement_status_changed", adv_tok))
+            except Exception:
+                pass
+
+        adv_params = gatt.GattServiceProviderAdvertisingParameters()
+        adv_params.is_connectable = True
+        adv_params.is_discoverable = True
+        provider.start_advertising_with_parameters(adv_params)
+
+        # Win11 WinRT GattServiceProvider frequently reports transient ABORTED/CREATED
+        # immediately (0 ms) after start_advertising_with_parameters() before firing
+        # advertisement_status_changed -> STARTED (~50-150 ms later). Wait boundedly
+        # for STARTED via event/poll before declaring start failure.
+        adv_status = latest_adv_status[0] if latest_adv_status[0] in started_vals else getattr(provider, "advertisement_status", None)
+        deadline = time.monotonic() + self._adv_start_timeout_s
+        while adv_status not in started_vals:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                break
+            try:
+                await asyncio.wait_for(adv_started_ev.wait(), timeout=min(self._adv_poll_interval_s, rem))
+            except asyncio.TimeoutError:
+                pass
+            if latest_adv_status[0] in started_vals:
+                adv_status = latest_adv_status[0]
+                break
+            adv_status = getattr(provider, "advertisement_status", None)
+
         self._adv_status_name = getattr(adv_status, "name", str(adv_status))
         self._advertising = adv_status in started_vals
         if not self._advertising:
+            failed_status = self._adv_status_name
             await self.stop()
-            raise BlePeerError(f"GattServiceProvider advertising did not start (status={self._adv_status_name})")
+            raise BlePeerError(f"GattServiceProvider advertising did not start (status={failed_status})")
 
         return {
             "advertising_started": True,

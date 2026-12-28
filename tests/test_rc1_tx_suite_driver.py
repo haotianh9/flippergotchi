@@ -569,6 +569,243 @@ class TestRc1TxSuiteDriver(unittest.TestCase):
         with self.assertRaises(SystemExit):
             rc1.main(["--dry-run", "--ble-client-peer", "--ble-client-ms", "20000"])
 
+    def test_winrt_peripheral_waits_for_async_aborted_to_started_race(self) -> None:
+        # Regression test for Win11 GattServiceProvider.advertisement_status transient
+        # ABORTED -> STARTED (~50-150 ms) async race caught during M26 Phase 2A.
+        class _StatusEnum:
+            def __init__(self, val: int, name: str) -> None:
+                self.value = val
+                self.name = name
+
+        _CREATED = _StatusEnum(0, "CREATED")
+        _STOPPED = _StatusEnum(1, "STOPPED")
+        _STARTED = _StatusEnum(2, "STARTED")
+        _ABORTED = _StatusEnum(3, "ABORTED")
+
+        class _AdvStatus:
+            CREATED = _CREATED
+            STOPPED = _STOPPED
+            STARTED = _STARTED
+            ABORTED = _ABORTED
+            STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA = _StatusEnum(4, "STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA")
+
+        class _BtErr:
+            SUCCESS = 0
+
+        class _CharProps:
+            READ = 1
+            WRITE = 2
+            NOTIFY = 4
+
+        class _ProtLevel:
+            PLAIN = 0
+            ENCRYPTION_REQUIRED = 2
+
+        class _WriteOpt:
+            WRITE_WITH_RESPONSE = 0
+
+        class _CommStatus:
+            SUCCESS = 0
+
+        class _CharParams:
+            characteristic_properties = 0
+            read_protection_level = 0
+            write_protection_level = 0
+            user_description = ""
+
+        class _LocalChar:
+            def add_read_requested(self, _cb: object) -> int:
+                return 1
+
+            def remove_read_requested(self, _tok: int) -> None:
+                pass
+
+            def add_write_requested(self, _cb: object) -> int:
+                return 2
+
+            def remove_write_requested(self, _tok: int) -> None:
+                pass
+
+            def add_subscribed_clients_changed(self, _cb: object) -> int:
+                return 3
+
+            def remove_subscribed_clients_changed(self, _tok: int) -> None:
+                pass
+
+        class _LocalService:
+            async def create_characteristic_async(self, _u: object, _p: object) -> object:
+                return types.SimpleNamespace(error=_BtErr.SUCCESS, characteristic=_LocalChar())
+
+        class _AdvParams:
+            is_connectable = False
+            is_discoverable = False
+
+        class _BtAdapter:
+            is_low_energy_supported = True
+            is_peripheral_role_supported = True
+
+            @staticmethod
+            async def get_default_async() -> _BtAdapter:
+                return _BtAdapter()
+
+        def _make_mods(provider_cls: type) -> dict[str, types.ModuleType]:
+            m_winrt = types.ModuleType("winrt")
+            m_win = types.ModuleType("winrt.windows")
+            m_dev = types.ModuleType("winrt.windows.devices")
+            m_bt = types.ModuleType("winrt.windows.devices.bluetooth")
+            m_gatt = types.ModuleType("winrt.windows.devices.bluetooth.genericattributeprofile")
+            m_stor = types.ModuleType("winrt.windows.storage")
+            m_streams = types.ModuleType("winrt.windows.storage.streams")
+            m_bt.BluetoothAdapter = _BtAdapter  # type: ignore[attr-defined]
+            m_bt.BluetoothError = _BtErr  # type: ignore[attr-defined]
+            m_gatt.GattServiceProvider = provider_cls  # type: ignore[attr-defined]
+            m_gatt.GattServiceProviderAdvertisingParameters = _AdvParams  # type: ignore[attr-defined]
+            m_gatt.GattServiceProviderAdvertisementStatus = _AdvStatus  # type: ignore[attr-defined]
+            m_gatt.GattLocalCharacteristicParameters = _CharParams  # type: ignore[attr-defined]
+            m_gatt.GattCharacteristicProperties = _CharProps  # type: ignore[attr-defined]
+            m_gatt.GattProtectionLevel = _ProtLevel  # type: ignore[attr-defined]
+            m_gatt.GattWriteOption = _WriteOpt  # type: ignore[attr-defined]
+            m_gatt.GattCommunicationStatus = _CommStatus  # type: ignore[attr-defined]
+            m_streams.DataWriter = object  # type: ignore[attr-defined]
+            m_streams.DataReader = object  # type: ignore[attr-defined]
+            return {
+                "winrt": m_winrt,
+                "winrt.windows": m_win,
+                "winrt.windows.devices": m_dev,
+                "winrt.windows.devices.bluetooth": m_bt,
+                "winrt.windows.devices.bluetooth.genericattributeprofile": m_gatt,
+                "winrt.windows.storage": m_stor,
+                "winrt.windows.storage.streams": m_streams,
+            }
+
+        # Case 1: Async event fires ABORTED -> STARTED from a WinRT callback thread after 30 ms.
+        ev_state = {"removed": False, "stopped": False}
+
+        class _AsyncEventProvider:
+            def __init__(self) -> None:
+                self.service = _LocalService()
+                self.advertisement_status = _CREATED
+                self._status_cb = None
+
+            def add_advertisement_status_changed(self, cb: object) -> int:
+                self._status_cb = cb
+                return 99
+
+            def remove_advertisement_status_changed(self, _tok: int) -> None:
+                ev_state["removed"] = True
+                self._status_cb = None
+
+            def start_advertising_with_parameters(self, _params: _AdvParams) -> None:
+                self.advertisement_status = _ABORTED
+
+                def _fire() -> None:
+                    time.sleep(0.03)
+                    self.advertisement_status = _STARTED
+                    if callable(self._status_cb):
+                        self._status_cb(self, types.SimpleNamespace(status=_STARTED))
+
+                threading.Thread(target=_fire, daemon=True).start()
+
+            def stop_advertising(self) -> None:
+                ev_state["stopped"] = True
+                self.advertisement_status = _STOPPED
+
+            @staticmethod
+            async def create_async(_u: object) -> object:
+                return types.SimpleNamespace(error=_BtErr.SUCCESS, service_provider=_AsyncEventProvider())
+
+        # Case 2: Poll-only provider (no event API) transitions ABORTED -> STARTED on 3rd status read.
+        class _PollOnlyProvider:
+            def __init__(self) -> None:
+                self.service = _LocalService()
+                self._reads = 0
+                self._stopped = False
+
+            @property
+            def advertisement_status(self) -> _StatusEnum:
+                if self._stopped:
+                    return _STOPPED
+                self._reads += 1
+                return _STARTED if self._reads >= 3 else _ABORTED
+
+            def start_advertising_with_parameters(self, _params: _AdvParams) -> None:
+                self._reads = 0
+
+            def stop_advertising(self) -> None:
+                self._stopped = True
+
+            @staticmethod
+            async def create_async(_u: object) -> object:
+                return types.SimpleNamespace(error=_BtErr.SUCCESS, service_provider=_PollOnlyProvider())
+
+        # Case 3: Persistent ABORTED past timeout raises BlePeerError and cleans up via stop().
+        fail_state = {"stopped": False}
+
+        class _AlwaysAbortedProvider:
+            def __init__(self) -> None:
+                self.service = _LocalService()
+                self.advertisement_status = _CREATED
+
+            def start_advertising_with_parameters(self, _params: _AdvParams) -> None:
+                self.advertisement_status = _ABORTED
+
+            def stop_advertising(self) -> None:
+                fail_state["stopped"] = True
+                self.advertisement_status = _STOPPED
+
+            @staticmethod
+            async def create_async(_u: object) -> object:
+                return types.SimpleNamespace(error=_BtErr.SUCCESS, service_provider=_AlwaysAbortedProvider())
+
+        handler = ble_peer.BlePeripheralHandler()
+
+        with mock.patch.object(ble_peer, "check_winrt_peripheral_available", return_value=(True, "ok")):
+            with mock.patch.dict(sys.modules, _make_mods(_AsyncEventProvider)):
+                ad1 = ble_peer.WinRtBlePeripheralAdapter(adv_start_timeout_s=0.5, adv_poll_interval_s=0.01)
+                res1 = asyncio.run(
+                    ad1.start(
+                        svc_uuid=ble_peer.DEFAULT_SVC_UUID,
+                        echo_uuid=ble_peer.DEFAULT_ECHO_UUID,
+                        status_uuid=ble_peer.DEFAULT_STATUS_UUID,
+                        handler=handler,
+                    )
+                )
+                self.assertTrue(res1["advertising_started"])
+                self.assertEqual(res1["advertisement_status"], "STARTED")
+                self.assertTrue(ad1.is_advertising())
+                asyncio.run(ad1.stop())
+                self.assertTrue(ev_state["removed"])
+                self.assertTrue(ev_state["stopped"])
+
+            with mock.patch.dict(sys.modules, _make_mods(_PollOnlyProvider)):
+                ad2 = ble_peer.WinRtBlePeripheralAdapter(adv_start_timeout_s=0.5, adv_poll_interval_s=0.005)
+                res2 = asyncio.run(
+                    ad2.start(
+                        svc_uuid=ble_peer.DEFAULT_SVC_UUID,
+                        echo_uuid=ble_peer.DEFAULT_ECHO_UUID,
+                        status_uuid=ble_peer.DEFAULT_STATUS_UUID,
+                        handler=handler,
+                    )
+                )
+                self.assertTrue(res2["advertising_started"])
+                self.assertEqual(res2["advertisement_status"], "STARTED")
+                asyncio.run(ad2.stop())
+
+            with mock.patch.dict(sys.modules, _make_mods(_AlwaysAbortedProvider)):
+                ad3 = ble_peer.WinRtBlePeripheralAdapter(adv_start_timeout_s=0.05, adv_poll_interval_s=0.01)
+                with self.assertRaises(ble_peer.BlePeerError) as ctx:
+                    asyncio.run(
+                        ad3.start(
+                            svc_uuid=ble_peer.DEFAULT_SVC_UUID,
+                            echo_uuid=ble_peer.DEFAULT_ECHO_UUID,
+                            status_uuid=ble_peer.DEFAULT_STATUS_UUID,
+                            handler=handler,
+                        )
+                    )
+                self.assertIn("ABORTED", str(ctx.exception))
+                self.assertTrue(fail_state["stopped"])
+                self.assertFalse(ad3.is_advertising())
+
 
 if __name__ == "__main__":
     unittest.main()

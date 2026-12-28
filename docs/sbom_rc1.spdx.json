@@ -30,7 +30,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "LicenseRef-MITNC-1.0",
       "copyrightText": "Copyright (c) 2026 Haotian Hang",
-      "comment": "Primary ESP32-S3 unified firmware (public_unified profile, boots DISARMED, FG_LAB_TX_ENABLE=y, FG_LAB_SDR_TX_ENABLE=n, source commit 283c3b947510f703f4e4e147ff728e08a8aa2a67). All linked ESP-IDF v6.1.1 libraries are permissive (Apache-2.0/MIT/BSD/GCC-exception-3.1); distribution clearance gated on sdr_rx provenance review.",
+      "comment": "Primary ESP32-S3 unified firmware (public_unified profile, boots DISARMED, FG_LAB_TX_ENABLE=y, FG_LAB_SDR_TX_ENABLE=n, source commit 68c1bd6b40246df843b569f99b508a8762a2a9f5). All linked ESP-IDF v6.1.1 libraries are permissive (Apache-2.0/MIT/BSD/GCC-exception-3.1); distribution clearance gated on sdr_rx provenance review.",
       "licenseComments": "NOASSERTION pending Maintainer Licensing Decision Gate (THIRD_PARTY_NOTICES.md): sdr_rx.c acknowledges hardware register/ROM findings from esp-sdr (GPL-3.0-or-later) and NoModem (AGPL-3.0-or-later). If sdr_rx is determined to be a copyleft derivative, LicenseRef-MITNC-1.0 Section 2 is incompatible and requires relicensing or omission."
     },
     {
@@ -43,7 +43,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "LicenseRef-MITNC-1.0",
       "copyrightText": "Copyright (c) 2026 Haotian Hang",
-      "comment": "Optional compile-time receive-only ESP32-S3 unified firmware (rx_only profile, 0 TX symbols enforced by no_tx.cmake, source commit 283c3b947510f703f4e4e147ff728e08a8aa2a67).",
+      "comment": "Optional compile-time receive-only ESP32-S3 unified firmware (rx_only profile, 0 TX symbols enforced by no_tx.cmake, source commit 68c1bd6b40246df843b569f99b508a8762a2a9f5).",
       "licenseComments": "NOASSERTION pending the same sdr_rx provenance review as public_unified (sdr_rx.c is compiled in rx_only for passive spectrum/IQ capture)."
     },
     {
@@ -56,7 +56,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "LicenseRef-MITNC-1.0",
       "copyrightText": "Copyright (c) 2026 Haotian Hang",
-      "comment": "Flipper Zero external application (flippergotchi.fap, release profile, Target f7, API 87.1, source commit 283c3b947510f703f4e4e147ff728e08a8aa2a67). Relocatable ARM ELF dynamically resolving 148 Furi/HAL/GUI/Storage symbols against GPL-3.0 Flipper firmware.",
+      "comment": "Flipper Zero external application (flippergotchi.fap, release profile, Target f7, API 87.1, source commit 68c1bd6b40246df843b569f99b508a8762a2a9f5). Relocatable ARM ELF dynamically resolving 148 Furi/HAL/GUI/Storage symbols against GPL-3.0 Flipper firmware.",
       "licenseComments": "CRITICAL COMPATIBILITY GATE (THIRD_PARTY_NOTICES.md): Flipper Zero Firmware SDK is GPL-3.0-or-later with no linking exception. Dynamic in-address-space linkage against GPL-3.0 Furi APIs is widely interpreted as creating a combined/derivative work incompatible with LicenseRef-MITNC-1.0 Section 2 (GPL-3.0 sections 7 & 10). Owner must elect GPL-3.0-or-later for firmware/flipper_app/ or omit prebuilt FAP until legal clearance."
     },
     {
@@ -69,7 +69,7 @@
       "licenseConcluded": "LicenseRef-MITNC-1.0",
       "licenseDeclared": "LicenseRef-MITNC-1.0",
       "copyrightText": "Copyright (c) 2026 Haotian Hang",
-      "comment": "Original host Python CLI tools, analysis suite, and regression tests (tools/, analysis/, tests/, source commit 283c3b947510f703f4e4e147ff728e08a8aa2a67). Uses permissive runtime dependencies (Python stdlib + pyserial BSD-3-Clause); external GPL tools (esptool, ufbt, tshark) are separate optional CLI executables."
+      "comment": "Original host Python CLI tools, analysis suite, and regression tests (tools/, analysis/, tests/, source commit 68c1bd6b40246df843b569f99b508a8762a2a9f5). Uses permissive runtime dependencies (Python stdlib + pyserial BSD-3-Clause); external GPL tools (esptool, ufbt, tshark) are separate optional CLI executables."
     },
     {
       "SPDXID": "SPDXRef-FG-S3-CleanRoom-Core",
