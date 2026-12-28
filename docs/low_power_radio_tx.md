@@ -1,62 +1,47 @@
 # Unified low-power radio communication — engineering and acceptance contract
 
-**Decision (2026-12-26):** maximize qualified, hardware-supported normal communication and controlled low-power laboratory measurement, not unrestricted RF generation. This document owns the TX power, authorization and qualification requirements. [First public release](first_public_release.md) owns release scope and prioritization; [Radio OS roadmap](sdr_lte_integration_plan.md) owns longer-term research. This is a plan, not evidence that a new feature or power limit has already passed.
+**Current alpha decision (2026-12-28):** existing equipment only; no external calibrated RF instrument or second peer board required for the first alpha. This removes a project qualification task, not legal radio-use obligations or evidence limitations. See [first public release](first_public_release.md) for the active checklist. Preserve the unified runtime, MITNC rights boundary and private advanced research.
 
 ## 1. One runtime, three operating contexts
 
-- **Field observation:** the ordinary boot state and autonomous survey are passive; no implicit TX, connection, advertising or reconnect. Provide an optional truly receive-only build for users who need compile-time exclusion.
-- **Standard communications laboratory:** one unified image with RX and qualified standard Wi-Fi/BLE TX services; operator selects a bounded task and explicitly authorizes a particular lab session. No reflash or reboot merely to change services. This is an intended first-public-alpha capability, not a second experimental product.
-- **Advanced RF laboratory:** preserve the existing experimental SDR transmit work and future cellular research in the same architecture, on owned, independently verified contained equipment. Advanced experimental emitters are not automatically enabled or distributed just because a chip can emit. Their qualification, rights and regulatory gates are separate; an optional development build from the same source may expose only approved laboratory tests. No public-network cellular operation, arbitrary RF replay, interference, impersonation, or unrestricted waveform/frequency/power interface in the public alpha.
-
-Capability is not authorization. Boot, reset, app exit, controller loss, fault and expiry must leave the public candidate disarmed and stop all unintended emissions. A normal completed operation must release RF ownership; a new operation must remain inside an explicitly approved, bounded session. No persistent all-scope auto-arming in a public release, no implicit reauthorization by selftests or scheduler. A laboratory workflow may support several approved actions within one bounded session, so users do not need to reflash or repeatedly reconfigure the device.
+- Field: passive/disarmed by default, autonomous observation never initiates TX; optional genuinely compile-time RX-only.
+- Standard lab: authorized, bounded, tested ordinary Wi-Fi/BLE communication through supported SDK interfaces and one shared-radio kernel. No routine firmware swaps or reboot.
+- Advanced lab: experimental SDR/cellular TX remains private, separately contained and qualified; no unrestricted waveform or public-network cellular TX in alpha.
 
 ## 2. Capability matrix and work order
 
-All modes are to use the same radio kernel, capability negotiation and logging. Hardware availability does not establish integration, RF power or release acceptance.
-
-| Priority | Service | Current evidence / gap | Target |
-| --- | --- | --- | --- |
-| P0 | Passive Wi-Fi/CSI, BLE and SDR RX | Existing unified engineering evidence | Retain and qualify exact release pair; no TX in ordinary observation |
-| P0 | Standard Wi-Fi active discovery and STA | Active scan and join path present; join-disarmed rejection tested; end-to-end current-link regression open | Owned lab AP, bounded association and local data exchange, latency/throughput and clean disconnect; use standard SDK stack |
-| P0 | BLE advertising | Existing bounded non-connectable test beacon | Verify ordinary, identifiable lab advertisement with low output and clean stop |
-| P0 | BLE connected communication | Central/peripheral, GATT client/server and connection security not qualified in the current NimBLE configuration; existing link-symbol check explicitly forbids connection | Develop ordinary BLE Peripheral/GATT Server and Central/GATT Client with owned test peer, appropriate authentication, bounded test messages, read/write/notification and clean disconnect; prioritize one complete connected round trip, qualify both roles separately |
-| P1 | Standard Wi-Fi SoftAP and local exchange | Not qualified | Owned closed lab network, explicitly configured test identity and appropriate authentication, bounded traffic and clean shutdown |
-| P1 | Additional standard BLE features | ESP32-S3 supports BLE, including multiple PHY options; exact SDK configuration and memory limits govern local implementation | Qualify scan response, connectable advertising, supported PHY/advertising options and roles independently; do not assume all combinations run together |
-| P1 | ESP-NOW | Candidate SDK capability, no current unified evidence | Optional owned-peer, bounded, authenticated/encrypted local data exchange using supported SDK interfaces |
-| P2 | Experimental SDR transmit | M21 r9-3 short hardware trials and two-board engineering observations; output not calibrated and containment proof incomplete | Preserve private contained measurement research and narrowly scoped reference-signal tests; qualify board-specific RF output, spectral purity, isolation and recovery before any supported lab preview; no unrestricted TX in the public alpha |
-| P2 | LTE / NR | Synthetic PHY tests and early RX research; no complete local communication proven | Keep receive/algorithm work and separate authorized, contained long-term communication research; no field cellular TX or public-network attach |
-| Not native | Classic Bluetooth BR/EDR, 5 GHz Wi-Fi, LoRa/802.15.4 and other unsupported front ends | Not established by S3 hardware | Explicit unsupported status; separate hardware decision, not an alpha requirement |
-
-Alpha goal: retain passive core, standard low-power Wi-Fi TX and BLE advertising, and prioritize connected BLE GATT as the next release-relevant implementation. Wi-Fi SoftAP, additional BLE modes, ESP-NOW and the second GATT role may enter the same alpha if independently qualified without delaying the core release indefinitely. A missing target must be explicitly reported; do not quietly change its status or enable an unqualified action. A TX safety failure is a release blocker for the affected artifact.
+| Service | M26 evidence / current alpha disposition |
+| --- | --- |
+| Passive Wi-Fi/CSI, BLE, SDR RX | Tested; retain subject to distribution rights |
+| Active Wi-Fi discovery and STA | STA 10/10; standard controlled owned-link scope |
+| BLE advertising / GATT server | Advertising and actual encrypted server exchanges verified (9/10 + 149/150); retain failures |
+| BLE central/client and SoftAP | Optional focused existing-peer test; if unavailable/fails, defer |
+| ESP-NOW | Defer bidirectional support; no second compatible board |
+| SDR TX, LTE/NR communication | Private research, not required |
+| RX-only | Live 6/6 and rollback; symbol exclusion is not measured RF silence |
 
 ## 3. Low-power policy (required before any TX is admitted)
 
-Low power is a measured property of the entire RF path, not a gain-index label, short burst, hardware maximum or statement that the test is in a laboratory. Keep power control and authorization in a common service boundary, not just a UI slider or per-command convention.
+For ordinary standard Wi-Fi/BLE, retain documented SDK controls, conservative nominal defaults (Wi-Fi 2 dBm, BLE -9 dBm on M26) and existing bounded caps. Verify setting/readback, supported board/antenna/profile, application before initial operation, failure propagation, expiry, cancellation, fault and idle/disarmed restoration. No automatic power escalation; fail closed if configuration or permitted operation is uncertain. Keep explicit authorization and approved owned-peer context. Do not enable unsupported services merely because compiled code exists.
 
-- Choose a board/antenna/profile-specific hard ceiling from the lowest practical supported settings, the calibrated safe operating envelope, and applicable regional rules. Default to the lowest validated setting. Until a value is verified, deny transmission rather than silently using the SDK default. No automatic power escalation.
-- **Wi-Fi:** use documented ESP-IDF TX-power control and readback. The S3 API has discrete mapped power levels (documented nominal minimum 2 dBm); start qualification at the lowest supported level, not the chipset maximum. Verify initial packets, management responses, association, data, automatic retries and radio restoration; setting a ceiling after a transmitter has started is not proof that earlier packets met it.
-- **BLE:** configure the controller's default and relevant advertising/scanning/connection power categories, including the first connection events, then verify the applied level. S3 power steps are quantized; use the actual pinned SDK/board-supported minimum rather than reusing the Wi-Fi number. Standard connection roles require appropriate pairing/authentication and memory/lifecycle checks.
-- **Experimental SDR:** raw hardware gain indices are not dBm. Keep emission disabled outside approved contained laboratory measurement; require independently measured output, occupied bandwidth, unwanted emissions and containment. A software flag claiming shielding is not physical proof. Use the same hard policy for every admissible test; do not expose an unrestricted raw-radio interface.
-- For every qualified service log requested/effective setting, board/profile, applicable approved power ceiling, measurement uncertainty and calibration identity, time and duty budget, stop reason and RF owner. Retain private raw evidence and only sanitized public summaries.
-- Measure both instantaneous/peak RF output and time-averaged exposure/energy. Separate conducted power from EIRP (antenna gain, cable and fixture losses) and from device DC electrical power. A short packet can have high peak RF power; a low instantaneous setting can still consume significant energy over a long connection. Confirm supply current and temperature as well as RF output.
-- Enforce bounded duration, traffic/duty budget, independent stop and restoration even during errors, disconnect and resource contention. Regulatory ceiling is not a low-power design target. For every deployment country and board/antenna combination verify applicable channel, spectrum, power and equipment requirements before actual transmission; approval of a lab session alone is not a radio authorization.
-
-No universal dBm limit is asserted before calibration. Record a conservative per-service cap and uncertainty allowance, require the upper measurement bound to stay below the cap, and have the maintainer approve that exact table. If a hardware-supported service cannot satisfy the validated cap, keep it unavailable until qualified.
+These are nominal controller/driver values, not calibrated conducted power/EIRP, peak/average measurement, or proof of physical RF silence or regulatory conformity. `sdr_calibrated=0` remains the correct status; no independently measured emission ceiling is claimed. Applicable regional equipment/channel/power and laboratory restrictions remain. Where physical certification/measurement is required for a use, do not claim that use is qualified. Advanced experimental TX retains separate physical/containment requirements.
 
 ## 4. Engineering work packages
 
-| ID | Task | Acceptance |
-| --- | --- | --- |
-| TX-A | Correct profile semantics and boot policy | Distinguish compiled capability, runtime permission and measured RF silence. Public unified candidate boots disarmed, auto-arm unavailable; optional RX-only build excludes TX services. All launch paths, host commands and scheduler obey the same policy. Resolve stale overlay/manifest labels; R9-3 field-labeled build contains TX code and is not compile-time RX-only. |
-| TX-B | Common low-power policy and instrument verification | Establish approved board/antenna table; SDK setting/readback and independent RF/current measurement on controlled equipment; fail closed on missing cap, configuration error or stale calibration. Verify first packet and every restart/restore, not just steady state. No blanket waiver based on gain index. |
-| TX-C | Wi-Fi normal lab communication | Regress active discovery, owned STA connection, local bounded test exchange and clean teardown, preserving passive scan/CSI recovery. Qualify SoftAP separately. No legacy intrusive actions or credential collection in the public alpha. |
-| TX-D | BLE bidirectional communication | Qualify existing advertising; add and test supported GATT roles with authenticated owned peer, bounded messages, disconnect and lifecycle. Update compile/symbol/dispatch checks to distinguish authorized standard BLE stack functions from prohibited unmediated transmit paths. A linked symbol is neither permission nor a complete safety proof. Keep unsupported roles disabled. |
-| TX-E | Unified mixed-service reliability | Representative >=100 lifecycle transitions and >=60 min mixed workload including admitted lab tasks, with current heap/queue/transport and stop gates; verify no TX during passive services, no policy leakage after errors, and correct reported power/ownership. |
-| TX-F | Optional extensions and advanced lab | Independently qualify additional standard roles and optional protocols. Preserve M21 and other research evidence. Advanced experimental emission needs a separate containment, instrument, rights and regulatory approval record before any lab preview; do not make a full cellular terminal a first-release prerequisite. |
+| ID | Current minimum acceptance |
+| --- | --- |
+| TX-A | Passive boot, explicit bounded scope, all dispatch paths fail closed |
+| TX-B | Driver setting/readback and cap checks, error/stop telemetry; calibrated physical measurements deferred, not marked passed |
+| TX-C | Tested standard owned-link Wi-Fi; SoftAP optional existing-peer exchange |
+| TX-D | Tested BLE server and advertising; central/client optional; preserve authentication and reject failures |
+| TX-E | Exact M26 two strict 60-min runs passed; repeat affected tests only if executable/configuration changes |
+| TX-F | ESP-NOW and advanced TX deferred; maintain explicit unsupported admission |
 
-Negative tests include disarmed/wrong scope, invalid policy/profile, expiry/cancel, disconnect/reset/fault, accidental autostart, stale power setting, shared-radio contention and incomplete restoration. Physical observation using an independent suitable instrument is mandatory for emission and shutdown claims. Reuse existing [radio-state restore acceptance](radio_state_restore_acceptance.md) and [release gates](first_public_release.md). No code changes, new hardware tests, release clearance or measured power claims are established by this planning document.
+Use existing [radio-state restore checks](radio_state_restore_acceptance.md) and [first release](first_public_release.md). No new physical or hardware-test result is established by this scope revision.
 
-## 5. Current baseline and sources
+## 5. Historical milestone evidence and sources
+
+Historical open items and test thresholds below remain part of the evidence record; the current alpha scope is sections 1–4 above. No prior failure or unmeasured quantity is reclassified as a pass.
 
 - **Milestone 26 `unified-rc1-2` exact-CI live qualification (`68c1bd6`, [CI run 52259810259](https://github.com/haotianh9/flippergotchi/actions/runs/52259810259) `6/6` GREEN, [M26 report](../experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md), 2026-12-28):**
   - **TX-A (CI profiles, fail-closed lockout & live `rx_only`):** Exact CI `public_unified` (`1,007,440 B`, `f0b3f9f6...`, `PASS [PUBLIC_UNIFIED]`, boots `DISARMED`, `UFAULT_SELFTEST ok=1` all 7 sub-checks, `rf_uncertain=0`) and live flashed CI `rx_only` (`813,840 B`, `dac6954a...`, `PASS [RX_ONLY]`, `0` TX symbols; `test_rc1_tx_suite.py --profile rx_only --require-fault-selftest` **`6/6` PASS**, all `7` TX cmds fail-closed `build_disabled err=262`, Flipper `LabStat` logged `PROFILE:rx_only LAB_TX:0`, verified `3/3` rollback to `public_unified` `boot_id=802dfb84`) verified live alongside `public_release` FAP (`157,860 B`, `3e175ff9...`, `Deauth` & `SDRTx` rejected fail-closed).

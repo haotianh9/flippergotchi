@@ -1,6 +1,6 @@
 # FlipperGotchi — Quickstart
 
-> **Pre-Release Notice (RC1-1 Qualification):** No public downloadable GitHub Release exists yet (`v1.0.0-alpha.1` proposed). The repository remains private while [RC1–RC9 release gates](first_public_release.md) are being completed. Seven real sanitized 128×64 Flipper Zero UI screenshots (`public_release` FAP + `public_unified` ESP32-S3) are embedded below; slots without a privacy-cleared capture are explicitly noted rather than fabricated. Independent blank-board first-install verification, 60-minute endurance qualification, and external calibrated RF power measurements remain **pending live hardware execution** and are explicitly marked where open.
+> **Pre-release notice (RC1-2):** M26 two strict 60-minute runs and live RX-only/rollback passed. The repository and draft remain private. First alpha uses existing equipment only; no independent calibrated RF or second-board test is required. Nominal driver power is not measured RF output or certification. Direct USB onboarding on existing board is a remaining check if feasible; independent blank-board install is not claimed. See [current minimum scope](first_public_release.md).
 
 This guide walks a new user — with **zero private maintainer files and zero initialized `vendor/` submodules** — through supported hardware, 4-wire wiring, installation and rollback, runtime identity verification, passive radio observation, authorized low-power standard lab communication, RF shutdown, and reproducible offline analysis.
 
@@ -136,7 +136,7 @@ Before flashing **anything**:
 
 ### Path A — Blank-Board First Install (Direct USB)
 
-> **Verification Status:** Exact offsets, partition table, image headers (`esptool image-info` / `gen_esp32part.py`), checksum commands, FAP ELF metadata, and standalone example reproduction passed an isolated clean-host rehearsal ([RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md)); **physical blank-second-board direct USB erase/flash and recovery remain PENDING live hardware execution on a second board or owner-approved erase (RC5 gate).**
+> **Verification Status:** Exact offsets, partition table, image headers (`esptool image-info` / `gen_esp32part.py`), checksum commands, FAP ELF metadata, and standalone example reproduction passed an isolated clean-host rehearsal ([RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md)); **Direct USB install/recovery on the existing board remains a check if feasible; independent blank-board installation is unverified. No second board or destructive erase is required for the minimum alpha.**
 
 Use Path A for a brand-new or factory-blank ESP32-S3 board.
 
@@ -197,7 +197,7 @@ Use Path B whenever an update fails, the S3 stops responding over UART, brownout
 
 > **Verification Status:**
 > - **4-wire PC-via-Flipper dual-CDC bridge (`--method bridge`):** **PROVEN** on a compatible already-running Unified S3 image (`0x0`/`0x8000`/`0x10000` verified at `230400` baud in `59.10 s`, using `watchdog-reset` to clear sticky `RTC_CNTL_FORCE_DOWNLOAD_BOOT`).
-> - **Blank-board installation & independent clean-environment / second-board verification:** **PENDING live hardware test** — do **not** use Path C on a blank or non-responsive board; use Path A or Path B.
+> - **Blank-board installation:** not independently verified; optional existing-board direct USB check — do **not** use Path C on a blank or non-responsive board; use Path A or Path B.
 > - **Untethered on-device `ESP Flasher` (`--method esp-flasher`):** **Experimental / partial** (`esp_flasher.fap` drops 5 V OTG on exit, which can leave a 4-wire S3 silent until a physical `RST` tap). No unattended flashing claim is made.
 
 Prerequisites: Flipper Zero running matching `flippergotchi.fap`, S3 already running a compatible Unified S3 image on the 4-wire harness, and **S3 CH343 USB cable UNPLUGGED** (`flash_s3_via_flipper.py` refuses automatically if CH343 `1A86:55D3` is present).
@@ -271,6 +271,8 @@ On Flipper Zero (`Up/Down` selects outer mode, `OK` enters mode, `Left/Right` se
 
 ### 4.3 Explicitly Authorized Low-Power Standard Wi-Fi / BLE Lab Communication
 
+**Minimum alpha scope:** M26 Wi-Fi STA, BLE advertising/server and passive observations are the established targets subject to rights clearance. The optional SoftAP and GATT client examples below document development capability only, not qualified public support; include only if tested using existing peers. ESP-NOW peer exchange is deferred. Final release admission must reject unavailable actions. No additional equipment or independent calibrated power measurement is a project gate.
+
 > **Important:** Standard laboratory TX is **disarmed by default** at every boot, reset, app exit, and stop. It is available **only** on `public_unified` (never on `rx_only`, which fails closed and reports unsupported). Arming a lab session is an operational safety interlock — **not** regulatory approval or RF calibration proof. Operate only against your own test AP / BLE peer and verify local spectrum rules first.
 
 In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy intrusive workflows (`Active (Dev)`, `Protocol Lab`, `Deauth`, `EAPLab`, `EAPMan`, `PLab`, and `SDRTx`) are compiled out of menus, dispatch, CLI launch tokens, and `auto_policy`. Standard low-power lab operations live under **`Lab TX`**, **`WiFi Lab`**, and **`BLE Lab`**:
@@ -292,7 +294,7 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
      UWIFI_JOIN ssid=<owned-ssid> pass=<passphrase> ms=15000 peer_ip=<peer-ipv4> port=3333 count=3 proto=udp
      ```
      Joins your owned test AP, acquires DHCP (`ip_acquired=1`), runs bounded `FGECHO`/`FGACK` CRC32-verified echo packets on UDP or TCP, reports `rx_pkts`/`tx_pkts`/`rx_bytes`/`tx_bytes`/`integrity_ok`, and cleanly disconnects.
-   - **Wi-Fi Closed Lab SoftAP (`WiFi Lab → WiFi Lab SoftAP` [`LabAP`], `scope=wifi_ap`, optional):**
+   - **Development only unless qualified — Wi-Fi Closed Lab SoftAP (`WiFi Lab → WiFi Lab SoftAP` [`LabAP`], `scope=wifi_ap`, optional):**
      ```text
      UWIFI_AP ssid=<lab-ssid> pass=<passphrase> ch=11 ms=15000 port=3333
      ```
@@ -304,17 +306,12 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
        UBLE_GATT_SRV ms=15000 auth=mitm
        ```
        Enforces 128-bit AES-CCM encryption at the ATT layer; `auth=mitm` (default) displays an ephemeral 6-digit PIN on Flipper (`UBLE_GATT_PASSKEY pin=<6digits>`) and rejects unauthenticated/unpaired access (`unauth_rejects` incremented); `auth=enc` supports LE Secure Connections encrypted pairing for headless peers. Verifies `FGECHO`/`FGACK` CRC32 integrity over Write/Notify/Read.
-     - Client (Central):
+     - Client (Central, development only unless qualified):
        ```text
        UBLE_GATT_CLI addr=<peer-mac> ms=10000 msg=ping auth=mitm passkey=<6digits>
        ```
        Connects, verifies connection TX power fail-closed, authenticates via SMP, subscribes to ECHO notify, exchanges `FGECHO`/`FGACK`, and cleanly disconnects.
-   - **ESP-NOW Authenticated Peer Exchange (`WiFi Lab → ESP-NOW Peer` [`LabESPNow`], `scope=espnow`, optional):**
-     Explicitly gated in Flipper UI via Hold-`OK` (`Gate: ENABLED` + RAM-only key; never persisted to SD):
-     ```text
-     UESPNOW ch=11 mode=ping peer=<peer-mac> key=<passphrase> count=5 ms=5000
-     ```
-     *(Use `mode=listen` on the second owned peer.)* Requires `peer` + `key` for PMK/LMK CCMP encryption (`encrypted=1`) plus keyed authentication tag, sequence number, and IEEE CRC32 (`acks_ok`, `integrity_ok=1`). Send-only broadcast without `peer` is smoke-only (`integrity_ok=0`) and is **not** a bidirectional peer pass.
+   - **ESP-NOW:** bidirectional peer testing deferred (no second compatible device); not an alpha-supported action. Keep the implementation and historical research privately.
    - All TX commands end with explicit shutdown telemetry: `guard_ok=<0|1> step=<str> stop_reason=<str> rf_owner=IDLE tx_armed=<0|1> err=<i32>`.
 
 ![WiFi Lab Active Scan menu in FlipperGotchi](assets/screenshots/05_wifi_lab_menu.png)
@@ -331,9 +328,9 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
 > - An active `WiFi Lab → WiFi Lab STA` (`LabSTA`) screenshot was **deliberately omitted for privacy** because the live capture displayed a private local test-profile SSID and was deleted without entering Git (screenshots are never fabricated).
 > - Dedicated sanitized captures of an active connected GATT/SoftAP exchange readout and the fail-closed `rx_only` / unknown-backend denial screen remain pending live capture.
 
-### 4.4 Stop and Verify RF Shutdown
+### 4.4 Stop and Verify Reported Idle/Disarmed State
 
-1. Press **OK** or **Back** on Flipper Zero while any action is running (sends `STOP` and restores idle state), or run **`Lab TX → Lab TX Disarm`** (`LabDisarm`), or send `STOP`, `stopscan`, `fgradio stop`, or `UTX_DISARM` on UART — all are accepted mid-operation and abort active TX immediately.
+1. Press **OK** or **Back** on Flipper Zero while any action is running (sends `STOP` and restores idle state), or run **`Lab TX → Lab TX Disarm`** (`LabDisarm`), or send `STOP`, `stopscan`, `fgradio stop`, or `UTX_DISARM` on UART — verify the recorded cancellation and idle/disarmed result. This is runtime evidence, not an independent physical RF silence measurement.
 2. Confirm on-screen / UART state:
    - The cancelled TX task emits its final summary line with `stop_reason=cancelled` (or `disarmed`), `rf_owner=IDLE`, and `tx_armed=0`.
    - `UTX_STATUS` reports **`armed=0`**, `scope=none`, `remaining_ms=0`, and `rf_owner=IDLE`.

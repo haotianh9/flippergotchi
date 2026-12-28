@@ -1,5 +1,7 @@
 # FlipperGotchi Validation Matrix
 
+**Current first-alpha scope (2026-12-28):** see [minimum release checklist](first_public_release.md). This matrix preserves actual historical experimental outcomes, including failed/unperformed tests. External calibrated power, extra-board ESP-NOW and independent blank-second-board testing are no longer required project gates; no missing measurement is relabeled PASS. M26 tested driver settings, standard communication, both strict 60-min runs and RX-only rollback remain evidence. RC6/RC7 stay open.
+
 This is the canonical current-hardware validation map for FAP `v1.0`, with historical baseline evidence and the M23–M26 (`unified-rc1-0` through `unified-rc1-2`) updates reviewed 2026-12-28.
 Backend-specific functional acceptance does not imply scientific policy or combined-image acceptance.
 

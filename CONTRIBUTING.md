@@ -37,7 +37,7 @@ Contribution rules for RF and transmit paths:
 
 - **No intrusive or uncontrolled TX in public artifacts:** do not add deauth, credential/handshake-oriented workflows, beacon/probe spam, arbitrary raw 802.11 injection, public-network cellular TX, or unrestricted waveform/power controls to the public release distribution or release FAP.
 - **Zero autonomous TX:** passive automation (`Auto`, scheduler previews, `Walk Survey`), boot/reset paths, and selftests must never transmit or auto-arm.
-- **Common policy boundary:** any standard TX feature proposed for `public_unified` must obey [docs/low_power_radio_tx.md](docs/low_power_radio_tx.md) — explicit bounded authorization checked across the full operation lifetime, fail-closed power configuration and readback before initial frames, clean radio teardown/restoration on stop/expiry/fault, host negative tests, and independent RF verification.
+- **Common policy boundary:** any standard TX feature proposed for `public_unified` must obey [docs/low_power_radio_tx.md](docs/low_power_radio_tx.md) — explicit bounded authorization checked across the full operation lifetime, fail-closed power configuration and readback before initial frames, clean radio teardown/restoration on stop/expiry/fault, host negative tests and actual relevant hardware/peer evidence. External calibrated RF measurement is deferred for minimum alpha standard services; nominal values are not measured power or certification. Advanced experimental RF remains separately gated.
 
 ## Offline Verification and Build Checks
 

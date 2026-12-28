@@ -1,5 +1,7 @@
 # Third-Party Notices, Licensing Analysis, and Code Provenance
 
+**Current owner decision (2026-12-28):** no permission or legal inquiry emails, no GPL conversion. The [minimum MITNC distribution checklist](docs/mitnc_permissions_and_clearance_pack.md) supersedes active outreach options below. Existing rights must support actual distribution or affected material is withheld; original local material and attribution are preserved. No automatic license clearance by removing optional gitlinks.
+
 **Owner decision (2026-12-28): MITNC retention; NO-GO for unresolved distribution.** Do not apply proposed GPL-conversion patches or change original license by inference. Seek sufficient permissions or documented independent/compatible implementation and qualified legal review for G1/G2/G4/G5; withhold uncleared material. The options and findings below are an audit record. Optional reference gitlinks may be replaced by pinned link-only references if useful, but neither removal nor source-only publication resolves derivation/linkage by itself. See [current release work order](docs/first_public_release.md).
 
 **RC7 Gate Status (2026-12-28): NO-GO — MITNC Retained (`ce5a9dc`); Actual G1 & G2 Clearance Open (Hold Affected Distribution Until Resolved).**
