@@ -186,6 +186,32 @@ class TestAppShellUartAndUiPolish(unittest.TestCase):
         # And fg_unlock must follow before furi_thread_join.
         self.assertLess(after.index("fg_unlock(app);"), after.index("furi_thread_join("))
 
+    def test_stress_sink_optional_fgstress_trigger_and_walk_4096_cap(self) -> None:
+        parse_fn = _extract_c_function(
+            self.app, "static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config("
+        )
+        self.assertIn('"stress_rate"', parse_fn)
+        self.assertIn('"stress_len"', parse_fn)
+
+        worker_fn = _extract_c_function(
+            self.app, "static int32_t flippergotchi_uart_stress_sink_worker("
+        )
+        self.assertIn("flippergotchi_action_effective_duration_ms(", worker_fn)
+        self.assertIn('"fgstress rate=%lu len=%lu ms=%lu"', worker_fn)
+        self.assertIn("flippergotchi_tx_line(app, stress_cmd);", worker_fn)
+
+        walk_mod = _load_analysis("analyze_walk_survey")
+        rel_new = walk_mod.reliability(
+            [{"walk_event": "health", "uart_dropped": 0, "rx_queue_peak": 256}], []
+        )
+        self.assertEqual(rel_new["queue_cap_bytes"], 4096)
+        self.assertFalse(rel_new["queue_cap_hit"])
+        rel_legacy = walk_mod.reliability(
+            [{"walk_event": "health", "uart_dropped": 120, "rx_queue_peak": 2048}], []
+        )
+        self.assertEqual(rel_legacy["queue_cap_bytes"], 2048)
+        self.assertTrue(rel_legacy["queue_cap_hit"])
+
     def test_stage1_ui_polish_walk_hud_help_outer_header_logs_and_lab_lease(self) -> None:
         # 1. Active Walk HUD: MK:<n> DRP:<n> [Up:MK]
         draw_fn = _extract_c_function(self.app, "static void flippergotchi_draw_callback(")

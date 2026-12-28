@@ -207,6 +207,13 @@ def reliability(
 
     final_drop = max(dropped, default=0)
     final_peak = max(peaks, default=0)
+    explicit_caps = [_as_int(r.get("rx_buffer_bytes")) for r in health if _as_int(r.get("rx_buffer_bytes")) > 0]
+    if explicit_caps:
+        queue_cap = max(explicit_caps)
+    elif final_drop > 0 and 2048 <= final_peak <= 2048 + 64:
+        queue_cap = 2048
+    else:
+        queue_cap = 4096
     radio = radio_state or []
     stop_events = [
         r for r in radio if r.get("event") in {"stop-command", "worker-idle"}
@@ -243,11 +250,11 @@ def reliability(
         "sd_free_bytes_min": min(sd_free) if sd_free else None,
         "heap_free_bytes_min": min(heap_free) if heap_free else None,
         "heap_max_block_bytes_min": min(heap_block) if heap_block else None,
-        "queue_cap_bytes": 2048,
-        "queue_cap_hit": final_peak >= 2048,
+        "queue_cap_bytes": queue_cap,
+        "queue_cap_hit": final_peak >= queue_cap,
         "note": (
-            "Counters are cumulative per record. A rising uart_dropped and a "
-            "2048-byte queue peak indicate RX saturation, which confounds any "
+            f"Counters are cumulative per record. A rising uart_dropped and a "
+            f"{queue_cap}-byte queue peak indicate RX saturation, which confounds any "
             "discovery-rate comparison for the affected windows."
         ),
     }

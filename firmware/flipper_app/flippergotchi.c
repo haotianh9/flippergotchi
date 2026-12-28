@@ -184,6 +184,8 @@ typedef struct {
     uint8_t channel;
     bool has_dwell;
     uint32_t dwell_ms;
+    uint32_t stress_rate_bps;
+    uint32_t stress_payload_len;
     uint32_t scripted_marks_ms[FLIPPERGOTCHI_WALK_MAX_SCRIPTED_MARKS];
     uint8_t scripted_mark_count;
     bool has_stream;
@@ -364,6 +366,8 @@ typedef struct {
     uint8_t scripted_mark_count;
     uint8_t scripted_mark_next;
     uint32_t dwell_ms;
+    uint32_t stress_rate_bps;
+    uint32_t stress_payload_len;
     uint8_t active_channel;
     uint8_t passive_csi_channel;
     uint16_t dwell_override_ms[FlipperGotchiActionKindCount];
@@ -980,6 +984,16 @@ static FlipperGotchiLaunchConfig flippergotchi_parse_launch_config(const char* a
                 if(dwell_ms >= 100U && dwell_ms <= 60000U) {
                     config.has_dwell = true;
                     config.dwell_ms = dwell_ms;
+                }
+            } else if(flippergotchi_equals_case_insensitive(key, "stress_rate")) {
+                uint32_t rate_bps = flippergotchi_parse_u32_token(value, 0);
+                if(rate_bps >= 100U && rate_bps <= 100000U) {
+                    config.stress_rate_bps = rate_bps;
+                }
+            } else if(flippergotchi_equals_case_insensitive(key, "stress_len")) {
+                uint32_t plen = flippergotchi_parse_u32_token(value, 0);
+                if(plen >= 16U && plen <= 4096U) {
+                    config.stress_payload_len = plen;
                 }
             } else if(fg_is_start_key(key)) {
                 config.autostart = flippergotchi_parse_bool_token(value);
@@ -5664,17 +5678,26 @@ static int32_t flippergotchi_protocol_lab_worker(void* context) {
 #endif /* !FLIPPERGOTCHI_PUBLIC_RELEASE */
 
 /**
- * Synthetic UART stress sink. It sends no commands to the radio: the ESP32 runs
- * a numbered/checksummed stream sketch on its UART TX while this worker keeps
- * the Flipper RX path, counters and raw log writing for a fixed window.
+ * Synthetic UART stress sink. By default (stress_rate_bps == 0) it sends no
+ * commands to the radio so an external sketch can drive UART TX. When launched
+ * with `stress_rate=<100..100000>` it triggers the unified S3 non-RF `fgstress`
+ * emitter at the requested rate/length/duration while keeping the Flipper RX
+ * path, counters, host stream mirror, and raw log writing active.
  */
 static int32_t flippergotchi_uart_stress_sink_worker(void* context) {
     FlipperGotchiApp* app = context;
-    const uint32_t duration_ms = FLIPPERGOTCHI_UART_STRESS_SINK_MS;
+    uint32_t duration_ms =
+        flippergotchi_action_effective_duration_ms(app, FlipperGotchiActionKindUartStressSink);
+    uint32_t stress_rate = 0U;
+    uint32_t stress_len = 128U;
 
     fg_lock(app);
     app->running_action = FlipperGotchiActionKindUartStressSink;
     app->dwell_ms = duration_ms;
+    stress_rate = app->stress_rate_bps;
+    if(app->stress_payload_len >= 16U && app->stress_payload_len <= 4096U) {
+        stress_len = app->stress_payload_len;
+    }
     strlcpy(
         app->active_policy_reason,
         "uart-stress: numbered synthetic frames, no RF commands",
@@ -5684,7 +5707,20 @@ static int32_t flippergotchi_uart_stress_sink_worker(void* context) {
 
     flippergotchi_snapshot_health(app);
 
-    flippergotchi_wait_or_stop(app, duration_ms);
+    if(stress_rate >= 100U && stress_rate <= 100000U) {
+        char stress_cmd[96];
+        snprintf(
+            stress_cmd,
+            sizeof(stress_cmd),
+            "fgstress rate=%lu len=%lu ms=%lu",
+            (unsigned long)stress_rate,
+            (unsigned long)stress_len,
+            (unsigned long)duration_ms);
+        flippergotchi_tx_line(app, stress_cmd);
+        flippergotchi_wait_or_stop(app, duration_ms + 1500U);
+    } else {
+        flippergotchi_wait_or_stop(app, duration_ms);
+    }
 
     fg_lock(app);
     flippergotchi_write_module_metadata_locked(app, "stress-stop");
@@ -8299,6 +8335,8 @@ int32_t flippergotchi_app(void* p) {
                 if(launch_config.has_dwell && launch_config.has_action) {
                     app->dwell_override_ms[launch_config.action] = launch_config.dwell_ms;
                 }
+                app->stress_rate_bps = launch_config.stress_rate_bps;
+                app->stress_payload_len = launch_config.stress_payload_len;
 
                 if(launch_config.autostart) {
                     furi_delay_ms(launch_config.startup_delay_ms);

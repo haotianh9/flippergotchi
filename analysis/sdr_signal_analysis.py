@@ -2496,11 +2496,15 @@ def detect_lte_wide_cfo(
     papr_threshold_db: float | None = None,
     min_corr: float = lte_pss.DEFAULT_MIN_CORR,
     sss_min_score: float = 0.35,
+    remove_dc: bool = True,
     use_numpy: bool | None = None,
 ) -> dict[str, Any]:
     """Stage 4 LTE PSS + SSS + PBCH/MIB decoder with FIR decimation and +/-60 kHz CFO search."""
     eff_step_hz = (3_750.0 if _want_numpy(use_numpy) else 5_000.0) if cfo_step_hz is None else cfo_step_hz
     work = list(samples)
+    if remove_dc and work:
+        mean_val = sum(work) / len(work)
+        work = [z - mean_val for z in work]
     if center_offset_hz != 0.0:
         work = apply_cfo_correction(work, center_offset_hz, sample_rate_hz, use_numpy=use_numpy)
 
@@ -3003,11 +3007,15 @@ def detect_nr_wide_cfo(
     min_corr: float = cell_nr.NR_DEFAULT_MIN_CORR,
     sss_min_score: float = 0.35,
     allow_inter_symbol_phase: bool = True,
+    remove_dc: bool = True,
     use_numpy: bool | None = None,
 ) -> dict[str, Any]:
     """Stage 4 5G NR PSS + SSS + PBCH/MIB decoder with FIR decimation and +/-60 kHz CFO search."""
     eff_step_hz = (3_750.0 if _want_numpy(use_numpy) else 5_000.0) if cfo_step_hz is None else cfo_step_hz
     work = list(samples)
+    if remove_dc and work:
+        mean_val = sum(work) / len(work)
+        work = [z - mean_val for z in work]
     if center_offset_hz != 0.0:
         work = apply_cfo_correction(work, center_offset_hz, sample_rate_hz, use_numpy=use_numpy)
 

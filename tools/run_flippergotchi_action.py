@@ -201,6 +201,8 @@ def launch_action(
     channel: int | None,
     mark_ms: list[int],
     dwell_ms: int | None = None,
+    stress_rate: int | None = None,
+    stress_len: int | None = None,
 ) -> dict[str, str]:
     storage = open_storage_with_retry(port)
     try:
@@ -228,6 +230,10 @@ def launch_action(
                     launch_args += f",channel={channel}"
                 if dwell_ms is not None:
                     launch_args += f",dwell={dwell_ms}"
+                if stress_rate is not None:
+                    launch_args += f",stress_rate={stress_rate}"
+                if stress_len is not None:
+                    launch_args += f",stress_len={stress_len}"
                 for mark in mark_ms:
                     launch_args += f" mark={mark}"
                 storage.send_and_wait_prompt(
@@ -458,6 +464,16 @@ def main() -> int:
         help="Optional dwell/duration override in ms (100..60000) passed to loader open (e.g. SDRSpec 30000)",
     )
     parser.add_argument(
+        "--stress-rate",
+        type=int,
+        help="Optional synthetic non-RF fgstress offered rate in B/s (100..100000) for StressSink",
+    )
+    parser.add_argument(
+        "--stress-len",
+        type=int,
+        help="Optional synthetic non-RF fgstress payload length in bytes (16..4096) for StressSink",
+    )
+    parser.add_argument(
         "--mark-ms",
         type=int,
         action="append",
@@ -494,6 +510,10 @@ def main() -> int:
         parser.error("--mark-ms values must be positive")
     if args.dwell_ms is not None and not (100 <= args.dwell_ms <= 60000):
         parser.error("--dwell-ms must be between 100 and 60000")
+    if args.stress_rate is not None and not (100 <= args.stress_rate <= 100000):
+        parser.error("--stress-rate must be between 100 and 100000")
+    if args.stress_len is not None and not (16 <= args.stress_len <= 4096):
+        parser.error("--stress-len must be between 16 and 4096")
 
     control_port = args.control_port
     stream_port = args.stream_port
@@ -518,6 +538,8 @@ def main() -> int:
         channel=args.channel,
         mark_ms=args.mark_ms,
         dwell_ms=args.dwell_ms,
+        stress_rate=args.stress_rate,
+        stress_len=args.stress_len,
     )
 
     capture = None
@@ -565,6 +587,9 @@ def main() -> int:
         "wait_seconds": args.wait_seconds,
         "delay_ms": args.delay_ms,
         "channel": args.channel,
+        "dwell_ms": args.dwell_ms,
+        "stress_rate": args.stress_rate,
+        "stress_len": args.stress_len,
         "mark_ms": args.mark_ms,
         "capture_stream": args.capture_stream,
         "artifacts": {

@@ -394,6 +394,29 @@ class TestStage4FirAndWideCfo(unittest.TestCase):
         self.assertFalse(rs["pss_detected"])
         self.assertFalse(rs["mib_decoded"])
 
+    def test_large_dc_offset_removed_in_lte_and_nr_wide_cfo(self) -> None:
+        # ESP32-S3 direct-conversion out-of-band captures exhibit 20..55 LSB static DC offset;
+        # default remove_dc=True must preserve full PCI + MIB recovery.
+        burst_lte = sdr.synthesize_lte_burst_16msps(
+            149, snr_db=10.0, cfo_hz=45_000.0, sfn=348, dl_bw_mhz=10.0, seed=71
+        )
+        dc_lte = [z + complex(50.0, -35.0) for z in burst_lte["samples"]]
+        res_lte = sdr.detect_lte_wide_cfo(dc_lte, decimator="fir", max_cfo_hz=60_000.0)
+        self.assertTrue(res_lte["detected"])
+        self.assertEqual(res_lte["pci"], 149)
+        self.assertTrue(res_lte["mib_decoded"])
+        self.assertEqual(res_lte["mib"]["sfn"], 348)
+
+        burst_nr = sdr.synthesize_nr_burst_16msps(
+            507, snr_db=10.0, cfo_hz=-45_000.0, sfn=612, seed=73
+        )
+        dc_nr = [z + complex(-45.0, 40.0) for z in burst_nr["samples"]]
+        res_nr = sdr.detect_nr_wide_cfo(dc_nr, decimator="fir", max_cfo_hz=60_000.0)
+        self.assertTrue(res_nr["detected"])
+        self.assertEqual(res_nr["pci"], 507)
+        self.assertTrue(res_nr["mib_decoded"])
+        self.assertEqual(res_nr["mib"]["sfn"], 612)
+
     def test_existing_vector_selftests_unbroken(self) -> None:
         self.assertTrue(lte_pss.run_selftest()["passed"])
         self.assertTrue(cell_nr.run_selftest()["passed"])
