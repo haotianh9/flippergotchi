@@ -461,6 +461,114 @@ class TestRc1TxSuiteDriver(unittest.TestCase):
         self.assertTrue(rep.passed, rep.failures)
         self.assertEqual(len(events), 2)
 
+    def test_rc1_2_fault_selftest_and_rf_uncertain_gates(self) -> None:
+        # 1. unified-rc1-2 mock-serial runs UFAULT_SELFTEST and passes on both public_unified and rx_only.
+        for prof in ("public_unified", "rx_only"):
+            sim = rc1.FakeRadioSerial(profile=prof, fw_version="unified-rc1-2")
+            lines: list[str] = []
+            rc1._run_live_commands(sim, lines, expected_profile=prof)
+            self.assertIn("UFAULT_SELFTEST", sim.cmds_received)
+            ev = rc1.evaluate_rc1_session(
+                rc1.parse_rc1_transcript(lines),
+                expected_profile=prof,
+                require_fault_selftest=True,
+            )
+            self.assertTrue(ev.passed, f"{prof} failed: {ev.failures}")
+            self.assertTrue(ev.checks["fault_selftest_ok"])
+            self.assertTrue(ev.checks["rf_uncertain_clear"])
+
+        # 2. unified-rc1-2 transcript MISSING UFAULT_SELFTEST MUST FAIL!
+        rc12_no_fault = [l.replace("fw=unified-rc1-1", "fw=unified-rc1-2") for l in PASSING_LINES]
+        ev_missing = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(rc12_no_fault))
+        self.assertFalse(ev_missing.passed)
+        self.assertFalse(ev_missing.checks["fault_selftest_ok"])
+
+        # 3. Failing UFAULT_SELFTEST (restore_ok=0 / rf_uncertain=1) MUST FAIL and lock out subsequent RF ops!
+        sim_fail = rc1.FakeRadioSerial(profile="public_unified", fw_version="unified-rc1-2", inject_fault_selftest_fail=True)
+        lines_fail: list[str] = []
+        rc1._run_live_commands(sim_fail, lines_fail)
+        ev_fail = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines_fail), require_fault_selftest=True)
+        self.assertFalse(ev_fail.passed)
+        self.assertFalse(ev_fail.checks["fault_selftest_ok"])
+        self.assertFalse(ev_fail.checks["rf_uncertain_clear"])
+        self.assertGreater(ev_fail.summary["rf_uncertain_hits"], 0)
+        self.assertTrue(any("step=rf_uncertain" in l and "err=259" in l for l in lines_fail))
+
+        # 4. Mid-suite rf_uncertain=1 + teardown_faults=1 MUST FAIL rf_uncertain_clear!
+        sim_unc = rc1.FakeRadioSerial(profile="public_unified", fw_version="unified-rc1-2", inject_rf_uncertain_on_cmd=16)
+        lines_unc: list[str] = []
+        rc1._run_live_commands(sim_unc, lines_unc)
+        ev_unc = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines_unc))
+        self.assertFalse(ev_unc.passed)
+        self.assertFalse(ev_unc.checks["rf_uncertain_clear"])
+        self.assertGreater(ev_unc.summary["rf_uncertain_hits"], 0)
+        self.assertGreater(ev_unc.summary["teardown_faults_delta"], 0)
+
+    def test_ble_client_peer_svc1_with_mock_peripheral_and_cli(self) -> None:
+        # 1. End-to-end --mock-serial --ble-client-peer --require-ble-client-peer --require-fault-selftest -> PASS!
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = Path(tmp) / "rc12_ble_cli.json"
+            tr_out = Path(tmp) / "rc12_ble_cli.log"
+            rc = rc1.main(
+                [
+                    "--mock-serial",
+                    "--ble-peer",
+                    "--ble-client-peer",
+                    "--require-ble-peer",
+                    "--require-ble-client-peer",
+                    "--require-fault-selftest",
+                    "--out",
+                    str(out_json),
+                    "--transcript-out",
+                    str(tr_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            data = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertTrue(data["passed"], data["failures"])
+            self.assertTrue(data["checks"]["fault_selftest_ok"])
+            self.assertTrue(data["checks"]["rf_uncertain_clear"])
+            self.assertTrue(data["checks"]["ble_gatt_client_peer_bidi"])
+            self.assertEqual(data["qualifications"]["tx_d_ble_gatt_cli_bidi"]["status"], rc1.QUAL_PASS)
+            self.assertTrue(data["summary"]["bidirectional_verified"]["ble_gatt_client"])
+            self.assertEqual(data["summary"]["armed_ok_counts"]["ble_gatt_cli"], 1)
+
+            tr_text = tr_out.read_text(encoding="utf-8")
+            self.assertIn("UBLE_GATT_CLI svc=1 auth=enc", tr_text)
+            self.assertIn("discovered=1", tr_text)
+            self.assertIn("BLE_PERIPH_CHECK status=PASS ok=1", tr_text)
+            self.assertIn("UFAULT_SELFTEST ok=1", tr_text)
+            # Zero raw MACs leaked anywhere in transcript or JSON
+            self.assertNotRegex(tr_text + json.dumps(data), r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
+
+        # 2. When peripheral is NOT advertising, UBLE_GATT_CLI reports scan_not_found -> BLOCKED_NO_PEER -> FAILS if required!
+        periph_down = ble_peer.MockBlePeripheralAdapter(fail_start=True)
+        sim_miss = rc1.FakeRadioSerial(profile="public_unified", ble_cli_peripheral_adapter=periph_down)
+
+        def _failing_periph(ready_ev: threading.Event, stop_ev: threading.Event) -> str:
+            return ble_peer.run_ble_gatt_peripheral_sync(
+                periph_down,
+                duration_s=1.0,
+                expect_rounds=1,
+                ready_event=ready_ev,
+                stop_event=stop_ev,
+                poll_interval_s=0.01,
+            ).to_transcript_line()
+
+        lines_miss: list[str] = []
+        rc1._run_live_commands(sim_miss, lines_miss, ble_client_peer_fn=_failing_periph, ble_client_ms=5000)
+        self.assertTrue(any("step=scan_not_found" in l for l in lines_miss))
+        ev_miss = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines_miss), require_ble_client_peer=True)
+        self.assertFalse(ev_miss.passed)
+        self.assertEqual(ev_miss.qualifications["tx_d_ble_gatt_cli_bidi"]["status"], rc1.QUAL_FAIL)
+
+        # 3. CLI --dry-run and --ble-client-ms bounds checks
+        self.assertEqual(rc1.main(["--dry-run", "--ble-client-peer", "--ble-client-ms", "12000"]), 0)
+        with self.assertRaises(SystemExit):
+            rc1.main(["--dry-run", "--ble-client-peer", "--ble-client-ms", "500"])
+        with self.assertRaises(SystemExit):
+            rc1.main(["--dry-run", "--ble-client-peer", "--ble-client-ms", "20000"])
+
 
 if __name__ == "__main__":
     unittest.main()

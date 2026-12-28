@@ -37,6 +37,7 @@ import re
 import sys
 import threading
 import time
+import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -58,6 +59,9 @@ DEFAULT_BLE_PEER_MS = 45000
 DEFAULT_BLE_PEER_LEASE_MS = 60000
 MIN_BLE_PEER_MS = 1000
 MAX_BLE_PEER_MS = 45000
+DEFAULT_BLE_CLIENT_MS = 12000
+MIN_BLE_CLIENT_MS = 1000
+MAX_BLE_CLIENT_MS = 15000
 
 IDLE_OWNERS = frozenset({"IDLE", "none", "NONE"})
 POWER_FAIL_STEPS = frozenset({"tx_power", "ble_power", "ble_conn_power", "wifi_power", "power_set", "power_verify", "tx_power_fault"})
@@ -75,6 +79,7 @@ RC1_KV_PREFIXES = (
     "UTX_POWER_SET",
     "UTX_POWER_SELFTEST",
     "UTX_SELFTEST",
+    "UFAULT_SELFTEST",
     "UWIFI_TX_SELFTEST",
     "UBLE_GATT_SELFTEST",
     "UBLE_GATT_PASSKEY",
@@ -96,6 +101,7 @@ RC1_KV_PREFIXES = (
     "UTASK",
     "S2_AP_CHECK",
     "BLE_PEER_CHECK",
+    "BLE_PERIPH_CHECK",
     "WIFI_PEER_CHECK",
     "ESPNOW_PEER_CHECK",
     "RF_METER_CHECK",
@@ -169,7 +175,23 @@ def parse_rc1_line(line: str) -> tuple[str, dict[str, Any]] | None:
         k, v = tok.split("=", 1)
         if k.lower() in REDACTED_KEYS:
             continue
-        if k in ("boot_id", "cd0c", "cd0c_last", "fw", "profile", "owner", "rf_owner", "step", "reason", "stop_reason", "status"):
+        if k in (
+            "boot_id",
+            "boot_reason",
+            "cd0c",
+            "cd0c_last",
+            "fw",
+            "profile",
+            "owner",
+            "rf_owner",
+            "step",
+            "reason",
+            "stop_reason",
+            "status",
+            "stage",
+            "prev_fault_svc",
+            "prev_fault_stage",
+        ):
             fields[k] = v
         else:
             fields[k] = _coerce_value(v)
@@ -210,8 +232,9 @@ class FakeRadioSerial:
         self,
         *,
         profile: str = "public_unified",
-        fw_version: str = "unified-rc1-1",
+        fw_version: str = "unified-rc1-2",
         boot_id: str = "a1b2c3d4",
+        boot_reason: str = "POWERON",
         heap_int_free: int = 126400,
         heap_int_min: int = 63200,
         heap_int_largest: int = 49152,
@@ -230,6 +253,9 @@ class FakeRadioSerial:
         inject_heap_drop_to: int | None = None,
         inject_heap_leak_per_cmd: int = 0,
         inject_reboot_after_cmds: int | None = None,
+        inject_wdt_reboot_after_cmds: int | None = None,
+        inject_rf_uncertain_on_cmd: int | None = None,
+        inject_fault_selftest_fail: bool = False,
         inject_unauth_ble_leak: bool = False,
         inject_obs_drops: int = 0,
         initial_fault_count: int = 0,
@@ -243,11 +269,13 @@ class FakeRadioSerial:
         ble_window_adapter: Any = None,
         ble_window_started: threading.Event | None = None,
         ble_window_done: threading.Event | None = None,
+        ble_cli_peripheral_adapter: Any = None,
         clock_fn: Callable[[], float] | None = None,
     ) -> None:
         self.profile = profile
         self.fw_version = fw_version
         self.boot_id = boot_id
+        self.boot_reason = boot_reason
         self.heap_int_free = heap_int_free
         self.heap_int_min = heap_int_min
         self.heap_int_largest = heap_int_largest
@@ -268,6 +296,9 @@ class FakeRadioSerial:
         self.inject_heap_drop_to = inject_heap_drop_to
         self.inject_heap_leak_per_cmd = inject_heap_leak_per_cmd
         self.inject_reboot_after_cmds = inject_reboot_after_cmds
+        self.inject_wdt_reboot_after_cmds = inject_wdt_reboot_after_cmds
+        self.inject_rf_uncertain_on_cmd = inject_rf_uncertain_on_cmd
+        self.inject_fault_selftest_fail = inject_fault_selftest_fail
         self.inject_unauth_ble_leak = inject_unauth_ble_leak
         self.inject_obs_drops = inject_obs_drops
         self.initial_uptime_ms = max(0, int(initial_uptime_ms))
@@ -278,8 +309,17 @@ class FakeRadioSerial:
         self.ble_window_adapter = ble_window_adapter
         self.ble_window_started = ble_window_started
         self.ble_window_done = ble_window_done
+        self.ble_cli_peripheral_adapter = ble_cli_peripheral_adapter
         self._clock = clock_fn or time.monotonic
         self._boot_clock_s = self._clock()
+
+        self.stage = "idle"
+        self.rf_uncertain = False
+        self.teardown_faults = 0
+        self.prev_fault_svc = "none"
+        self.prev_fault_stage = "none"
+        self.prev_fault_uptime_ms = 0
+        self.prev_fault_lease = 0
 
         self.lab_tx = 0 if profile == "rx_only" else 1
         self.sdr_tx = 1 if profile == "private_lab" else 0
@@ -399,12 +439,32 @@ class FakeRadioSerial:
             self.fault_count += 1
         if self.inject_uart_overflow_on_cmd is not None and self.cmd_count == self.inject_uart_overflow_on_cmd:
             self.uart_overflows += 1
+        if self.inject_rf_uncertain_on_cmd is not None and self.cmd_count == self.inject_rf_uncertain_on_cmd:
+            self.rf_uncertain = True
+            self.teardown_faults += 1
+            self.fault_count += 1
+            self._disarm("teardown_fault")
         if self.inject_reboot_after_cmds is not None and self.cmd_count == self.inject_reboot_after_cmds:
             self.boot_id = "deadbeef"
+            self.boot_reason = "SW"
             self.initial_uptime_ms = 500
             self._boot_clock_s = self._clock()
             self.fault_count = 0
             self.uart_overflows = 0
+            self.rf_uncertain = False
+            self._disarm("boot")
+        if self.inject_wdt_reboot_after_cmds is not None and self.cmd_count == self.inject_wdt_reboot_after_cmds:
+            self.prev_fault_svc = "ble_rx"
+            self.prev_fault_stage = "ble_deinit"
+            self.prev_fault_uptime_ms = self._uptime_ms()
+            self.prev_fault_lease = self.lease_id
+            self.boot_id = "wdt5dead"
+            self.boot_reason = "TASK_WDT"
+            self.initial_uptime_ms = 500
+            self._boot_clock_s = self._clock()
+            self.fault_count = 0
+            self.uart_overflows = 0
+            self.rf_uncertain = False
             self._disarm("boot")
         self._handle(text)
 
@@ -421,7 +481,11 @@ class FakeRadioSerial:
                 f"UINFO fw={self.fw_version} profile={self.profile} target=esp32s3 idf=v6.1.1 "
                 f"rx_only={1 - self.lab_tx} lab_tx={self.lab_tx} sdr_tx={self.sdr_tx} "
                 f"auto_tx={self.auto_tx} ble=1 gatt={self.lab_tx} wifi_ap={self.lab_tx} "
-                f"espnow={self.lab_tx} boot_id={self.boot_id} uptime_ms={self._uptime_ms()} "
+                f"espnow={self.lab_tx} boot_reason={self.boot_reason} boot_id={self.boot_id} "
+                f"uptime_ms={self._uptime_ms()} stage={self.stage} "
+                f"rf_uncertain={1 if self.rf_uncertain else 0} teardown_faults={self.teardown_faults} "
+                f"prev_fault_svc={self.prev_fault_svc} prev_fault_stage={self.prev_fault_stage} "
+                f"prev_fault_uptime_ms={self.prev_fault_uptime_ms} prev_fault_lease={self.prev_fault_lease} "
                 f"guard_ok={self._guard_flag(cmd)}"
             )
             return
@@ -457,7 +521,10 @@ class FakeRadioSerial:
                 f"overlap_rejects=0 fault_count={self.fault_count} cleanup_count=0 "
                 f"tx_armed={1 if self.armed else 0} tx_scope={self._scope_name(self.scope_mask)} "
                 f"uart_overflows={self.uart_overflows} obs_drops={self.inject_obs_drops} "
-                f"uptime_ms={self._uptime_ms()} "
+                f"uptime_ms={self._uptime_ms()} stage={self.stage} "
+                f"rf_uncertain={1 if self.rf_uncertain else 0} teardown_faults={self.teardown_faults} "
+                f"prev_fault_svc={self.prev_fault_svc} prev_fault_stage={self.prev_fault_stage} "
+                f"prev_fault_uptime_ms={self.prev_fault_uptime_ms} prev_fault_lease={self.prev_fault_lease} "
                 f"guard_ok={g} guard_b0={g} guard_b1={g} guard_b2={g}"
             )
             return
@@ -481,7 +548,8 @@ class FakeRadioSerial:
                 f"scope_mask=0x{self.scope_mask:02x} remaining_ms={rem_ms} "
                 f"arm_count={self.arm_count} disarm_count={self.disarm_count} "
                 f"deny_count={self.deny_count} expiry_count={self.expiry_count} cancel_count=0 "
-                f"rf_owner={self.rf_owner} reason={self.last_reason}"
+                f"rf_owner={self.rf_owner} reason={self.last_reason} "
+                f"rf_uncertain={1 if self.rf_uncertain else 0}"
             )
             return
 
@@ -579,6 +647,26 @@ class FakeRadioSerial:
             )
             return
 
+        if cmd == "UFAULT_SELFTEST":
+            g = self._guard_flag(cmd)
+            if self.inject_fault_selftest_fail:
+                self.rf_uncertain = True
+                self._emit(
+                    f"UFAULT_SELFTEST ok=0 wdt_ok=1 teardown_lockout_ok=1 tx_disarmed_ok=1 "
+                    f"admission_blocked_ok=1 bounded_timeout_ok=1 rtc_diag_ok=1 restore_ok=0 "
+                    f"rf_uncertain=1 rf_owner={self.rf_owner} tx_armed={1 if self.armed else 0} guard_ok={g}"
+                )
+            else:
+                self._disarm("fault_selftest")
+                self.rf_owner = "IDLE"
+                self.rf_uncertain = False
+                self._emit(
+                    f"UFAULT_SELFTEST ok={g} wdt_ok=1 teardown_lockout_ok=1 tx_disarmed_ok=1 "
+                    f"admission_blocked_ok=1 bounded_timeout_ok=1 rtc_diag_ok=1 restore_ok=1 "
+                    f"rf_uncertain=0 rf_owner=IDLE tx_armed=0 guard_ok={g}"
+                )
+            return
+
         if cmd == "USDR_TX":
             if not self.sdr_tx:
                 self._emit("USDR_TX ok=0 guard_ok=1 step=build_disabled stop_reason=build_disabled rf_owner=IDLE tx_armed=0 err=262")
@@ -586,6 +674,27 @@ class FakeRadioSerial:
                 self._emit("USDR_TX ok=0 guard_ok=1 step=tx_gate stop_reason=tx_gate rf_owner=IDLE tx_armed=0 err=259")
             else:
                 self._emit("USDR_TX ok=1 bursts_done=10 guard_ok=1 step=ok stop_reason=completed rf_owner=IDLE tx_armed=1 err=0")
+            return
+
+        if self.rf_uncertain and cmd in (
+            "UWIFI",
+            "USDR",
+            "UBLE",
+            "UCSI",
+            "USCHED",
+            "UCYCLE3",
+            "UWIFI_ACTIVE",
+            "UWIFI_JOIN",
+            "UWIFI_AP",
+            "UBLE_ADV",
+            "UBLE_GATT_SRV",
+            "UBLE_GATT_CLI",
+            "UESPNOW",
+        ):
+            self._emit(
+                f"{cmd} ok=0 guard_ok={self._guard_flag(cmd)} step=rf_uncertain "
+                f"stop_reason=rf_uncertain rf_owner=IDLE tx_armed=0 err=259"
+            )
             return
 
         # Passive radio operations
@@ -802,16 +911,54 @@ class FakeRadioSerial:
                     f"stop_reason=completed rf_owner=IDLE tx_armed=1 err=0"
                 )
             else:  # UBLE_GATT_CLI
-                conn = 1 if self.ble_peer_connected else 0
                 auth_mode = kv.get("auth", "mitm")
-                self._emit(
-                    f"UBLE_GATT_CLI ok={conn} connected={conn} authenticated={conn} auth_mode={auth_mode} "
-                    f"svc={conn} chr={conn} subscribed={conn} wrote={conn} notify_ok={conn} read_ok={conn} "
-                    f"echo_match={conn} integrity_ok={conn} read_len={32 if conn else 0} "
-                    f"rx_bytes={32 if conn else 0} tx_bytes={32 if conn else 0} "
-                    f"ble_pwr_dbm={self.ble_actual_dbm} elapsed_us=1500000 guard_ok={g} step=ok "
-                    f"stop_reason={'completed' if conn else 'timeout'} rf_owner=IDLE tx_armed=1 err={0 if conn else 263}"
-                )
+                use_scan = kv.get("svc") == "1" or "name" in kv
+                msg = kv.get("msg", "ping")
+                if self.ble_cli_peripheral_adapter is not None:
+                    if not self.ble_cli_peripheral_adapter.is_advertising():
+                        self._emit(
+                            f"UBLE_GATT_CLI ok=0 connected=0 authenticated=0 auth_mode={auth_mode} "
+                            f"discovered=0 svc=0 chr=0 subscribed=0 wrote=0 notify_ok=0 read_ok=0 "
+                            f"echo_match=0 integrity_ok=0 read_len=0 rx_bytes=0 tx_bytes=0 "
+                            f"ble_pwr_dbm={self.ble_actual_dbm} elapsed_us=4000000 guard_ok={g} "
+                            f"step={'scan_not_found' if use_scan else 'connect_timeout'} "
+                            f"stop_reason=timeout rf_owner=IDLE tx_armed=1 err=263"
+                        )
+                    else:
+                        crc = zlib.crc32(msg.encode("ascii")) & 0xFFFFFFFF
+                        req_bytes = f"FGECHO seq=1 crc={crc:08x} data={msg}".encode("ascii")
+                        self.ble_cli_peripheral_adapter.simulate_subscribe(1)
+                        notified_reply, ok_w, _ = self.ble_cli_peripheral_adapter.simulate_write(
+                            req_bytes, encrypted=True
+                        )
+                        read_reply = self.ble_cli_peripheral_adapter.simulate_read(encrypted=True)
+                        expected_prefix = f"FGACK seq=1 crc={crc:08x} ".encode("ascii")
+                        notify_ok = 1 if (ok_w and notified_reply.startswith(expected_prefix)) else 0
+                        echo_match = 1 if (read_reply.startswith(expected_prefix) and read_reply.endswith(f" data={msg}".encode("ascii"))) else 0
+                        integ = 1 if (echo_match == 1 and notify_ok == 1) else 0
+                        self._emit(
+                            f"UBLE_GATT_CLI ok={integ} connected=1 authenticated=1 auth_mode={auth_mode} "
+                            f"discovered={1 if use_scan else 0} svc=1 chr=1 subscribed=1 wrote=1 "
+                            f"notify_ok={notify_ok} read_ok=1 echo_match={echo_match} integrity_ok={integ} "
+                            f"read_len={len(read_reply)} rx_bytes={len(notified_reply) + len(read_reply)} "
+                            f"tx_bytes={len(req_bytes)} ble_pwr_dbm={self.ble_actual_dbm} elapsed_us=1200000 "
+                            f"guard_ok={g} step={'ok' if integ else 'integrity_fail'} "
+                            f"stop_reason={'completed' if integ else 'fault'} rf_owner=IDLE tx_armed=1 "
+                            f"err={0 if integ else -1}"
+                        )
+                else:
+                    conn = 1 if self.ble_peer_connected else 0
+                    disc = conn if use_scan else 0
+                    fail_step = "scan_not_found" if use_scan else "connect_timeout"
+                    self._emit(
+                        f"UBLE_GATT_CLI ok={conn} connected={conn} authenticated={conn} auth_mode={auth_mode} "
+                        f"discovered={disc} svc={conn} chr={conn} subscribed={conn} wrote={conn} "
+                        f"notify_ok={conn} read_ok={conn} echo_match={conn} integrity_ok={conn} "
+                        f"read_len={32 if conn else 0} rx_bytes={32 if conn else 0} tx_bytes={32 if conn else 0} "
+                        f"ble_pwr_dbm={self.ble_actual_dbm} elapsed_us=1500000 guard_ok={g} "
+                        f"step={'ok' if conn else fail_step} "
+                        f"stop_reason={'completed' if conn else 'timeout'} rf_owner=IDLE tx_armed=1 err={0 if conn else 263}"
+                    )
             return
 
         self._emit(f"UERR code=EUNKNOWN msg={cmd}")
@@ -839,9 +986,76 @@ def _set_qual(ev: Rc1Evaluation, name: str, status: str, detail: str, **extra: A
     ev.qualifications[name] = entry
 
 
+def _check_fault_selftest_and_rf_uncertain(
+    records: list[tuple[str, dict[str, Any]]],
+    ev: Rc1Evaluation,
+    *,
+    fw_is_rc1_2: bool,
+    require_fault_selftest: bool,
+) -> tuple[bool, int, int]:
+    """Validate RC1-2 ``UFAULT_SELFTEST`` and fail-closed ``rf_uncertain=0`` invariants."""
+    fault_tests = [f for c, f in records if c == "UFAULT_SELFTEST"]
+    rf_uncertain_hits = 0
+    teardown_faults_samples: list[int] = []
+    saw_rf_uncertain_field = False
+
+    for cmd, f in records:
+        if cmd in ("UINFO", "USTATUS", "UTX_STATUS", "UFAULT_SELFTEST"):
+            if "rf_uncertain" in f and f["rf_uncertain"] is not None:
+                saw_rf_uncertain_field = True
+                if int(f["rf_uncertain"]) != 0:
+                    rf_uncertain_hits += 1
+            if cmd in ("UINFO", "USTATUS") and "teardown_faults" in f and f["teardown_faults"] is not None:
+                teardown_faults_samples.append(int(f["teardown_faults"]))
+        if str(f.get("step", "")) == "rf_uncertain" or str(f.get("stop_reason", "")) == "rf_uncertain":
+            rf_uncertain_hits += 1
+
+    teardown_faults_delta = 0
+    if len(teardown_faults_samples) >= 2:
+        prev_tf = teardown_faults_samples[0]
+        for cur_tf in teardown_faults_samples[1:]:
+            teardown_faults_delta += (cur_tf - prev_tf) if cur_tf >= prev_tf else max(0, cur_tf)
+            prev_tf = cur_tf
+    elif len(teardown_faults_samples) == 1:
+        teardown_faults_delta = max(0, teardown_faults_samples[0])
+
+    fault_st_ok = bool(fault_tests) and all(
+        t.get("ok") == 1
+        and t.get("wdt_ok", 1) == 1
+        and t.get("teardown_lockout_ok", 1) == 1
+        and t.get("tx_disarmed_ok", 1) == 1
+        and t.get("admission_blocked_ok", 1) == 1
+        and t.get("bounded_timeout_ok", 1) == 1
+        and t.get("rtc_diag_ok", 1) == 1
+        and t.get("restore_ok", 1) == 1
+        and t.get("rf_uncertain", 0) == 0
+        and str(t.get("rf_owner", "IDLE")) in IDLE_OWNERS
+        and t.get("tx_armed", 0) == 0
+        and t.get("guard_ok", 1) == 1
+        for t in fault_tests
+    )
+    if fault_tests or require_fault_selftest or fw_is_rc1_2:
+        _check(
+            ev,
+            "fault_selftest_ok",
+            fault_st_ok,
+            f"count={len(fault_tests)} recs={fault_tests[:2]}",
+        )
+    if saw_rf_uncertain_field or rf_uncertain_hits > 0 or teardown_faults_delta > 0 or require_fault_selftest or fw_is_rc1_2:
+        _check(
+            ev,
+            "rf_uncertain_clear",
+            rf_uncertain_hits == 0 and teardown_faults_delta == 0,
+            f"rf_uncertain_hits={rf_uncertain_hits} teardown_faults_delta={teardown_faults_delta}",
+        )
+    return fault_st_ok, rf_uncertain_hits, teardown_faults_delta
+
+
 def _evaluate_rx_only_session(
     records: list[tuple[str, dict[str, Any]]],
     ev: Rc1Evaluation,
+    *,
+    require_fault_selftest: bool = False,
 ) -> Rc1Evaluation:
     """Fail-closed contract evaluation for the optional ``rx_only`` S3 build."""
     uinfos = [f for c, f in records if c == "UINFO"]
@@ -852,6 +1066,7 @@ def _evaluate_rx_only_session(
     ucsis = [f for c, f in records if c == "UCSI"]
     tx_cmds = ("UWIFI_ACTIVE", "UWIFI_JOIN", "UBLE_ADV", "UBLE_GATT_SRV", "UBLE_GATT_CLI", "UWIFI_AP", "UESPNOW", "USDR_TX")
     tx_recs = [(c, f) for c, f in records if c in tx_cmds]
+    fw_is_rc1_2 = bool(uinfos) and str(uinfos[0].get("fw", "")).startswith("unified-rc1-2")
 
     if uinfos:
         u = uinfos[0]
@@ -881,6 +1096,13 @@ def _evaluate_rx_only_session(
             and fc.get("sdr_tx", 0) == 0,
             f"got FGCAP={fc}",
         )
+
+    _check_fault_selftest_and_rf_uncertain(
+        records,
+        ev,
+        fw_is_rc1_2=fw_is_rc1_2,
+        require_fault_selftest=require_fault_selftest,
+    )
 
     _check(
         ev,
@@ -924,15 +1146,17 @@ def evaluate_rc1_session(
     require_two_board: bool = False,
     require_negative_suite: bool = False,
     require_ble_peer: bool = False,
+    require_ble_client_peer: bool = False,
     require_wifi_peer: bool = False,
     require_espnow_peer: bool = False,
     require_calibrated_rf: bool = False,
+    require_fault_selftest: bool = False,
 ) -> Rc1Evaluation:
     """Grade TX-A/B/C/D/F safety, negative, smoke, and real-peer contracts."""
     ev = Rc1Evaluation(passed=False)
 
     if expected_profile == "rx_only":
-        return _evaluate_rx_only_session(records, ev)
+        return _evaluate_rx_only_session(records, ev, require_fault_selftest=require_fault_selftest)
 
     uinfos = [f for c, f in records if c == "UINFO"]
     fgcaps = [f for c, f in records if c == "FGCAP"]
@@ -955,14 +1179,17 @@ def evaluate_rc1_session(
     ucsis = [f for c, f in records if c == "UCSI"]
     s2_checks = [f for c, f in records if c == "S2_AP_CHECK"]
     ble_peers = [f for c, f in records if c == "BLE_PEER_CHECK"]
+    ble_periphs = [f for c, f in records if c == "BLE_PERIPH_CHECK"]
     wifi_peers = [f for c, f in records if c == "WIFI_PEER_CHECK"]
     espnow_peers = [f for c, f in records if c == "ESPNOW_PEER_CHECK"]
     rf_meters = [f for c, f in records if c == "RF_METER_CHECK"]
 
     # 1. UINFO identity & profile (rejects rx_only / private_lab / sdr_tx=1 / auto_tx=1)
+    fw_is_rc1_2 = False
     if uinfos:
         u = uinfos[0]
         fw = str(u.get("fw", ""))
+        fw_is_rc1_2 = fw.startswith("unified-rc1-2")
         _check(
             ev,
             "uinfo_public_unified",
@@ -1050,6 +1277,12 @@ def evaluate_rc1_session(
             for t in gatt_tests
         ),
         f"count={len(gatt_tests)}",
+    )
+    fault_st_ok, rf_uncertain_hits, teardown_faults_delta = _check_fault_selftest_and_rf_uncertain(
+        records,
+        ev,
+        fw_is_rc1_2=fw_is_rc1_2,
+        require_fault_selftest=require_fault_selftest,
     )
 
     # 5. Disarmed fail-closed rejects across all 5 TX commands (tracked chronologically)
@@ -1281,6 +1514,63 @@ def evaluate_rc1_session(
         if require_ble_peer:
             _check(ev, "ble_gatt_peer_security_and_bidi", False, "connected=0 (BLOCKED_NO_PEER); never pass smoke as bidirectional")
 
+    # --- BLE GATT Client / Central (TX-D `UBLE_GATT_CLI svc=1` <-> Host WinRT Peripheral) ---
+    ble_cli_fw_bidi = any(
+        c.get("ok") == 1
+        and int(c.get("connected", 0) or 0) >= 1
+        and int(c.get("authenticated", 0) or 0) >= 1
+        and int(c.get("svc", 0) or 0) >= 1
+        and int(c.get("chr", 0) or 0) >= 1
+        and int(c.get("wrote", 0) or 0) >= 1
+        and int(c.get("read_ok", 0) or 0) >= 1
+        and int(c.get("echo_match", 1) or 0) == 1
+        and int(c.get("integrity_ok", 0) or 0) == 1
+        and str(c.get("rf_owner", "IDLE")) in IDLE_OWNERS
+        for c in gatt_clis
+    )
+    ble_periph_passed = any(
+        p.get("ok") == 1
+        and p.get("adv_started") == 1
+        and p.get("adv_stopped") == 1
+        and int(p.get("writes", 0) or 0) >= 1
+        and int(p.get("crc_err", 0) or 0) == 0
+        and p.get("integrity_ok") == 1
+        for p in ble_periphs
+    )
+    ble_periph_failed = any(p.get("status") == "FAIL" for p in ble_periphs)
+    ble_periph_blocked_dep = any(p.get("status") == QUAL_BLOCKED_NO_DEPENDENCY for p in ble_periphs)
+
+    if gatt_clis or ble_periphs or require_ble_client_peer:
+        if ble_periph_failed or any(c.get("ok") == 0 and str(c.get("step", "")) == "integrity_fail" for c in gatt_clis):
+            _set_qual(ev, "tx_d_ble_gatt_cli_bidi", QUAL_FAIL, "BLE GATT client/peripheral CRC or stop check failed")
+            _check(ev, "ble_gatt_client_peer_bidi", False, "BLE GATT client/peripheral check failed")
+        elif ble_cli_fw_bidi and (not ble_periphs or ble_periph_passed):
+            _set_qual(
+                ev,
+                "tx_d_ble_gatt_cli_bidi",
+                QUAL_PASS,
+                "S3 UBLE_GATT_CLI svc=1 discovered peer RPA, encrypted, and completed FGECHO/FGACK round-trip",
+            )
+            _check(ev, "ble_gatt_client_peer_bidi", True)
+        elif ble_periph_blocked_dep:
+            _set_qual(
+                ev,
+                "tx_d_ble_gatt_cli_bidi",
+                QUAL_BLOCKED_NO_DEPENDENCY,
+                "Windows WinRT GattServiceProvider unavailable for BLE GATT peripheral peer",
+            )
+            if require_ble_client_peer:
+                _check(ev, "ble_gatt_client_peer_bidi", False, QUAL_BLOCKED_NO_DEPENDENCY)
+        else:
+            _set_qual(
+                ev,
+                "tx_d_ble_gatt_cli_bidi",
+                QUAL_BLOCKED_NO_PEER,
+                "UBLE_GATT_CLI did not complete authenticated bidirectional exchange with BLE peripheral peer",
+            )
+            if require_ble_client_peer:
+                _check(ev, "ble_gatt_client_peer_bidi", False, QUAL_BLOCKED_NO_PEER)
+
     # --- Wi-Fi SoftAP / STA (TX-C) ---
     wifi_peer_passed = any(
         p.get("ok") == 1
@@ -1474,9 +1764,17 @@ def evaluate_rc1_session(
         },
         "bidirectional_verified": {
             "ble_gatt": ev.qualifications["tx_d_ble_gatt_bidi"]["status"] == QUAL_PASS,
+            "ble_gatt_client": (
+                ev.qualifications["tx_d_ble_gatt_cli_bidi"]["status"] == QUAL_PASS
+                if "tx_d_ble_gatt_cli_bidi" in ev.qualifications
+                else False
+            ),
             "wifi": ev.qualifications["tx_c_wifi_bidi"]["status"] == QUAL_PASS,
             "espnow": ev.qualifications["tx_f_espnow_bidi"]["status"] == QUAL_PASS,
         },
+        "fault_selftest_ok": fault_st_ok,
+        "rf_uncertain_hits": rf_uncertain_hits,
+        "teardown_faults_delta": teardown_faults_delta,
         "ucsi_count": len(ucsis),
         "two_board_checked": bool(require_two_board or s2_checks),
         "s2_checks": s2_checks,
@@ -1521,6 +1819,7 @@ def _send_and_collect(
                 "UTX_POWER ",
                 "UTX_POWER_SET ",
                 "UTX_POWER_SELFTEST ",
+                "UFAULT_SELFTEST ",
                 "UWIFI_TX_SELFTEST ",
                 "UBLE_GATT_SELFTEST ",
                 "UTX_ARM ",
@@ -1675,20 +1974,27 @@ def _run_live_commands(
     s2_port: str | None = None,
     ble_peer_fn: Callable[[], str] | None = None,
     ble_peer_ms: int = DEFAULT_BLE_PEER_MS,
+    ble_client_peer_fn: Callable[[threading.Event, threading.Event], str] | None = None,
+    ble_client_ms: int = DEFAULT_BLE_CLIENT_MS,
     wifi_peer_fn: Callable[[], str] | None = None,
     include_negative_suite: bool = True,
     expected_profile: str = "public_unified",
 ) -> None:
-    """Execute the full RC1-1 TX-A/B/C/D/F positive & negative sequence on S3."""
+    """Execute the full RC1-2 TX-A/B/C/D/F positive, fault-selftest, and negative sequence on S3."""
     if not (MIN_BLE_PEER_MS <= ble_peer_ms <= MAX_BLE_PEER_MS):
         raise ValueError(
             f"ble_peer_ms must be in [{MIN_BLE_PEER_MS}, {MAX_BLE_PEER_MS}], got {ble_peer_ms}"
+        )
+    if not (MIN_BLE_CLIENT_MS <= ble_client_ms <= MAX_BLE_CLIENT_MS):
+        raise ValueError(
+            f"ble_client_ms must be in [{MIN_BLE_CLIENT_MS}, {MAX_BLE_CLIENT_MS}], got {ble_client_ms}"
         )
     _drain_and_fetch_uinfo(ser, out_lines, attempts=3, wait_s=1.0)
 
     if expected_profile == "rx_only":
         rx_steps: tuple[tuple[str, float], ...] = (
             ("UTX_STATUS", 1.0),
+            ("UFAULT_SELFTEST", 3.0),
             ("UTX_ARM scope=ble_gatt ms=5000 confirm=1", 1.0),
             ("UWIFI_ACTIVE", 1.5),
             ("UBLE_ADV ms=1000", 1.5),
@@ -1724,6 +2030,7 @@ def _run_live_commands(
         [
             ("UWIFI_TX_SELFTEST", 3.0),
             ("UBLE_GATT_SELFTEST", 3.0),
+            ("UFAULT_SELFTEST", 3.0),
             # Disarmed rejects across all 5 TX commands
             ("UTX_DISARM", 1.0),
             ("UWIFI_ACTIVE", 1.5),
@@ -1764,6 +2071,38 @@ def _run_live_commands(
         _send_and_collect(ser, "UBLE_GATT_SRV ms=3000", 5.0, out_lines)
 
     _send_and_collect(ser, "UTX_DISARM", 1.0, out_lines)
+
+    # Optional BLE GATT Client (`UBLE_GATT_CLI svc=1 auth=enc`) against Host WinRT Peripheral
+    if ble_client_peer_fn is not None:
+        periph_ready = threading.Event()
+        periph_stop = threading.Event()
+        periph_lines: list[str] = []
+
+        def _ble_periph_worker() -> None:
+            try:
+                periph_lines.append(ble_client_peer_fn(periph_ready, periph_stop))
+            finally:
+                periph_ready.set()
+
+        tp = threading.Thread(target=_ble_periph_worker, daemon=True)
+        tp.start()
+        try:
+            periph_ready.wait(timeout=10.0)
+            cli_lease_ms = min(60000, max(20000, ble_client_ms + 10000))
+            scan_ms = min(ble_client_ms, 4000)
+            _send_and_collect(ser, f"UTX_ARM scope=ble_gatt ms={cli_lease_ms} confirm=1", 1.0, out_lines)
+            _send_and_collect(
+                ser,
+                f"UBLE_GATT_CLI svc=1 auth=enc ms={ble_client_ms} scan_ms={scan_ms}",
+                (ble_client_ms / 1000.0) + 5.0,
+                out_lines,
+            )
+        finally:
+            periph_stop.set()
+            tp.join(timeout=10.0)
+            _send_and_collect(ser, "UTX_DISARM", 1.0, out_lines)
+        for pl in periph_lines:
+            out_lines.append(f"  < {_redact_line(pl)}")
 
     # Armed SoftAP (with optional concurrent S2 SPEC or Wi-Fi socket peer driver)
     _send_and_collect(ser, "UTX_ARM scope=wifi_ap ms=15000 confirm=1", 1.0, out_lines)
@@ -1820,6 +2159,21 @@ def _default_ble_peer_runner() -> str:
     return rep.to_transcript_line()
 
 
+def _default_ble_client_peer_runner(duration_s: float) -> Callable[[threading.Event, threading.Event], str]:
+    def _run(ready_ev: threading.Event, stop_ev: threading.Event) -> str:
+        import ble_gatt_peer_test as ble_peer  # noqa: E402
+
+        rep = ble_peer.run_live_ble_peripheral(
+            duration_s=duration_s,
+            expect_rounds=1,
+            ready_event=ready_ev,
+            stop_event=stop_ev,
+        )
+        return rep.to_transcript_line()
+
+    return _run
+
+
 def _default_wifi_peer_runner(host: str, port: int, proto: str) -> Callable[[], str]:
     def _run() -> str:
         import wifi_softap_peer_test as wifi_peer  # noqa: E402
@@ -1843,6 +2197,8 @@ def run_live(
     sleep_fn: Any = time.sleep,
     ble_peer_fn: Callable[[], str] | None = None,
     ble_peer_ms: int = DEFAULT_BLE_PEER_MS,
+    ble_client_peer_fn: Callable[[threading.Event, threading.Event], str] | None = None,
+    ble_client_ms: int = DEFAULT_BLE_CLIENT_MS,
     wifi_peer_fn: Callable[[], str] | None = None,
     include_negative_suite: bool = True,
     expected_profile: str = "public_unified",
@@ -1865,6 +2221,8 @@ def run_live(
                 s2_port=s2_port,
                 ble_peer_fn=ble_peer_fn,
                 ble_peer_ms=ble_peer_ms,
+                ble_client_peer_fn=ble_client_peer_fn,
+                ble_client_ms=ble_client_ms,
                 wifi_peer_fn=wifi_peer_fn,
                 include_negative_suite=include_negative_suite,
                 expected_profile=expected_profile,
@@ -1899,6 +2257,8 @@ def run_live(
             s2_port=s2_port,
             ble_peer_fn=ble_peer_fn,
             ble_peer_ms=ble_peer_ms,
+            ble_client_peer_fn=ble_client_peer_fn,
+            ble_client_ms=ble_client_ms,
             wifi_peer_fn=wifi_peer_fn,
             include_negative_suite=include_negative_suite,
             expected_profile=expected_profile,
@@ -1929,15 +2289,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_BLE_PEER_MS,
         help=f"UBLE_GATT_SRV duration in ms when --ble-peer is enabled ({MIN_BLE_PEER_MS}..{MAX_BLE_PEER_MS}, default: {DEFAULT_BLE_PEER_MS})",
     )
+    ap.add_argument(
+        "--ble-client-peer",
+        action="store_true",
+        help="Start Windows WinRT BLE GATT Peripheral (`serve-peripheral`) and run `UBLE_GATT_CLI svc=1 auth=enc`",
+    )
+    ap.add_argument(
+        "--ble-client-ms",
+        type=int,
+        default=DEFAULT_BLE_CLIENT_MS,
+        help=f"UBLE_GATT_CLI duration in ms when --ble-client-peer is enabled ({MIN_BLE_CLIENT_MS}..{MAX_BLE_CLIENT_MS}, default: {DEFAULT_BLE_CLIENT_MS})",
+    )
     ap.add_argument("--wifi-peer", action="store_true", help="Invoke host Wi-Fi SoftAP/STA socket peer test during UWIFI_AP")
     ap.add_argument("--wifi-peer-host", default="192.168.4.1", help="Target IP for --wifi-peer (default: 192.168.4.1)")
     ap.add_argument("--wifi-peer-port", type=int, default=3333, help="Target port for --wifi-peer (default: 3333)")
     ap.add_argument("--wifi-peer-proto", choices=("udp", "tcp"), default="udp", help="Protocol for --wifi-peer")
     ap.add_argument("--require-ble-peer", action="store_true", help="Fail suite if BLE GATT bidirectional peer proof is absent/blocked")
+    ap.add_argument("--require-ble-client-peer", action="store_true", help="Fail suite if BLE GATT Client (`UBLE_GATT_CLI svc=1`) peer proof is absent/blocked")
     ap.add_argument("--require-wifi-peer", action="store_true", help="Fail suite if Wi-Fi bidirectional peer proof is absent/blocked")
     ap.add_argument("--require-espnow-peer", action="store_true", help="Fail suite if ESP-NOW authenticated peer delivery proof is absent/blocked")
     ap.add_argument("--require-calibrated-rf", action="store_true", help="Fail suite if external calibrated RF power meter proof is absent")
-    ap.add_argument("--require-negative-suite", action="store_true", help="Require full RC1-1 negative suite checks in transcript")
+    ap.add_argument("--require-negative-suite", action="store_true", help="Require full RC1-2 negative suite checks in transcript")
+    ap.add_argument("--require-fault-selftest", action="store_true", help="Require RC1-2 UFAULT_SELFTEST PASS and rf_uncertain=0 in transcript")
     ap.add_argument("--mock-serial", action="store_true", help="Run against in-process FakeRadioSerial simulator (no hardware)")
     ap.add_argument("--log", type=Path, action="append", default=[], help="Offline transcript log(s)")
     ap.add_argument("--transcript-out", type=Path, default=None, help="Optional path to save redacted live/input transcript")
@@ -1952,15 +2325,20 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(
             f"--ble-peer-ms must be between {MIN_BLE_PEER_MS} and {MAX_BLE_PEER_MS}, got {args.ble_peer_ms}"
         )
+    if not (MIN_BLE_CLIENT_MS <= args.ble_client_ms <= MAX_BLE_CLIENT_MS):
+        raise SystemExit(
+            f"--ble-client-ms must be between {MIN_BLE_CLIENT_MS} and {MAX_BLE_CLIENT_MS}, got {args.ble_client_ms}"
+        )
     if args.dry_run:
         target = args.direct_port or (f"flipper-bridge={args.port}" if args.port else ("mock-serial" if args.mock_serial else "none"))
-        print(f"[dry-run] RC1-1 TX suite (profile={args.profile}, target={target}, s2_port={args.s2_port or 'none'})")
+        print(f"[dry-run] RC1-2 TX suite (profile={args.profile}, target={target}, s2_port={args.s2_port or 'none'})")
         print(
             f"[dry-run] Peers: ble_peer={args.ble_peer} (ms={args.ble_peer_ms}), "
+            f"ble_client_peer={args.ble_client_peer} (ms={args.ble_client_ms}), "
             f"wifi_peer={args.wifi_peer} ({args.wifi_peer_proto}://{args.wifi_peer_host}:{args.wifi_peer_port})"
         )
-        print("[dry-run] Negative checks: disarmed x5, wrong-scope, Wi-Fi/BLE out-of-cap power, power-set fail-closed abort,")
-        print("[dry-run]   unauth BLE peer reject, mid-op expiry/cancel stop, wrong/rx_only profile, post-error UCSI passive restore.")
+        print("[dry-run] Negative checks: UFAULT_SELFTEST + rf_uncertain=0, disarmed x5, wrong-scope, Wi-Fi/BLE out-of-cap power,")
+        print("[dry-run]   power-set fail-closed abort, unauth BLE peer reject, mid-op expiry/cancel stop, wrong/rx_only profile, post-error UCSI passive restore.")
         print("[dry-run] Honest statuses: BLOCKED_NO_INSTRUMENT (uncalibrated RF), BLOCKED_NO_PEER (connected=0 / send-only 5/5).")
         print("[dry-run] Never calls `power 5v 0`; redacts SSIDs, passwords, keys, and MACs.")
         return 0
@@ -1970,10 +2348,30 @@ def main(argv: list[str] | None = None) -> int:
         for log_path in args.log:
             lines.extend(log_path.read_text(encoding="utf-8", errors="replace").splitlines())
     elif args.mock_serial:
+        mock_periph_adapter = None
+        ble_cli_fn = None
+        if args.ble_client_peer:
+            import ble_gatt_peer_test as ble_peer  # noqa: E402
+
+            mock_periph_adapter = ble_peer.MockBlePeripheralAdapter()
+
+            def _mock_ble_client(ready_ev: threading.Event, stop_ev: threading.Event) -> str:
+                return ble_peer.run_ble_gatt_peripheral_sync(
+                    mock_periph_adapter,
+                    duration_s=5.0,
+                    expect_rounds=1,
+                    ready_event=ready_ev,
+                    stop_event=stop_ev,
+                    poll_interval_s=0.01,
+                ).to_transcript_line()
+
+            ble_cli_fn = _mock_ble_client
+
         sim = FakeRadioSerial(
             profile=args.profile,
             ble_peer_connected=args.ble_peer,
             wifi_peer_connected=args.wifi_peer,
+            ble_cli_peripheral_adapter=mock_periph_adapter,
         )
         ble_fn = None
         wifi_fn = None
@@ -2005,12 +2403,19 @@ def main(argv: list[str] | None = None) -> int:
             lines,
             ble_peer_fn=ble_fn,
             ble_peer_ms=args.ble_peer_ms,
+            ble_client_peer_fn=ble_cli_fn,
+            ble_client_ms=args.ble_client_ms,
             wifi_peer_fn=wifi_fn,
             include_negative_suite=True,
             expected_profile=args.profile,
         )
     elif args.port or args.direct_port:
         ble_fn = _default_ble_peer_runner if args.ble_peer else None
+        ble_cli_fn = (
+            _default_ble_client_peer_runner((args.ble_client_ms / 1000.0) + 10.0)
+            if args.ble_client_peer
+            else None
+        )
         wifi_fn = (
             _default_wifi_peer_runner(args.wifi_peer_host, args.wifi_peer_port, args.wifi_peer_proto)
             if args.wifi_peer
@@ -2023,6 +2428,8 @@ def main(argv: list[str] | None = None) -> int:
             baud=args.baud,
             ble_peer_fn=ble_fn,
             ble_peer_ms=args.ble_peer_ms,
+            ble_client_peer_fn=ble_cli_fn,
+            ble_client_ms=args.ble_client_ms,
             wifi_peer_fn=wifi_fn,
             include_negative_suite=True,
             expected_profile=args.profile,
@@ -2044,9 +2451,11 @@ def main(argv: list[str] | None = None) -> int:
         require_two_board=bool(args.s2_port),
         require_negative_suite=bool(args.require_negative_suite),
         require_ble_peer=bool(args.require_ble_peer),
+        require_ble_client_peer=bool(args.require_ble_client_peer),
         require_wifi_peer=bool(args.require_wifi_peer),
         require_espnow_peer=bool(args.require_espnow_peer),
         require_calibrated_rf=bool(args.require_calibrated_rf),
+        require_fault_selftest=bool(args.require_fault_selftest),
     )
     payload = asdict(ev)
     text = json.dumps(payload, indent=2) + "\n"

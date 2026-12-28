@@ -58,12 +58,17 @@ if str(HERE) not in sys.path:
 
 from test_unified_r2 import _coerce_value  # noqa: E402
 
-# Hard RC3 / TX-E thresholds — NEVER relax heap floor below 60,000 B.
+# Hard RC3 / TX-E thresholds — NEVER relax heap floor below 60,000 B or uptime below target_duration_s.
 HARD_HEAP_INT_MIN_FLOOR = 60000
 FULL_QUALIFICATION_DURATION_S = 3600.0
-MIN_S3_UPTIME_RATIO = 0.95
-MAX_S3_UPTIME_SLACK_S = 60.0
+DEFAULT_UPTIME_OVERRUN_CAP_S = 120.0
+DEFAULT_MAX_OBSERVATION_GAP_S = 300.0
+DEFAULT_MAX_CLOCK_SKEW_S = 60.0
 FINAL_REQUIRED_PROBES = ("UINFO", "UMEM", "USTATUS")
+OBSERVATION_CMDS = frozenset({"UWIFI", "USDR", "UBLE", "UCSI", "USCHED", "UEVT3", "UCYCLE3"})
+REQUIRED_PASSIVE_OBS_CMDS = frozenset({"UWIFI", "USDR", "UBLE", "UCSI"})
+REQUIRED_CYCLE_TELEMETRY_CMDS = frozenset({"UINFO", "UMEM", "USTATUS", "UTX_STATUS"})
+WATCHDOG_BOOT_REASONS = frozenset({"task_wdt", "int_wdt", "wdt", "panic", "brownout"})
 DEFAULT_MIN_TRANSITIONS = 100
 DEFAULT_HEAP_DELTA_LIMIT = 4096
 DEFAULT_MIN_STACK_HWM_BYTES = 512
@@ -107,6 +112,7 @@ ENDURANCE_PREFIXES = (
     "UTX_ARM",
     "UTX_DISARM",
     "UTX_POWER",
+    "UFAULT_SELFTEST",
     "UWIFI",
     "UCSI",
     "USDR",
@@ -129,6 +135,7 @@ ENDURANCE_PREFIXES = (
     "UNR_SCAN",
     "UART_HEALTH",
     "BLE_PEER_CHECK",
+    "BLE_PERIPH_CHECK",
     "WIFI_PEER_CHECK",
     "ENDURANCE_START",
     "ENDURANCE_CHECKPOINT",
@@ -248,7 +255,23 @@ def parse_endurance_line(line: str) -> tuple[str, dict[str, Any]] | None:
         k, v = tok.split("=", 1)
         if k.lower() in REDACTED_KEYS:
             continue
-        if k in ("boot_id", "cd0c", "cd0c_last", "fw", "profile", "git_commit", "owner", "rf_owner", "stop_reason"):
+        if k in (
+            "boot_id",
+            "boot_reason",
+            "cd0c",
+            "cd0c_last",
+            "fw",
+            "profile",
+            "git_commit",
+            "owner",
+            "rf_owner",
+            "step",
+            "reason",
+            "stop_reason",
+            "stage",
+            "prev_fault_svc",
+            "prev_fault_stage",
+        ):
             fields[k] = v
         else:
             fields[k] = _coerce_value(v)
@@ -281,29 +304,50 @@ def _counter_in_soak_delta(samples: list[int]) -> int:
 
 
 def _required_s3_uptime_s(target_duration_s: float) -> float:
-    """Minimum S3 uptime delta required across a single boot for target_duration_s.
+    """Strict minimum S3 device uptime delta required across a single boot.
 
-    Enforces >= 95% of target_duration_s AND at most 60 s slack on long runs
-    (so a 3600 s qualification requires >= 3540 s, strictly exceeding 3420 s).
+    No tolerant lower bound or slack is permitted: a required 3,600 s
+    qualification must achieve measured S3 device uptime delta >= 3600.0 s
+    AND host wall-clock elapsed_s >= 3600.0 s.
     """
-    return max(target_duration_s * MIN_S3_UPTIME_RATIO, target_duration_s - MAX_S3_UPTIME_SLACK_S)
+    return float(target_duration_s)
+
+
+def _expected_reply_prefixes(sent_cmd: str) -> tuple[set[str], set[str]] | None:
+    """Return ``(primary_expected, allowed_prefixes)`` for ``sent_cmd``, or None if untagged."""
+    cmd_str = sent_cmd.strip()
+    if not cmd_str:
+        return None
+    token = cmd_str.split()[0]
+    if token in ("STOP", "stopscan"):
+        return {"USTOP"}, {"USTOP"}
+    if token == "UCYCLE3":
+        return {"UCYCLE3"}, {"UCYCLE3", "UEVT3"}
+    if token == "UBLE_GATT_SRV":
+        return {"UBLE_GATT_SRV"}, {"UBLE_GATT_SRV", "UBLE_GATT_PASSKEY"}
+    if token in ENDURANCE_PREFIXES:
+        return {token}, {token}
+    return None
 
 
 def _cmd_response_matched(sent_cmd: str, parsed_recs: list[tuple[str, dict[str, Any]]]) -> bool:
     """Return True iff the command elicited at least one matching recognized S3 response line."""
     if not parsed_recs:
         return False
-    cmd_str = sent_cmd.strip()
-    if not cmd_str:
+    spec = _expected_reply_prefixes(sent_cmd)
+    if spec is None:
         return True
-    token = cmd_str.split()[0]
-    if token in ("STOP", "stopscan"):
-        expected = {"USTOP"}
-    elif token in ENDURANCE_PREFIXES:
-        expected = {token}
-    else:
-        return True
-    return any(rec_cmd in expected for rec_cmd, _ in parsed_recs)
+    primary, _allowed = spec
+    return any(rec_cmd in primary for rec_cmd, _ in parsed_recs)
+
+
+def _count_late_misaligned_records(sent_cmd: str, parsed_recs: list[tuple[str, dict[str, Any]]]) -> int:
+    """Count recognized telemetry/service replies whose prefix does not match ``sent_cmd``."""
+    spec = _expected_reply_prefixes(sent_cmd)
+    if spec is None:
+        return 0
+    _primary, allowed = spec
+    return sum(1 for rec_cmd, _ in parsed_recs if rec_cmd not in allowed and rec_cmd not in ("UERR", "FGSCAN_ERR"))
 
 
 @dataclass
@@ -391,6 +435,8 @@ def evaluate_endurance_events(
     heap_min_floor: int = HARD_HEAP_INT_MIN_FLOOR,
     min_stack_hwm_bytes: int = DEFAULT_MIN_STACK_HWM_BYTES,
     max_deadline_misses: int | None = None,
+    max_observation_gap_s: float = DEFAULT_MAX_OBSERVATION_GAP_S,
+    max_clock_skew_s: float = DEFAULT_MAX_CLOCK_SKEW_S,
     require_complete_marker: bool = True,
     identity: dict[str, Any] | None = None,
     artifacts: dict[str, Any] | None = None,
@@ -444,14 +490,42 @@ def evaluate_endurance_events(
     teardown_answered_probes: set[str] = set()
     last_probe_answered: dict[str, bool | None] = {p: None for p in FINAL_REQUIRED_PROBES}
     probe_answered_count: dict[str, int] = {p: 0 for p in FINAL_REQUIRED_PROBES}
+    prev_seq: int | None = None
+    seq_continuity_errors = 0
+    prev_mono_s: float | None = None
+    non_monotonic_mono_s = 0
+    late_misaligned_records = 0
+    obs_record_count = 0
+    obs_mono_times: list[float] = []
+    uptime_mono_pairs: list[tuple[float, int]] = []
+    uses_individual_passive_cmds = False
+    cur_cycle_obs: set[str] = set()
+    cur_cycle_tel: set[str] = set()
+    cur_cycle_has_valid_obs = False
+    checkpoint_cycles_seen: list[int] = []
+    cycles_missing_observations: list[int] = []
+    cycles_missing_telemetry: list[int] = []
 
     for item in events:
         kind = str(item.get("kind", ""))
         if kind == "parse_error":
             parser_errors += 1
             continue
+        cur_mono_val: float | None = None
         if "mono_s" in item and isinstance(item["mono_s"], (int, float)):
-            mono_times.append(float(item["mono_s"]))
+            cur_mono_val = float(item["mono_s"])
+            if prev_mono_s is not None and cur_mono_val < prev_mono_s - 0.001:
+                non_monotonic_mono_s += 1
+            prev_mono_s = cur_mono_val
+            mono_times.append(cur_mono_val)
+        if kind in ("cmd", "peer") and item.get("seq") is not None:
+            cur_seq_val = int(item["seq"])
+            if prev_seq is None:
+                if start_meta is not None and cur_seq_val != 1:
+                    seq_continuity_errors += 1
+            elif cur_seq_val != prev_seq + 1:
+                seq_continuity_errors += 1
+            prev_seq = cur_seq_val
         if kind == "session_start":
             start_meta = item
             if item.get("mode") in VALID_MODES:
@@ -463,8 +537,21 @@ def evaluate_endurance_events(
                 completed_cycles_reported = max(completed_cycles_reported, int(item["completed_cycles"]))
             continue
         if kind == "checkpoint":
-            if "cycle" in item:
-                completed_cycles_reported = max(completed_cycles_reported, int(item["cycle"]))
+            cyc_num = int(item.get("cycle", len(checkpoint_cycles_seen) + 1))
+            completed_cycles_reported = max(completed_cycles_reported, cyc_num)
+            checkpoint_cycles_seen.append(cyc_num)
+            if not cur_cycle_has_valid_obs or (
+                uses_individual_passive_cmds
+                and not REQUIRED_PASSIVE_OBS_CMDS.issubset(cur_cycle_obs)
+                and "UCYCLE3" not in cur_cycle_obs
+                and "UEVT3" not in cur_cycle_obs
+            ):
+                cycles_missing_observations.append(cyc_num)
+            if not REQUIRED_CYCLE_TELEMETRY_CMDS.issubset(cur_cycle_tel):
+                cycles_missing_telemetry.append(cyc_num)
+            cur_cycle_obs = set()
+            cur_cycle_tel = set()
+            cur_cycle_has_valid_obs = False
             continue
         if kind == "cmd":
             phase = str(item.get("phase", "unknown"))
@@ -481,6 +568,25 @@ def evaluate_endurance_events(
                 if rec is not None:
                     parsed_in_cmd.append(rec)
                     flat_records.append((rec[0], rec[1], phase))
+
+            late_misaligned_records += _count_late_misaligned_records(sent_cmd, parsed_in_cmd)
+            sent_tok = sent_cmd.strip().split()[0] if sent_cmd.strip() else ""
+            if sent_tok in REQUIRED_PASSIVE_OBS_CMDS and phase not in ("baseline", "teardown"):
+                uses_individual_passive_cmds = True
+            for r_cmd, r_fields in parsed_in_cmd:
+                if r_cmd in OBSERVATION_CMDS and r_fields.get("ok", 1) == 1:
+                    obs_record_count += 1
+                    if cur_mono_val is not None:
+                        obs_mono_times.append(cur_mono_val)
+                    if phase not in ("baseline", "teardown"):
+                        cur_cycle_obs.add(r_cmd)
+                        cur_cycle_has_valid_obs = True
+                        if r_cmd in REQUIRED_PASSIVE_OBS_CMDS:
+                            uses_individual_passive_cmds = True
+                if r_cmd in REQUIRED_CYCLE_TELEMETRY_CMDS and phase not in ("baseline", "teardown"):
+                    cur_cycle_tel.add(r_cmd)
+                if r_cmd in ("UINFO", "USTATUS") and r_fields.get("uptime_ms") is not None and cur_mono_val is not None:
+                    uptime_mono_pairs.append((cur_mono_val, int(r_fields["uptime_ms"])))
 
             total_cmd_count += 1
             cmd_answered = _cmd_response_matched(sent_cmd, parsed_in_cmd)
@@ -528,6 +634,8 @@ def evaluate_endurance_events(
             fields = dict(item.get("fields", {}))
             phase = str(item.get("phase", "unknown"))
             flat_records.append((cmd, fields, phase))
+            if cmd in OBSERVATION_CMDS and fields.get("ok", 1) == 1:
+                obs_record_count += 1
 
     # Session completeness & duration
     if end_meta is not None:
@@ -563,6 +671,17 @@ def evaluate_endurance_events(
     fault_count_samples: list[int] = []
     uart_overflow_samples: list[int] = []
     uptime_ms_samples: list[int] = []
+    rf_uncertain_hits = 0
+    teardown_faults_samples: list[int] = []
+    last_stage: str | None = None
+    boot_reason_samples: list[str] = []
+    prev_fault_stage_samples: list[str] = []
+    prev_fault_svc_samples: list[str] = []
+    prev_fault_lease_samples: list[int] = []
+    prev_fault_uptime_samples: list[int] = []
+    prev_fault_stage_changed = False
+    status_or_info_seen = 0
+    last_boot_id_seen: str | None = None
 
     utx_statuses: list[tuple[dict[str, Any], str]] = []
     utx_arm_ok_count = 0
@@ -607,22 +726,77 @@ def evaluate_endurance_events(
                 same_service_repeats += 1
         prev_valid_service = svc
 
+    def _observe_rc12_diag_fields(f: dict[str, Any]) -> None:
+        nonlocal rf_uncertain_hits, last_stage, prev_fault_stage_changed, prev_valid_service, status_or_info_seen
+        status_or_info_seen += 1
+        if f.get("rf_uncertain") is not None and int(f["rf_uncertain"]) != 0:
+            rf_uncertain_hits += 1
+        if f.get("teardown_faults") is not None:
+            teardown_faults_samples.append(int(f["teardown_faults"]))
+        if f.get("stage"):
+            last_stage = str(f["stage"])
+        if "prev_fault_stage" in f:
+            pfs = str(f["prev_fault_stage"] or "none")
+            if prev_fault_stage_samples:
+                if pfs != prev_fault_stage_samples[-1]:
+                    prev_fault_stage_changed = True
+                    prev_valid_service = None
+            elif status_or_info_seen > 1 and pfs.lower() not in ("none", "", "0"):
+                prev_fault_stage_changed = True
+                prev_valid_service = None
+            prev_fault_stage_samples.append(pfs)
+        if "prev_fault_svc" in f:
+            pfsvc = str(f["prev_fault_svc"] or "none")
+            if prev_fault_svc_samples:
+                if pfsvc != prev_fault_svc_samples[-1]:
+                    prev_fault_stage_changed = True
+                    prev_valid_service = None
+            elif status_or_info_seen > 1 and pfsvc.lower() not in ("none", "", "0"):
+                prev_fault_stage_changed = True
+                prev_valid_service = None
+            prev_fault_svc_samples.append(pfsvc)
+        if f.get("prev_fault_lease") is not None:
+            pfl = int(f["prev_fault_lease"])
+            if prev_fault_lease_samples and pfl != prev_fault_lease_samples[-1]:
+                prev_fault_stage_changed = True
+                prev_valid_service = None
+            prev_fault_lease_samples.append(pfl)
+        if f.get("prev_fault_uptime_ms") is not None:
+            pfu = int(f["prev_fault_uptime_ms"])
+            if prev_fault_uptime_samples and pfu != prev_fault_uptime_samples[-1]:
+                prev_fault_stage_changed = True
+                prev_valid_service = None
+            prev_fault_uptime_samples.append(pfu)
+
     for cmd, fields, phase in flat_records:
         if "guard_ok" in fields and fields.get("guard_ok") != 1:
             guard_failures += 1
         for bk in ("guard_b0", "guard_b1", "guard_b2"):
             if bk in fields and fields.get(bk) != 1:
                 guard_failures += 1
+        if str(fields.get("step", "")) == "rf_uncertain" or str(fields.get("stop_reason", "")) == "rf_uncertain":
+            rf_uncertain_hits += 1
 
         if cmd == "UINFO":
             if fields.get("boot_id"):
-                boot_ids.add(str(fields["boot_id"]))
+                cur_bid = str(fields["boot_id"])
+                if last_boot_id_seen is not None and cur_bid != last_boot_id_seen:
+                    # Watchdog/panic/unexpected reset is NEVER a valid cross-service transition.
+                    prev_valid_service = None
+                last_boot_id_seen = cur_bid
+                boot_ids.add(cur_bid)
+            if fields.get("boot_reason"):
+                boot_reason_samples.append(str(fields["boot_reason"]))
             if fields.get("fw"):
                 fw_versions.add(str(fields["fw"]))
             if fields.get("profile"):
                 profiles.add(str(fields["profile"]))
             if fields.get("uptime_ms") is not None:
-                uptime_ms_samples.append(int(fields["uptime_ms"]))
+                cur_u = int(fields["uptime_ms"])
+                if uptime_ms_samples and cur_u < uptime_ms_samples[-1]:
+                    prev_valid_service = None
+                uptime_ms_samples.append(cur_u)
+            _observe_rc12_diag_fields(fields)
 
         elif cmd == "UMEM":
             if fields.get("heap_int_free") is not None:
@@ -646,7 +820,10 @@ def evaluate_endurance_events(
             if owner:
                 rf_owners_seen.append(owner)
             if fields.get("uptime_ms") is not None:
-                uptime_ms_samples.append(int(fields["uptime_ms"]))
+                cur_u = int(fields["uptime_ms"])
+                if uptime_ms_samples and cur_u < uptime_ms_samples[-1]:
+                    prev_valid_service = None
+                uptime_ms_samples.append(cur_u)
             if fields.get("fault_count") is not None:
                 fault_count_samples.append(int(fields["fault_count"]))
             if fields.get("obs_drops") is not None:
@@ -659,6 +836,7 @@ def evaluate_endurance_events(
                 uart_crc_errors = max(uart_crc_errors, int(fields["uart_crc_err"]))
             if fields.get("uart_seq_err") is not None:
                 uart_seq_errors = max(uart_seq_errors, int(fields["uart_seq_err"]))
+            _observe_rc12_diag_fields(fields)
 
         elif cmd == "UART_HEALTH":
             host_uart_drops += int(fields.get("uart_drops", fields.get("drops", 0)) or 0)
@@ -670,6 +848,8 @@ def evaluate_endurance_events(
             utx_statuses.append((fields, phase))
             if fields.get("rf_owner"):
                 rf_owners_seen.append(str(fields["rf_owner"]))
+            if fields.get("rf_uncertain") is not None and int(fields["rf_uncertain"]) != 0:
+                rf_uncertain_hits += 1
             if fields.get("armed") == 0:
                 pending_post_tx_disarm = False
             elif fields.get("armed") == 1 and phase == "passive" and pending_post_tx_disarm:
@@ -847,14 +1027,17 @@ def evaluate_endurance_events(
     uart_overflows_delta = _counter_in_soak_delta(uart_overflow_samples)
     uart_drops = host_uart_drops + uart_overflows_delta
 
+    teardown_faults_start = teardown_faults_samples[0] if teardown_faults_samples else None
+    teardown_faults_end = teardown_faults_samples[-1] if teardown_faults_samples else None
+    teardown_faults_delta = _counter_in_soak_delta(teardown_faults_samples)
+    rf_uncertain_never_set = rf_uncertain_hits == 0 and teardown_faults_delta == 0
+
     uptime_ms_start = uptime_ms_samples[0] if uptime_ms_samples else None
     uptime_ms_end = uptime_ms_samples[-1] if uptime_ms_samples else None
     s3_uptime_start_ms = uptime_ms_start
     s3_uptime_end_ms = uptime_ms_end
-    s3_uptime_monotonic = (
-        len(uptime_ms_samples) >= 2
-        and all(b >= a for a, b in zip(uptime_ms_samples, uptime_ms_samples[1:]))
-    )
+    uptime_regressed = any(b < a for a, b in zip(uptime_ms_samples, uptime_ms_samples[1:]))
+    s3_uptime_monotonic = len(uptime_ms_samples) >= 2 and not uptime_regressed
     if s3_uptime_start_ms is not None and s3_uptime_end_ms is not None:
         s3_uptime_delta_s: float | None = round((s3_uptime_end_ms - s3_uptime_start_ms) / 1000.0, 3)
     else:
@@ -865,6 +1048,59 @@ def evaluate_endurance_events(
         and s3_uptime_monotonic
         and s3_uptime_delta_s is not None
         and s3_uptime_delta_s >= s3_uptime_required_s
+    )
+
+    boot_reason_changed = len(set(boot_reason_samples)) > 1
+    post_baseline_wdt_reason = any(r.lower() in WATCHDOG_BOOT_REASONS for r in boot_reason_samples[1:])
+    no_watchdog_resets = (
+        len(boot_ids) == 1
+        and not prev_fault_stage_changed
+        and not boot_reason_changed
+        and not post_baseline_wdt_reason
+        and not uptime_regressed
+    )
+
+    missing_checkpoints: list[int] = []
+    if checkpoint_cycles_seen:
+        max_expected_cyc = max(completed_cycles_reported, max(checkpoint_cycles_seen))
+        seen_cyc_set = set(checkpoint_cycles_seen)
+        missing_checkpoints = [c for c in range(1, max_expected_cyc + 1) if c not in seen_cyc_set]
+
+    max_inter_obs_gap_s = round(
+        max((b - a for a, b in zip(obs_mono_times, obs_mono_times[1:])), default=0.0),
+        3,
+    )
+    obs_tail_gap_s: float | None = (
+        round(max(0.0, elapsed_s - obs_mono_times[-1]), 3)
+        if (obs_mono_times and elapsed_s > 0.0)
+        else None
+    )
+    obs_head_gap_s: float | None = (
+        round(max(0.0, obs_mono_times[0] - min(mono_times)), 3)
+        if (obs_mono_times and mono_times)
+        else None
+    )
+    if len(uptime_mono_pairs) >= 2:
+        m0, u0 = uptime_mono_pairs[0]
+        max_uptime_mono_skew_s = round(
+            max(abs(((u - u0) / 1000.0) - (m - m0)) for m, u in uptime_mono_pairs),
+            3,
+        )
+    else:
+        max_uptime_mono_skew_s = 0.0
+
+    observations_present = (
+        obs_record_count >= 1
+        and not cycles_missing_observations
+        and not cycles_missing_telemetry
+        and not missing_checkpoints
+        and seq_continuity_errors == 0
+        and non_monotonic_mono_s == 0
+        and late_misaligned_records == 0
+        and max_inter_obs_gap_s <= max_observation_gap_s
+        and (obs_tail_gap_s is None or obs_tail_gap_s <= max_observation_gap_s)
+        and (obs_head_gap_s is None or obs_head_gap_s <= max_observation_gap_s)
+        and max_uptime_mono_skew_s <= max_clock_skew_s
     )
 
     if total_cmd_count > 0:
@@ -955,6 +1191,32 @@ def evaluate_endurance_events(
         "single_boot_id",
         len(boot_ids) == 1,
         f"expected exactly 1 boot_id (zero unintended resets), saw {sorted(boot_ids)}",
+    )
+    _check(
+        ev,
+        "no_watchdog_resets",
+        no_watchdog_resets,
+        f"boot_ids={sorted(boot_ids)} prev_fault_stage_changed={prev_fault_stage_changed} "
+        f"prev_fault_stages={sorted(set(prev_fault_stage_samples))} "
+        f"boot_reasons={boot_reason_samples[:4]} uptime_regressed={uptime_regressed}",
+    )
+    _check(
+        ev,
+        "rf_uncertain_never_set",
+        rf_uncertain_never_set,
+        f"rf_uncertain_hits={rf_uncertain_hits} teardown_faults_delta={teardown_faults_delta} "
+        f"(start={teardown_faults_start}, end={teardown_faults_end})",
+    )
+    _check(
+        ev,
+        "observations_present",
+        observations_present,
+        f"obs_count={obs_record_count} missing_cycle_obs={cycles_missing_observations[:10]} "
+        f"missing_cycle_tel={cycles_missing_telemetry[:10]} missing_checkpoints={missing_checkpoints[:10]} "
+        f"seq_err={seq_continuity_errors} non_mono={non_monotonic_mono_s} "
+        f"late_misaligned={late_misaligned_records} max_gap_s={max_inter_obs_gap_s} "
+        f"tail_gap_s={obs_tail_gap_s} head_gap_s={obs_head_gap_s} "
+        f"max_skew_s={max_uptime_mono_skew_s} (limits: gap<={max_observation_gap_s}s, skew<={max_clock_skew_s}s)",
     )
     _check(
         ev,
@@ -1120,6 +1382,9 @@ def evaluate_endurance_events(
         and s3_uptime_covered
         and s3_uptime_delta_s is not None
         and s3_uptime_delta_s >= full_60min_uptime_required_s
+        and no_watchdog_resets
+        and rf_uncertain_never_set
+        and observations_present
         and actual_cross_service_transitions >= DEFAULT_MIN_TRANSITIONS
         and heap_int_min_floor is not None
         and heap_int_min_floor >= HARD_HEAP_INT_MIN_FLOOR
@@ -1218,6 +1483,28 @@ def evaluate_endurance_events(
         "fault_count_start": fault_count_start,
         "fault_count_end": fault_count_end,
         "fault_count_delta": fault_count_delta,
+        "rf_uncertain_hits": rf_uncertain_hits,
+        "teardown_faults_start": teardown_faults_start,
+        "teardown_faults_end": teardown_faults_end,
+        "teardown_faults_delta": teardown_faults_delta,
+        "last_stage": last_stage,
+        "boot_reasons": sorted(set(boot_reason_samples)),
+        "prev_fault_stages": sorted(set(prev_fault_stage_samples)),
+        "prev_fault_stage_changed": prev_fault_stage_changed,
+        "no_watchdog_resets": no_watchdog_resets,
+        "rf_uncertain_never_set": rf_uncertain_never_set,
+        "obs_record_count": obs_record_count,
+        "cycles_missing_observations": cycles_missing_observations,
+        "cycles_missing_telemetry": cycles_missing_telemetry,
+        "missing_checkpoints": missing_checkpoints,
+        "seq_continuity_errors": seq_continuity_errors,
+        "non_monotonic_mono_s": non_monotonic_mono_s,
+        "late_misaligned_records": late_misaligned_records,
+        "max_inter_obs_gap_s": max_inter_obs_gap_s,
+        "obs_tail_gap_s": obs_tail_gap_s,
+        "obs_head_gap_s": obs_head_gap_s,
+        "max_uptime_mono_skew_s": max_uptime_mono_skew_s,
+        "observations_present": observations_present,
         "final_tx_armed": final_tx_armed,
         "post_tx_csi_verified_count": post_tx_csi_verified_count,
     }
@@ -1279,6 +1566,9 @@ def render_markdown_report(ev: EnduranceEvaluation) -> str:
             f"| Guard Failures / CSI Ramps | `{m.get('guard_failures')} / {m.get('ramp_hits_total')}` | `0 / 0` |",
             f"| Obs Ring Drops / Deadline Misses | `{m.get('obs_drops_total')} / {m.get('deadline_misses_total')}` | `0` obs drops |",
             f"| Fault Count (start -> end, in-soak delta) | `{m.get('fault_count_start')} -> {m.get('fault_count_end')} (delta={m.get('fault_count_delta')})` | `delta == 0` |",
+            f"| RF Uncertain / Teardown Faults (start -> end, delta) | `hits={m.get('rf_uncertain_hits')}` / `{m.get('teardown_faults_start')} -> {m.get('teardown_faults_end')} (delta={m.get('teardown_faults_delta')})` | `0 / delta == 0` |",
+            f"| Watchdog / Reset Diagnostics | `no_watchdog_resets={m.get('no_watchdog_resets')}`, `prev_fault_stages={m.get('prev_fault_stages')}` | `True` (single boot, zero resets) |",
+            f"| Observations Continuity (count / max_gap / tail_gap / skew / late) | `{m.get('obs_record_count')} / {m.get('max_inter_obs_gap_s')} s / {m.get('obs_tail_gap_s')} s / {m.get('max_uptime_mono_skew_s')} s / late={m.get('late_misaligned_records')}` | `observations_present == True` |",
             f"| UART Overflows (start -> end, in-soak delta) | `{m.get('uart_overflows_start')} -> {m.get('uart_overflows_end')} (delta={m.get('uart_overflows_delta')})` | `delta == 0` |",
             f"| UART Drops (in-soak) / CRC / Seq / Parse Errors | `{m.get('uart_drops')} / {m.get('uart_crc_errors')} / {m.get('uart_seq_errors')} / {m.get('parser_errors')}` | all `0` |",
             f"| TX Always Disarmed / Admitted TX Ops (Wi-Fi / BLE / SDR) | `{m.get('tx_always_disarmed')}` / `{m.get('wifi_tx_ops_admitted')} / {m.get('ble_tx_ops_admitted')} / {m.get('sdr_tx_admitted')}` | mode-enforced |",
@@ -1415,6 +1705,7 @@ def run_endurance_on_serial(
     clock_fn: Callable[[], float] = time.monotonic,
     sleep_fn: Callable[[float], None] | None = None,
     bridge_drain_wait_s: float = DEFAULT_BRIDGE_DRAIN_WAIT_S,
+    uptime_overrun_cap_s: float = DEFAULT_UPTIME_OVERRUN_CAP_S,
     max_cycles: int | None = None,
 ) -> EnduranceEvaluation:
     """Execute a passive or mixed endurance run against an open serial/mock-serial object."""
@@ -1442,6 +1733,9 @@ def run_endurance_on_serial(
     seq = 0
     git_commit = get_git_commit()
     events: list[dict[str, Any]] = []
+    s3_uptime_first_ms: int | None = None
+    s3_uptime_last_ms: int | None = None
+    s3_boot_ids_live: set[str] = set()
 
     def _emit(fh: Any, obj: dict[str, Any]) -> None:
         events.append(obj)
@@ -1449,10 +1743,22 @@ def run_endurance_on_serial(
         fh.flush()
 
     def _exec(fh: Any, cmd: str, tout: float, phase: str, expect: tuple[str, ...]) -> list[str]:
-        nonlocal seq
+        nonlocal seq, s3_uptime_first_ms, s3_uptime_last_ms
         seq += 1
         eff_tout = tout if clock_fn is time.monotonic else min(tout, 0.002)
         got = _send_cmd(ser, cmd, eff_tout, expect, settle_s=eff_settle)
+        for raw_l in got:
+            rec = parse_endurance_line(raw_l)
+            if rec is None:
+                continue
+            r_cmd, r_fields = rec
+            if r_cmd == "UINFO" and r_fields.get("boot_id"):
+                s3_boot_ids_live.add(str(r_fields["boot_id"]))
+            if r_cmd in ("UINFO", "USTATUS") and r_fields.get("uptime_ms") is not None:
+                cur_up_ms = int(r_fields["uptime_ms"])
+                if s3_uptime_first_ms is None:
+                    s3_uptime_first_ms = cur_up_ms
+                s3_uptime_last_ms = cur_up_ms
         _emit(
             fh,
             {
@@ -1500,8 +1806,21 @@ def run_endurance_on_serial(
 
             while True:
                 elapsed = clock_fn() - t_start
-                if elapsed >= duration_s and completed_cycles >= 1:
-                    break
+                s3_delta_s = (
+                    (s3_uptime_last_ms - s3_uptime_first_ms) / 1000.0
+                    if (s3_uptime_first_ms is not None and s3_uptime_last_ms is not None)
+                    else None
+                )
+                if completed_cycles >= 1 and elapsed >= duration_s:
+                    if (
+                        s3_delta_s is not None
+                        and s3_delta_s >= duration_s
+                        and len(s3_boot_ids_live) <= 1
+                    ):
+                        break
+                    if elapsed >= duration_s + uptime_overrun_cap_s:
+                        stop_reason = "s3_uptime_overrun_cap_reached"
+                        break
                 if max_cycles is not None and completed_cycles >= max_cycles:
                     break
 
@@ -1783,7 +2102,7 @@ def main(argv: list[str] | None = None) -> int:
         target = args.direct_port or (f"flipper-bridge={args.port}" if args.port else ("mock-serial" if args.mock_serial else "offline"))
         qual = "FULL 60-MIN QUALIFICATION" if args.duration_s >= FULL_QUALIFICATION_DURATION_S else "SMOKE ONLY (NOT 60-MIN QUAL)"
         print(f"[dry-run] RC1 Endurance Runner (mode={args.mode}, target={target}, duration_s={args.duration_s:g}, {qual})")
-        print(f"[dry-run] Hard gates: heap_int_min_floor>={HARD_HEAP_INT_MIN_FLOOR} B, transitions>={args.min_transitions}, single boot_id, 0 unanswered cmds, S3 uptime covered, final probes answered, 0 ramps, 0 guard/obs/UART errors")
+        print(f"[dry-run] Hard gates: heap_int_min_floor>={HARD_HEAP_INT_MIN_FLOOR} B, transitions>={args.min_transitions}, single boot_id, no_watchdog_resets, rf_uncertain_never_set, observations_present, 0 unanswered cmds, strict S3 uptime >= {args.duration_s:g} s, final probes answered, 0 ramps, 0 guard/obs/UART errors")
         if args.mode == "passive":
             print("[dry-run] Passive contract: TX strictly disarmed throughout (tx_always_disarmed=true); never relabeled mixed.")
         else:
