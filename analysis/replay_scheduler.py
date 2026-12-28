@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Replay retained window data through the channel-scheduler policy.
 
 The Flipper app's channel scheduler is C code that only runs on device, and this

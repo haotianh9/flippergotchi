@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Push FlipperGotchi FAP and Unified ESP32-S3 flash bundle to Flipper SD.
 
 Verifies per-file MD5 checksums on Flipper storage. Optionally removes only

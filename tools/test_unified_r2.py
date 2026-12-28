@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Host driver and response parser for the FlipperGotchi Radio OS R2 proof.
 
 Talks the UART0 line protocol (115200 8N1) exposed by

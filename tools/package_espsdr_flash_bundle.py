@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Stage an ESP-SDR (ESP32-S2) flash bundle from an ESP-IDF build directory.
 
 Phase 1 bring-up prep. This only STAGES artifacts and writes the exact esptool

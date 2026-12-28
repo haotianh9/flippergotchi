@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Inspect bounded raw-ish 802.11 PCAP artifacts retained by FlipperGotchi."""
 
 from __future__ import annotations

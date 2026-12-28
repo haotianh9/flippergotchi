@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Repeated 115200-baud fg* bridge soak for ESP-SDR Phase 2.
 
 Use this with the Flipper UART path (Flipper bridge firmware on the ESP32,

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Flash Unified ESP32-S3 firmware through Flipper Zero (bridge or ESP Flasher).
 
 Supports two methods:

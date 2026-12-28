@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Benchmark real PMK-derivation implementations and candidate generators.
 
 This exists so the password-recovery notes can quote *measured* numbers from

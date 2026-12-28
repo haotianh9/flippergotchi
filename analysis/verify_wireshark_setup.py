@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Verify manual and Python Wireshark support for FlipperGotchi exports."""
 
 from __future__ import annotations

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Preserve local research data before syncing or rewriting Git history.
 
 No network operations, deletion, history rewrite, or overwrite. The destination

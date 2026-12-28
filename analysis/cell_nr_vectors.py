@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Clean-room 3GPP TS 36.211 LTE SSS & TS 38.211 5G NR PSS/SSS golden vectors.
 
 LicenseRef-MITNC-1.0, stdlib-only Python (reuses ``analysis.esp_sdr_iq`` and

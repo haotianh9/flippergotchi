@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Dependency-free IQ-burst spectrum statistics for ESP-SDR CAP16 captures.
 
 Computes relative passband/stopband spectrum contrast from one or more CAP16

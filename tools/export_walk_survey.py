@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Export a completed Walk Survey session from the Flipper SD card (Issue #1).
 
 Unlike ``run_flippergotchi_action.py`` this tool never launches or stops an app.

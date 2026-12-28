@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline contract, clean-room, and parity tests for R6 LTE SSS + R7 5G NR sync."""
 
 from __future__ import annotations

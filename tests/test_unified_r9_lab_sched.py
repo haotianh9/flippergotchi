@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline contract and safety tests for unified-rc1-0 (3 profiles + TX-A/B/C/D/F)."""
 
 from __future__ import annotations

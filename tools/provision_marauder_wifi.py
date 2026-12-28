@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Provision saved Wi-Fi credentials on ESP32 Marauder over serial."""
 
 from __future__ import annotations

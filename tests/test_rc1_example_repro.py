@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Automated reproduction and privacy test for examples/rc1_sample_session/.
 
 Verifies that a clean user with no private maintainer files can run the

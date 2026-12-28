@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Distinct passive vs mixed 60-minute RC3 / TX-E endurance runner and grader.
 
 LicenseRef-MITNC-1.0, stdlib-only (``pyserial`` imported lazily only for live

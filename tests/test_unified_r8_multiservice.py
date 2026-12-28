@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline contract and safety-guard tests for Milestone 10 (R5b BLE + R8 multi-service)."""
 
 from __future__ import annotations

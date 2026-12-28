@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """RC5 / RC8 onboarding & recovery contract tests.
 
 Verifies without hardware or private maintainer files that:

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Aggregate RF benchmark manifests into sanitized per-condition statistics.
 
 Dependency-free and offline. Input is a directory of rf-bench-v1 manifests

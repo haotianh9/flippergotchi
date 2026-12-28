@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Statistical multi-block R9 scheduler A/B runner and analyzer.
 
 LicenseRef-MITNC-1.0, stdlib-only (lazy ``pyserial``).

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Authorized own-network WPA/WPA2 handshake audit (Lesson 21).
 
 This tool checks whether a *captured handshake from your own access point*

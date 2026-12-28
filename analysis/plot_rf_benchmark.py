@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Render dependency-free SVG figures from rf-bench-v1 manifests.
 
 Two modes:

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Run paired common-source Wi-Fi RSSI E05 on S2 and S3 concurrently.
 
 Both boards run the shared passive Wi-Fi `rf_benchmark` firmware and observe the

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Host-side client for the FlipperGotchi ESP-SDR bridge (Phase 2).
 
 Speaks the fg* command surface implemented by

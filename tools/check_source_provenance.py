@@ -56,6 +56,8 @@ REQUIRED_RC7_DOCS = (
 
 # Directories scanned via Python AST for Gate G5 in-process `flipper` imports.
 G5_SCAN_PREFIXES = ("tools/", "analysis/")
+# Original Python directories audited for Gate G4 SPDX header coverage.
+G4_PYTHON_DIRS = ("tools", "analysis", "tests")
 
 
 @dataclass(frozen=True)
@@ -488,6 +490,18 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
     fap_ch_spdx: list[str] = []
     sdr_rx_files: list[str] = []
     sdr_rx_spdx_tags: dict[str, str | None] = {}
+    overlay_files: list[str] = []
+    py_spdx_dirs: dict[str, dict[str, Any]] = {
+        d: {
+            "total": 0,
+            "valid": 0,
+            "missing": 0,
+            "malformed": 0,
+            "missing_files": [],
+            "malformed_files": [],
+        }
+        for d in G4_PYTHON_DIRS
+    }
 
     for mode, sha, rel in entries:
         zone = classify_entry(mode, rel, g5_inprocess_files=g5_files_set)
@@ -502,11 +516,17 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
 
         if zone.zone_id == "s3_unified_sdr_rx":
             sdr_rx_files.append(rel)
+        elif zone.zone_id == "esp_sdr_bridge_overlay":
+            overlay_files.append(rel)
 
         full_path = repo / rel
         if is_code_file(rel, mode):
             zone_code_counts[zone.zone_id] += 1
             spdx, malformed = extract_spdx_header(full_path)
+            top_dir = rel.split("/", 1)[0]
+            is_g4_py = top_dir in py_spdx_dirs and Path(rel).suffix.lower() == ".py"
+            if is_g4_py:
+                py_spdx_dirs[top_dir]["total"] += 1
 
             if zone.zone_id == "flipper_app" and Path(rel).suffix.lower() in (".c", ".h"):
                 fap_ch_files.append(rel)
@@ -523,6 +543,9 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
                     "raw_tag": malformed,
                 })
                 zone_spdx_missing[zone.zone_id] += 1
+                if is_g4_py:
+                    py_spdx_dirs[top_dir]["malformed"] += 1
+                    py_spdx_dirs[top_dir]["malformed_files"].append(rel)
             elif spdx is None:
                 spdx_missing.append({
                     "path": rel,
@@ -530,9 +553,14 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
                     "gate": zone.gate or "",
                 })
                 zone_spdx_missing[zone.zone_id] += 1
+                if is_g4_py:
+                    py_spdx_dirs[top_dir]["missing"] += 1
+                    py_spdx_dirs[top_dir]["missing_files"].append(rel)
             else:
                 zone_spdx_present[zone.zone_id] += 1
                 spdx_histogram[spdx] += 1
+                if is_g4_py:
+                    py_spdx_dirs[top_dir]["valid"] += 1
                 if zone.allowed_spdx and spdx not in zone.allowed_spdx:
                     spdx_unexpected.append({
                         "path": rel,
@@ -540,6 +568,17 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
                         "spdx": spdx,
                         "allowed_spdx": list(zone.allowed_spdx),
                     })
+
+    for stats in py_spdx_dirs.values():
+        stats["missing_files"].sort()
+        stats["malformed_files"].sort()
+    python_spdx_summary = {
+        "directories": py_spdx_dirs,
+        "total_py_files": sum(s["total"] for s in py_spdx_dirs.values()),
+        "valid_py_files": sum(s["valid"] for s in py_spdx_dirs.values()),
+        "missing_py_files": sum(s["missing"] for s in py_spdx_dirs.values()),
+        "malformed_py_files": sum(s["malformed"] for s in py_spdx_dirs.values()),
+    }
 
     # Check required RC7 docs and vendor gitlink documentation in THIRD_PARTY_NOTICES.md.
     missing_required_docs = [doc for doc in REQUIRED_RC7_DOCS if not (repo / doc).is_file()]
@@ -569,8 +608,9 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
             "status": "OPEN",
             "reason": (
                 f"{len(fap_ch_files)} FAP C/H files dynamically link to GPL-3.0-or-later "
-                "Flipper Zero SDK (API 87.1); MITNC retained by owner — awaiting documented "
-                "rightsholder linking permission, qualified IP-counsel review, or distribution hold."
+                "Flipper Zero SDK (API 87.1); MITNC retained by owner (no permission emails "
+                "or GPL conversion) — awaiting verified existing rights basis or explicit "
+                "owner-approved distribution hold/withholding."
             ),
         })
     if fap_ch_files and len(fap_ch_spdx) < len(fap_ch_files):
@@ -579,8 +619,8 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
             "status": "OPEN",
             "reason": (
                 f"{len(fap_ch_files) - len(fap_ch_spdx)}/{len(fap_ch_files)} C/H files under "
-                "firmware/flipper_app/ lack SPDX-License-Identifier headers (add provenance-verified "
-                "SPDX headers only after Gate G1 clearance)."
+                "firmware/flipper_app/ lack SPDX-License-Identifier headers (add FAP headers "
+                "only after Gate G1 resolution)."
             ),
         })
     if sdr_rx_files:
@@ -595,8 +635,9 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
                     f"{len(sdr_rx_files)} tracked files under unified/components/sdr_rx/ "
                     "(including tracked sdr_tx.c) retain MITNC headers while acknowledging "
                     "GPL-3.0-or-later esp-sdr/NoModem hardware findings and Tier-3 touchpoints; "
-                    "awaiting documented rightsholder permission, true clean-room spec-driven "
-                    "rewrite + independent review, or distribution hold."
+                    "MITNC retained by owner (no permission emails or GPL conversion) — awaiting "
+                    "verified existing rights basis or explicit owner-approved distribution "
+                    "hold/withholding."
                 ),
             })
 
@@ -619,11 +660,25 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
         },
         {
             "id": "esp_sdr_bridge_overlay",
-            "status": "ADVISORY" if zone_counts["esp_sdr_bridge_overlay"] else "CLEAR",
-            "files_count": zone_counts["esp_sdr_bridge_overlay"],
+            "status": "ADVISORY" if overlay_files else "CLEAR",
+            "files_count": len(overlay_files),
+            "files": sorted(overlay_files),
             "summary": (
-                "Historical S2 ESP-SDR bridge overlay (excluded from RC1 binaries); any binary "
-                "combining flipper_bridge.h with vendor/esp-sdr must be distributed under GPL-3.0-or-later."
+                "Historical S2 ESP-SDR bridge overlay (flipper_bridge.h, apply_overlay.py, "
+                "sdkconfig.defaults.flipper; excluded from RC1 binaries); any binary combining "
+                "flipper_bridge.h with vendor/esp-sdr must follow GPL-3.0-or-later. Withhold "
+                "in private local archive under Scope B."
+            ),
+        },
+        {
+            "id": "s2_marauder_external_fork",
+            "status": "CLEAR",
+            "files_count": 0,
+            "files": [],
+            "summary": (
+                "Historical S2 ESP32Marauder working fork (firmware/esp32_firmware/ESP32Marauder/, "
+                "MIT, pinned fe356c4) stays gitignored with 0 tracked files and is excluded from "
+                "S3 RC1 binaries; tracking files under that path fails closed as uninventoried."
             ),
         },
     ]
@@ -652,7 +707,7 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
     rc7_status = "NO-GO" if (open_gates or uninventoried or spdx_unexpected or missing_required_docs or undocumented_vendor_gitlinks) else "READY"
 
     return {
-        "schema_version": "1.1.0",
+        "schema_version": "1.2.0",
         "rc7_status": rc7_status,
         "tracked_entries_total": len(entries),
         "code_files_total": sum(zone_code_counts.values()),
@@ -661,6 +716,7 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
         "spdx_malformed_total": len(spdx_malformed),
         "spdx_unexpected_total": len(spdx_unexpected),
         "spdx_histogram": dict(sorted(spdx_histogram.items())),
+        "python_spdx_summary": python_spdx_summary,
         "uninventoried_count": len(uninventoried),
         "uninventoried_files": sorted(uninventoried),
         "missing_required_docs": missing_required_docs,
@@ -724,6 +780,17 @@ def format_text_report(report: dict[str, Any]) -> str:
             f"missing SPDX: {report['spdx_missing_total']}, "
             f"malformed SPDX: {report['spdx_malformed_total']}, "
             f"unexpected SPDX: {report['spdx_unexpected_total']})"
+        ),
+        (
+            "  Original Python SPDX (tools/analysis/tests): "
+            f"{report['python_spdx_summary']['valid_py_files']}/"
+            f"{report['python_spdx_summary']['total_py_files']} "
+            f"(tools: {report['python_spdx_summary']['directories']['tools']['valid']}/"
+            f"{report['python_spdx_summary']['directories']['tools']['total']}, "
+            f"analysis: {report['python_spdx_summary']['directories']['analysis']['valid']}/"
+            f"{report['python_spdx_summary']['directories']['analysis']['total']}, "
+            f"tests: {report['python_spdx_summary']['directories']['tests']['valid']}/"
+            f"{report['python_spdx_summary']['directories']['tests']['total']})"
         ),
         (
             f"  Flipper FAP C/H: {report['flipper_app_ch_count']} "

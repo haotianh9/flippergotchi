@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Analyze FlipperGotchi raw logs and JSONL telemetry.
 
 The input can be a pulled Flipper app-data directory, a telemetry JSONL file,

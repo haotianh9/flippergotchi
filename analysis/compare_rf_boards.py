@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Compare paired S2/S3 RF benchmark conditions and draw a dependency-free SVG.
 
 Pairs are formed by identical experiment_id + condition key. Only conditions with

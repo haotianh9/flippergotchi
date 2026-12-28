@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline tests for clean-room TS 36.212 / TS 36.211 LTE PBCH/MIB vectors."""
 
 from __future__ import annotations

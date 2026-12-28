@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline fake-radio negative tests, BLE/Wi-Fi peer driver tests, and RC1 endurance grader tests."""
 
 from __future__ import annotations

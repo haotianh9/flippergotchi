@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Verify a portable Walk Survey export bundle (Issue #1).
 
 Checks that the manifest only uses bundle-relative paths, that every listed

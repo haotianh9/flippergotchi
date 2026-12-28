@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Randomised multi-location A/B harness for the FlipperGotchi survey policy.
 
 Arms

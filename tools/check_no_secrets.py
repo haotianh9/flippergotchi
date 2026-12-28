@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Scan tracked or staged text files for likely Wi-Fi credentials.
 
 This is a hygiene net, not a proof of safety. It looks for command-line and

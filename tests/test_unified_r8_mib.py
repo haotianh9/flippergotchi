@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline contract, parity, and safety-guard tests for embedded LTE PBCH/MIB and BLE_SUM."""
 
 from __future__ import annotations

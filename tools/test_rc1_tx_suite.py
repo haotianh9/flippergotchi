@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Host runner, stateful fake-radio simulator, and offline grader for Unified S3 RC1 TX suite.
 
 LicenseRef-MITNC-1.0, stdlib-only (``pyserial`` and ``bleak`` imported lazily

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Static regression checks for Phase 2 SDR action/menu wiring.
 
 The Flipper firmware is C and is built separately with ufbt. These checks keep

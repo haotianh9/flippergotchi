@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Audit the 2026-11-20 UART diagnostic hardware matrix (roadmap Experiment 1).
 
 Reads the retained (git-ignored) devrun_* bundles produced by

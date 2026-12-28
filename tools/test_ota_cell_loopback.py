@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Two-board 2.4 GHz ISM bench RF loopback decoder for LTE cell & 5G NR SSB.
 
 LicenseRef-MITNC-1.0, stdlib-only (lazy ``pyserial``). Explicitly a

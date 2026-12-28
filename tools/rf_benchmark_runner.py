@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Host runner for the shared passive Wi-Fi RF benchmark firmware.
 
 Drives firmware/esp32_firmware/rf_benchmark over USB serial (or a Flipper-

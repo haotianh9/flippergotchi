@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Clean-room 3GPP TS 36.211 LTE PSS golden-vector generator & detector.
 
 MITNC-1.0, dependency-free Python (reuses ``analysis.esp_sdr_iq.fft_radix2``).

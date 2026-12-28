@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline R9 multi-protocol passive sensing scheduler simulator (SIMULATED).
 
 Stdlib-only discrete-event simulator grounded in the FlipperGotchi Radio OS

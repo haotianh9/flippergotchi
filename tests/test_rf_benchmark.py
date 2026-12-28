@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline tests for the RF benchmark manifest, aggregation and comparison tools."""
 from __future__ import annotations
 

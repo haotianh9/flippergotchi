@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit & numerical cross-check tests for R3 radio_kernel & R4 dsp/observation."""
 
 from __future__ import annotations

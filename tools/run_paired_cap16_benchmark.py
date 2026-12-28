@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Run paired CAP16 IQ-burst benchmarks on S2 and S3 ESP-SDR boards.
 
 Read-only captures over each board's native transport (S2 native USB CDC,

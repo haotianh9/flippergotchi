@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Generate the first-round S2 figure set and Markdown report from sanitized manifests.
 
 Reproducible and dependency-free. Reads the committed S2 rf-bench-v1 manifests

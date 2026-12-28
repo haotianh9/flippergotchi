@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Clean-room 3GPP TS 38.212 §7.1 / TS 38.211 §7.3.3 5G NR PBCH/MIB vectors.
 
 LicenseRef-MITNC-1.0, stdlib-only Python. No radio I/O, no third-party

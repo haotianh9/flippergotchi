@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline tests for the ESP-SDR probe client parsing helpers (no hardware)."""
 from __future__ import annotations
 

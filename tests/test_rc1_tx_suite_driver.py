@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for tools/test_rc1_tx_suite.py (no serial hardware)."""
 
 from __future__ import annotations

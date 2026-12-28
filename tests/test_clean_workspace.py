@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for tools/clean_workspace.py using a temp git repo."""
 
 from __future__ import annotations

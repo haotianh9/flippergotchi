@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Phase 1 calibration for the autonomous agent scheduler (offline).
 
 Reads retained FlipperGotchi ``windows/*.jsonl`` evidence and derives the initial

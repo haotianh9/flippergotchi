@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Analyse an exported Walk Survey bundle (Issue #1).
 
 Dependency-free and offline: reads a bundle produced by

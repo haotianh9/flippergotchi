@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Offline unit tests for tools/test_unified_r2.py and unified R2 firmware guards."""
 
 from __future__ import annotations

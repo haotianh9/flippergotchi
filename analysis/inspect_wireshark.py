@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Inspect FlipperGotchi Wireshark exports from Python.
 
 When pyshark and tshark are installed, this script uses pyshark to apply

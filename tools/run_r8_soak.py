@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Reusable R8 multi-service endurance soak runner and offline grader.
 
 LicenseRef-MITNC-1.0, stdlib-only (``pyserial`` imported lazily only for live

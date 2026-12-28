@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """R9 hardware-grounded 4-service coexistence replay benchmark (SIMULATED).
 
 LicenseRef-MITNC-1.0, stdlib-only. Reuses ``analysis/radio_os_scheduler.py``

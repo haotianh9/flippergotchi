@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Export FlipperGotchi telemetry into Wireshark-openable pseudo-PCAP files.
 
 Current FlipperGotchi logs contain text telemetry, not raw 802.11 frame bytes.

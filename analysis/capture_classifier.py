@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Airgorah-style crackable-material classification for captured 802.11 frames.
 
 This module classifies whether a capture contains material that *could* be

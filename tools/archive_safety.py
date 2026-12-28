@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Pure verification/deletion guards for the Flipper data archive tool.
 
 Kept free of pyserial and uFBT imports so the safety rules can be unit-tested

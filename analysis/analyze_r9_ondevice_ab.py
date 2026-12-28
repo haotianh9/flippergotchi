@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Compare live on-silicon ESP32-S3 USCHED A/B logs against R9 replay predictions.
 
 LicenseRef-MITNC-1.0, stdlib-only.
