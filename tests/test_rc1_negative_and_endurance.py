@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import sys
 import tempfile
 import threading
+import types
 import unittest
+import uuid as uuid_mod
 from pathlib import Path
 from unittest import mock
 
@@ -310,6 +313,427 @@ class TestBleGattPeerDriver(unittest.TestCase):
         self.assertEqual(rep_fail.reconnect_attempts, 3)
 
 
+class TestBleGattPeripheralServer(unittest.TestCase):
+    """Unit tests for ``serve-peripheral`` (BlePeripheralAdapter, Mock & mocked WinRT)."""
+
+    def test_mock_peripheral_fgecho_crc32_notify_read_status_and_clean_stop(self) -> None:
+        adapter = ble_peer.MockBlePeripheralAdapter()
+        ready = threading.Event()
+        stop = threading.Event()
+        client_results: dict[str, object] = {}
+
+        def _client() -> None:
+            self.assertTrue(ready.wait(timeout=2.0))
+            # Unencrypted access MUST be rejected when require_encryption=True.
+            with self.assertRaises(ble_peer.BleAuthRejectedError):
+                adapter.simulate_read(encrypted=False)
+            with self.assertRaises(ble_peer.BleAuthRejectedError):
+                adapter.simulate_write(ble_peer.build_echo_payload(1, nonce="u"), encrypted=False)
+            with self.assertRaises(ble_peer.BleAuthRejectedError):
+                adapter.simulate_status_read(encrypted=False)
+
+            status_val = adapter.simulate_status_read(encrypted=True).decode("ascii")
+            client_results["status"] = status_val
+            adapter.simulate_subscribe(1)
+            for seq in (1, 2):
+                req = ble_peer.build_echo_payload(seq, nonce="s3cli")
+                reply, ok_w, why = adapter.simulate_write(req, encrypted=True)
+                self.assertTrue(ok_w, why)
+                ok_n, why_n = ble_peer.verify_echo_payload(req, reply)
+                self.assertTrue(ok_n, why_n)
+                rb = adapter.simulate_read(encrypted=True)
+                ok_r, why_r = ble_peer.verify_echo_payload(req, rb)
+                self.assertTrue(ok_r, why_r)
+            stop.set()
+
+        t = threading.Thread(target=_client, daemon=True)
+        t.start()
+        rep = ble_peer.run_ble_gatt_peripheral_sync(
+            adapter,
+            duration_s=3.0,
+            expect_rounds=2,
+            ready_event=ready,
+            stop_event=stop,
+            poll_interval_s=0.01,
+        )
+        t.join(timeout=2.0)
+
+        self.assertEqual(rep.status, ble_peer.STATUS_PASS, rep.failures)
+        self.assertTrue(rep.passed)
+        self.assertTrue(rep.advertising_started)
+        self.assertTrue(rep.advertising_stopped)
+        self.assertFalse(adapter.is_advertising())
+        self.assertEqual(client_results["status"], "host-winrt-periph sec=enc")
+        self.assertEqual(rep.writes, 2)
+        self.assertEqual(rep.echo_reads, 2)
+        self.assertEqual(rep.status_reads, 1)
+        self.assertEqual(rep.reads, 3)
+        self.assertEqual(rep.notifies, 2)
+        self.assertEqual(rep.crc_err, 0)
+        self.assertTrue(rep.integrity_ok)
+        self.assertEqual(rep.subscribed_clients_peak, 1)
+        self.assertEqual(adapter.svc_uuid, ble_peer.DEFAULT_SVC_UUID)
+        self.assertEqual(adapter.echo_uuid, ble_peer.DEFAULT_ECHO_UUID)
+        self.assertEqual(adapter.status_uuid, ble_peer.DEFAULT_STATUS_UUID)
+        self.assertIn("BLE_PERIPH_CHECK status=PASS ok=1", rep.to_transcript_line())
+        blob = json.dumps(rep.__dict__) + rep.to_transcript_line()
+        self.assertNotRegex(blob, r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b")
+
+    def test_peripheral_bad_crc_oversize_no_peer_and_missing_winrt_fail_closed(self) -> None:
+        # 1. Bad CRC -> FGNACK + crc_err > 0 + FAIL
+        bad_adapter = ble_peer.MockBlePeripheralAdapter(auto_client_rounds=1, corrupt_client_crc=True)
+        rep_bad = ble_peer.run_ble_gatt_peripheral_sync(
+            bad_adapter, duration_s=0.05, expect_rounds=1, poll_interval_s=0.01
+        )
+        self.assertEqual(rep_bad.status, ble_peer.STATUS_FAIL)
+        self.assertFalse(rep_bad.passed)
+        self.assertEqual(rep_bad.crc_err, 1)
+        self.assertFalse(rep_bad.integrity_ok)
+        self.assertTrue(rep_bad.advertising_stopped)
+
+        # 2. Oversized payload (> 64 B) & invalid format -> crc_err incremented
+        h = ble_peer.BlePeripheralHandler()
+        reply_len, ok_len, why_len = h.handle_echo_write(b"X" * 65)
+        self.assertFalse(ok_len)
+        self.assertEqual(why_len, "invalid_len")
+        self.assertIn(b"FGNACK", reply_len)
+        reply_fmt, ok_fmt, why_fmt = h.handle_echo_write(b"NOT_FGECHO")
+        self.assertFalse(ok_fmt)
+        self.assertEqual(why_fmt, "invalid_format")
+        self.assertIn(b"FGNACK", reply_fmt)
+        self.assertEqual(h.crc_err, 2)
+
+        # 3. No client connects -> honest BLOCKED_NO_PEER, advertising still stopped cleanly
+        idle_adapter = ble_peer.MockBlePeripheralAdapter(auto_client_rounds=0)
+        rep_idle = ble_peer.run_ble_gatt_peripheral_sync(
+            idle_adapter, duration_s=0.03, expect_rounds=1, poll_interval_s=0.01
+        )
+        self.assertEqual(rep_idle.status, ble_peer.STATUS_BLOCKED_NO_PEER)
+        self.assertFalse(rep_idle.passed)
+        self.assertTrue(rep_idle.advertising_started)
+        self.assertTrue(rep_idle.advertising_stopped)
+
+        # 4. Non-Windows -> honest BLOCKED_NO_DEPENDENCY
+        with mock.patch.object(ble_peer.sys, "platform", "linux"):
+            rep_dep = ble_peer.run_live_ble_peripheral(duration_s=0.1)
+            self.assertEqual(rep_dep.status, ble_peer.STATUS_BLOCKED_NO_DEPENDENCY)
+            self.assertFalse(rep_dep.passed)
+
+        # 5. CLI serve-peripheral --dry-run and --mock --out
+        self.assertEqual(ble_peer.main(["serve-peripheral", "--dry-run"]), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = Path(tmp) / "periph.json"
+            rc = ble_peer.main(["serve-peripheral", "--mock", "--expect-rounds", "2", "--out", str(out_json)])
+            self.assertEqual(rc, 0)
+            data = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(data["status"], ble_peer.STATUS_PASS)
+            self.assertEqual(data["writes"], 2)
+            self.assertEqual(data["notifies"], 2)
+            self.assertEqual(data["crc_err"], 0)
+            self.assertTrue(data["integrity_ok"])
+            self.assertTrue(data["advertising_stopped"])
+
+    def test_winrt_peripheral_adapter_mocked_modules_full_lifecycle(self) -> None:
+        """Exercise WinRtBlePeripheralAdapter end-to-end with mocked WinRT modules (cross-platform)."""
+        state: dict[str, object] = {
+            "chars": {},
+            "adv_params": None,
+            "notified_buffers": [],
+            "stopped": False,
+        }
+
+        class _BtErr:
+            SUCCESS = 0
+
+        class _AdvStatus:
+            CREATED = 0
+            STOPPED = 1
+            STARTED = 2
+            STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA = 4
+
+        class _CommStatus:
+            SUCCESS = 0
+
+        class _CharProps:
+            READ = 0x02
+            WRITE = 0x08
+            NOTIFY = 0x10
+
+        class _ProtLevel:
+            PLAIN = 0
+            ENCRYPTION_REQUIRED = 2
+
+        class _WriteOpt:
+            WRITE_WITH_RESPONSE = 0
+            WRITE_WITHOUT_RESPONSE = 1
+
+        class _FakeBuffer:
+            def __init__(self, data: bytes) -> None:
+                self.data = bytes(data)
+
+        class _DataWriter:
+            def __init__(self) -> None:
+                self._buf = bytearray()
+
+            def write_bytes(self, data: bytes) -> None:
+                self._buf.extend(data)
+
+            def detach_buffer(self) -> _FakeBuffer:
+                return _FakeBuffer(bytes(self._buf))
+
+        class _DataReader:
+            def __init__(self, data: bytes) -> None:
+                self._data = bytes(data)
+                self.unconsumed_buffer_length = len(self._data)
+
+            @staticmethod
+            def from_buffer(buf: _FakeBuffer) -> _DataReader:
+                return _DataReader(buf.data)
+
+            def read_bytes(self, out_arr: bytearray) -> None:
+                out_arr[:] = self._data[: len(out_arr)]
+                self.unconsumed_buffer_length = 0
+
+        class _Deferral:
+            def __init__(self) -> None:
+                self.completed = False
+
+            def complete(self) -> None:
+                self.completed = True
+
+        class _ReadReq:
+            def __init__(self) -> None:
+                self.response: bytes | None = None
+
+            def respond_with_value(self, buf: _FakeBuffer) -> None:
+                self.response = buf.data
+
+        class _WriteReq:
+            def __init__(self, raw: bytes) -> None:
+                self.value = _FakeBuffer(raw)
+                self.option = _WriteOpt.WRITE_WITH_RESPONSE
+                self.responded = False
+                self.proto_err: int | None = None
+
+            def respond(self) -> None:
+                self.responded = True
+
+            def respond_with_protocol_error(self, code: int) -> None:
+                self.proto_err = code
+
+        class _EventArgs:
+            def __init__(self, req: object) -> None:
+                self._req = req
+                self.deferral = _Deferral()
+
+            def get_deferral(self) -> _Deferral:
+                return self.deferral
+
+            async def get_request_async(self) -> object:
+                return self._req
+
+        class _CharParams:
+            def __init__(self) -> None:
+                self.characteristic_properties = 0
+                self.read_protection_level = _ProtLevel.PLAIN
+                self.write_protection_level = _ProtLevel.PLAIN
+                self.user_description = ""
+
+        class _NotifyRes:
+            status = _CommStatus.SUCCESS
+
+        class _LocalChar:
+            def __init__(self, u: uuid_mod.UUID, params: _CharParams) -> None:
+                self.uuid = u
+                self.params = params
+                self.subscribed_clients: list[object] = []
+                self.read_cb = None
+                self.write_cb = None
+                self.sub_cb = None
+
+            def add_read_requested(self, cb: object) -> int:
+                self.read_cb = cb
+                return 1
+
+            def remove_read_requested(self, _tok: int) -> None:
+                self.read_cb = None
+
+            def add_write_requested(self, cb: object) -> int:
+                self.write_cb = cb
+                return 2
+
+            def remove_write_requested(self, _tok: int) -> None:
+                self.write_cb = None
+
+            def add_subscribed_clients_changed(self, cb: object) -> int:
+                self.sub_cb = cb
+                return 3
+
+            def remove_subscribed_clients_changed(self, _tok: int) -> None:
+                self.sub_cb = None
+
+            async def notify_value_async(self, buf: _FakeBuffer) -> list[_NotifyRes]:
+                state["notified_buffers"].append(buf.data)  # type: ignore[union-attr]
+                return [_NotifyRes() for _ in self.subscribed_clients]
+
+        class _LocalCharRes:
+            def __init__(self, ch: _LocalChar) -> None:
+                self.error = _BtErr.SUCCESS
+                self.characteristic = ch
+
+        class _LocalService:
+            async def create_characteristic_async(self, u: uuid_mod.UUID, params: _CharParams) -> _LocalCharRes:
+                ch = _LocalChar(u, params)
+                state["chars"][str(u).lower()] = ch  # type: ignore[index]
+                return _LocalCharRes(ch)
+
+        class _AdvParams:
+            def __init__(self) -> None:
+                self.is_connectable = False
+                self.is_discoverable = False
+
+        class _Provider:
+            def __init__(self) -> None:
+                self.service = _LocalService()
+                self.advertisement_status = _AdvStatus.CREATED
+
+            def start_advertising_with_parameters(self, params: _AdvParams) -> None:
+                state["adv_params"] = params
+                self.advertisement_status = _AdvStatus.STARTED
+
+            def stop_advertising(self) -> None:
+                state["stopped"] = True
+                self.advertisement_status = _AdvStatus.STOPPED
+
+            @staticmethod
+            async def create_async(u: uuid_mod.UUID) -> object:
+                assert str(u).lower() == ble_peer.DEFAULT_SVC_UUID
+                res = types.SimpleNamespace(error=_BtErr.SUCCESS, service_provider=_Provider())
+                return res
+
+        class _BtAdapter:
+            is_low_energy_supported = True
+            is_peripheral_role_supported = True
+
+            @staticmethod
+            async def get_default_async() -> _BtAdapter:
+                return _BtAdapter()
+
+        m_winrt = types.ModuleType("winrt")
+        m_win = types.ModuleType("winrt.windows")
+        m_dev = types.ModuleType("winrt.windows.devices")
+        m_bt = types.ModuleType("winrt.windows.devices.bluetooth")
+        m_gatt = types.ModuleType("winrt.windows.devices.bluetooth.genericattributeprofile")
+        m_stor = types.ModuleType("winrt.windows.storage")
+        m_streams = types.ModuleType("winrt.windows.storage.streams")
+        m_bt.BluetoothAdapter = _BtAdapter  # type: ignore[attr-defined]
+        m_bt.BluetoothError = _BtErr  # type: ignore[attr-defined]
+        m_gatt.GattServiceProvider = _Provider  # type: ignore[attr-defined]
+        m_gatt.GattServiceProviderAdvertisingParameters = _AdvParams  # type: ignore[attr-defined]
+        m_gatt.GattServiceProviderAdvertisementStatus = _AdvStatus  # type: ignore[attr-defined]
+        m_gatt.GattLocalCharacteristicParameters = _CharParams  # type: ignore[attr-defined]
+        m_gatt.GattCharacteristicProperties = _CharProps  # type: ignore[attr-defined]
+        m_gatt.GattProtectionLevel = _ProtLevel  # type: ignore[attr-defined]
+        m_gatt.GattWriteOption = _WriteOpt  # type: ignore[attr-defined]
+        m_gatt.GattCommunicationStatus = _CommStatus  # type: ignore[attr-defined]
+        m_streams.DataWriter = _DataWriter  # type: ignore[attr-defined]
+        m_streams.DataReader = _DataReader  # type: ignore[attr-defined]
+        fake_mods = {
+            "winrt": m_winrt,
+            "winrt.windows": m_win,
+            "winrt.windows.devices": m_dev,
+            "winrt.windows.devices.bluetooth": m_bt,
+            "winrt.windows.devices.bluetooth.genericattributeprofile": m_gatt,
+            "winrt.windows.storage": m_stor,
+            "winrt.windows.storage.streams": m_streams,
+        }
+
+        async def _drive() -> ble_peer.BlePeripheralReport:
+            adapter = ble_peer.WinRtBlePeripheralAdapter()
+            ready = threading.Event()
+            stop = threading.Event()
+
+            async def _sim_winrt_callbacks() -> None:
+                while not ready.is_set():
+                    await asyncio.sleep(0.01)
+                echo_ch = state["chars"][ble_peer.DEFAULT_ECHO_UUID]  # type: ignore[index]
+                status_ch = state["chars"][ble_peer.DEFAULT_STATUS_UUID]  # type: ignore[index]
+                self.assertEqual(echo_ch.params.read_protection_level, _ProtLevel.ENCRYPTION_REQUIRED)
+                self.assertEqual(echo_ch.params.write_protection_level, _ProtLevel.ENCRYPTION_REQUIRED)
+                self.assertEqual(status_ch.params.read_protection_level, _ProtLevel.ENCRYPTION_REQUIRED)
+                self.assertTrue(state["adv_params"].is_connectable)  # type: ignore[union-attr]
+                self.assertTrue(state["adv_params"].is_discoverable)  # type: ignore[union-attr]
+
+                # Subscribe 1 client
+                echo_ch.subscribed_clients = [object()]
+                echo_ch.sub_cb(echo_ch, None)
+
+                # STATUS read
+                st_req = _ReadReq()
+                st_args = _EventArgs(st_req)
+                status_ch.read_cb(status_ch, st_args)
+                for _ in range(50):
+                    if st_args.deferral.completed:
+                        break
+                    await asyncio.sleep(0.005)
+                self.assertEqual(st_req.response, b"host-winrt-periph sec=enc")
+
+                # ECHO write (FGECHO -> FGACK via Notify + updated Read value)
+                sent = ble_peer.build_echo_payload(1, nonce="winrt")
+                w_req = _WriteReq(sent)
+                w_args = _EventArgs(w_req)
+                echo_ch.write_cb(echo_ch, w_args)
+                for _ in range(50):
+                    if w_args.deferral.completed:
+                        break
+                    await asyncio.sleep(0.005)
+                self.assertTrue(w_req.responded)
+                self.assertEqual(len(state["notified_buffers"]), 1)  # type: ignore[arg-type]
+                ok_n, why_n = ble_peer.verify_echo_payload(sent, state["notified_buffers"][0])  # type: ignore[index]
+                self.assertTrue(ok_n, why_n)
+
+                # ECHO read back
+                r_req = _ReadReq()
+                r_args = _EventArgs(r_req)
+                echo_ch.read_cb(echo_ch, r_args)
+                for _ in range(50):
+                    if r_args.deferral.completed:
+                        break
+                    await asyncio.sleep(0.005)
+                self.assertIsNotNone(r_req.response)
+                ok_r, why_r = ble_peer.verify_echo_payload(sent, r_req.response or b"")
+                self.assertTrue(ok_r, why_r)
+                stop.set()
+
+            driver_task = asyncio.create_task(_sim_winrt_callbacks())
+            rep = await ble_peer.run_ble_gatt_peripheral(
+                adapter,
+                duration_s=3.0,
+                expect_rounds=1,
+                ready_event=ready,
+                stop_event=stop,
+                poll_interval_s=0.01,
+            )
+            await driver_task
+            return rep
+
+        with mock.patch.object(ble_peer.sys, "platform", "win32"), mock.patch.dict(sys.modules, fake_mods):
+            rep = asyncio.run(_drive())
+
+        self.assertEqual(rep.status, ble_peer.STATUS_PASS, rep.failures)
+        self.assertTrue(rep.passed)
+        self.assertEqual(rep.backend, "winrt")
+        self.assertTrue(rep.advertising_started)
+        self.assertTrue(rep.advertising_stopped)
+        self.assertTrue(state["stopped"])
+        self.assertEqual(rep.writes, 1)
+        self.assertEqual(rep.notifies, 1)
+        self.assertEqual(rep.echo_reads, 1)
+        self.assertEqual(rep.status_reads, 1)
+        self.assertEqual(rep.crc_err, 0)
+        self.assertTrue(rep.integrity_ok)
+
+
 class TestWifiSoftapPeerDriver(unittest.TestCase):
     """Unit tests for tools/wifi_softap_peer_test.py (loopback & mock sockets)."""
 
@@ -464,9 +888,14 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertTrue(ev.checks["no_unanswered_commands"])
             self.assertTrue(ev.checks["s3_uptime_covered"])
             self.assertTrue(ev.checks["final_probe_answered"])
+            self.assertTrue(ev.checks["no_watchdog_resets"])
+            self.assertTrue(ev.checks["rf_uncertain_never_set"])
+            self.assertTrue(ev.checks["observations_present"])
             self.assertEqual(ev.metrics["unanswered_cmd_count"], 0)
             self.assertEqual(ev.metrics["max_consecutive_unanswered"], 0)
-            self.assertGreaterEqual(ev.metrics["s3_uptime_delta_s"], 3540.0)
+            self.assertEqual(ev.metrics["s3_uptime_required_s"], 3600.0)
+            self.assertGreaterEqual(ev.metrics["s3_uptime_delta_s"], 3600.0)
+            self.assertGreaterEqual(ev.metrics["elapsed_s"], 3600.0)
             self.assertTrue(ev.metrics["final_probe_answered"])
             self.assertTrue(ev.metrics["tx_always_disarmed"])
             self.assertEqual(ev.metrics["tx_ops_admitted"], 0)
@@ -525,6 +954,12 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertEqual(ev.qualification_kind, "MIXED_60MIN_QUALIFIED")
             self.assertTrue(ev.full_60min_qualified)
             self.assertTrue(ev.mixed_tx_qualified)
+            self.assertEqual(ev.metrics["s3_uptime_required_s"], 3600.0)
+            self.assertGreaterEqual(ev.metrics["s3_uptime_delta_s"], 3600.0)
+            self.assertGreaterEqual(ev.metrics["elapsed_s"], 3600.0)
+            self.assertTrue(ev.checks["no_watchdog_resets"])
+            self.assertTrue(ev.checks["rf_uncertain_never_set"])
+            self.assertTrue(ev.checks["observations_present"])
             self.assertGreaterEqual(ev.metrics["actual_cross_service_transitions"], 100)
             self.assertGreaterEqual(ev.metrics["wifi_tx_ops_admitted"], 1)
             self.assertGreaterEqual(ev.metrics["ble_tx_ops_admitted"], 1)
@@ -1024,6 +1459,8 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
         self.assertFalse(ev.checks["s3_uptime_covered"])
         self.assertFalse(ev.checks["final_probe_answered"])
         self.assertFalse(ev.checks["duration_target_met"])
+        self.assertFalse(ev.checks["observations_present"])
+        self.assertEqual(ev.metrics["s3_uptime_required_s"], 3600.0)
         self.assertEqual(ev.metrics["total_cmd_count"], 2849)
         self.assertEqual(ev.metrics["answered_cmd_count"], 2720)
         self.assertEqual(ev.metrics["unanswered_cmd_count"], 129)
@@ -1151,6 +1588,340 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertIn("`[FAIL]` `no_unanswered_commands`", md_report)
             self.assertIn("`[FAIL]` `s3_uptime_covered`", md_report)
             self.assertIn("`[FAIL]` `final_probe_answered`", md_report)
+
+    def test_strict_3600s_uptime_no_tolerant_lower_bound_and_live_overrun_cap(self) -> None:
+        """No tolerant lower bound: 3550 s or 3599 s device uptime on 3600 s target MUST FAIL."""
+        # 1. Exact threshold helper must return 3600.0 with zero slack.
+        self.assertEqual(endur._required_s3_uptime_s(3600.0), 3600.0)
+
+        # 2. Build a clean passing 3600 s trace, then test exact boundary failures.
+        with tempfile.TemporaryDirectory() as tmp:
+            clk = _VirtualClock(step_s=10.0)
+            sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=62400, clock_fn=clk.peek)
+            out_ok = Path(tmp) / "strict_60m"
+            ev_ok = endur.run_endurance_on_serial(
+                sim,
+                mode="passive",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=out_ok,
+                clock_fn=clk,
+            )
+            self.assertTrue(ev_ok.passed, ev_ok.failures)
+            self.assertGreaterEqual(ev_ok.metrics["s3_uptime_delta_s"], 3600.0)
+            self.assertGreaterEqual(ev_ok.metrics["elapsed_s"], 3600.0)
+            base_events = endur.load_endurance_jsonl(out_ok / "endurance_raw.jsonl")
+
+            # 3. Synthesize 3550.0 s device uptime with 3610.0 s host elapsed, 0 unanswered, all probes OK -> FAIL!
+            def _scale_uptime(src_events: list[dict[str, object]], target_s3_delta_s: float) -> list[dict[str, object]]:
+                cloned = json.loads(json.dumps(src_events))
+                ups: list[int] = []
+                for e in cloned:
+                    if e.get("kind") != "cmd":
+                        continue
+                    for l in e.get("lines") or []:
+                        rec = endur.parse_endurance_line(l)
+                        if rec and rec[0] in ("UINFO", "USTATUS") and "uptime_ms" in rec[1]:
+                            ups.append(int(rec[1]["uptime_ms"]))
+                u0, u1 = ups[0], ups[-1]
+                orig_span = max(1, u1 - u0)
+                new_span = int(round(target_s3_delta_s * 1000.0))
+                import re as _re
+
+                for e in cloned:
+                    if e.get("kind") != "cmd":
+                        continue
+                    new_lines = []
+                    for l in e.get("lines") or []:
+                        m = _re.search(r"uptime_ms=(\d+)", l)
+                        if m:
+                            old_u = int(m.group(1))
+                            scaled_u = u0 + int(round(((old_u - u0) / orig_span) * new_span))
+                            l = _re.sub(r"uptime_ms=\d+", f"uptime_ms={scaled_u}", l)
+                        new_lines.append(l)
+                    e["lines"] = new_lines
+                return cloned
+
+            ev_3550 = endur.evaluate_endurance_events(
+                _scale_uptime(base_events, 3550.0),
+                mode="passive",
+                target_duration_s=3600.0,
+                min_transitions=100,
+                max_clock_skew_s=1000.0,  # isolate strict uptime gate from skew gate
+            )
+            self.assertFalse(ev_3550.passed)
+            self.assertEqual(ev_3550.verdict, "FAIL")
+            self.assertFalse(ev_3550.full_60min_qualified)
+            self.assertFalse(ev_3550.checks["s3_uptime_covered"])
+            self.assertFalse(ev_3550.checks["duration_target_met"])
+            self.assertTrue(ev_3550.checks["no_unanswered_commands"])
+            self.assertTrue(ev_3550.checks["final_probe_answered"])
+            self.assertAlmostEqual(ev_3550.metrics["s3_uptime_delta_s"], 3550.0, delta=0.5)
+            self.assertEqual(ev_3550.metrics["s3_uptime_required_s"], 3600.0)
+
+            ev_3599 = endur.evaluate_endurance_events(
+                _scale_uptime(base_events, 3599.0),
+                mode="passive",
+                target_duration_s=3600.0,
+                min_transitions=100,
+                max_clock_skew_s=1000.0,
+            )
+            self.assertFalse(ev_3599.passed)
+            self.assertFalse(ev_3599.checks["s3_uptime_covered"])
+            self.assertFalse(ev_3599.full_60min_qualified)
+
+            # 4. Short host wall-clock (3590 s) even with >=3600 s device uptime MUST ALSO FAIL!
+            short_host = json.loads(json.dumps(base_events))
+            short_host[-1]["elapsed_s"] = 3590.0
+            ev_short_host = endur.evaluate_endurance_events(
+                short_host,
+                mode="passive",
+                target_duration_s=3600.0,
+                min_transitions=100,
+            )
+            self.assertFalse(ev_short_host.passed)
+            self.assertFalse(ev_short_host.checks["duration_target_met"])
+            self.assertFalse(ev_short_host.full_60min_qualified)
+
+            # 5. Live runner overrun cap cleanly terminates when S3 uptime stalls (never hangs forever).
+            clk_stall = _VirtualClock(step_s=10.0)
+            sim_stall = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=62400,
+                clock_fn=lambda: 0.0,  # frozen S3 uptime clock
+            )
+            ev_stall = endur.run_endurance_on_serial(
+                sim_stall,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=Path(tmp) / "stall_overrun",
+                clock_fn=clk_stall,
+                uptime_overrun_cap_s=30.0,
+            )
+            self.assertFalse(ev_stall.passed)
+            self.assertFalse(ev_stall.checks["s3_uptime_covered"])
+            stall_events = endur.load_endurance_jsonl(Path(tmp) / "stall_overrun" / "endurance_raw.jsonl")
+            self.assertEqual(stall_events[-1]["stop_reason"], "s3_uptime_overrun_cap_reached")
+
+    def test_synthetic_missing_and_late_records_fail_closed(self) -> None:
+        """Missing cycle obs/telemetry, seq gaps, late misaligned replies, backward mono_s, skew, and blackout MUST FAIL."""
+        with tempfile.TemporaryDirectory() as tmp:
+            clk = _VirtualClock(step_s=2.0)
+            sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=62400, clock_fn=clk.peek)
+            out_ok = Path(tmp) / "base_60s"
+            ev_ok = endur.run_endurance_on_serial(
+                sim,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=out_ok,
+                clock_fn=clk,
+            )
+            self.assertTrue(ev_ok.passed, ev_ok.failures)
+            base = endur.load_endurance_jsonl(out_ok / "endurance_raw.jsonl")
+
+            # 1. Delete UWIFI observation from cycle 1 (renumbering seq cleanly so only missing-obs triggers!)
+            miss_obs = json.loads(json.dumps(base))
+            drop_idx = next(i for i, e in enumerate(miss_obs) if e.get("kind") == "cmd" and e.get("cmd", "").startswith("UWIFI"))
+            del miss_obs[drop_idx]
+            new_seq = 0
+            for e in miss_obs:
+                if e.get("kind") in ("cmd", "peer") and "seq" in e:
+                    new_seq += 1
+                    e["seq"] = new_seq
+            ev_mo = endur.evaluate_endurance_events(miss_obs, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_mo.passed)
+            self.assertFalse(ev_mo.checks["observations_present"])
+            self.assertIn(1, ev_mo.metrics["cycles_missing_observations"])
+
+            # 2. Delete UMEM telemetry from cycle 1 (renumbering seq cleanly)
+            miss_tel = json.loads(json.dumps(base))
+            tel_idx = next(
+                i for i, e in enumerate(miss_tel)
+                if e.get("kind") == "cmd" and e.get("phase") == "passive" and e.get("cmd") == "UMEM"
+            )
+            del miss_tel[tel_idx]
+            new_seq = 0
+            for e in miss_tel:
+                if e.get("kind") in ("cmd", "peer") and "seq" in e:
+                    new_seq += 1
+                    e["seq"] = new_seq
+            ev_mt = endur.evaluate_endurance_events(miss_tel, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_mt.passed)
+            self.assertFalse(ev_mt.checks["observations_present"])
+            self.assertIn(1, ev_mt.metrics["cycles_missing_telemetry"])
+
+            # 3. Sequence gap (missing record between seq 8 and seq 10)
+            seq_gap = json.loads(json.dumps(base))
+            for e in seq_gap:
+                if e.get("kind") == "cmd" and int(e.get("seq", 0)) >= 9:
+                    e["seq"] = int(e["seq"]) + 1
+            ev_sg = endur.evaluate_endurance_events(seq_gap, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_sg.passed)
+            self.assertFalse(ev_sg.checks["observations_present"])
+            self.assertGreater(ev_sg.metrics["seq_continuity_errors"], 0)
+
+            # 4. Late/stray UBLE record arriving inside UCSI response lines
+            late_rec = json.loads(json.dumps(base))
+            ucsi_idx = next(i for i, e in enumerate(late_rec) if e.get("kind") == "cmd" and e.get("cmd", "").startswith("UCSI"))
+            late_rec[ucsi_idx]["lines"].insert(0, "UBLE ok=1 ms=600 adv=10 guard_ok=1")
+            ev_lr = endur.evaluate_endurance_events(late_rec, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_lr.passed)
+            self.assertFalse(ev_lr.checks["observations_present"])
+            self.assertEqual(ev_lr.metrics["late_misaligned_records"], 1)
+
+            # 5. Backward mono_s (late out-of-order timestamp)
+            back_mono = json.loads(json.dumps(base))
+            back_mono[ucsi_idx]["mono_s"] = 0.01
+            ev_bm = endur.evaluate_endurance_events(back_mono, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_bm.passed)
+            self.assertFalse(ev_bm.checks["observations_present"])
+            self.assertGreater(ev_bm.metrics["non_monotonic_mono_s"], 0)
+
+            # 6. Stale/late buffered telemetry clock skew (> 60 s skew between mono_s and S3 uptime_ms)
+            skewed = json.loads(json.dumps(base))
+            import re as _re
+
+            last_ustatus_idx = max(
+                i for i, e in enumerate(skewed) if e.get("kind") == "cmd" and e.get("cmd") == "USTATUS"
+            )
+            skewed[last_ustatus_idx]["mono_s"] = float(skewed[last_ustatus_idx]["mono_s"]) + 120.0
+            skewed[-1]["mono_s"] = float(skewed[last_ustatus_idx]["mono_s"]) + 10.0
+            skewed[-1]["elapsed_s"] = float(skewed[-1]["mono_s"])
+            for idx_after in range(last_ustatus_idx + 1, len(skewed) - 1):
+                if "mono_s" in skewed[idx_after]:
+                    skewed[idx_after]["mono_s"] = float(skewed[last_ustatus_idx]["mono_s"]) + 2.0
+            ev_sk = endur.evaluate_endurance_events(skewed, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_sk.passed)
+            self.assertFalse(ev_sk.checks["observations_present"])
+            self.assertGreater(ev_sk.metrics["max_uptime_mono_skew_s"], 60.0)
+
+            # 7. Long observation gap (> 300 s blackout before late final probe)
+            blackout = json.loads(json.dumps(base))
+            last_obs_idx = max(
+                i for i, e in enumerate(blackout)
+                if e.get("kind") == "cmd" and str(e.get("cmd", "")).split()[0] in endur.OBSERVATION_CMDS
+            )
+            for idx_tail in range(last_obs_idx + 1, len(blackout)):
+                if "mono_s" in blackout[idx_tail]:
+                    blackout[idx_tail]["mono_s"] = float(blackout[idx_tail]["mono_s"]) + 400.0
+                if blackout[idx_tail].get("kind") == "session_end":
+                    blackout[idx_tail]["elapsed_s"] = float(blackout[idx_tail]["mono_s"])
+                if blackout[idx_tail].get("kind") == "cmd":
+                    blackout[idx_tail]["lines"] = [
+                        _re.sub(
+                            r"uptime_ms=(\d+)",
+                            lambda m: f"uptime_ms={int(m.group(1)) + 400000}",
+                            l,
+                        )
+                        for l in blackout[idx_tail].get("lines") or []
+                    ]
+            ev_bo = endur.evaluate_endurance_events(blackout, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_bo.passed)
+            self.assertFalse(ev_bo.checks["observations_present"])
+            self.assertGreater(ev_bo.metrics["obs_tail_gap_s"], 300.0)
+
+    def test_rf_uncertain_and_watchdog_reset_fail_closed_and_never_count_as_transition(self) -> None:
+        """rf_uncertain=1, teardown_faults_delta>0, TWDT reboot, and prev_fault_stage change MUST FAIL."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Live FakeRadioSerial injecting rf_uncertain=1 mid-run -> FAIL
+            clk_unc = _VirtualClock(step_s=5.0)
+            sim_unc = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=62400,
+                inject_rf_uncertain_on_cmd=12,
+                clock_fn=clk_unc.peek,
+            )
+            ev_unc = endur.run_endurance_on_serial(
+                sim_unc,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=Path(tmp) / "rf_uncertain",
+                clock_fn=clk_unc,
+            )
+            self.assertFalse(ev_unc.passed)
+            self.assertEqual(ev_unc.verdict, "FAIL")
+            self.assertFalse(ev_unc.checks["rf_uncertain_never_set"])
+            self.assertGreater(ev_unc.metrics["rf_uncertain_hits"], 0)
+            self.assertGreater(ev_unc.metrics["teardown_faults_delta"], 0)
+
+            # 2. Live FakeRadioSerial injecting TWDT reset mid-run -> single_boot_id=False & no_watchdog_resets=False
+            clk_wdt = _VirtualClock(step_s=5.0)
+            sim_wdt = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=62400,
+                inject_wdt_reboot_after_cmds=12,
+                clock_fn=clk_wdt.peek,
+            )
+            ev_wdt = endur.run_endurance_on_serial(
+                sim_wdt,
+                mode="passive",
+                duration_s=60.0,
+                min_transitions=4,
+                out_dir=Path(tmp) / "wdt_reset",
+                clock_fn=clk_wdt,
+                uptime_overrun_cap_s=30.0,
+            )
+            self.assertFalse(ev_wdt.passed)
+            self.assertEqual(ev_wdt.verdict, "FAIL")
+            self.assertFalse(ev_wdt.checks["single_boot_id"])
+            self.assertFalse(ev_wdt.checks["no_watchdog_resets"])
+            self.assertIn("TASK_WDT", ev_wdt.metrics["boot_reasons"])
+            self.assertTrue(ev_wdt.metrics["prev_fault_stage_changed"])
+
+            # 3. Synthetic prev_fault_stage change WITHOUT boot_id change MUST STILL FAIL no_watchdog_resets,
+            #    and MUST NOT credit the post-fault service as a cross-service transition!
+            events_pfs: list[dict[str, object]] = [
+                {"kind": "session_start", "mono_s": 0.0, "mode": "passive", "git_commit": "abc"},
+                {"kind": "cmd", "seq": 1, "mono_s": 1.0, "phase": "baseline", "cmd": "UINFO", "lines": [
+                    "UINFO fw=unified-rc1-2 profile=public_unified boot_id=11223344 boot_reason=POWERON uptime_ms=1000 stage=idle rf_uncertain=0 teardown_faults=0 prev_fault_svc=none prev_fault_stage=none prev_fault_uptime_ms=0 prev_fault_lease=0"
+                ]},
+                {"kind": "cmd", "seq": 2, "mono_s": 2.0, "phase": "passive", "cmd": "UWIFI channel=6 ms=600", "lines": [
+                    "UWIFI ok=1 channel=6 ms=600 frames=10 guard_ok=1"
+                ]},
+                {"kind": "cmd", "seq": 3, "mono_s": 3.0, "phase": "passive", "cmd": "USTATUS", "lines": [
+                    "USTATUS owner=IDLE fault_count=0 uart_overflows=0 obs_drops=0 uptime_ms=3000 stage=idle rf_uncertain=0 teardown_faults=0 prev_fault_svc=ble_rx prev_fault_stage=ble_deinit prev_fault_uptime_ms=2500 prev_fault_lease=1 guard_ok=1"
+                ]},
+                {"kind": "cmd", "seq": 4, "mono_s": 4.0, "phase": "passive", "cmd": "USDR freq=2437 samples=4096 rate=80 gain=auto", "lines": [
+                    "USDR ok=1 freq=2437 samples=4096 guard_ok=1"
+                ]},
+                {"kind": "session_end", "mono_s": 5.0, "elapsed_s": 5.0, "completed_cycles": 1, "complete": True},
+            ]
+            ev_pfs = endur.evaluate_endurance_events(events_pfs, mode="passive", target_duration_s=1.0, min_transitions=1)
+            self.assertFalse(ev_pfs.passed)
+            self.assertFalse(ev_pfs.checks["no_watchdog_resets"])
+            # Reset chain cleared prev_valid_service across the fault -> 0 transitions credited!
+            self.assertEqual(ev_pfs.metrics["actual_cross_service_transitions"], 0)
+
+            # 4. Synthetic USTATUS rf_uncertain=1 or teardown_faults jump (0 -> 1) MUST FAIL rf_uncertain_never_set
+            clk_clean = _VirtualClock(step_s=2.0)
+            sim_clean = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=62400, clock_fn=clk_clean.peek)
+            out_clean = Path(tmp) / "clean_for_unc"
+            ev_clean = endur.run_endurance_on_serial(
+                sim_clean, mode="passive", duration_s=60.0, min_transitions=4, out_dir=out_clean, clock_fn=clk_clean
+            )
+            self.assertTrue(ev_clean.passed, ev_clean.failures)
+            clean_ev = endur.load_endurance_jsonl(out_clean / "endurance_raw.jsonl")
+            unc_ev = json.loads(json.dumps(clean_ev))
+            ust_idx = max(i for i, e in enumerate(unc_ev) if e.get("kind") == "cmd" and e.get("cmd") == "USTATUS")
+            unc_ev[ust_idx]["lines"] = [
+                l.replace("rf_uncertain=0", "rf_uncertain=1") for l in unc_ev[ust_idx]["lines"]
+            ]
+            ev_u1 = endur.evaluate_endurance_events(unc_ev, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_u1.passed)
+            self.assertFalse(ev_u1.checks["rf_uncertain_never_set"])
+            self.assertEqual(ev_u1.metrics["rf_uncertain_hits"], 1)
+
+            tf_ev = json.loads(json.dumps(clean_ev))
+            tf_ev[ust_idx]["lines"] = [
+                l.replace("teardown_faults=0", "teardown_faults=1") for l in tf_ev[ust_idx]["lines"]
+            ]
+            ev_tf = endur.evaluate_endurance_events(tf_ev, mode="passive", target_duration_s=60.0, min_transitions=4)
+            self.assertFalse(ev_tf.passed)
+            self.assertFalse(ev_tf.checks["rf_uncertain_never_set"])
+            self.assertEqual(ev_tf.metrics["teardown_faults_delta"], 1)
 
 
 if __name__ == "__main__":

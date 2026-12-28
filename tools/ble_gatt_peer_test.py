@@ -22,6 +22,8 @@ Usage:
     python -B tools/ble_gatt_peer_test.py --dry-run
     python -B tools/ble_gatt_peer_test.py --mock
     python -B tools/ble_gatt_peer_test.py --name FG-GATT-LAB --rounds 3 --out ble_peer.json
+    python -B tools/ble_gatt_peer_test.py serve-peripheral --duration-s 30 --out ble_periph.json
+    python -B tools/ble_gatt_peer_test.py serve-peripheral --mock --out ble_periph.json
 """
 
 from __future__ import annotations
@@ -32,7 +34,9 @@ import hashlib
 import importlib.metadata
 import json
 import sys
+import threading
 import time
+import uuid as uuid_mod
 import zlib
 from collections.abc import Awaitable
 from dataclasses import asdict, dataclass, field
@@ -44,6 +48,8 @@ DEFAULT_DEVICE_NAME = "FG-GATT-LAB"
 DEFAULT_SVC_UUID = "f9a00001-4647-4c41-4200-000000000001"
 DEFAULT_ECHO_UUID = "f9a00001-4647-4c41-4200-000000000002"
 DEFAULT_STATUS_UUID = "f9a00001-4647-4c41-4200-000000000003"
+DEFAULT_PERIPHERAL_STATUS_BANNER = "host-winrt-periph sec=enc"
+DEFAULT_PERIPHERAL_DURATION_S = 30.0
 MAX_ECHO_PAYLOAD_BYTES = 64
 DEFAULT_RECONNECT_ATTEMPTS = 5
 DEFAULT_RECONNECT_SCAN_TIMEOUT_S = 2.0
@@ -1093,6 +1099,809 @@ def run_live_ble_peer_test(**kwargs: Any) -> BlePeerReport:
     return run_ble_gatt_peer_test_sync(adapter, **kwargs)
 
 
+# ---------------------------------------------------------------------------
+# Reusable Windows WinRT BLE GATT Peripheral Mode (`serve-peripheral`)
+# ---------------------------------------------------------------------------
+
+
+def check_winrt_peripheral_available() -> tuple[bool, str]:
+    """Check whether Windows WinRT GATT Peripheral bindings are importable."""
+    if sys.platform != "win32":
+        return False, "WinRT GattServiceProvider is only available on Windows (win32)"
+    try:
+        from winrt.windows.devices.bluetooth import genericattributeprofile as gatt  # type: ignore[import-not-found]
+        from winrt.windows.storage import streams  # type: ignore[import-not-found]
+
+        if not hasattr(gatt, "GattServiceProvider") or not hasattr(streams, "DataWriter"):
+            return False, "winrt GATT/streams classes missing GattServiceProvider or DataWriter"
+        return True, "winrt.GattServiceProvider"
+    except ImportError as exc:
+        return (
+            False,
+            f"WinRT GATT peripheral modules unavailable ({exc}); install winrt-Windows.Devices.Bluetooth.GenericAttributeProfile and winrt-Windows.Storage.Streams",
+        )
+
+
+class BlePeripheralHandler:
+    """Thread-safe FlipperGotchi Lab GATT Peripheral state & ``FGECHO``/``FGACK`` engine.
+
+    Shared by both ``WinRtBlePeripheralAdapter`` and ``MockBlePeripheralAdapter``.
+    Never stores or logs raw private BLE MAC addresses.
+    """
+
+    def __init__(
+        self,
+        *,
+        status_banner: str = DEFAULT_PERIPHERAL_STATUS_BANNER,
+        on_exchange: Callable[[], None] | None = None,
+    ) -> None:
+        self._lock = threading.Lock()
+        self.status_banner = status_banner
+        self._on_exchange = on_exchange
+        self._echo_value: bytes = b"FG-INIT"
+        self.writes: int = 0
+        self.reads: int = 0
+        self.echo_reads: int = 0
+        self.status_reads: int = 0
+        self.notifies: int = 0
+        self.crc_err: int = 0
+        self.rx_bytes: int = 0
+        self.tx_bytes: int = 0
+        self.valid_fgecho_count: int = 0
+        self.subscribed_clients: int = 0
+        self.subscribed_clients_peak: int = 0
+
+    def handle_echo_write(self, raw: bytes) -> tuple[bytes, bool, str]:
+        """Validate ``FGECHO`` IEEE CRC32, update Read value, and return ``(reply, ok, reason)``."""
+        with self._lock:
+            if len(raw) > MAX_ECHO_PAYLOAD_BYTES:
+                self.writes += 1
+                self.rx_bytes += len(raw)
+                self.crc_err += 1
+                reply = b"FGNACK seq=0 err=len"
+                self._echo_value = reply
+                return reply, False, "invalid_len"
+
+            self.writes += 1
+            self.rx_bytes += len(raw)
+            req = parse_fgecho_request(raw)
+            if req is None:
+                self.crc_err += 1
+                reply = b"FGNACK seq=0 err=fmt"
+                self._echo_value = reply
+                return reply, False, "invalid_format"
+
+            seq, crc_hex, body = req
+            calc = f"{zlib.crc32(body.encode('ascii')) & 0xFFFFFFFF:08x}"
+            if crc_hex != calc:
+                self.crc_err += 1
+                reply = f"FGNACK seq={seq} err=crc".encode("ascii")
+                self._echo_value = reply
+                return reply, False, "crc_mismatch"
+
+            reply = build_fgack_reply(seq, body, self.writes)
+            self._echo_value = reply
+            self.valid_fgecho_count += 1
+            return reply, True, "ok"
+
+    def handle_echo_read(self) -> bytes:
+        """Return current ECHO characteristic value and increment read counters."""
+        notify_cb = None
+        with self._lock:
+            val = self._echo_value
+            self.reads += 1
+            self.echo_reads += 1
+            self.tx_bytes += len(val)
+            if self.valid_fgecho_count >= 1 and self._on_exchange is not None:
+                notify_cb = self._on_exchange
+        if notify_cb is not None:
+            notify_cb()
+        return val
+
+    def handle_status_read(self) -> bytes:
+        """Return STATUS banner value and increment read counters."""
+        with self._lock:
+            val = self.status_banner.encode("ascii")
+            self.reads += 1
+            self.status_reads += 1
+            self.tx_bytes += len(val)
+            return val
+
+    def record_notify_sent(self, payload: bytes, *, count: int = 1) -> None:
+        if count <= 0:
+            return
+        notify_cb = None
+        with self._lock:
+            self.notifies += int(count)
+            self.tx_bytes += len(payload) * int(count)
+            if self.valid_fgecho_count >= 1 and self._on_exchange is not None:
+                notify_cb = self._on_exchange
+        if notify_cb is not None:
+            notify_cb()
+
+    def update_subscribed_clients(self, count: int) -> None:
+        with self._lock:
+            self.subscribed_clients = max(0, int(count))
+            self.subscribed_clients_peak = max(self.subscribed_clients_peak, self.subscribed_clients)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            integrity_ok = (
+                self.valid_fgecho_count >= 1
+                and self.crc_err == 0
+                and (self.echo_reads >= 1 or self.notifies >= 1)
+            )
+            return {
+                "writes": self.writes,
+                "reads": self.reads,
+                "echo_reads": self.echo_reads,
+                "status_reads": self.status_reads,
+                "notifies": self.notifies,
+                "crc_err": self.crc_err,
+                "rx_bytes": self.rx_bytes,
+                "tx_bytes": self.tx_bytes,
+                "valid_fgecho_count": self.valid_fgecho_count,
+                "subscribed_clients": self.subscribed_clients,
+                "subscribed_clients_peak": self.subscribed_clients_peak,
+                "integrity_ok": integrity_ok,
+            }
+
+
+@runtime_checkable
+class BlePeripheralAdapter(Protocol):
+    backend_name: str
+
+    async def start(
+        self,
+        *,
+        svc_uuid: str,
+        echo_uuid: str,
+        status_uuid: str,
+        handler: BlePeripheralHandler,
+        require_encryption: bool = True,
+    ) -> dict[str, Any]: ...
+
+    async def stop(self) -> dict[str, Any]: ...
+
+    def is_advertising(self) -> bool: ...
+
+
+class WinRtBlePeripheralAdapter:
+    """Windows WinRT ``GattServiceProvider`` BLE GATT Peripheral adapter.
+
+    Lazily imports ``winrt`` modules inside ``start()`` so importing this file
+    remains 100% stdlib-only and cross-platform on Linux/macOS CI.
+    Advertises connectable + discoverable with our 128-bit Service UUID so S3
+    ``UBLE_GATT_CLI svc=1 auth=enc`` discovers the live WinRT RPA cleanly.
+    """
+
+    backend_name = "winrt"
+
+    def __init__(self) -> None:
+        self._provider: Any = None
+        self._echo_char: Any = None
+        self._status_char: Any = None
+        self._tokens: list[tuple[Any, str, Any]] = []
+        self._advertising = False
+        self._adv_status_name = "CREATED"
+
+    def is_advertising(self) -> bool:
+        return self._advertising
+
+    async def start(
+        self,
+        *,
+        svc_uuid: str,
+        echo_uuid: str,
+        status_uuid: str,
+        handler: BlePeripheralHandler,
+        require_encryption: bool = True,
+    ) -> dict[str, Any]:
+        ok_avail, detail = check_winrt_peripheral_available()
+        if not ok_avail:
+            raise BleAdapterUnavailableError(detail)
+
+        from winrt.windows.devices.bluetooth import BluetoothAdapter, BluetoothError  # type: ignore[import-not-found]
+        from winrt.windows.devices.bluetooth import genericattributeprofile as gatt  # type: ignore[import-not-found]
+        from winrt.windows.storage import streams  # type: ignore[import-not-found]
+
+        adapter = await BluetoothAdapter.get_default_async()
+        if adapter is None:
+            raise BleAdapterUnavailableError("No default Windows Bluetooth adapter available")
+        if not getattr(adapter, "is_low_energy_supported", False):
+            raise BleAdapterUnavailableError("Windows Bluetooth adapter does not support BLE")
+        if not getattr(adapter, "is_peripheral_role_supported", False):
+            raise BleAdapterUnavailableError("Windows Bluetooth adapter does not support BLE Peripheral role")
+
+        prov_res = await gatt.GattServiceProvider.create_async(uuid_mod.UUID(svc_uuid))
+        if prov_res is None or prov_res.error != BluetoothError.SUCCESS or prov_res.service_provider is None:
+            err_val = getattr(prov_res, "error", "unknown")
+            raise BleAdapterUnavailableError(f"GattServiceProvider.create_async failed: error={err_val}")
+
+        provider = prov_res.service_provider
+        service = provider.service
+        prot = (
+            gatt.GattProtectionLevel.ENCRYPTION_REQUIRED
+            if require_encryption
+            else gatt.GattProtectionLevel.PLAIN
+        )
+
+        # ECHO characteristic: Read + Write + Notify, ENCRYPTION_REQUIRED by default.
+        echo_params = gatt.GattLocalCharacteristicParameters()
+        echo_params.characteristic_properties = (
+            gatt.GattCharacteristicProperties.READ
+            | gatt.GattCharacteristicProperties.WRITE
+            | gatt.GattCharacteristicProperties.NOTIFY
+        )
+        echo_params.read_protection_level = prot
+        echo_params.write_protection_level = prot
+        echo_params.user_description = "FlipperGotchi ECHO"
+
+        echo_res = await service.create_characteristic_async(uuid_mod.UUID(echo_uuid), echo_params)
+        if echo_res is None or echo_res.error != BluetoothError.SUCCESS or echo_res.characteristic is None:
+            raise BlePeerError(f"Failed to create ECHO characteristic: error={getattr(echo_res, 'error', 'unknown')}")
+        echo_char = echo_res.characteristic
+
+        # STATUS characteristic: Read, ENCRYPTION_REQUIRED by default.
+        status_params = gatt.GattLocalCharacteristicParameters()
+        status_params.characteristic_properties = gatt.GattCharacteristicProperties.READ
+        status_params.read_protection_level = prot
+        status_params.user_description = "FlipperGotchi STATUS"
+
+        status_res = await service.create_characteristic_async(uuid_mod.UUID(status_uuid), status_params)
+        if status_res is None or status_res.error != BluetoothError.SUCCESS or status_res.characteristic is None:
+            raise BlePeerError(f"Failed to create STATUS characteristic: error={getattr(status_res, 'error', 'unknown')}")
+        status_char = status_res.characteristic
+
+        loop = asyncio.get_running_loop()
+
+        def _bytes_to_ibuffer(data: bytes) -> Any:
+            writer = streams.DataWriter()
+            if data:
+                writer.write_bytes(data)
+            return writer.detach_buffer()
+
+        def _ibuffer_to_bytes(buf: Any) -> bytes:
+            reader = streams.DataReader.from_buffer(buf)
+            length = int(getattr(reader, "unconsumed_buffer_length", 0) or 0)
+            if length <= 0:
+                return b""
+            raw = bytearray(length)
+            reader.read_bytes(raw)
+            return bytes(raw)
+
+        async def _handle_echo_read(args: Any, deferral: Any) -> None:
+            try:
+                req = await args.get_request_async()
+                if req is None:
+                    return
+                payload = handler.handle_echo_read()
+                req.respond_with_value(_bytes_to_ibuffer(payload))
+            except Exception:
+                pass
+            finally:
+                try:
+                    deferral.complete()
+                except Exception:
+                    pass
+
+        async def _handle_echo_write(args: Any, deferral: Any) -> None:
+            try:
+                req = await args.get_request_async()
+                if req is None:
+                    return
+                raw_bytes = _ibuffer_to_bytes(req.value)
+                reply, _ok_echo, why = handler.handle_echo_write(raw_bytes)
+                if getattr(req, "option", None) == gatt.GattWriteOption.WRITE_WITH_RESPONSE:
+                    if why == "invalid_len":
+                        req.respond_with_protocol_error(0x0D)
+                    else:
+                        req.respond()
+                subs = list(getattr(echo_char, "subscribed_clients", []) or [])
+                if subs:
+                    notify_results = await echo_char.notify_value_async(_bytes_to_ibuffer(reply))
+                    sent_ok = 0
+                    for nr in (notify_results or ()):
+                        if getattr(nr, "status", None) == gatt.GattCommunicationStatus.SUCCESS:
+                            sent_ok += 1
+                    if sent_ok > 0:
+                        handler.record_notify_sent(reply, count=sent_ok)
+            except Exception:
+                pass
+            finally:
+                try:
+                    deferral.complete()
+                except Exception:
+                    pass
+
+        async def _handle_status_read(args: Any, deferral: Any) -> None:
+            try:
+                req = await args.get_request_async()
+                if req is None:
+                    return
+                payload = handler.handle_status_read()
+                req.respond_with_value(_bytes_to_ibuffer(payload))
+            except Exception:
+                pass
+            finally:
+                try:
+                    deferral.complete()
+                except Exception:
+                    pass
+
+        def _on_echo_read(_sender: Any, args: Any) -> None:
+            deferral = args.get_deferral()
+            asyncio.run_coroutine_threadsafe(_handle_echo_read(args, deferral), loop)
+
+        def _on_echo_write(_sender: Any, args: Any) -> None:
+            deferral = args.get_deferral()
+            asyncio.run_coroutine_threadsafe(_handle_echo_write(args, deferral), loop)
+
+        def _on_status_read(_sender: Any, args: Any) -> None:
+            deferral = args.get_deferral()
+            asyncio.run_coroutine_threadsafe(_handle_status_read(args, deferral), loop)
+
+        def _on_subscribed_changed(sender: Any, _args: Any) -> None:
+            try:
+                subs = list(getattr(sender, "subscribed_clients", []) or [])
+                handler.update_subscribed_clients(len(subs))
+            except Exception:
+                pass
+
+        self._tokens = [
+            (echo_char, "remove_read_requested", echo_char.add_read_requested(_on_echo_read)),
+            (echo_char, "remove_write_requested", echo_char.add_write_requested(_on_echo_write)),
+            (echo_char, "remove_subscribed_clients_changed", echo_char.add_subscribed_clients_changed(_on_subscribed_changed)),
+            (status_char, "remove_read_requested", status_char.add_read_requested(_on_status_read)),
+        ]
+        self._provider = provider
+        self._echo_char = echo_char
+        self._status_char = status_char
+
+        adv_params = gatt.GattServiceProviderAdvertisingParameters()
+        adv_params.is_connectable = True
+        adv_params.is_discoverable = True
+        provider.start_advertising_with_parameters(adv_params)
+
+        adv_status = getattr(provider, "advertisement_status", None)
+        started_vals = (
+            gatt.GattServiceProviderAdvertisementStatus.STARTED,
+            getattr(
+                gatt.GattServiceProviderAdvertisementStatus,
+                "STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA",
+                gatt.GattServiceProviderAdvertisementStatus.STARTED,
+            ),
+        )
+        self._adv_status_name = getattr(adv_status, "name", str(adv_status))
+        self._advertising = adv_status in started_vals
+        if not self._advertising:
+            await self.stop()
+            raise BlePeerError(f"GattServiceProvider advertising did not start (status={self._adv_status_name})")
+
+        return {
+            "advertising_started": True,
+            "advertisement_status": self._adv_status_name,
+            "protection_level": "ENCRYPTION_REQUIRED" if require_encryption else "PLAIN",
+        }
+
+    async def stop(self) -> dict[str, Any]:
+        for obj, rem_name, tok in self._tokens:
+            try:
+                rem_fn = getattr(obj, rem_name, None)
+                if callable(rem_fn):
+                    rem_fn(tok)
+            except Exception:
+                pass
+        self._tokens = []
+
+        stopped = True
+        status_name = "STOPPED"
+        if self._provider is not None:
+            try:
+                self._provider.stop_advertising()
+                st = getattr(self._provider, "advertisement_status", None)
+                status_name = getattr(st, "name", str(st))
+                # GattServiceProviderAdvertisementStatus.STOPPED == 1 or CREATED == 0
+                stopped = status_name in ("STOPPED", "CREATED", "1", "0")
+            except Exception:
+                stopped = False
+        self._provider = None
+        self._echo_char = None
+        self._status_char = None
+        self._advertising = False
+        self._adv_status_name = status_name
+        return {"advertising_stopped": stopped, "advertisement_status": status_name}
+
+
+class MockBlePeripheralAdapter:
+    """In-memory mock ``BlePeripheralAdapter`` for cross-platform ``unittest`` and ``--mock``."""
+
+    backend_name = "mock"
+
+    def __init__(
+        self,
+        *,
+        fail_start: bool = False,
+        fail_stop: bool = False,
+        require_encryption_enforced: bool = True,
+        auto_client_rounds: int = 0,
+        corrupt_client_crc: bool = False,
+    ) -> None:
+        self.fail_start = fail_start
+        self.fail_stop = fail_stop
+        self.require_encryption_enforced = require_encryption_enforced
+        self.auto_client_rounds = max(0, int(auto_client_rounds))
+        self.corrupt_client_crc = corrupt_client_crc
+
+        self.svc_uuid: str = ""
+        self.echo_uuid: str = ""
+        self.status_uuid: str = ""
+        self.require_encryption: bool = True
+        self.handler: BlePeripheralHandler | None = None
+        self.advertising: bool = False
+        self.start_calls: int = 0
+        self.stop_calls: int = 0
+        self.last_notified: list[bytes] = []
+
+    def is_advertising(self) -> bool:
+        return self.advertising
+
+    async def start(
+        self,
+        *,
+        svc_uuid: str,
+        echo_uuid: str,
+        status_uuid: str,
+        handler: BlePeripheralHandler,
+        require_encryption: bool = True,
+    ) -> dict[str, Any]:
+        self.start_calls += 1
+        if self.fail_start:
+            raise BlePeerError("mock_peripheral_start_failed")
+        self.svc_uuid = svc_uuid
+        self.echo_uuid = echo_uuid
+        self.status_uuid = status_uuid
+        self.require_encryption = require_encryption
+        self.handler = handler
+        self.advertising = True
+
+        if self.auto_client_rounds > 0:
+            self.simulate_subscribe(1)
+            self.simulate_status_read(encrypted=True)
+            for seq in range(1, self.auto_client_rounds + 1):
+                if self.corrupt_client_crc:
+                    payload = f"FGECHO seq={seq} crc=deadbeef data=cli_{seq}".encode("ascii")
+                else:
+                    payload = build_echo_payload(seq, nonce="cli")
+                self.simulate_write(payload, encrypted=True)
+                self.simulate_read(encrypted=True)
+
+        return {
+            "advertising_started": True,
+            "advertisement_status": "STARTED",
+            "protection_level": "ENCRYPTION_REQUIRED" if require_encryption else "PLAIN",
+        }
+
+    async def stop(self) -> dict[str, Any]:
+        self.stop_calls += 1
+        if self.fail_stop:
+            return {"advertising_stopped": False, "advertisement_status": "STARTED"}
+        self.advertising = False
+        return {"advertising_stopped": True, "advertisement_status": "STOPPED"}
+
+    def simulate_subscribe(self, count: int) -> None:
+        if self.handler is not None:
+            self.handler.update_subscribed_clients(count)
+
+    def simulate_write(self, payload: bytes, *, encrypted: bool = True) -> tuple[bytes, bool, str]:
+        if not self.advertising or self.handler is None:
+            raise BlePeerError("peripheral_not_advertising")
+        if self.require_encryption and self.require_encryption_enforced and not encrypted:
+            raise BleAuthRejectedError("ATT 0x05 Insufficient Authentication on peripheral ECHO write")
+        reply, ok_echo, why = self.handler.handle_echo_write(payload)
+        if self.handler.subscribed_clients > 0:
+            self.last_notified.append(reply)
+            self.handler.record_notify_sent(reply, count=self.handler.subscribed_clients)
+        return reply, ok_echo, why
+
+    def simulate_read(self, *, encrypted: bool = True) -> bytes:
+        if not self.advertising or self.handler is None:
+            raise BlePeerError("peripheral_not_advertising")
+        if self.require_encryption and self.require_encryption_enforced and not encrypted:
+            raise BleAuthRejectedError("ATT 0x05 Insufficient Authentication on peripheral ECHO read")
+        return self.handler.handle_echo_read()
+
+    def simulate_status_read(self, *, encrypted: bool = True) -> bytes:
+        if not self.advertising or self.handler is None:
+            raise BlePeerError("peripheral_not_advertising")
+        if self.require_encryption and self.require_encryption_enforced and not encrypted:
+            raise BleAuthRejectedError("ATT 0x05 Insufficient Authentication on peripheral STATUS read")
+        return self.handler.handle_status_read()
+
+
+@dataclass
+class BlePeripheralReport:
+    status: str
+    passed: bool
+    backend: str
+    svc_uuid: str = DEFAULT_SVC_UUID
+    echo_uuid: str = DEFAULT_ECHO_UUID
+    status_uuid: str = DEFAULT_STATUS_UUID
+    protection_level: str = "ENCRYPTION_REQUIRED"
+    status_banner: str = DEFAULT_PERIPHERAL_STATUS_BANNER
+    advertising_started: bool = False
+    advertising_stopped: bool = False
+    advertisement_status: str = "CREATED"
+    writes: int = 0
+    reads: int = 0
+    echo_reads: int = 0
+    status_reads: int = 0
+    notifies: int = 0
+    rx_bytes: int = 0
+    tx_bytes: int = 0
+    crc_err: int = 0
+    valid_fgecho_count: int = 0
+    subscribed_clients_peak: int = 0
+    integrity_ok: bool = False
+    elapsed_s: float = 0.0
+    checks: dict[str, bool] = field(default_factory=dict)
+    failures: list[str] = field(default_factory=list)
+    detail: str = ""
+
+    def to_transcript_line(self) -> str:
+        return (
+            f"BLE_PERIPH_CHECK status={self.status} ok={1 if self.passed else 0}"
+            f" backend={self.backend}"
+            f" adv_started={1 if self.advertising_started else 0}"
+            f" adv_stopped={1 if self.advertising_stopped else 0}"
+            f" writes={self.writes} reads={self.reads} notifies={self.notifies}"
+            f" rx_bytes={self.rx_bytes} tx_bytes={self.tx_bytes}"
+            f" crc_err={self.crc_err} integrity_ok={1 if self.integrity_ok else 0}"
+        )
+
+
+def _record_periph(rep: BlePeripheralReport, name: str, ok: bool, detail: str = "") -> None:
+    rep.checks[name] = bool(ok)
+    if not ok:
+        rep.failures.append(f"{name}: {detail}" if detail else name)
+
+
+async def run_ble_gatt_peripheral(
+    adapter: BlePeripheralAdapter,
+    *,
+    svc_uuid: str = DEFAULT_SVC_UUID,
+    echo_uuid: str = DEFAULT_ECHO_UUID,
+    status_uuid: str = DEFAULT_STATUS_UUID,
+    status_banner: str = DEFAULT_PERIPHERAL_STATUS_BANNER,
+    require_encryption: bool = True,
+    duration_s: float = DEFAULT_PERIPHERAL_DURATION_S,
+    expect_rounds: int = 1,
+    stop_after_rounds: int | None = None,
+    ready_event: threading.Event | None = None,
+    stop_event: threading.Event | None = None,
+    poll_interval_s: float = 0.05,
+) -> BlePeripheralReport:
+    """Serve FlipperGotchi Lab BLE GATT Peripheral until stop/rounds/duration and return JSON metrics."""
+    rep = BlePeripheralReport(
+        status=STATUS_FAIL,
+        passed=False,
+        backend=adapter.backend_name,
+        svc_uuid=svc_uuid,
+        echo_uuid=echo_uuid,
+        status_uuid=status_uuid,
+        protection_level="ENCRYPTION_REQUIRED" if require_encryption else "PLAIN",
+        status_banner=status_banner,
+    )
+    t0 = time.monotonic()
+    exchange_done = threading.Event()
+
+    def _on_exchange() -> None:
+        if stop_after_rounds is not None:
+            snap = handler.snapshot()
+            if snap["valid_fgecho_count"] >= stop_after_rounds and (
+                snap["echo_reads"] >= stop_after_rounds or snap["notifies"] >= stop_after_rounds
+            ):
+                exchange_done.set()
+
+    handler = BlePeripheralHandler(status_banner=status_banner, on_exchange=_on_exchange)
+
+    try:
+        start_info = await adapter.start(
+            svc_uuid=svc_uuid,
+            echo_uuid=echo_uuid,
+            status_uuid=status_uuid,
+            handler=handler,
+            require_encryption=require_encryption,
+        )
+        rep.advertising_started = bool(start_info.get("advertising_started", False))
+        rep.advertisement_status = str(start_info.get("advertisement_status", "STARTED"))
+        _record_periph(rep, "advertising_started", rep.advertising_started, f"status={rep.advertisement_status}")
+    except BleAdapterUnavailableError as exc:
+        rep.status = STATUS_BLOCKED_NO_DEPENDENCY
+        rep.detail = str(exc)
+        rep.elapsed_s = round(time.monotonic() - t0, 3)
+        _record_periph(rep, "peripheral_adapter_available", False, str(exc))
+        if ready_event is not None:
+            ready_event.set()
+        return rep
+    except Exception as exc:
+        rep.status = STATUS_FAIL
+        rep.detail = str(exc)
+        rep.elapsed_s = round(time.monotonic() - t0, 3)
+        _record_periph(rep, "advertising_started", False, str(exc))
+        if ready_event is not None:
+            ready_event.set()
+        return rep
+
+    if ready_event is not None:
+        ready_event.set()
+
+    try:
+        deadline = time.monotonic() + max(0.0, float(duration_s))
+        step = max(0.01, float(poll_interval_s))
+        while time.monotonic() < deadline:
+            if stop_event is not None and stop_event.is_set():
+                break
+            if exchange_done.is_set():
+                break
+            if stop_after_rounds is not None:
+                snap_now = handler.snapshot()
+                if snap_now["valid_fgecho_count"] >= stop_after_rounds and (
+                    snap_now["echo_reads"] >= stop_after_rounds or snap_now["notifies"] >= stop_after_rounds
+                ):
+                    break
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                break
+            await asyncio.sleep(min(step, rem))
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        stop_info = await adapter.stop()
+        rep.advertising_stopped = bool(stop_info.get("advertising_stopped", False)) and not adapter.is_advertising()
+        rep.advertisement_status = str(stop_info.get("advertisement_status", "STOPPED"))
+        _record_periph(
+            rep,
+            "advertising_stopped",
+            rep.advertising_stopped,
+            f"status={rep.advertisement_status} is_advertising={adapter.is_advertising()}",
+        )
+
+    snap = handler.snapshot()
+    rep.writes = snap["writes"]
+    rep.reads = snap["reads"]
+    rep.echo_reads = snap["echo_reads"]
+    rep.status_reads = snap["status_reads"]
+    rep.notifies = snap["notifies"]
+    rep.rx_bytes = snap["rx_bytes"]
+    rep.tx_bytes = snap["tx_bytes"]
+    rep.crc_err = snap["crc_err"]
+    rep.valid_fgecho_count = snap["valid_fgecho_count"]
+    rep.subscribed_clients_peak = snap["subscribed_clients_peak"]
+    rep.integrity_ok = bool(snap["integrity_ok"])
+    rep.elapsed_s = round(time.monotonic() - t0, 3)
+
+    _record_periph(rep, "zero_crc_errors", rep.crc_err == 0, f"crc_err={rep.crc_err}")
+    min_rounds = max(0, int(expect_rounds))
+    if min_rounds > 0:
+        _record_periph(
+            rep,
+            "writes_received",
+            rep.writes >= min_rounds,
+            f"writes={rep.writes} required>={min_rounds}",
+        )
+        _record_periph(
+            rep,
+            "integrity_ok",
+            rep.integrity_ok and rep.valid_fgecho_count >= min_rounds,
+            f"integrity_ok={rep.integrity_ok} valid_fgecho={rep.valid_fgecho_count}/{min_rounds} "
+            f"echo_reads={rep.echo_reads} notifies={rep.notifies} crc_err={rep.crc_err}",
+        )
+
+    rep.passed = bool(rep.checks) and all(rep.checks.values())
+    if rep.passed:
+        rep.status = STATUS_PASS
+        rep.detail = "ok"
+    elif min_rounds > 0 and rep.writes == 0 and rep.advertising_started and rep.advertising_stopped and rep.crc_err == 0:
+        rep.status = STATUS_BLOCKED_NO_PEER
+        rep.detail = "no BLE GATT central client connected/wrote during peripheral window"
+    else:
+        rep.status = STATUS_FAIL
+        rep.detail = "; ".join(rep.failures)
+    return rep
+
+
+def run_ble_gatt_peripheral_sync(adapter: BlePeripheralAdapter, **kwargs: Any) -> BlePeripheralReport:
+    """Synchronous convenience wrapper around ``run_ble_gatt_peripheral``."""
+    return asyncio.run(run_ble_gatt_peripheral(adapter, **kwargs))
+
+
+def run_live_ble_peripheral(**kwargs: Any) -> BlePeripheralReport:
+    """Run Windows WinRT BLE GATT Peripheral server, reporting missing WinRT cleanly."""
+    ok, detail = check_winrt_peripheral_available()
+    if not ok:
+        rep = BlePeripheralReport(
+            status=STATUS_BLOCKED_NO_DEPENDENCY,
+            passed=False,
+            backend="winrt",
+            detail=detail,
+        )
+        _record_periph(rep, "winrt_available", False, detail)
+        ready_ev = kwargs.get("ready_event")
+        if ready_ev is not None:
+            ready_ev.set()
+        return rep
+    adapter = WinRtBlePeripheralAdapter()
+    return run_ble_gatt_peripheral_sync(adapter, **kwargs)
+
+
+def parse_peripheral_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        prog="ble_gatt_peer_test.py serve-peripheral",
+        description="Serve FlipperGotchi Lab BLE GATT Peripheral via Windows WinRT GattServiceProvider (or --mock).",
+    )
+    ap.add_argument("--svc-uuid", default=DEFAULT_SVC_UUID, help="GATT service UUID to advertise")
+    ap.add_argument("--echo-uuid", default=DEFAULT_ECHO_UUID, help="GATT ECHO characteristic UUID")
+    ap.add_argument("--status-uuid", default=DEFAULT_STATUS_UUID, help="GATT STATUS characteristic UUID")
+    ap.add_argument("--status-banner", default=DEFAULT_PERIPHERAL_STATUS_BANNER, help="STATUS characteristic banner")
+    ap.add_argument("--duration-s", type=float, default=DEFAULT_PERIPHERAL_DURATION_S, help="Max advertising window in seconds (default: 30)")
+    ap.add_argument("--expect-rounds", type=int, default=1, help="Minimum valid FGECHO rounds required for PASS (0 for standalone serve smoke)")
+    ap.add_argument("--stop-after-rounds", type=int, default=None, help="Optional early-exit once N valid FGECHO rounds complete")
+    ap.add_argument("--plain", action="store_true", help="Use GattProtectionLevel.PLAIN instead of ENCRYPTION_REQUIRED (testing only)")
+    ap.add_argument("--mock", action="store_true", help="Run against cross-platform MockBlePeripheralAdapter (no WinRT/BLE hardware)")
+    ap.add_argument("--dry-run", action="store_true", help="Print peripheral plan and WinRT availability, then exit 0")
+    ap.add_argument("--out", type=Path, default=None, help="Optional JSON report output path")
+    return ap.parse_args(argv)
+
+
+def main_serve_peripheral(argv: list[str] | None = None) -> int:
+    args = parse_peripheral_args(argv)
+    prot_label = "PLAIN" if args.plain else "ENCRYPTION_REQUIRED"
+    if args.dry_run:
+        ok, info = check_winrt_peripheral_available()
+        print(
+            f"[dry-run] BLE GATT Peripheral server (svc={args.svc_uuid}, prot={prot_label}, "
+            f"status_banner={args.status_banner!r}, duration_s={args.duration_s:g})"
+        )
+        print(f"[dry-run] WinRT GattServiceProvider available: {ok} ({info})")
+        print("[dry-run] Exposes ECHO (Read+Write+Notify, FGECHO IEEE CRC32 -> FGACK) & STATUS (Read); connectable+discoverable; stops cleanly on exit.")
+        return 0
+
+    if args.mock:
+        mock_rounds = max(1, args.expect_rounds) if args.expect_rounds > 0 else 1
+        adapter = MockBlePeripheralAdapter(auto_client_rounds=mock_rounds)
+        rep = run_ble_gatt_peripheral_sync(
+            adapter,
+            svc_uuid=args.svc_uuid,
+            echo_uuid=args.echo_uuid,
+            status_uuid=args.status_uuid,
+            status_banner=args.status_banner,
+            require_encryption=not args.plain,
+            duration_s=min(args.duration_s, 0.2),
+            expect_rounds=args.expect_rounds,
+            stop_after_rounds=args.stop_after_rounds or mock_rounds,
+            poll_interval_s=0.01,
+        )
+    else:
+        rep = run_live_ble_peripheral(
+            svc_uuid=args.svc_uuid,
+            echo_uuid=args.echo_uuid,
+            status_uuid=args.status_uuid,
+            status_banner=args.status_banner,
+            require_encryption=not args.plain,
+            duration_s=args.duration_s,
+            expect_rounds=args.expect_rounds,
+            stop_after_rounds=args.stop_after_rounds,
+        )
+
+    payload = json.dumps(asdict(rep), indent=2) + "\n"
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(payload, encoding="utf-8")
+    print(payload, end="")
+    return 0 if rep.passed else (2 if rep.status.startswith("BLOCKED_") else 1)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--name", default=DEFAULT_DEVICE_NAME, help="Target S3 BLE advertisement name")
@@ -1129,7 +1938,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    if raw_argv and raw_argv[0] == "serve-peripheral":
+        return main_serve_peripheral(raw_argv[1:])
+
+    args = parse_args(raw_argv)
     if args.dry_run:
         ok, info = check_bleak_available()
         print(f"[dry-run] BLE GATT peer driver (name={args.name}, svc={args.svc_uuid}, rounds={args.rounds})")
