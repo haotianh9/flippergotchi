@@ -35,9 +35,9 @@ You need a Flipper Zero, microSD card, ESP32-S3 board, UART wiring, and a comput
 
 ## Development evidence (2026-12-28)
 
-The M26 RC1-2 CI build (`68c1bd6`) completed two 60-minute tests from separate boots (passive 24/24; mixed 28/28), Wi-Fi STA 10/10, BLE server 158/160 real peer exchanges across standalone and mixed runs, and live RX-only 6/6 plus verified rollback. The mixed test reached a minimum free internal heap of 75,584 B, zero net leak and zero unintended resets. BLE client encryption and SoftAP client exchange are not yet qualified. Final M26 CI (`2cb3d1e`) passed all six jobs. See the [M26 report](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md) and [validation matrix](docs/flippergotchi_validation_matrix.md) for exact evidence and failures.
+The M26 RC1-2 S3 firmware (`68c1bd6`, unchanged on hardware) completed two 60-minute tests from separate boots (passive 24/24; mixed 28/28), Wi-Fi STA 10/10, BLE server 158/160 real peer exchanges across standalone and mixed runs plus post-fix BLE server smoke verification (`14/14` suite pass and focused `rf_stopped_confirmed` silence check), and live RX-only 6/6 with verified rollback. The mixed test held a minimum free internal heap of 75,584 B with zero net leak and zero unintended resets. SoftAP client exchange (`LabAP`), BLE GATT client encryption (`GattCli`), and ESP-NOW (`LabESPNow`) are deferred and excluded fail-closed from the `public_release` Flipper FAP (retained in the `dev` FAP profile). Original Python files across `tools/`, `analysis/`, and `tests/` carry `100%` (`141/141`) `LicenseRef-MITNC-1.0` SPDX headers, and Gate G5 is `CLEAR`. See the [M26 report](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md) and [validation matrix](docs/flippergotchi_validation_matrix.md) for exact evidence and failures.
 
-See the [release checklist](docs/first_public_release.md) for progress toward `v1.0.0-alpha.1`.
+See the [release checklist](docs/first_public_release.md) for the remaining owner privacy and licensing gates toward `v1.0.0-alpha.1`.
 
 ## Build
 
@@ -104,9 +104,9 @@ FlipperGotchi 是面向 Flipper Zero 和 ESP32-S3 的便携式无线电研究平
 
 ### 开发验证（2026-12-28）
 
-RC1-2 的 CI 构建产物（`68c1bd6`）通过两次独立启动的 60 分钟测试（被动 24/24、混合 28/28）、Wi-Fi STA 10/10、BLE 服务端独立及混合实验合计 158/160 次真实通信，以及纯接收固件的 6 项测试及回滚验证。混合测试最低内部堆为 75,584 B，无净内存泄漏或非预期重启。BLE 客户端加密交换及 SoftAP 客户端通信尚未验收。最终 M26 CI（`2cb3d1e`）六项任务全部通过。具体实验及失败记录见 [M26 报告](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md)及[验证矩阵](docs/flippergotchi_validation_matrix.md)。
+RC1-2 的 S3 固件（`68c1bd6`，实机保持未改动）通过两次独立启动的 60 分钟测试（被动 24/24、混合 28/28）、Wi-Fi STA 10/10、BLE 服务端独立与混合实验合计 158/160 次真实通信及修复后冒烟验证（`14/14` 套件通过并确认停发静默），以及纯接收固件的 6 项测试和回滚验证。混合测试最低内部堆为 75,584 B，无净内存泄漏或非预期重启。SoftAP 客户端通信（`LabAP`）、BLE GATT 客户端加密（`GattCli`）和 ESP-NOW（`LabESPNow`）已延后并在 `public_release` Flipper 应用中默认拒绝（保留于 `dev` 应用配置）。`tools/`、`analysis/` 和 `tests/` 下全部原创 Python 文件已完成 `100%`（`141/141`）`LicenseRef-MITNC-1.0` SPDX 声明，Gate G5 为 `CLEAR`。具体实验及失败记录见 [M26 报告](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md)及[验证矩阵](docs/flippergotchi_validation_matrix.md)。
 
-首发版本拟定为 `v1.0.0-alpha.1`，具体进度见[首发计划](docs/first_public_release.md)。
+首发版本拟定为 `v1.0.0-alpha.1`，剩余的所有者隐私与许可证闸门见[首发计划](docs/first_public_release.md)。
 
 ### 构建
 

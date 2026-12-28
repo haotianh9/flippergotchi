@@ -136,7 +136,7 @@ Before flashing **anything**:
 
 ### Path A — Blank-Board First Install (Direct USB)
 
-> **Installation tests:** The [RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md) verified the partition table, image headers, checksums, FAP metadata and example reproduction. Direct USB installation and recovery on the existing board are pending. Independent blank-board installation is unverified.
+> **Installation tests:** The [RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md) verified the partition table, image headers, checksums, FAP metadata and example reproduction. Direct ESP32-S3 USB was absent on the qualification bridge harness, so demonstrated install/recovery uses Path C (4-wire Flipper dual-CDC bridge). Independent blank-board installation is unverified.
 
 Use Path A for a brand-new or factory-blank ESP32-S3 board.
 
@@ -271,21 +271,22 @@ On Flipper Zero (`Up/Down` selects outer mode, `OK` enters mode, `Left/Right` se
 
 ### 4.3 Explicitly Authorized Low-Power Standard Wi-Fi / BLE Lab Communication
 
-**Minimum alpha scope:** M26 Wi-Fi STA, BLE advertising/server and passive observations are the established targets subject to rights clearance. The optional SoftAP and GATT client examples below document development capability only, not qualified public support; include only if tested using existing peers. ESP-NOW peer exchange is deferred. Final release admission must reject unavailable actions. No additional equipment or independent calibrated power measurement is a project gate.
+**Minimum alpha scope:** M26 passive observations, Wi-Fi active discovery (`ActScan`/`DirScan`), Wi-Fi STA owned-link exchange (`LabSTA`), BLE advertising (`BLEAdv`), and encrypted BLE GATT server (`GattSrv`) are the qualified `public_release` FAP targets, subject to rights clearance. Wi-Fi SoftAP (`LabAP`), BLE GATT client (`GattCli`), and ESP-NOW (`LabESPNow`) are deferred to the `dev` FAP profile (`FLIPPERGOTCHI_PROFILE_DEV=1`) and excluded fail-closed from the `public_release` FAP. No additional equipment or independent calibrated power measurement is a project gate.
 
 > **Important:** Standard laboratory TX is **disarmed by default** at every boot, reset, app exit, and stop. It is available **only** on `public_unified` (never on `rx_only`, which fails closed and reports unsupported). Arming a lab session is an operational safety interlock — **not** regulatory approval or RF calibration proof. Operate only against your own test AP / BLE peer and verify local spectrum rules first.
 
-In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy intrusive workflows (`Active (Dev)`, `Protocol Lab`, `Deauth`, `EAPLab`, `EAPMan`, `PLab`, and `SDRTx`) are compiled out of menus, dispatch, CLI launch tokens, and `auto_policy`. Standard low-power lab operations live under **`Lab TX`**, **`WiFi Lab`**, and **`BLE Lab`**:
+In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), both legacy intrusive workflows (`Active (Dev)`, `Protocol Lab`, `Deauth`, `EAPLab`, `EAPMan`, `PLab`, and `SDRTx`) and deferred multi-peer actions (`LabAP`, `GattCli`, `LabESPNow`, plus standalone `wifi_ap` and `espnow` arm scopes) are compiled out of menus, registry (`36` qualified actions), CLI launch tokens, worker dispatch, UART TX dispatch, and `auto_policy`. Qualified standard low-power lab operations live under **`Lab TX`**, **`WiFi Lab`**, and **`BLE Lab`**:
 
 1. **Confirm backend & power policy first (`Lab TX → Lab TX Status`, `LabStat`):**
    - Open **`Lab TX → Lab TX Status`** (or query UART `fgcap`, `UTX_STATUS`, and `UTX_POWER`).
    - Verify low-power defaults are active (`wifi_req_qdbm=8` / nominal `2.0 dBm`, cap `34`; `ble_req_dbm=-9` / nominal `-9 dBm`, range `-12..0`; `sdr_calibrated=0` — driver readback only until externally calibrated with RF instrumentation). Any power-configuration or cap-verification failure aborts the operation fail-closed (`stop_reason=tx_power_fault`).
    - On `rx_only` (`PROFILE:rx_only LAB_TX:0`) or an unknown/wrong backend, the Flipper `public_release` FAP fails closed, displays the explicit denial reason, and refuses to transmit.
 2. **Explicitly arm a single narrow scope for a bounded lease (`Lab TX → Lab TX Arm`, `LabArm`):**
-   - Select scope and lease duration via Hold-`OK` in **`Lab TX → Lab TX Arm`** (or direct UART):
+   - Select one of the five admitted `public_release` scopes and lease duration via Hold-`OK` in **`Lab TX → Lab TX Arm`** (or direct UART):
      ```text
-     UTX_ARM confirm=1 scope=<wifi_scan|wifi_sta|wifi_ap|ble_adv|ble_gatt|espnow|std_all> ms=<1000-60000>
+     UTX_ARM confirm=1 scope=<wifi_scan|wifi_sta|ble_adv|ble_gatt|std_all> ms=<1000-60000>
      ```
+     *(Standalone `wifi_ap` and `espnow` arm scopes are deferred to the `dev` FAP profile.)*
    - Every long-running TX task re-checks authorization, lease expiry, and cancellation continuously throughout its lifetime — not only on entry. Passive modes (`Auto`, `Walk`, `Discovery`, `SDR`, selftests) never arm or transmit in the public release.
 3. **Run one bounded standard communication test with your owned peer:**
    - **Wi-Fi Active Discovery (`WiFi Lab → Active Scan` [`ActScan`] or `Directed Active Scan` [`DirScan`], `scope=wifi_scan`):** `UWIFI_ACTIVE [channel=<0-14>]` (or `fgscan -type active`) with pre-emission TX power applied and readback-verified.
@@ -294,24 +295,17 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
      UWIFI_JOIN ssid=<owned-ssid> pass=<passphrase> ms=15000 peer_ip=<peer-ipv4> port=3333 count=3 proto=udp
      ```
      Joins your owned test AP, acquires DHCP (`ip_acquired=1`), runs bounded `FGECHO`/`FGACK` CRC32-verified echo packets on UDP or TCP, reports `rx_pkts`/`tx_pkts`/`rx_bytes`/`tx_bytes`/`integrity_ok`, and cleanly disconnects.
-   - **Development only unless qualified — Wi-Fi Closed Lab SoftAP (`WiFi Lab → WiFi Lab SoftAP` [`LabAP`], `scope=wifi_ap`, optional):**
-     ```text
-     UWIFI_AP ssid=<lab-ssid> pass=<passphrase> ch=11 ms=15000 port=3333
-     ```
-     Starts a low-power WPA2-PSK closed lab AP (max 2 clients) serving bounded `FGECHO`/`FGACK` UDP/TCP echo on the SoftAP gateway port `3333`, reporting `clients_connected`, `rx_pkts`, `tx_pkts`, `integrity_ok`, and clean teardown. (Note: `clients_connected=0` is service initialization only, not a bidirectional exchange pass.)
    - **BLE Low-Power Advertising (`BLE Lab → BLE Lab Adv` [`BLEAdv`], `scope=ble_adv`):** `UBLE_ADV ms=<100-5000>` emits a bounded low-power lab advertisement (`ble_pwr_dbm=-9`) and stops cleanly.
-   - **BLE Authenticated GATT Server / Client (`BLE Lab → BLE GATT Server` [`GattSrv`] / `BLE GATT Client` [`GattCli`], `scope=ble_gatt`):**
-     - Server (Peripheral, advertised name `FG-GATT-LAB`, service `f9a00001-4647-4c41-4200-000000000001`, ECHO `...0002` R/W/N, STATUS `...0003` R):
+   - **BLE Authenticated GATT Server (`BLE Lab → BLE GATT Server` [`GattSrv`], `scope=ble_gatt`):**
+     - Peripheral (advertised name `FG-GATT-LAB`, service `f9a00001-4647-4c41-4200-000000000001`, ECHO `...0002` R/W/N, STATUS `...0003` R):
        ```text
        UBLE_GATT_SRV ms=15000 auth=mitm
        ```
        Enforces 128-bit AES-CCM encryption at the ATT layer; `auth=mitm` (default) displays an ephemeral 6-digit PIN on Flipper (`UBLE_GATT_PASSKEY pin=<6digits>`) and rejects unauthenticated/unpaired access (`unauth_rejects` incremented); `auth=enc` supports LE Secure Connections encrypted pairing for headless peers. Verifies `FGECHO`/`FGACK` CRC32 integrity over Write/Notify/Read.
-     - Client (Central, development only unless qualified):
-       ```text
-       UBLE_GATT_CLI addr=<peer-mac> ms=10000 msg=ping auth=mitm passkey=<6digits>
-       ```
-       Connects, verifies connection TX power fail-closed, authenticates via SMP, subscribes to ECHO notify, exchanges `FGECHO`/`FGACK`, and cleanly disconnects.
-   - **ESP-NOW:** bidirectional peer testing deferred (no second compatible device); not an alpha-supported action. Keep the implementation and historical research privately.
+   - **Deferred to `dev` FAP (`FLIPPERGOTCHI_PROFILE_DEV=1`) — excluded fail-closed from `public_release` FAP:**
+     - **Wi-Fi Closed Lab SoftAP (`LabAP` / `UWIFI_AP`):** deferred (host test setup has one active Wi-Fi adapter, no secondary peer).
+     - **BLE GATT Client (`GattCli` / `UBLE_GATT_CLI`):** deferred (Win11 unpackaged WinRT `GattServiceProvider` rejects unbonded `ENCRYPTION_REQUIRED` pairing with `auth_reject`).
+     - **ESP-NOW (`LabESPNow` / `UESPNOW`):** deferred (no second compatible ESP32-S3 peer).
    - All TX commands end with explicit shutdown telemetry: `guard_ok=<0|1> step=<str> stop_reason=<str> rf_owner=IDLE tx_armed=<0|1> err=<i32>`.
 
 ![WiFi Lab Active Scan menu in FlipperGotchi](assets/screenshots/05_wifi_lab_menu.png)

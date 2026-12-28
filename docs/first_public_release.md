@@ -15,8 +15,8 @@ Use the existing ESP32-S3, Flipper Zero and Windows setup. Release the tested ca
 | Wi-Fi passive, CSI, BLE observation, local logs/export | Core subject to actual source clearance |
 | Wi-Fi active discovery / STA owned-link exchange | Retain tested normal standard communication with nominal conservative driver power and bounded explicit authorization |
 | BLE advertising / encrypted GATT server | Retain; M26 9/10 standalone + 149/150 mixed peer exchanges, 0 CRC errors. Accept evidence of functionality and record two unsuccessful host discovery attempts, not 10/10 success. |
-| BLE central/client and SoftAP | One focused test using existing compatible peer if available; if unavailable or unsuccessful, defer as unsupported, not a blocking dependency on new equipment |
-| ESP-NOW peer exchange | Deferred: a second compatible device is needed for bidirectional testing. |
+| BLE central/client and SoftAP | Tested on existing hardware and deferred to `dev` FAP: host has one active Wi-Fi adapter (no SoftAP peer), and Win11 unpackaged WinRT `GattServiceProvider` rejects unbonded `ENCRYPTION_REQUIRED` pairing (`auth_reject`). Excluded fail-closed from `public_release` FAP. |
+| ESP-NOW peer exchange | Deferred to `dev` FAP: a second compatible device is needed for bidirectional testing. Excluded fail-closed from `public_release` FAP. |
 | SDR spectrum/power/bounded IQ | Retain relative RX only if G2 rights cleared |
 | Advanced SDR TX, live cellular TX, legacy intrusive/credential workflows | Outside first public admission; preserve lawful private research, no unrestricted TX |
 | RX-only | Separately tested optional build; no normal switching required |
@@ -48,38 +48,27 @@ The current release baseline is the M26 CI pair (`68c1bd6`). The two 60-minute t
 ### Step 1 — Repository presentation
 
 - [x] Same-page bilingual README; the old Chinese file redirects to the Chinese section.
-- [x] Shared `AGENTS.md` and [.agents/skills/](../.agents/skills) guide all contributors.
-- [ ] Set the About fields from the authenticated local GitHub CLI:
-
-```powershell
-gh repo edit haotianh9/flippergotchi `
-  --description "A portable radio research platform for Flipper Zero and ESP32-S3: Wi-Fi, BLE, SDR observation, and controlled lab communications." `
-  --homepage "https://github.com/haotianh9/flippergotchi/blob/master/docs/quickstart.md" `
-  --add-topic "flipper-zero,esp32-s3,esp-idf,wifi,bluetooth-low-energy,software-defined-radio,embedded-systems,radio-research"
-
-gh repo view haotianh9/flippergotchi --json description,homepageUrl,repositoryTopics,visibility
-```
-
-Show Releases in About. Hide unused Packages and Deployments if the repository UI offers those options. Firmware downloads use the existing GitHub Release draft.
+- [x] Shared `AGENTS.md` and [.agents/skills/](../.agents/skills) guide all contributors; legacy `.workbuddy-ai/` skills and memory records are archived outside Git under ignored local `private/` storage (`0` tracked files).
+- [x] Set and verified the GitHub About description, homepage (`docs/quickstart.md`), and all eight topics via `gh repo edit` / `gh repo view` while keeping repository visibility `PRIVATE`. Hiding unused Packages and Deployments in the About sidebar remains a GitHub Web UI toggle. Firmware downloads use the private GitHub Release draft until publication.
 
 ### Step 2 — Local hardware check
 
-- [ ] Confirm the actual S3 and FAP identities, driver settings, disarmed boot and idle state. Run one focused BLE-server smoke test after the host fix and retain the result. The existing M26 evidence covers the unchanged binaries.
-- [ ] Try SoftAP client exchange and BLE central encrypted exchange only with an available compatible peer. Defer either function if the equipment or test fails. ESP-NOW peer exchange and independent RF calibration remain deferred.
-- [ ] Apply the final supported-action list to FAP, UART and host/automation dispatch. Test unavailable and unauthorized actions for fail-closed behavior.
-- [ ] Check direct USB installation/recovery on the existing S3 if feasible. Preserve the recovery pair and local state, obtain flashing approval, and avoid a mass erase. Otherwise document the demonstrated bridge path. Repeat only tests affected by actual binary/configuration changes, keeping the 60,000 B and 3,600 s endurance requirements.
+- [x] Verified live S3 (`unified-rc1-2`, `public_unified`, unbroken `boot_id=802dfb84`, `armed=0`, `rf_owner=IDLE`, `wifi_actual_qdbm=8`, `ble_actual_dbm=-9`, `sdr_calibrated=0`, `guard_ok=1`) and Flipper FAP identities against M26 CI `52259810259` (`68c1bd6`). Post-fix BLE server smoke tests passed (`test_rc1_tx_suite.py --ble-peer --require-fault-selftest` `14/14` PASS + focused BLE server smoke PASS with `unauth_rejects=1`, `3/3` CRC32, `rf_stopped_confirmed=True`, post-TX `UCSI ramp_detected=0`).
+- [x] Verified peer-limited exclusions on existing equipment: host has only one active Wi-Fi adapter (SoftAP client exchange deferred); fixed WinRT `serve-peripheral` async start verified (`advertising_started=True`, `STARTED`), and live S3 `UBLE_GATT_CLI svc=1 auth=enc` reached `discovered=1, connected=1` before failing closed on Win11 `auth_reject` (BLE client deferred); ESP-NOW peer exchange and external RF calibration remain deferred.
+- [x] Applied the final supported-action list fail-closed in the `public_release` Flipper FAP (`152,812 B`, `SHF_ALLOC = 81,530 B <= 84.5 KB`; `36` qualified actions): `LabAP`, `GattCli`, and `LabESPNow` (plus standalone `wifi_ap`/`espnow` arm scopes) are excluded from menus, registry, CLI launch, worker dispatch, and UART TX alongside `Deauth`/`EAPLab`/`EAPMan`/`PLab`/`SDRTx`, and retained only in the `dev` FAP profile (`FLIPPERGOTCHI_PROFILE_DEV=1`). S3 `public_unified` / `rx_only` sources stay unchanged, preserving M26's two 60-minute endurance passes (`3,613.356 s` passive / `3,609.633 s` mixed; floors `80,380 B` / `75,584 B >= 60,000 B`).
+- [x] Checked serial topology and recovery pair: direct ESP32-S3 USB (`1A86:55D3` / `303A:1001`) is physically absent on the current 4-wire harness; preserved rollback bundle checksums are verified, the demonstrated 4-wire Flipper bridge path is documented, and blank-board direct USB installation remains marked unverified in [Quickstart](quickstart.md).
 
 ### Step 3 — Distribution scope
 
-- [ ] Review the existing [MITNC checklist](mitnc_permissions_and_clearance_pack.md), [forensic dossier](rc7_licensing_provenance_dossier.md) and [notices](../THIRD_PARTY_NOTICES.md). Use existing rights and provenance evidence. The owner has chosen MITNC retention, with no permission emails or GPL conversion.
-- [ ] Resolve actual FAP (G1), SDR RX/TX and historical overlay (G2) distribution rights. Apply accurate source notices (G4). G5 has passed. Keep uncleared material in the private local archive and out of the intended public source, reachable history and binaries. If a core component must be withheld, record one proposed minimum release scope for owner approval.
-- [ ] Keep the nine optional pinned references. Convert them to link-only entries only if project layout requires it. Preserve all attribution and local checkouts.
+- [x] Reviewed the [MITNC checklist](mitnc_permissions_and_clearance_pack.md), [forensic dossier](rc7_licensing_provenance_dossier.md), and [notices](../THIRD_PARTY_NOTICES.md); completed `141/141` (`100%`) `LicenseRef-MITNC-1.0` SPDX headers on original Python files (`tools/` `58/58`, `analysis/` `37/37`, `tests/` `46/46`; `0` malformed/unexpected), verified Gate G5 `CLEAR` (`0/95` in-process `flipper.*` imports), inventoried historical S2 `sdr_bridge` overlay and gitignored S2 `ESP32Marauder/` fork, and recorded the Scope A vs Scope B decision table. The owner retains MITNC with no permission emails or GPL conversion.
+- [ ] Obtain explicit owner approval for Gate G1 (FAP), Gate G2 (S3 `components/sdr_rx/*` and historical S2 `sdr_bridge` overlay), and FAP Gate G4 under [Scope A vs Scope B](mitnc_permissions_and_clearance_pack.md#5-proposed-minimum-public-release-scope-for-owner-approval). Keep uncleared material in the private local archive and out of any public source, reachable history, and binaries.
+- [x] Kept the nine optional pinned `vendor/` references uninitialized in clean CI with upstream attribution preserved ([vendor/README.md](../vendor/README.md)).
 
 ### Step 4 — Final offline backup and history cleanup
 
 - [ ] Rotate the exposed credentials. Freeze the final source and stop concurrent pushes.
-- [ ] Refresh both Git and local-originals backups, including recent ignored and untracked evidence. Verify hashes and restoration; archive the existing draft assets and experiment records outside Git.
-- [ ] Follow the [privacy runbook](publication_privacy.md) on a fresh disposable mirror of the exact final refs. Apply reviewed privacy rules and any approved source exclusions. Verify the resulting tree, all refs, full history scan, notices and repository tests.
+- [ ] Refresh final Git and local-originals backups at the frozen pre-rewrite commit (pre-merge `ede834f` `13,684`-file archive + clean-temp restore proof with `0` mismatches and Git bundle are verified; refresh once final commits freeze and archive existing draft assets outside Git).
+- [ ] Follow the [privacy runbook](publication_privacy.md) on a fresh disposable mirror of the exact final refs (the `ede834f` `git-filter-repo` dry-run confirmed `0` effective true-sensitive leaks and exact tree parity; repeat on the final frozen refs with any approved scope exclusions).
 - [ ] The owner performs the approved live history update after checking the exact old and new refs. Archive required evidence before clearing affected remote Actions/logs/artifacts/caches, issue histories and stale draft references. Re-clone the cleaned repository, restore ignored local data, and repeat the privacy scan.
 
 ### Step 5 — Rebuild and release
@@ -138,11 +127,11 @@ Current [LICENSE](../LICENSE) is a custom source-available license with an exclu
 | Record | Current status |
 | --- | --- |
 | RC1/RC2/RC3 baseline | M26 exact pair verified, pinned CI and both strict endurance runs passed |
-| RC4 nominal software policy and peer communication | Driver readback and Wi-Fi STA/BLE server tests passed; external calibration deferred. Optional BLE client/SoftAP if feasible; ESP-NOW deferred. Final capability admission check open. |
-| RC5 | Existing clean-host and RX-only/rollback pass; existing-board direct USB check if feasible, no blank-second-board requirement |
-| RC6 | Owner approved cleanup; original-data archive and bundle prepared, final rewrite/rotation/remote cleanup not executed |
-| RC7 | MITNC retained, no permission emails; G5 clear, G1/G2/G4 rights boundary still NO-GO until established or affected material withheld with owner-approved scope |
-| RC8 | Bilingual same-page README and draft docs/example present; final scope reconciliation pending |
-| RC9 | Private draft staged; final assets, tag and visibility pending owner approval |
+| RC4 nominal software policy and peer communication | Driver readback, Wi-Fi STA (`10/10`), and BLE server (`158/160` + post-fix `14/14` & `rf_stopped_confirmed=True` smoke) passed; external calibration deferred. `LabAP`, `GattCli`, and `LabESPNow` deferred and excluded fail-closed from `public_release` FAP (kept in `dev`). |
+| RC5 | Existing clean-host rehearsal, RX-only, and rollback pass; direct S3 USB absent on current harness, so 4-wire bridge workflow is documented and blank-board USB install stays marked unverified |
+| RC6 | Owner approved cleanup; `ede834f` local-originals archive/restore proof (`13,684` files, `0` mismatches), Git bundle, and `0`-leak disposable dry-run verified; credential rotation, final freeze, and owner-only live rewrite/remote cleanup pending |
+| RC7 | MITNC retained, no permission emails; G5 `CLEAR`, G4 original Python SPDX `141/141` (`100%`) complete, Scope A/B table recorded; G1/G2 & FAP G4 stay `NO-GO` pending owner scope approval |
+| RC8 | Bilingual same-page README, GitHub About, Quickstart, and examples reconciled with final `public_release` FAP scope |
+| RC9 | Private draft staged; final post-rewrite assets, tag and visibility pending owner approval |
 
 No public release until the applicable technical, rights and privacy gates are satisfied. Preserve all private research and local originals.

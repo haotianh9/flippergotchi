@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
 """Host regression tests for RC1-1 Flipper Zero FAP release admission & lab UI.
 
 Verifies:

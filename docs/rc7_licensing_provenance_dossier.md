@@ -41,7 +41,7 @@ Five material forensic discoveries sharpen the RC7 decision surface:
 
 5. **Whole-Tree SPDX Hygiene & Automated Guard (`tools/check_source_provenance.py`):**
    - `100%` of tracked repository entries (`899` tracked entries) are mapped to explicit provenance zones (`0` uninventoried files, `0` malformed SPDX headers, `0` unexpected/foreign SPDX headers, `9/9` `vendor/` gitlinks verified in `THIRD_PARTY_NOTICES.md`, plus automated Gate G5 AST import auditing).
-   - Verified `SPDX-License-Identifier: LicenseRef-MITNC-1.0` headers are now present on all confirmed 100% original Python scripts in `tools/` (`58/58` `.py`) and `analysis/` (`37/37` `.py`), and on all verified original Python tests in `tests/` (`45/46` `.py`; `tests/test_fap_release_admission.py` untouched pending release-admission scope alignment). All `50` FAP C/H files remain untagged pending Gate G1 resolution.
+   - Verified `SPDX-License-Identifier: LicenseRef-MITNC-1.0` headers are now present on `100%` of confirmed original Python files across `tools/` (`58/58` `.py`), `analysis/` (`37/37` `.py`), and `tests/` (`46/46` `.py`; `141/141` total). All `50` FAP C/H files remain untagged pending Gate G1 resolution.
 
 ---
 
@@ -250,7 +250,7 @@ Per [docs/first_public_release.md](first_public_release.md) §3 RC7, clearance c
 | `host_tools_flipper_rpc` (dynamic AST zone for `tools/` & `analysis/`) | 0 | 0 | 0 | 0 | No (host only) | **Gate G5 (`CLEAR`):** `0/95` in-process `flipper.*` imports in `tools/` & `analysis/`; `tools/write_router_speed_test_config.py` legacy uFBT `sys.path.insert` removed. |
 | `host_tools_general` (`tools/`) | 68 | 67 | 58 | 9 (`.ps1` only; `0` `.py` missing) | No (host only) | Original host tools (`LicenseRef-MITNC-1.0`); `58/58` `.py` SPDX complete (`0` malformed); stdlib + optional permissive PyPI libs + unbundled external CLIs (`esptool`, `ufbt`, uFBT `storage.py`). |
 | `analysis_scripts` (`analysis/`) | 39 | 38 | 37 | 1 (`.ps1` only; `0` `.py` missing) | No (host only) | Original analysis/DSP/reporting scripts (`LicenseRef-MITNC-1.0`); `37/37` `.py` SPDX complete (`0` malformed); optional `pyshark`/`tshark`, `cryptography`, `passlib`, `pycryptodome` unbundled. |
-| `unit_tests` (`tests/`) | 54 | 46 | 45 | 1 (`test_fap_release_admission.py` untouched) | No (dev/CI) | Original stdlib unit tests and synthetic fixtures (`LicenseRef-MITNC-1.0`); `45/46` `.py` SPDX complete (`0` malformed). |
+| `unit_tests` (`tests/`) | 54 | 46 | 46 | 0 | No (dev/CI) | Original stdlib unit tests and synthetic fixtures (`LicenseRef-MITNC-1.0`); `46/46` `.py` SPDX complete (`0` malformed). |
 | `docs_and_sbom` (`docs/`) | 40 | 0 | 0 | 0 | No (SBOM bundled) | Original documentation, 7 sanitized 128×64 Flipper UI screenshots, and SPDX 2.3 SBOM. |
 | `examples_sanitized` (`examples/`) | 8 | 0 | 0 | 0 | Example ZIP | Original sanitized RC1 sample session (`LicenseRef-MITNC-1.0`). |
 | `experiments_evidence` (`experiments/`) | 457 | 0 | 0 | 0 | No (raw gitignored) | Original sanitized experiment reports, manifests, and SVGs (`LicenseRef-MITNC-1.0`). |
@@ -259,7 +259,7 @@ Per [docs/first_public_release.md](first_public_release.md) §3 RC7, clearance c
 | `ci_and_agent_config` (`.github/` and `.agents/skills/`) | 6 | 0 | 0 | 0 | No | Original CI workflow and shared contributor skill docs (`LicenseRef-MITNC-1.0`). |
 | `root_repo_files` (13 root files) | 13 | 0 | 0 | 0 | `LICENSE`/`THIRD_PARTY_NOTICES.md` | Original governance, license, notices, and READMEs. |
 | `vendor_gitlinks` + `vendor_readme` (`vendor/`) | 10 (`9` gitlinks + `README.md`) | 0 | 0 | 0 | No (all 9 uninitialized) | All 9 gitlink pins & upstream licenses verified in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) §6. |
-| **Total Tracked Source Tree** | **899** | **243** | **174** | **69 missing, 0 malformed** | — | **100% Inventoried (`0` uninventoried); Gate G5 = `CLEAR`; RC7 = `NO-GO` pending owner Scope A / Scope B approval** |
+| **Total Tracked Source Tree** | **899** | **243** | **175** | **68 missing, 0 malformed** | — | **100% Inventoried (`0` uninventoried); Gate G5 = `CLEAR`; RC7 = `NO-GO` pending owner Scope A / Scope B approval** |
 
 ---
 
@@ -271,7 +271,7 @@ Review the **"Proposed Minimum Public Release Scope for Owner Approval"** table 
 - [ ] **Gate G1 (`firmware/flipper_app/` & `flippergotchi.fap`):** Establish existing MITNC-compatible rights basis (Scope A), or withhold both `firmware/flipper_app/` source and `.fap` in the local private archive (Scope B).
 - [ ] **Gate G2 (`unified/components/sdr_rx/*` incl. tracked `sdr_tx.c` & `k_tx_ladder[7]`) + Historical S2 `sdr_bridge` Overlay:** Establish existing MITNC-compatible rights basis (Scope A), or withhold both `components/sdr_rx/*` and `firmware/esp32_firmware/sdr_bridge/*` in the local private archive (Scope B). Keep gitignored MIT `firmware/esp32_firmware/ESP32Marauder/` excluded from RC1 binaries (`0` tracked files).
 - [x] **Gate G3 (`Mbed TLS 4.1.1` & `TF-PSA-Crypto 1.1.1`):** `Apache-2.0` formally elected in [docs/sbom_rc1.spdx.json](sbom_rc1.spdx.json) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
-- [ ] **Gate G4 (File-Level SPDX Hygiene — Original Python Complete; FAP Tracks G1):** `SPDX-License-Identifier: LicenseRef-MITNC-1.0` applied to `58/58` `.py` in `tools/`, `37/37` `.py` in `analysis/`, and `45/46` `.py` in `tests/` (`0` malformed, `0` unexpected); `50` FAP C/H files stay untagged until Gate G1 clears (or withheld under Scope B).
+- [ ] **Gate G4 (File-Level SPDX Hygiene — Original Python Complete; FAP Tracks G1):** `SPDX-License-Identifier: LicenseRef-MITNC-1.0` applied to `141/141` (`100%`) tracked original `.py` files (`58/58` in `tools/`, `37/37` in `analysis/`, `46/46` in `tests/`; `0` malformed, `0` unexpected); `50` FAP C/H files stay untagged until Gate G1 clears (or withheld under Scope B).
 - [x] **Gate G5 (Host Python Flipper RPC Decoupling):** `python tools/check_source_provenance.py --fail-on-g5-advisory` reports `gate_g5_status: CLEAR` (`0/95` in-process `flipper.*` imports in `tools/` & `analysis/`); unused legacy uFBT `sys.path.insert` removed from `tools/write_router_speed_test_config.py`.
 - [x] **Optional `vendor/` Gitlinks:** All `9` optional peer gitlinks remain unchanged and uninitialized in clean CI ([vendor/README.md](../vendor/README.md)).
 - [ ] **Post-Approval Verification:** Update [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), [docs/first_public_release.md](first_public_release.md), and `tools/generate_release_sbom.py` for the approved scope; regenerate and validate [docs/sbom_rc1.spdx.json](sbom_rc1.spdx.json); verify `python tools/check_source_provenance.py --fail-on-open-gates --fail-on-g5-advisory` exits `0` on the final public tree; rebuild and requalify any changed binaries on clean CI.

@@ -84,8 +84,7 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         self.assertFalse(report["flipper_app_license_present"])
         self.assertEqual(report["sdr_rx_files_count"], 6)
 
-        # Gate G4 original Python SPDX coverage: 100% in tools/ & analysis/, and all
-        # non-FAP-scope-gate tests/ Python files (tests/test_fap_release_admission.py optional).
+        # Gate G4 original Python SPDX coverage: 100% across tools/, analysis/, and tests/.
         py_summary = report["python_spdx_summary"]
         py_dirs = py_summary["directories"]
         self.assertEqual(py_dirs["tools"]["missing"], 0, f"tools missing: {py_dirs['tools']['missing_files']}")
@@ -102,13 +101,18 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         self.assertEqual(py_dirs["analysis"]["valid"], py_dirs["analysis"]["total"])
         self.assertGreaterEqual(py_dirs["analysis"]["total"], 37)
 
-        self.assertEqual(py_dirs["tests"]["malformed"], 0)
-        self.assertLessEqual(
-            set(py_dirs["tests"]["missing_files"]),
-            {"tests/test_fap_release_admission.py"},
+        self.assertEqual(
+            py_dirs["tests"]["missing"],
+            0,
+            f"tests missing: {py_dirs['tests']['missing_files']}",
         )
-        self.assertGreaterEqual(py_dirs["tests"]["valid"], 45)
+        self.assertEqual(py_dirs["tests"]["malformed"], 0)
+        self.assertEqual(py_dirs["tests"]["valid"], py_dirs["tests"]["total"])
+        self.assertGreaterEqual(py_dirs["tests"]["total"], 46)
+        self.assertEqual(py_summary["missing_py_files"], 0)
         self.assertEqual(py_summary["malformed_py_files"], 0)
+        self.assertEqual(py_summary["valid_py_files"], py_summary["total_py_files"])
+        self.assertGreaterEqual(py_summary["total_py_files"], 141)
 
         # RC7 must honestly stay NO-GO until owner resolves G1/G2/G4 clearance.
         self.assertEqual(report["rc7_status"], "NO-GO")
@@ -163,6 +167,8 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         self.assertEqual(payload["gate_g5_status"], "CLEAR")
         self.assertEqual(payload["python_spdx_summary"]["directories"]["tools"]["missing"], 0)
         self.assertEqual(payload["python_spdx_summary"]["directories"]["analysis"]["missing"], 0)
+        self.assertEqual(payload["python_spdx_summary"]["directories"]["tests"]["missing"], 0)
+        self.assertEqual(payload["python_spdx_summary"]["missing_py_files"], 0)
 
     def test_write_router_speed_test_config_cleaned_and_cli_works(self):
         script = ROOT / "tools" / "write_router_speed_test_config.py"

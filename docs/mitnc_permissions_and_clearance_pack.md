@@ -26,7 +26,7 @@ Hardware facts and copyright-protected expression are distinct, but where existi
 ## 3. Gates G3, G4, and G5
 
 - **G3 (`READY`):** `Apache-2.0` is formally elected for dual-licensed `Mbed TLS 4.1.1` and `TF-PSA-Crypto 1.1.1` inside ESP-IDF `v6.1.1` (recorded in [sbom_rc1.spdx.json](sbom_rc1.spdx.json) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)).
-- **G4 (`OPEN`, tracks G1 for FAP; original Python headers completed):** verified `SPDX-License-Identifier: LicenseRef-MITNC-1.0` headers are present on `100%` of tracked original Python scripts in `tools/` (`58/58` `.py`) and `analysis/` (`37/37` `.py`), and on all verified original Python tests in `tests/` (`45/46` `.py`; `tests/test_fap_release_admission.py` stays separate pending release-admission checks), with `0` malformed and `0` unexpected SPDX tags. All `50` C/H files under `firmware/flipper_app/` remain untagged until Gate G1 is resolved.
+- **G4 (`OPEN`, tracks G1 for FAP; original Python headers completed):** verified `SPDX-License-Identifier: LicenseRef-MITNC-1.0` headers are present on `100%` of tracked original Python scripts across `tools/` (`58/58` `.py`), `analysis/` (`37/37` `.py`), and `tests/` (`46/46` `.py`; `141/141` total), with `0` malformed and `0` unexpected SPDX tags. All `50` C/H files under `firmware/flipper_app/` remain untagged until Gate G1 is resolved.
 - **G5 (`CLEAR`):** `0` in-process `flipper.*` imports across all `95` scanned Python files in `tools/` and `analysis/` (continuously AST-enforced by `python tools/check_source_provenance.py --fail-on-g5-advisory`). The unused legacy uFBT `sys.path.insert` in `tools/write_router_speed_test_config.py` has been removed. External GPL CLI tools (`esptool`, `ufbt`, `tshark`, uFBT `storage.py`) remain strictly unbundled subprocesses.
 
 ## 4. Optional Vendor References
@@ -51,6 +51,6 @@ Because G1 and G2 remain open under MITNC retention without outbound permission 
 | **Historical S2 `sdr_bridge` overlay (`flipper_bridge.h`, `apply_overlay.py`)** | `ADVISORY` | Excluded from RC1 binaries; withhold in private archive under Scope B or retain GPL-3.0 notice for any combined S2 build |
 | **Historical S2 Marauder fork (`ESP32Marauder/`, MIT `fe356c4`)** | `CLEAR (gitignored)` | Keep gitignored (`0` tracked files), excluded from S3 RC1 binaries, with MIT attribution preserved |
 | **G3 — Mbed TLS / TF-PSA-Crypto dual license** | `READY` | `Apache-2.0` election retained in notices and SBOM |
-| **G4 — File-level SPDX notices** | `OPEN (tracks G1 for FAP)` | Original Python SPDX completed (`tools/` `58/58`, `analysis/` `37/37`, `tests/` `45/46`; `0` malformed/unexpected); `50` FAP C/H files stay untagged until G1 resolves |
+| **G4 — File-level SPDX notices** | `OPEN (tracks G1 for FAP)` | Original Python SPDX completed (`141/141` = `100%`: `tools/` `58/58`, `analysis/` `37/37`, `tests/` `46/46`; `0` malformed/unexpected); `50` FAP C/H files stay untagged until G1 resolves |
 | **G5 — Host Python Flipper RPC decoupling** | `CLEAR` | `0/95` in-process `flipper.*` imports in `tools/` & `analysis/`; legacy uFBT `sys.path.insert` removed |
 | **RC7 Overall** | **`NO-GO`** | Remains `NO-GO` and repository remains private until final public scope, history, and assets are cleared and approved by the owner |
