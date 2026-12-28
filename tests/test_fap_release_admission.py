@@ -39,20 +39,69 @@ EXCLUDED_RELEASE_ACTIONS = (
     "FlipperGotchiActionKindEapolCaptureManual",
     "FlipperGotchiActionKindProtocolLabAgent",
     "FlipperGotchiActionKindSdrTxTrial",
+    "FlipperGotchiActionKindWifiLabSoftAp",
+    "FlipperGotchiActionKindBleLabGattClient",
+    "FlipperGotchiActionKindEspNowPeer",
 )
 
-STANDARD_LAB_ACTIONS = (
+DEFERRED_LAB_ACTIONS = (
+    "FlipperGotchiActionKindWifiLabSoftAp",
+    "FlipperGotchiActionKindBleLabGattClient",
+    "FlipperGotchiActionKindEspNowPeer",
+)
+
+QUALIFIED_STANDARD_LAB_ACTIONS = (
     "FlipperGotchiActionKindLabTxStatus",
     "FlipperGotchiActionKindLabTxArm",
     "FlipperGotchiActionKindLabTxDisarm",
     "FlipperGotchiActionKindActiveScan",
     "FlipperGotchiActionKindDirectedActiveScan",
     "FlipperGotchiActionKindWifiLabSta",
-    "FlipperGotchiActionKindWifiLabSoftAp",
     "FlipperGotchiActionKindBleLabAdv",
     "FlipperGotchiActionKindBleLabGattServer",
-    "FlipperGotchiActionKindBleLabGattClient",
-    "FlipperGotchiActionKindEspNowPeer",
+)
+
+QUALIFIED_PUBLIC_RELEASE_SHORT_NAMES = frozenset(
+    {
+        # Passive core (28)
+        "Auto",
+        "Bench",
+        "Walk",
+        "StressSink",
+        "SDRSpec",
+        "SDRPwr",
+        "SDRIQ",
+        "BLEObs",
+        "LTEScan",
+        "NRScan",
+        "R9Sched",
+        "APScan",
+        "Beacon",
+        "Packet",
+        "TrackAP",
+        "TgtBeacon",
+        "CSIPSum",
+        "CSIPRaw",
+        "CSIRSum",
+        "CSIRRaw",
+        "RLink",
+        "RSpeed",
+        "OLink",
+        "ESPBoot",
+        "ESPPwr",
+        "Profiles",
+        "Logs",
+        "Help",
+        # Hardware-qualified low-power standard lab comms (8)
+        "LabStat",
+        "LabArm",
+        "LabDisarm",
+        "ActScan",
+        "DirScan",
+        "LabSTA",
+        "BLEAdv",
+        "GattSrv",
+    }
 )
 
 
@@ -182,9 +231,29 @@ class TestActionRegistryAdmission(unittest.TestCase):
                 f"{excluded} should remain available in dev profile registry",
             )
 
-        # Verify no intrusive strings survive preprocessing in release profile.
+        # Verify exact qualified public-alpha action set (36 actions, zero unlisted/deferred).
+        rel_short_names = {
+            fields["short_name"].strip('"') for fields in rel_entries.values()
+        }
+        self.assertEqual(rel_short_names, QUALIFIED_PUBLIC_RELEASE_SHORT_NAMES)
+
+        # Verify no intrusive, SDR-TX, or deferred lab strings survive preprocessing in release.
         rel_pp = _strip_c_comments(_eval_release_pp(reg_src, public_release=True))
-        for forbidden in ("Active Deauth", "EAPOL Capture", "Protocol Lab Agent", "SDR TX Trial"):
+        for forbidden in (
+            "Active Deauth",
+            "EAPOL Capture",
+            "Protocol Lab Agent",
+            "SDR TX Trial",
+            "SoftAP Lab",
+            '"LabAP"',
+            "BLE GATT Client",
+            '"GattCli"',
+            "ESP-NOW Peer",
+            '"LabESPNow"',
+            "UWIFI_AP",
+            "UBLE_GATT_CLI",
+            "UESPNOW",
+        ):
             self.assertNotIn(forbidden, rel_pp)
 
     def test_release_zero_tx_auto_eligible_invariant(self) -> None:
@@ -205,7 +274,7 @@ class TestActionRegistryAdmission(unittest.TestCase):
         for non_auto in (
             "FlipperGotchiActionKindRouterLinkCheck",
             "FlipperGotchiActionKindRouterCsiSummary",
-            *STANDARD_LAB_ACTIONS,
+            *QUALIFIED_STANDARD_LAB_ACTIONS,
         ):
             self.assertIn(non_auto, rel_entries)
             self.assertEqual(
@@ -225,13 +294,10 @@ class TestActionRegistryAdmission(unittest.TestCase):
     def test_standard_lab_actions_registered_with_capability_guards(self) -> None:
         reg_src = _read("services/action_registry.c")
         rel_entries = _parse_registry_descriptors(reg_src, public_release=True)
+        dev_entries = _parse_registry_descriptors(reg_src, public_release=False)
 
-        expected_caps = {
+        qualified_caps = {
             "FlipperGotchiActionKindWifiLabSta": ("FlipperGotchiActionCapLabTx",),
-            "FlipperGotchiActionKindWifiLabSoftAp": (
-                "FlipperGotchiActionCapLabTx",
-                "FlipperGotchiActionCapWifiSoftAp",
-            ),
             "FlipperGotchiActionKindBleLabAdv": (
                 "FlipperGotchiActionCapBle",
                 "FlipperGotchiActionCapLabTx",
@@ -240,6 +306,20 @@ class TestActionRegistryAdmission(unittest.TestCase):
                 "FlipperGotchiActionCapBle",
                 "FlipperGotchiActionCapLabTx",
                 "FlipperGotchiActionCapBleGatt",
+            ),
+        }
+        for kind, caps in qualified_caps.items():
+            self.assertIn(kind, rel_entries)
+            self.assertEqual(rel_entries[kind].get("manual_allowed"), "true")
+            self.assertEqual(rel_entries[kind].get("auto_eligible"), "false")
+            cap_expr = rel_entries[kind].get("capability_flags", "")
+            for cap in caps:
+                self.assertIn(cap, cap_expr, f"{kind} missing required cap flag {cap}")
+
+        deferred_caps = {
+            "FlipperGotchiActionKindWifiLabSoftAp": (
+                "FlipperGotchiActionCapLabTx",
+                "FlipperGotchiActionCapWifiSoftAp",
             ),
             "FlipperGotchiActionKindBleLabGattClient": (
                 "FlipperGotchiActionCapBle",
@@ -251,13 +331,14 @@ class TestActionRegistryAdmission(unittest.TestCase):
                 "FlipperGotchiActionCapEspNow",
             ),
         }
-        for kind, caps in expected_caps.items():
-            self.assertIn(kind, rel_entries)
-            self.assertEqual(rel_entries[kind].get("manual_allowed"), "true")
-            self.assertEqual(rel_entries[kind].get("auto_eligible"), "false")
-            cap_expr = rel_entries[kind].get("capability_flags", "")
+        for kind, caps in deferred_caps.items():
+            self.assertNotIn(kind, rel_entries, f"Deferred {kind} must be excluded from public_release")
+            self.assertIn(kind, dev_entries, f"Deferred {kind} must remain registered in dev")
+            self.assertEqual(dev_entries[kind].get("manual_allowed"), "true")
+            self.assertEqual(dev_entries[kind].get("auto_eligible"), "false")
+            cap_expr = dev_entries[kind].get("capability_flags", "")
             for cap in caps:
-                self.assertIn(cap, cap_expr, f"{kind} missing required cap flag {cap}")
+                self.assertIn(cap, cap_expr, f"{kind} missing required cap flag {cap} in dev")
 
 
 class TestAutoPolicyAndDispatchGuards(unittest.TestCase):
@@ -278,29 +359,57 @@ class TestAutoPolicyAndDispatchGuards(unittest.TestCase):
         self.assertIn('"excluded in public release"', trials_rel)
 
     def test_app_shell_enforces_release_admission_in_menus_cli_dispatch_and_uart(self) -> None:
-        app_rel = _strip_c_comments(_eval_release_pp(_read("flippergotchi.c"), True))
+        app_src = _read("flippergotchi.c")
+        app_rel = _strip_c_comments(_eval_release_pp(app_src, True))
+        app_dev = _strip_c_comments(_eval_release_pp(app_src, False))
 
-        # 1. Excluded outer modes and legacy workers absent in release build.
-        self.assertNotIn("FlipperGotchiOuterModeProtocolLab", app_rel)
-        self.assertNotIn("FlipperGotchiOuterModeActive", app_rel)
-        self.assertNotIn("flippergotchi_active_trial_worker", app_rel)
-        self.assertNotIn("flippergotchi_eapol_manual_worker", app_rel)
-        self.assertNotIn("flippergotchi_eapol_deauth_worker", app_rel)
-        self.assertNotIn("flippergotchi_protocol_lab_worker", app_rel)
-        self.assertNotIn("FlipperGotchiActionKindSdrTxTrial", app_rel)
+        # 1. Excluded outer modes, legacy workers, and deferred lab actions absent in release.
+        for forbidden_sym in (
+            "FlipperGotchiOuterModeProtocolLab",
+            "FlipperGotchiOuterModeActive",
+            "flippergotchi_active_trial_worker",
+            "flippergotchi_eapol_manual_worker",
+            "flippergotchi_eapol_deauth_worker",
+            "flippergotchi_protocol_lab_worker",
+            "FlipperGotchiActionKindSdrTxTrial",
+            "FlipperGotchiActionKindWifiLabSoftAp",
+            "FlipperGotchiActionKindBleLabGattClient",
+            "FlipperGotchiActionKindEspNowPeer",
+        ):
+            self.assertNotIn(forbidden_sym, app_rel)
 
-        # 2. Standard lab outer modes present in release.
+        # Deferred lab actions remain wired in dev menus & worker dispatch.
+        for dev_sym in DEFERRED_LAB_ACTIONS:
+            self.assertIn(dev_sym, app_dev)
+
+        # Deferred UI labels & parameter editor titles are absent in public_release.
+        for forbidden_ui in (
+            "WiFi/BLE/ESP-NOW",
+            "BLE Peer MAC",
+            "ESP-NOW Peer MAC",
+            "ESP-NOW Key (RAM)",
+            "Enable ESP-NOW in params",
+            "SoftAP: ",
+            "GATT Cli: ",
+            "ESP-NOW: ",
+        ):
+            self.assertNotIn(forbidden_ui, app_rel)
+
+        # 2. Qualified standard lab outer modes and actions present in release.
         for mode in (
             "FlipperGotchiOuterModeLabTx",
             "FlipperGotchiOuterModeWifiLab",
             "FlipperGotchiOuterModeBleLab",
         ):
             self.assertIn(mode, app_rel)
+        for qual_action in QUALIFIED_STANDARD_LAB_ACTIONS:
+            self.assertIn(qual_action, app_rel)
 
         # 3. Entry-point admission checks in token parser, launch config, start_run, worker, UART TX.
         self.assertIn("if(!flippergotchi_action_is_admitted(kind)) continue;", app_rel)
         self.assertIn("if(config.rejected_action)", app_rel)
         self.assertIn("config.autostart = false;", app_rel)
+        self.assertIn("launch: rejected non-admitted action in %s profile", app_rel)
         self.assertIn("if(!flippergotchi_action_is_admitted(action))", app_rel)
         self.assertIn("if(!flippergotchi_action_is_admitted(selected_action))", app_rel)
         self.assertIn("if(line && !flippergotchi_lab_command_is_admitted(line))", app_rel)
@@ -329,8 +438,9 @@ class TestLabRadioContractAndPrivacy(unittest.TestCase):
         self.assertIn('"Power policy out of cap"', lab_c)
         self.assertIn("state->lab_tx = (!rx_only) && lab_tx;", cap_c)
 
-        # UART command blocklist in release profile.
+        # UART command blocklist in release profile (legacy intrusive, SDR TX, and deferred lab ops).
         rel_lab = _strip_c_comments(_eval_release_pp(lab_c, True))
+        dev_lab = _strip_c_comments(_eval_release_pp(lab_c, False))
         for blocked_cmd in (
             '"attack"',
             '"sniffpmkid"',
@@ -338,11 +448,37 @@ class TestLabRadioContractAndPrivacy(unittest.TestCase):
             '"evilportal"',
             '"rickroll"',
             '"USDR_TX"',
+            '"UWIFI_AP"',
+            '"UBLE_GATT_CLI"',
+            '"UESPNOW"',
             '"auto=1"',
             '"scope=sdr_tx"',
             '"scope=all"',
+            '"scope=wifi_ap"',
+            '"scope=espnow"',
         ):
             self.assertIn(blocked_cmd, rel_lab)
+
+        # Deferred standalone scopes removed from public_release LabArm selector, retained in dev.
+        sel_rel = re.search(
+            r"lab_selectable_scopes\[\]\s*=\s*\{([^}]+)\}", rel_lab, flags=re.DOTALL
+        )
+        sel_dev = re.search(
+            r"lab_selectable_scopes\[\]\s*=\s*\{([^}]+)\}", dev_lab, flags=re.DOTALL
+        )
+        self.assertIsNotNone(sel_rel)
+        self.assertIsNotNone(sel_dev)
+        assert sel_rel is not None and sel_dev is not None
+        self.assertNotIn("FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP", sel_rel.group(1))
+        self.assertNotIn("FLIPPERGOTCHI_LAB_SCOPE_ESPNOW", sel_rel.group(1))
+        self.assertIn("FLIPPERGOTCHI_LAB_SCOPE_STD_ALL", sel_rel.group(1))
+        self.assertIn("FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP", sel_dev.group(1))
+        self.assertIn("FLIPPERGOTCHI_LAB_SCOPE_ESPNOW", sel_dev.group(1))
+
+        # Deferred command builders compiled fail-closed in public_release (no format templates).
+        for deferred_fmt in ("UWIFI_AP ssid=%s", "UBLE_GATT_CLI addr=%s", "UESPNOW ch=%u"):
+            self.assertNotIn(deferred_fmt, rel_lab)
+            self.assertIn(deferred_fmt, dev_lab)
 
         # Secret redaction covers all RC1-1 secret keys.
         for key in ('"pass="', '"key="', '"pmk="', '"lmk="', '"passkey="', '"-p="'):
@@ -468,6 +604,9 @@ class TestHostCBehavioralAdmission(unittest.TestCase):
                             FlipperGotchiActionKindEapolCaptureManual,
                             FlipperGotchiActionKindProtocolLabAgent,
                             FlipperGotchiActionKindSdrTxTrial,
+                            FlipperGotchiActionKindWifiLabSoftAp,
+                            FlipperGotchiActionKindBleLabGattClient,
+                            FlipperGotchiActionKindEspNowPeer,
                         }};
                         for(size_t i = 0; i < COUNT_OF(excluded); i++) {{
                             assert(flippergotchi_action_is_excluded_in_release(excluded[i]));
@@ -524,18 +663,44 @@ class TestHostCBehavioralAdmission(unittest.TestCase):
                             }}
                         }}
 
-                        /* 4. UART command admission & secret redaction. */
+                        /* 4. UART command admission, builders, scopes & secret redaction. */
+                        char cmd_buf[192];
                         if(is_rel) {{
+                            assert(flippergotchi_lab_selectable_scope_count() == 5U);
+                            for(size_t i = 0; i < flippergotchi_lab_selectable_scope_count(); i++) {{
+                                uint32_t m = flippergotchi_lab_selectable_scope_mask(i);
+                                assert(m != FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP);
+                                assert(m != FLIPPERGOTCHI_LAB_SCOPE_ESPNOW);
+                            }}
                             assert(!flippergotchi_lab_command_is_admitted("attack -t deauth"));
                             assert(!flippergotchi_lab_command_is_admitted("sniffpmkid -serial"));
                             assert(!flippergotchi_lab_command_is_admitted("fgsdr tx 2437 cw 0 20"));
                             assert(!flippergotchi_lab_command_is_admitted("USDR_TX freq=2437"));
+                            assert(!flippergotchi_lab_command_is_admitted("UWIFI_AP ssid=Lab pass=12345678 ch=11 ms=2000"));
+                            assert(!flippergotchi_lab_command_is_admitted("UBLE_GATT_CLI addr=02:00:00:00:00:01 ms=5000"));
+                            assert(!flippergotchi_lab_command_is_admitted("UESPNOW ch=11 count=3 peer=02:00:00:00:00:01 key=12345678 ms=4000"));
                             assert(!flippergotchi_lab_command_is_admitted("UTX_ARM confirm=1 scope=sdr_tx ms=5000"));
                             assert(!flippergotchi_lab_command_is_admitted("UTX_ARM confirm=1 scope=all ms=5000"));
+                            assert(!flippergotchi_lab_command_is_admitted("UTX_ARM confirm=1 scope=wifi_ap ms=5000"));
+                            assert(!flippergotchi_lab_command_is_admitted("UTX_ARM confirm=1 scope=espnow ms=5000"));
                             assert(!flippergotchi_lab_command_is_admitted("UTX_ARM confirm=1 auto=1"));
                             assert(!flippergotchi_lab_command_is_admitted("UTX_ARM scope=ble_gatt ms=5000"));
+                            assert(flippergotchi_lab_command_is_admitted("UTX_ARM confirm=1 scope=std_all ms=30000"));
                             assert(flippergotchi_lab_command_is_admitted("UTX_ARM confirm=1 scope=ble_gatt ms=5000"));
+                            assert(flippergotchi_lab_command_is_admitted("UWIFI_JOIN ssid=Lab pass=12345678 ms=5000"));
+                            assert(flippergotchi_lab_command_is_admitted("UBLE_ADV ms=3000"));
                             assert(flippergotchi_lab_command_is_admitted("UBLE_GATT_SRV ms=5000 auth=mitm"));
+                            assert(!flippergotchi_lab_build_arm_cmd(cmd_buf, sizeof(cmd_buf), FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP, 5000));
+                            assert(!flippergotchi_lab_build_arm_cmd(cmd_buf, sizeof(cmd_buf), FLIPPERGOTCHI_LAB_SCOPE_ESPNOW, 5000));
+                            assert(flippergotchi_lab_build_arm_cmd(cmd_buf, sizeof(cmd_buf), FLIPPERGOTCHI_LAB_SCOPE_STD_ALL, 30000));
+                            assert(!flippergotchi_lab_build_wifi_ap_cmd(cmd_buf, sizeof(cmd_buf), "LabAP", "12345678", 11, 5000, 3333));
+                            assert(!flippergotchi_lab_build_ble_gatt_cli_cmd(cmd_buf, sizeof(cmd_buf), "02:00:00:00:00:01", 0, 5000, "ping", true, "123456"));
+                            assert(!flippergotchi_lab_build_espnow_cmd(cmd_buf, sizeof(cmd_buf), 11, 3, false, "02:00:00:00:00:01", "12345678", 4000, "msg"));
+                        }} else {{
+                            assert(flippergotchi_lab_selectable_scope_count() == 7U);
+                            assert(flippergotchi_lab_build_wifi_ap_cmd(cmd_buf, sizeof(cmd_buf), "LabAP", "12345678", 11, 5000, 3333));
+                            assert(flippergotchi_lab_build_ble_gatt_cli_cmd(cmd_buf, sizeof(cmd_buf), "02:00:00:00:00:01", 0, 5000, "ping", true, "123456"));
+                            assert(flippergotchi_lab_build_espnow_cmd(cmd_buf, sizeof(cmd_buf), 11, 3, false, "02:00:00:00:00:01", "12345678", 4000, "msg"));
                         }}
 
                         char redacted[256];
@@ -594,18 +759,51 @@ class TestHostCBehavioralAdmission(unittest.TestCase):
                         if(is_rel) {{
                             assert(!flippergotchi_lab_check_backend_admission(
                                 FlipperGotchiActionKindLabTxArm, &caps, &lab, FLIPPERGOTCHI_LAB_SCOPE_SDR_TX, reason, sizeof(reason)));
+                            assert(!flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindLabTxArm, &caps, &lab, FLIPPERGOTCHI_LAB_SCOPE_WIFI_AP, reason, sizeof(reason)));
+                            assert(!flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindLabTxArm, &caps, &lab, FLIPPERGOTCHI_LAB_SCOPE_ESPNOW, reason, sizeof(reason)));
                         }}
                         assert(!flippergotchi_lab_check_backend_admission(
                             FlipperGotchiActionKindBleLabGattServer, &caps, &lab, 0, reason, sizeof(reason)));
 
-                        /* 5d. Armed with wrong scope (wifi_ap) -> allow SoftAP, deny GATT. */
+                        /* 5d. Armed with wrong scope (wifi_ap) -> deny GATT; SoftAP denied in release, allowed in dev. */
                         assert(flippergotchi_lab_parse_line(
                             "UTX_STATUS build_enabled=1 sdr_tx_enabled=0 gatt_enabled=1 armed=1 auto_arm=0 scope=wifi_ap scope_mask=0x20 remaining_ms=15000 rf_owner=IDLE reason=armed",
                             &lab, &caps));
-                        assert(flippergotchi_lab_check_backend_admission(
-                            FlipperGotchiActionKindWifiLabSoftAp, &caps, &lab, 0, reason, sizeof(reason)));
+                        if(is_rel) {{
+                            assert(!flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindWifiLabSoftAp, &caps, &lab, 0, reason, sizeof(reason)));
+                        }} else {{
+                            assert(flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindWifiLabSoftAp, &caps, &lab, 0, reason, sizeof(reason)));
+                        }}
                         assert(!flippergotchi_lab_check_backend_admission(
                             FlipperGotchiActionKindBleLabGattServer, &caps, &lab, 0, reason, sizeof(reason)));
+
+                        /* 5d2. Armed with std_all -> qualified STA/GattSrv admitted; deferred SoftAP/GattCli/ESPNow denied in release. */
+                        assert(flippergotchi_lab_parse_line(
+                            "UTX_STATUS build_enabled=1 sdr_tx_enabled=0 gatt_enabled=1 armed=1 auto_arm=0 scope=std_all scope_mask=0x77 remaining_ms=15000 rf_owner=IDLE reason=armed",
+                            &lab, &caps));
+                        assert(flippergotchi_lab_check_backend_admission(
+                            FlipperGotchiActionKindWifiLabSta, &caps, &lab, 0, reason, sizeof(reason)));
+                        assert(flippergotchi_lab_check_backend_admission(
+                            FlipperGotchiActionKindBleLabGattServer, &caps, &lab, 0, reason, sizeof(reason)));
+                        if(is_rel) {{
+                            assert(!flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindWifiLabSoftAp, &caps, &lab, 0, reason, sizeof(reason)));
+                            assert(!flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindBleLabGattClient, &caps, &lab, 0, reason, sizeof(reason)));
+                            assert(!flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindEspNowPeer, &caps, &lab, 0, reason, sizeof(reason)));
+                        }} else {{
+                            assert(flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindWifiLabSoftAp, &caps, &lab, 0, reason, sizeof(reason)));
+                            assert(flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindBleLabGattClient, &caps, &lab, 0, reason, sizeof(reason)));
+                            assert(flippergotchi_lab_check_backend_admission(
+                                FlipperGotchiActionKindEspNowPeer, &caps, &lab, 0, reason, sizeof(reason)));
+                        }}
 
                         /* 5e. Parse RC1-1 GATT PASSKEY & summary telemetry. */
                         assert(flippergotchi_lab_parse_line("UBLE_GATT_PASSKEY pin=482913", &lab, &caps));

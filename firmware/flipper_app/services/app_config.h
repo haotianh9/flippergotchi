@@ -17,8 +17,9 @@
  * Build profile admission switch (RC1 / TX-A):
  *   FLIPPERGOTCHI_PUBLIC_RELEASE == 1 (DEFAULT, fail-closed):
  *     Strict public release profile. Excludes legacy intrusive / credential-oriented
- *     actions (deauth, EAPOL/PMKID capture, Protocol Lab) and experimental SDR TX
- *     (SDRTx) across registry, menus, CLI/launch args, UART dispatch, and auto_policy.
+ *     actions (deauth, EAPOL/PMKID capture, Protocol Lab), experimental SDR TX
+ *     (SDRTx), and deferred / unqualified lab actions (LabAP, GattCli, LabESPNow)
+ *     across registry, menus, CLI/launch args, UART dispatch, and auto_policy.
  *     Passive automation (Auto / Bench / Walk) is strictly zero-TX.
  *   FLIPPERGOTCHI_PUBLIC_RELEASE == 0 (or FLIPPERGOTCHI_PROFILE_DEV == 1):
  *     Internal dev/bench profile retaining legacy lab actions for regression tests.
