@@ -636,7 +636,9 @@ Randomising run order matters: time-of-day traffic drift will otherwise masquera
 Ground truth for "the complete map" does not exist from a single radio. Reference sets must be built from
 independent repeated observation, and their own misses acknowledged.
 
-### 9.3 First controlled A/B pilot (honest result: not yet a win)
+<a name="93-first-controlled-ab-pilot-honest-result-not-yet-a-win"></a>
+
+### 9.3 First controlled A/B pilot results
 
 Two same-location runs at the same ~110 s budget, launched back-to-back on COM5:
 

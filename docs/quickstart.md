@@ -136,7 +136,7 @@ Before flashing **anything**:
 
 ### Path A — Blank-Board First Install (Direct USB)
 
-> **Verification Status:** Exact offsets, partition table, image headers (`esptool image-info` / `gen_esp32part.py`), checksum commands, FAP ELF metadata, and standalone example reproduction passed an isolated clean-host rehearsal ([RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md)); **Direct USB install/recovery on the existing board remains a check if feasible; independent blank-board installation is unverified. No second board or destructive erase is required for the minimum alpha.**
+> **Installation tests:** The [RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md) verified the partition table, image headers, checksums, FAP metadata and example reproduction. Direct USB installation and recovery on the existing board are pending. Independent blank-board installation is unverified.
 
 Use Path A for a brand-new or factory-blank ESP32-S3 board.
 
@@ -328,6 +328,8 @@ In the `public_release` Flipper FAP (`FLIPPERGOTCHI_PUBLIC_RELEASE=1`), legacy i
 > - An active `WiFi Lab → WiFi Lab STA` (`LabSTA`) screenshot was **deliberately omitted for privacy** because the live capture displayed a private local test-profile SSID and was deleted without entering Git (the screenshot was excluded from the documentation).
 > - Dedicated sanitized captures of an active connected GATT/SoftAP exchange readout and the fail-closed `rx_only` / unknown-backend denial screen remain pending live capture.
 
+<a name="44-stop-and-verify-rf-shutdown"></a>
+
 ### 4.4 Stop and Verify Reported Idle/Disarmed State
 
 1. Press **OK** or **Back** on Flipper Zero while any action is running (sends `STOP` and restores idle state), or run **`Lab TX → Lab TX Disarm`** (`LabDisarm`), or send `STOP`, `stopscan`, `fgradio stop`, or `UTX_DISARM` on UART — verify the recorded cancellation and idle/disarmed result. This is runtime evidence, not an independent physical RF silence measurement.
@@ -390,6 +392,8 @@ python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.jso
 
 ---
 
+<a name="5-safety-profile-scope-and-honest-limitations"></a>
+
 ## 5. Safety and Profile Scope
 
 ### 5.1 Operating Contexts and Build Profiles
@@ -402,6 +406,8 @@ python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.jso
 | **`private_lab` (bench only)** | Bench development (`auto_tx=1`) | Bench only | Experimental contained DAC TX | **WARNING: NOT a public release — do NOT distribute or substitute** |
 
 > **Warning — Do Not Use Private Bench Images as Public Releases:** Never flash or redistribute a `private_lab` image, historical `unified-r*` image, or `dev` FAP as a public release. Always verify `profile`, `tx_flags`, and `SHA256SUMS.txt` against `manifest.json`.
+
+<a name="52-honest-current-limitations"></a>
 
 ### 5.2 Measurement and hardware limits
 

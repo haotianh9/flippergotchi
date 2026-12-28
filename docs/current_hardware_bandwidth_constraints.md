@@ -130,7 +130,6 @@ The app now applies these safeguards:
 
 This does not make the product path a full monitor-mode recorder.
 
-It makes the current lesson artifact path more honest and more survivable.
 
 ## First Post-Fix Smoke Result
 
@@ -384,7 +383,9 @@ Fail condition:
 - forced DFU recovery needed
 - raw artifact unreadable or missing despite capture start
 
-## Current Honest Boundary
+<a name="current-honest-boundary"></a>
+
+## Current transport limits
 
 As of this note:
 

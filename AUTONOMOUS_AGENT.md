@@ -98,7 +98,7 @@ every non-passive descriptor. A router session or an owned-deauth target becomin
 a walk cannot widen that action set.
 
 The milestone is complete when an operator can point one offline command at a selected bundle and
-get an honest review:
+review these results:
 
 - [x] run identity, manifest verification, and missing-artifact status;
 - [x] discoveries per minute, channel coverage, UART drops, incomplete records, and radio cleanup evidence;
@@ -158,5 +158,5 @@ frozen until the Radio Resource Kernel can enforce RF, memory, CPU, and timing c
 - [x] repo separated into `firmware/` · `tools/` · `analysis/`
 - [x] belief-driven selection + joint dwell implemented and hardware-verified
 - [ ] randomised multi-location A/B run (harness ready; see
-      `AUTONOMOUS_AGENT_OPTIMIZATION.md` §9.3 for the honest status)
+      `AUTONOMOUS_AGENT_OPTIMIZATION.md` §9.3 for the pilot results)
 - [x] git remote configured and pushed (`origin` → `haotianh9/flippergotchi`)

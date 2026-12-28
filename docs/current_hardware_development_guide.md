@@ -33,7 +33,7 @@ out of scope for the current-hardware completion line and belongs in `learning/s
 | --- | --- | --- |
 | S2 Marauder | Validated Wi-Fi baseline | Existing release workflow below; [dependency pin](../firmware/esp32_firmware/DEPENDENCIES.md) |
 | S2 ESP-SDR | Direct USB Phase 1 and Flipper UART Phase 2 passed | `tools/build_espsdr_s2.ps1`, `tools/build_espsdr_flipper.ps1`; [build notes](../experiments/sdr_integration/build_notes.md) |
-| S3 / Unified Radio OS | **Live deployed (`unified-r9-4` Lab, `a675c273...`, `866,272 B`, `auto_tx=1` + FAP `CE5FD66D...`, `141,816 B`, `R9Sched` + `SDRTx`, `manifest.json` `unified-r9-4`):** fresh-boot 10-min soak (`heap_int_min=59,960 B`, `+33,716 B` vs `r9-2`, `40 B` shy of `60,000 B`, `0 B` delta), `AUTO_ARM_PRESERVED: True`, concurrent S3→S2 `2472 MHz gain=4` CW (`+21/+51/+47` SPEC codes), honest *2.4 GHz ISM bench two-board RF loopback* (`8/8` CRC32; `lte_cell` `2/4` PSS, `0/4` `PCI=149`; `nr_ssb` `0/4`), **`N=5` R9 A/B (`15/15` OK, `EDF` `1.0` vs `RR` `6.0` misses `p=0.0625`, `UCB` `92.8%` med duty)**, **`r9` 14/14**, **`r7` 14/14**, **6/6 native actions (`session_590..595`)** | `tools/flash_s3_via_flipper.py`, `tools/run_r8_soak.py`, `tools/run_r9_ab_stats.py`, `tools/test_sdr_tx_trial.py`, `tools/test_ota_cell_loopback.py`, `tools/test_unified_r9.py`, [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [M22 report](../experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md) |
+| S3 / Unified Radio OS | **Live deployed (`unified-r9-4` Lab, `a675c273...`, `866,272 B`, `auto_tx=1` + FAP `CE5FD66D...`, `141,816 B`, `R9Sched` + `SDRTx`, `manifest.json` `unified-r9-4`):** fresh-boot 10-min soak (`heap_int_min=59,960 B`, `+33,716 B` vs `r9-2`, `40 B` shy of `60,000 B`, `0 B` delta), `AUTO_ARM_PRESERVED: True`, concurrent S3→S2 `2472 MHz gain=4` CW (`+21/+51/+47` SPEC codes), *2.4 GHz ISM bench two-board RF loopback* (`8/8` CRC32; `lte_cell` `2/4` PSS, `0/4` `PCI=149`; `nr_ssb` `0/4`), **`N=5` R9 A/B (`15/15` OK, `EDF` `1.0` vs `RR` `6.0` misses `p=0.0625`, `UCB` `92.8%` med duty)**, **`r9` 14/14**, **`r7` 14/14**, **6/6 native actions (`session_590..595`)** | `tools/flash_s3_via_flipper.py`, `tools/run_r8_soak.py`, `tools/run_r9_ab_stats.py`, `tools/test_sdr_tx_trial.py`, `tools/test_ota_cell_loopback.py`, `tools/test_unified_r9.py`, [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [M22 report](../experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md) |
 
 Before unified firmware acceptance, independently characterize both boards with direct USB and
 Flipper paths; see [RF0–RF6](sdr_lte_integration_plan.md#812-independent-rf-characterization-campaign-rf0rf6).
@@ -188,7 +188,7 @@ done when the normal `Flipper -> UART -> ESP32` path can retain it.
 `Lesson 20A` and `20B` are implemented and accepted once. The next value comes from repetition:
 
 - more `RSSI_LINK / ping / throughput / CSI` comparison runs
-- optional TCP only when it is stable enough to teach honestly
+- optional TCP tests after transport stability is verified
 
 ### P3: Keep The Operational UI Consistent
 
@@ -365,7 +365,7 @@ automatically unless `--allow-ch343` or `--dry-run` is passed).
    on the same open `COM6` (`COM5` is closed/reopened across Windows single↔dual CDC switches).
    Note: `power 5v 0/1` (`ESPPwr`) does **not** cleanly cold-reset S3 on the 4-wire harness due
    to UART TX back-powering/cap hold; use `watchdog-reset` above.
-3. **Untethered Flipper (`ESPBoot` → `ESP Flasher` → `ESPPwr` — experimental / honestly partial):**
+3. **Untethered Flipper (`ESPBoot` → `ESP Flasher` → `ESPPwr` — experimental / partial):**
    - Utility → **`ESPBoot`**: sends `UBOOTLOADER confirm=1` and keeps 5V OTG enabled on exit
      (`keep_otg_on_exit` captured before `flippergotchi_app_free()`).
    - Open `ESP Flasher` (`esp_flasher.fap` 0xchocolate): toggle `[ ] Select for S3, C3 or C6`

@@ -13,7 +13,7 @@ Verifies without hardware or private maintainer files that:
    produced by ``package_rc1_release.py`` (and execute cleanly under Windows
    PowerShell / pwsh when available, failing closed on corruption).
 4. Pinned Flipper target/SDK/API, runtime ``FW_VERSION`` / power defaults, Path C
-   ``--dry-run``, screenshot assets, and the honest blank-board boundary in
+   ``--dry-run``, screenshot assets, and the blank-board test status in
    ``docs/quickstart.md`` and the RC5 host rehearsal report remain consistent and
    free of private identifiers.
 
@@ -382,7 +382,7 @@ class TestRc5OnboardingRehearsal(unittest.TestCase):
         )
         self.assertIn("sdr_calibrated=0", self.qs_text)
 
-    def test_quickstart_screenshots_and_honest_blank_board_boundary(self) -> None:
+    def test_quickstart_screenshots_and_blank_board_status(self) -> None:
         imgs = re.findall(r"!\[[^\]]*\]\((assets/screenshots/[^)]+\.png)\)", self.qs_text)
         self.assertEqual(len(imgs), 7)
         for rel in imgs:
@@ -390,8 +390,8 @@ class TestRc5OnboardingRehearsal(unittest.TestCase):
             self.assertTrue(img_path.is_file(), f"missing screenshot {rel}")
             self.assertTrue(img_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
-        # Must preserve honest boundary that physical blank-second-board flashing is still pending.
-        self.assertIn("PENDING live hardware execution", self.qs_text)
+        # The user guide must report the outstanding physical installation test accurately.
+        self.assertIn("Independent blank-board installation is unverified.", self.qs_text)
         self.assertIn("rc5_onboarding_rehearsal_2026-12-28.md", self.qs_text)
 
     def test_rehearsal_report_completeness_and_zero_privacy_leaks(self) -> None:

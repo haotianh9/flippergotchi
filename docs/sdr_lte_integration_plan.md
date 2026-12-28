@@ -21,8 +21,7 @@ Next physical items: set `CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50` (IDF 6
 This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
 **physical-layer radio sensing platform**. ESP32-S2 is the validated reference board;
 ESP32-S3 is the primary integration target. It follows the same evidence discipline as the Walk Survey milestone:
-every phase has an acceptance gate, raw captures stay under ignored paths, and no
-claim is made before a retained run proves it.
+Each phase has acceptance tests. Store raw captures in ignored paths and retain evidence of the results.
 
 **Progression and scope (2026-12-23).** Preserve accepted standalone S2 and Flipper bridge results, then prove a single S3 runtime for ordinary Wi-Fi and RX-SDR before expanding services. The final laboratory image includes supported Wi-Fi/BLE, SDR and cellular research services, with authorized, low-power and contained transmission capability; field cellular operation remains receive-only. The first release now targets qualified standard Wi-Fi/BLE TX, not a passive-only product. No routine reboot, reflash, dual-image selection or operator-visible radio mode switch is a valid final architecture. The RF hardware remains shared, so the kernel must admit, queue or reject incompatible tasks. Sections 1–7 retain the initial phase record and constraints; §8 owns forward engineering decisions and R0–R10 gates.
 
@@ -279,7 +278,7 @@ The lab variant uses the same service interfaces and unified runtime as the fiel
 | LTE / NR broadcast RX | S2 decoder not validated | NoModem / nrwave upstream prototypes; local integration open |
 | LTE / NR lab UE | Not validated / not a target | Upstream prototypes with limited supported configurations; gated local acceptance pending |
 
-The experimental S3 implementation does not prove arbitrary waveform support, calibrated RF output, or S2 portability. Do not claim any new on-device transmit capability before hardware, isolation, authorization and acceptance evidence exists.
+Qualify each transmit service for its hardware, containment, authorized use and operating conditions before admitting it.
 
 ## 6. Overall acceptance metrics (targets, not results)
 
@@ -415,11 +414,11 @@ tools/ analysis/ tests/ experiments/ docs/  # existing owners and evidence
 | Service | Initial deliverable | Later qualification |
 | --- | --- | --- |
 | Wi-Fi | Public-IDF observation, statistics, CSI/RSSI and ordinary low-power owned-link communication against Marauder | Qualified SoftAP/local links and ESP-NOW optional; preserve old evidence and API compatibility |
-| BLE | S3 standard low-power broadcasting and prioritized GATT connection roles, as qualified | Additional supported BLE modes, coexistence, latency and resource accounting; no S2 BLE claim |
+| BLE | S3 standard low-power broadcasting and prioritized GATT connection roles, as qualified | Additional supported BLE modes, coexistence, latency and resource accounting (S3) |
 | SDR RX | existing spectrum, power, bounded IQ; then waterfall/sweep/quality metrics | shared observations, gap-aware capture, calibrated measurements |
 | SDR lab | Preserve M21 experimental evidence, simulation and approved reference-signal research | Contained, independently power/spectrum-verified measurements only; no unrestricted public waveform interface or arbitrary RF replay |
 | LTE UE | offline PSS/SSS, PBCH/MIB/SIB and recorded/synthetic broadcast validation | contained authorized NoModem-compatible terminal communication, then broader supported bandwidth and endurance; no public network attach |
-| 5G NR UE | offline nrwave, FFI proof, supported broadcast acquisition/decoding | contained authorized prototype link/data and later mobility validation; no production-security or conformance claim |
+| 5G NR UE | offline nrwave, FFI proof, supported broadcast acquisition/decoding | contained authorized prototype link/data and later mobility validation |
 | Navigation / digital voice | architecture/algorithm study | independent appropriate front ends (GNSS; narrowband FM/M17), later decision |
 | External lab/reference | independent Wi-Fi source, qualified receive instrument and approved test system | ChipCell interop research only after compatible interfaces are independently established |
 
@@ -466,10 +465,10 @@ Targets below are proposed engineering gates, not measured outcomes. Preregister
 | DSP | Deterministic known vectors, frequency/PSD/error and clipping/coverage checks; comparison with independent implementations; measure processing cost and quantization |
 | Wi-Fi/BLE | Supported ordinary observation, CSI and owned-link tests vs reference; low-power standard TX and connected BLE qualification under [TX contract](low_power_radio_tx.md); existing action/log schema and Walk Survey regression |
 | SDR | Known-source signal presence, spectral position, relative power and gain trend; report uncertainty/calibration; compare unified S3 to standalone S3, not S2 alone |
-| LTE and NR | Offline vectors and broadcast decode, supported configuration and timing report; separate approved contained lab communication acceptance, no public network or interoperability claim beyond tested configuration |
+| LTE and NR | Offline vectors and broadcast decode, supported configuration and timing report; separate approved contained laboratory communication tests for each supported configuration |
 | Concurrent requests | At least 100 ordinary cross-service lifecycle trials without unplanned restart/reflash; accepted tasks obey deadlines, incompatible work waits or is rejected; data coverage reported |
 | Endurance / transport | >=60 min representative workload, >=30 min spectrum soak, zero UART overflow at declared normal load, bounded queues, CRC-valid snapshots and reproducible export |
-| Safe stop / recovery | Cancel, timeout, controller disconnect and induced fault; independent verification of RF shutdown for lab hardware; no unauthorized auto-resume, no claim based on logs alone |
+| Safe stop / recovery | Cancel, timeout, controller disconnect and induced fault; independent verification of RF shutdown for lab hardware; remain disarmed after faults |
 | Scientific acceptance | Firmware hash, board/config/transport/reference, timing, sample validity, raw-evidence location and failures; sanitized manifests and uncertainty; matched repeats (see §8.12) |
 
 Use existing host tests, documentation checks and CI, then add fake-HAL tests, C/Rust interface smoke tests, deterministic event replay, resource lease and cancellation invariants, DSP fixture tests and explicit hardware-only acceptance. CI build success is not on-air or RF evidence. Keep actual hardware runs manual/approved.
@@ -481,7 +480,7 @@ Use existing host tests, documentation checks and CI, then add fake-HAL tests, C
 3. **Resource-constrained modem:** What is the actual per-core, fixed SRAM and timing cost of the LTE/NR prototype under the same runtime?
 4. **Autonomous radio sensing:** Given partially observed RF activity and bounded sampling, what scheduling policy produces more reliable new information per unit time?
 
-For task a = (instrument, frequency, bandwidth, dwell, configuration), estimate expected information gain divided by observation plus overhead time over the feasible task set. Observation model y_m = H_m(x) + noise distinguishes measurement modality from latent RF environment. Hard resource/authorization rules precede utility optimization. Keep ordinary autonomous survey receive-only; existing separately authorized Wi-Fi workflows remain separate from this research policy. Reuse agent_belief, channel_scheduler and auto_policy concepts only after manual service acceptance. Compare against fixed sweep and existing Wi-Fi baselines at matched observation/time/energy budget, using held-out data, capture coverage and the existing multi-location A/B discipline; do not claim a win from a single pilot.
+For task a = (instrument, frequency, bandwidth, dwell, configuration), estimate expected information gain divided by observation plus overhead time over the feasible task set. Observation model y_m = H_m(x) + noise distinguishes measurement modality from latent RF environment. Hard resource/authorization rules precede utility optimization. Keep ordinary autonomous survey receive-only; existing separately authorized Wi-Fi workflows remain separate from this research policy. Reuse agent_belief, channel_scheduler and auto_policy concepts only after manual service acceptance. Compare against fixed sweep and existing Wi-Fi baselines at matched observation/time/energy budget, using held-out data, capture coverage and the existing multi-location A/B discipline. Use matched repeat trials across multiple locations to evaluate policy performance.
 
 Metrics: valid capture coverage = valid acquired time / measured requested observation time; integration ratio = Q_unified / Q_standalone for a matched metric where a ratio is meaningful (use differences for dB or signed quantities); deadline misses, restoration failures, latency/jitter, task completion, queue/heap/stack trends, UART drops, valid observation accuracy, energy and information gain per unit time. Report unavailable values explicitly and retain failures and uncertainty.
 
@@ -607,12 +606,12 @@ or power sources until board documentation, ratings, attenuation and safe wiring
 | ID | Question and measurements | Acceptance / interpretation |
 |---|---|---|
 | RF0 — identity and transport | Chip/module/revision, flash/PSRAM, antenna type, supply, firmware/SDK/hash; direct USB and Flipper enumeration, capability response, stability, reset/cleanup | Record both boards and verify communication separately; S2 historical results retained, S3 not yet run |
-| RF1 — ordinary Wi-Fi RX | On the same owned AP and common legal 2.4 GHz channels, compare RSSI distributions, received reference-frame count and completeness, packet/CSI availability where supported; repeat at controlled signal levels/geometry | Matched ordinary traffic and reference counts; no sensitivity in dBm claimed from uncalibrated over-the-air RSSI |
+| RF1 — ordinary Wi-Fi RX | On the same owned AP and common legal 2.4 GHz channels, compare RSSI distributions, received reference-frame count and completeness, packet/CSI availability where supported; repeat at controlled signal levels/geometry | Matched traffic and reference counts; report relative RSSI |
 | RF2 — SDR frequency response | Verify a known received signal, frequency error, reproducible detected frequency range, effective bandwidth/passband and unsupported settings; distinguish center/DC artifact from real signal | Compare against a known reference, not command range or ambient energy. Full range requires an appropriate contained/calibrated reference setup |
 | RF3 — SDR signal quality | Measure relative noise floor, SNR, gain repeatability, linearity/compression, clipping and usable dynamic range; absolute sensitivity only with calibrated input levels and defined detection criterion | Report raw codes/relative units when uncalibrated; record gain mode and measurement bandwidth. Do not compare raw FFT magnitudes from unmatched settings |
 | RF4 — capture and timing | Supported sample rates/widths, burst length, acquisition duration, inter-burst gap, valid-sample throughput, capture duty cycle, missing/corrupt data, frequency/timing stability and heap trend | Distinguish ADC rate, usable samples, wall-clock capture coverage and export throughput; do not assume continuous sampling or infer precise gaps without valid timestamps |
 | RF5 — Flipper transport | Repeat common RF1–RF4 observables at compatible settings via Flipper; compare checksums, UART/USB errors, end-to-end delay, coverage and bounded continuous-session behavior | Validate each board/backend independently; report transport/firmware/power confounds. Existing S2 30-run acceptance is not an S3 result |
-| RF6 — compare and freeze | Summarize paired results, variability, uncertainty, board-specific limits and retained baseline IDs; preregister equivalence tolerances for later unified S3 regression | No superiority claim from one ambient capture; missing calibrated equipment is explicitly a limitation, not a reason to invent RF metrics |
+| RF6 — compare and freeze | Summarize paired results, variability, uncertainty, board-specific limits and retained baseline IDs; preregister equivalence tolerances for later unified S3 regression | Report paired results and uncertainty; use relative measurements when calibration is unavailable |
 
 Ordinary standards-compliant owned-link TX behavior may be checked separately if needed for
 Wi-Fi regression. Absolute transmitter power or modulation-quality claims require appropriate
@@ -652,8 +651,7 @@ protocol before accepting the minimal unified image. Compare unified S3 against 
 not against S2 alone. A first same-image milestone requires repeatable normal Wi-Fi observation
 and RX-SDR tasks, restored resources, unchanged reference metrics within preregistered tolerances,
 no routine reboot/reflash and retained failure accounting. Preserve S2 as an independent control.
-The later 100-transition and endurance gates remain separate. No RF0–RF6 results are claimed
-in this plan.
+The RF0–RF6 tests and the later 100-transition and endurance tests have separate acceptance criteria.
 
 
 ### 8.13 Upstream project roles, provenance and lab/reference architecture (2026-12-23)
@@ -664,7 +662,7 @@ These are reviewed upstream capabilities and proposed integration roles, not har
 | --- | --- | --- |
 | [ESP-SDR](https://github.com/ESPARGOS/esp-sdr/tree/3ab3b65bb62f2d9427ee33c2c3b627427e729294) | GPL-3.0-or-later, RX-only debug capture, board-specific frequency coverage and snapshot/stream limits | Existing reference, candidate RX HAL adapter; preserve S2 evidence |
 | [NoModem](https://github.com/jonathanmuller/NoModem/tree/961c3ac1c07193c6ed492eb3cc1704ffa9005651) | AGPL-3.0, LTE UE on S3, primarily 10 MHz FDD with experimental 20 MHz; author reports 24/24 lab tests, short links and small MTU | R6 protocol/service reference; current repository pin remains c47d28d; no base-station functionality inferred |
-| [newmodem / nrwave](https://github.com/HeroesLament/newmodem/tree/68d3b533c653906fca58b8353e505f27dad5e092) | MIT OR Apache-2.0; independent Rust implementation referencing hardware knowledge, not NoModem code. Author reports limited 5 MHz TDD NR link and mobility experiments. See [feature/evidence table](https://github.com/HeroesLament/newmodem/blob/68d3b533c653906fca58b8353e505f27dad5e092/ARE_WE_5G_YET.md): sequence-number and concealed-identity gaps; encryption/conformance not established for all paths | R7 peer developer reference at `vendor/newmodem` (pin `68d3b53`); host library and narrow C ABI research only after feasibility. No production security claim |
+| [newmodem / nrwave](https://github.com/HeroesLament/newmodem/tree/68d3b533c653906fca58b8353e505f27dad5e092) | MIT OR Apache-2.0; independent Rust implementation referencing hardware knowledge, not NoModem code. Author reports limited 5 MHz TDD NR link and mobility experiments. See [feature/evidence table](https://github.com/HeroesLament/newmodem/blob/68d3b533c653906fca58b8353e505f27dad5e092/ARE_WE_5G_YET.md): sequence-number and concealed-identity gaps; encryption/conformance not established for all paths | R7 peer developer reference at `vendor/newmodem` (pin `68d3b53`); host library and narrow C ABI research only after feasibility. Prototype security and conformance remain research tasks |
 | [ChipCell](https://github.com/whstudio123/ChipCell/tree/7e934e4a6901b243a9d4ccabe1f371c827599d0b) | GPL-3.0, independent ESP32-S31 single-user LTE base-station prototype; reported 5 MHz TDD unlike current NoModem UE FDD path. [Interop note](https://github.com/whstudio123/ChipCell/blob/7e934e4a6901b243a9d4ccabe1f371c827599d0b/docs/interop.md) explicitly unverified. Default image can emit on power-up | R10 independent authorized lab research/reference only; not an R6 dependency and not a Flipper field service. Do not power/flash an emitting configuration outside approved containment |
 | [BirriaSDR](https://github.com/luigifcruz/BirriaSDR/tree/3b227724d7a8ea9f447248b45ce8c586f818ed5f) | MIT, supported MT7961/MT7972 USB Wi-Fi dongles repurposed as RX-only SDR; reports up to 80 MS/s complex, 14-bit IQ, uncalibrated gain/sensitivity | Optional independent host reference receiver and streaming/error-model study. Not an ESP32 or Flipper driver; check actual band overlap and calibration. Professional measurement still needed for absolute power |
 | [GNSS-SDR](https://github.com/gnss-sdr/gnss-sdr) | GPL-3.0-or-later, modular source/conditioning/acquisition/tracking/observables/PVT pipeline | DSP interface and parameter-estimation reference; GNSS requires suitable RF front end, not the verified S3/Birria frequency ranges |
