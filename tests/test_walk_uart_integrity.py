@@ -816,7 +816,9 @@ class TestHostCBehavioralUartAndStorageLog(unittest.TestCase):
                         assert(g_stream_alloc_size == 4096);
 
                         g_flag_set_calls = 0;
-                        uint8_t burst12[12] = "HELLO_BURST!";
+                        const uint8_t burst12[] = {
+                            'H', 'E', 'L', 'L', 'O', '_', 'B', 'U', 'R', 'S', 'T', '!'
+                        };
                         g_serial.fifo = burst12;
                         g_serial.fifo_len = sizeof(burst12);
                         g_serial.fifo_pos = 0;
