@@ -8,6 +8,7 @@
 
 #include <string.h>
 #include "esp_timer.h"
+#include "fg_fault_diag.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 
@@ -108,6 +109,13 @@ bool fg_tx_gate_is_armed(void)
 static esp_err_t gate_arm_core(uint32_t scope_mask, uint32_t duration_ms,
                                uint32_t session_id, bool enforce_build_flag)
 {
+    if (fg_fault_is_rf_uncertain()) {
+        portENTER_CRITICAL(&s_gate_mux);
+        s_gate.deny_count++;
+        s_gate.last_reason = "rf_uncertain";
+        portEXIT_CRITICAL(&s_gate_mux);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (enforce_build_flag && !fg_tx_gate_is_build_enabled()) {
         portENTER_CRITICAL(&s_gate_mux);
         s_gate.deny_count++;
@@ -162,8 +170,20 @@ esp_err_t fg_tx_gate_arm(uint32_t scope_mask, uint32_t duration_ms, uint32_t ses
     return gate_arm_core(scope_mask, duration_ms, session_id, true);
 }
 
+esp_err_t fg_tx_gate_selftest_arm(uint32_t scope_mask, uint32_t duration_ms)
+{
+    return gate_arm_core(scope_mask, duration_ms, 0x5A5AU, false);
+}
+
 esp_err_t fg_tx_gate_set_lab_auto(uint32_t session_id)
 {
+    if (fg_fault_is_rf_uncertain()) {
+        portENTER_CRITICAL(&s_gate_mux);
+        s_gate.deny_count++;
+        s_gate.last_reason = "rf_uncertain";
+        portEXIT_CRITICAL(&s_gate_mux);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!fg_tx_gate_is_auto_arm_enabled()) {
         portENTER_CRITICAL(&s_gate_mux);
         s_gate.deny_count++;
@@ -187,6 +207,13 @@ esp_err_t fg_tx_gate_set_lab_auto(uint32_t session_id)
 
 bool fg_tx_gate_check(uint32_t scope_bit)
 {
+    if (fg_fault_is_rf_uncertain()) {
+        portENTER_CRITICAL(&s_gate_mux);
+        s_gate.deny_count++;
+        s_gate.last_reason = "rf_uncertain";
+        portEXIT_CRITICAL(&s_gate_mux);
+        return false;
+    }
     int64_t now_us = esp_timer_get_time();
     bool allowed = false;
 
@@ -266,6 +293,13 @@ bool fg_tx_gate_poll_active(uint32_t scope_bit, const char **reason_out)
 {
     if (reason_out != NULL) {
         *reason_out = NULL;
+    }
+    if (fg_fault_is_rf_uncertain()) {
+        fg_tx_gate_disarm("rf_uncertain");
+        if (reason_out != NULL) {
+            *reason_out = "rf_uncertain";
+        }
+        return false;
     }
 
     fg_tx_cancel_poll_fn cb = NULL;

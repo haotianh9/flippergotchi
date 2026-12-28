@@ -67,6 +67,7 @@ typedef struct {
 
 typedef struct {
     bool ok;
+    bool discovered;
     bool connected;
     bool authenticated;
     bool require_mitm;
@@ -92,6 +93,7 @@ typedef struct {
 
 typedef struct {
     bool ok;
+    bool discovered;
     bool connected;
     bool authenticated;
     bool require_mitm;
@@ -133,6 +135,17 @@ esp_err_t ble_gatt_client_ping_ex(const uint8_t addr[6], uint8_t addr_type,
 esp_err_t ble_gatt_client_ping(const uint8_t addr[6], uint8_t addr_type,
                                uint32_t timeout_ms, const char *msg,
                                ble_gatt_cli_result_t *out);
+
+/* RPA-capable discovery mode: bounded active scan for 128-bit lab GATT service UUID
+ * and/or local name prefix, then connect to the peer's live ble_addr_t. */
+esp_err_t ble_gatt_client_discover_and_ping_ex(bool match_svc,
+                                               const char *name_prefix,
+                                               uint32_t scan_ms,
+                                               uint32_t timeout_ms,
+                                               const char *msg,
+                                               bool require_mitm,
+                                               uint32_t passkey,
+                                               ble_gatt_cli_result_t *out);
 
 #ifdef __cplusplus
 }

@@ -64,7 +64,7 @@ class TestR8BleObserverOverlay(unittest.TestCase):
 class TestR8MultiBurstScanAndUcycle3(unittest.TestCase):
     def test_app_main_multiburst_and_ucycle3(self) -> None:
         main_c = (UNIFIED / "main" / "app_main.c").read_text(encoding="utf-8")
-        self.assertIn('#define FW_VERSION "unified-rc1-1"', main_c)
+        self.assertIn('#define FW_VERSION "unified-rc1-2"', main_c)
         self.assertIn("run_cell_scan_multi", main_c)
         self.assertIn("sdr_rx_session_open", main_c)
         self.assertIn("sdr_rx_session_close", main_c)

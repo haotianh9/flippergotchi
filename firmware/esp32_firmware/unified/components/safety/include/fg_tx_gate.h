@@ -105,6 +105,8 @@ bool fg_tx_gate_parse_scope(const char *name, uint32_t *out);
 const char *fg_tx_gate_scope_name(uint32_t scope_mask);
 
 bool fg_tx_gate_selftest(fg_tx_gate_selftest_t *out);
+/* Internal selftest helper used by fg_fault_selftest() inside save/restore (zero RF). */
+esp_err_t fg_tx_gate_selftest_arm(uint32_t scope_mask, uint32_t duration_ms);
 
 #ifdef __cplusplus
 }

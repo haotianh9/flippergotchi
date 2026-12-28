@@ -294,7 +294,7 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         # Keep FGCAP backward-compatible.
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:1 LTE_RX:0 FLAGS:CSI,SDR,BLE", fc_c)
 
-        self.assertIn('#define FW_VERSION "unified-rc1-1"', main_c)
+        self.assertIn('#define FW_VERSION "unified-rc1-2"', main_c)
         self.assertIn("profile=%s", main_c)
         for cmd in (
             '"UTX_POWER"',
@@ -347,6 +347,92 @@ class TestR9LabTxSafetyGate(unittest.TestCase):
         self.assertIn("WIFI_EVENT EVENT:CONNECT_FAIL DETAIL:TX_DISABLED", fc_c)
         self.assertIn("WIFI_STATUS STATE:CONNECTED", fc_c)
         self.assertIn("RSSI_LINK RSSI:%d", fc_c)
+
+    def test_rc1_2_twdt_rtc_diag_lockout_nimble_and_resilience_contracts(self) -> None:
+        base = (UNIFIED / "sdkconfig.defaults").read_text(encoding="utf-8")
+        diag_h = (SAFETY / "include" / "fg_fault_diag.h").read_text(encoding="utf-8")
+        diag_c = (SAFETY / "fg_fault_diag.c").read_text(encoding="utf-8")
+        gate_c = (SAFETY / "fg_tx_gate.c").read_text(encoding="utf-8")
+        ble_c = (UNIFIED / "components" / "ble_rx" / "ble_rx.c").read_text(encoding="utf-8")
+        gatt_c = (UNIFIED / "components" / "ble_rx" / "ble_gatt.c").read_text(encoding="utf-8")
+        wifi_c = (UNIFIED / "components" / "wifi_rx" / "wifi_rx.c").read_text(encoding="utf-8")
+        main_c = (UNIFIED / "main" / "app_main.c").read_text(encoding="utf-8")
+        cmake = (UNIFIED / "no_tx.cmake").read_text(encoding="utf-8")
+
+        # 1. Watchdog + panic print-reboot settings preserved in sdkconfig.defaults.
+        for line in (
+            "CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y",
+            "CONFIG_ESP_TASK_WDT_EN=y",
+            "CONFIG_ESP_TASK_WDT_INIT=y",
+            "CONFIG_ESP_TASK_WDT_PANIC=y",
+            "CONFIG_ESP_TASK_WDT_TIMEOUT_S=20",
+        ):
+            self.assertIn(line, base)
+
+        # 2. Clean-room MITNC RTC_NOINIT_ATTR fault-stage diagnostics & TWDT supervision.
+        self.assertIn("LicenseRef-MITNC-1.0", diag_h)
+        self.assertIn("LicenseRef-MITNC-1.0", diag_c)
+        self.assertIn("RTC_NOINIT_ATTR", diag_c)
+        self.assertIn("esp_task_wdt_add(NULL)", diag_c)
+        self.assertIn("esp_task_wdt_reset()", diag_c)
+        self.assertIn('fg_tx_gate_disarm("teardown_fault")', diag_c)
+        self.assertIn("fg_fault_wait_sem_bounded", diag_c)
+        self.assertIn("fg_fault_selftest", diag_c)
+        self.assertIsNone(MUTABLE_STATIC_ARRAY_RE.search(diag_c), "mutable static array in fg_fault_diag.c")
+
+        # 3. Fail-closed rf_uncertain lockout across TX gate and all RF drivers.
+        self.assertIn("fg_fault_is_rf_uncertain()", gate_c)
+        self.assertIn('"rf_uncertain"', gate_c)
+        for src in (ble_c, gatt_c, wifi_c, main_c):
+            self.assertIn("fg_fault_is_rf_uncertain()", src)
+            self.assertIn('"rf_uncertain"', src)
+
+        # 4. NimBLE teardown hardening: never ignore GAP cancel/stop/term return codes;
+        # verify VHCI readiness & host sync before nimble_port_stop/deinit.
+        self.assertNotIn("(void)ble_gap_disc_cancel()", ble_c)
+        self.assertNotIn("(void)ble_gap_adv_stop()", ble_c)
+        self.assertNotIn("(void)ble_gap_adv_stop()", gatt_c)
+        self.assertNotIn("(void)ble_gap_conn_cancel()", gatt_c)
+        self.assertNotIn("(void)ble_gap_terminate(", gatt_c)
+        self.assertNotIn("(void)nimble_port_deinit()", ble_c)
+        for sym in (
+            "BLE_GAP_EVENT_DISC_COMPLETE",
+            "ble_gap_disc_active()",
+            "ble_gap_adv_active()",
+            "ble_gap_conn_active()",
+            "ble_hs_synced()",
+            "esp_vhci_host_check_send_available()",
+            "fg_ble_cancel_disc_bounded",
+            "fg_ble_stop_adv_bounded",
+            "fg_ble_cancel_conn_bounded",
+            "fg_ble_terminate_conn_bounded",
+            "fg_ble_on_reset_cb",
+        ):
+            self.assertIn(sym, ble_c)
+
+        # 5. BLE Client RPA discovery + Wi-Fi STA TCP ARP settle & bounded retry.
+        self.assertIn("ble_gatt_client_discover_and_ping_ex", gatt_c)
+        self.assertIn("BLE_HS_ADV_TYPE_COMP_UUIDS128", gatt_c)
+        self.assertIn("BLE_GAP_EVENT_REPEAT_PAIRING", gatt_c)
+        self.assertIn("scan_not_found", gatt_c)
+        self.assertIn("unified-rc1-2 pwr=%d sec=%s", gatt_c)
+        self.assertIn("sta_gated_delay_ms(150U", wifi_c)
+        self.assertIn("6000000LL", wifi_c)
+        self.assertIn("attempt < 2U", wifi_c)
+
+        # 6. CLI & no_tx.cmake wiring.
+        for tok in (
+            '"UFAULT_SELFTEST"',
+            "fg_wdt_subscribe_self()",
+            "fg_fault_diag_init(",
+            "prev_fault_svc=%s prev_fault_stage=%s",
+            "rf_uncertain=%d teardown_faults=",
+            "ble_gatt_client_discover_and_ping_ex",
+            "discovered=%d",
+        ):
+            self.assertIn(tok, main_c)
+        for sym in ("fg_wdt_subscribe_self", "fg_fault_mark_rf_uncertain", "fg_fault_selftest"):
+            self.assertIn(sym, cmake)
 
 
 if __name__ == "__main__":

@@ -45,7 +45,7 @@ class TestR8CellCompatContract(unittest.TestCase):
         self.assertIn("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:0 LTE_RX:0 FLAGS:CSI,SDR", fc_c)
         self.assertIn("FGRADIO ERR MODE_UNSUPPORTED", fc_c)
 
-        self.assertIn('#define FW_VERSION "unified-rc1-1"', main_c)
+        self.assertIn('#define FW_VERSION "unified-rc1-2"', main_c)
         self.assertIn("fc_cell_scan_bridge", main_c)
         self.assertIn("fc_cell_selftest_bridge", main_c)
 

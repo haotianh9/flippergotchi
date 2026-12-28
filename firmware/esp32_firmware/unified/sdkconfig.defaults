@@ -87,12 +87,13 @@ CONFIG_ESP_WIFI_CSI_ENABLED=y
 # Size optimization keeps flash and DIRAM margins generous for future R3-R7 services.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
-# Watchdogs remain active in R2 so any lockup is visible rather than silently masked.
+# Watchdogs remain active in RC1-2 so any lockup triggers a backtrace + clean reboot.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 CONFIG_ESP_INT_WDT=y
 CONFIG_ESP_INT_WDT_TIMEOUT_MS=500
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_INIT=y
-CONFIG_ESP_TASK_WDT_TIMEOUT_S=15
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=20
 CONFIG_ESP_TASK_WDT_PANIC=y
 
 # Quiet default ESP_LOG output so the UART0 line protocol is unambiguous.
