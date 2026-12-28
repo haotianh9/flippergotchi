@@ -2,34 +2,36 @@
 
 **Owner decision (2026-12-28):** formal Git-history sanitation of this same repository is approved. Execute the live owner-only procedure after RC1-2/rights-cleared source freeze, refresh and verify all local originals and Git backups and the disposable rewrite at the exact final refs. M25's successful backup/dry-run is prior evidence. Rotate exposed credentials now. Do not infer publication approval or authorization for agents to force-push; retain private visibility, preserve attribution, reconcile draft provenance and rebuild/revalidate after rewrite. See [current release work order](first_public_release.md).
 
-> **RC6 GO/NO-GO STATUS (2026-12-28, audited at `78dced9`): NO-GO — Repository MUST remain Private.**
+> **RC6 GO/NO-GO STATUS (2026-12-28, audited at `ede834f`): NO-GO — Repository MUST remain Private.**
 >
-> All **non-destructive RC6 readiness proofs** are now complete and verified at `78dced9`:
-> 1. Current working tree (`885` tracked files, `27` binary/media assets) passes `tools/audit_release_privacy.py --fail-on-current-sensitive` with **`0` true-sensitive leaks** and **`0` metadata leaks**.
-> 2. **Local ignored/untracked originals backup + clean-temp restore proof** completed via [`tools/backup_local_originals.py`](../tools/backup_local_originals.py): **`13,679 / 13,679`** files (`1,163,853,223 B` uncompressed → `152,671,405 B` ZIP) archived outside Git with SHA-256 manifest & sidecar, extracted into a clean temporary directory, verified for **100% file-count and SHA-256 parity against live source files (`0` mismatches)**, and cleanly removed (§1.1).
-> 3. **Refreshed `78dced9` offline Git mirror + complete bundle + disposable `git-filter-repo 2.47.0` dry-run** confirmed `git fsck --full` clean, `git bundle verify` okay (`2,939,545 B`), exact `HEAD` tree OID parity (`4d95cee96508c046d8bb673189f2e29ea4650e3a`, `885/885` entries identical), and **`0` effective true-sensitive leaks** across `HEAD`, all `206` rewritten commits, and all `2,485` reachable blobs, including **`0` cross-seed matches** against all original unrewritten private seeds (§1.2).
-> 4. **Read-only GitHub cleanup inventory** via `gh api` recorded exact counts (`134` workflow runs, `279` active Actions artifacts, `1` Actions cache, `2` open issues / `5` comments, `0` PRs, `1` draft pre-release, `0` deletions performed) and ready-to-run owner cleanup commands (§5).
+> All **non-destructive RC6 readiness proofs** are complete and verified at `ede834f` (superseding the prior `78dced9` snapshot):
+> 1. Current working tree (`899` tracked files, `27` binary/media assets) passes `tools/audit_release_privacy.py --fail-on-current-sensitive` with **`0` true-sensitive leaks** and **`0` metadata leaks**. Local `.workbuddy-ai/` archival is verified (`5` legacy skill files preserved under `private/workbuddy_archive_2026-12-28/`, `20` legacy memory/map records preserved under `private/recovered-history/.workbuddy-ai/`, `.workbuddy-ai/` absent on disk, `git ls-files .workbuddy-ai` = `0`).
+> 2. **Local ignored/untracked originals backup + clean-temp restore proof** completed via [`tools/backup_local_originals.py`](../tools/backup_local_originals.py): **`13,684 / 13,684`** files (`1,163,876,714 B` uncompressed → `152,682,477 B` ZIP, including all `5` archived WorkBuddy files) archived outside Git with SHA-256 manifest and sidecar, extracted into a clean temporary directory, verified for **100% file-count and SHA-256 parity against live source files (`0` mismatches)**, and cleanly removed (§1.1).
+> 3. **Refreshed `ede834f` offline Git mirror + complete bundle + disposable `git-filter-repo 2.47.0` dry-run** confirmed `git fsck --full --no-reflogs` clean, `git bundle verify` okay (`3,233,853 B`), exact `HEAD` tree OID parity (`446e216836509dbbbe60c9205f41e192d43614ea`, `899/899` entries identical), and **`0` effective true-sensitive leaks** across `HEAD`, all `231` rewritten commits, and all `2,654` reachable blobs, including **`0` cross-seed matches** against all original unrewritten private seeds (§1.2).
+> 4. **Read-only GitHub cleanup inventory** via `gh api` recorded exact counts at `ede834f` (`144` workflow runs, `327` active Actions artifacts, `1` Actions cache, `2` open issues / `7` comments, `0` PRs, `1` draft pre-release `v1.0.0-alpha.1-rc1.2-draft`, `0` deletions performed) alongside verified non-destructive GitHub About metadata (`visibility: PRIVATE` unchanged) and ready-to-run owner cleanup commands (§5).
 >
-> **Why RC6 stays NO-GO until owner execution:** Live repository history on `master` / `origin` has **not** been rewritten, exposed Wi-Fi credentials have **not** been confirmed rotated by the owner, pre-rewrite GitHub Actions runs/artifacts/caches have **not** been deleted, the staged draft pre-release (`v1.0.0-alpha.1-rc1.1-draft`) still targets pre-rewrite commit `283c3b9`, and no post-rewrite fresh-clone audit has run yet. Automated agents MUST NOT execute destructive history rewrites, force-pushes, GitHub deletions, or visibility changes.
+> **Why RC6 stays NO-GO until owner execution:** Live repository history on `master` / `origin` has **not** been rewritten, exposed Wi-Fi credentials have **not** been confirmed rotated by the owner, pre-rewrite GitHub Actions runs/artifacts/caches have **not** been deleted, the staged draft pre-release (`v1.0.0-alpha.1-rc1.2-draft`, `ID 500097090`) still targets pre-rewrite commit `68c1bd6`, and no post-rewrite fresh-clone audit has run yet. Automated agents MUST NOT execute destructive history rewrites, force-pushes, GitHub deletions, or visibility changes.
 
 Preserve this repository, its non-sensitive engineering history, and its scientific summaries. Do **not** create a replacement repository by default, and do **not** run destructive Git history rewrites without first verifying both the offline Git backup and the local ignored/untracked originals archive. Keep all original raw research data locally in gitignored paths (`private/`, `experiments/`, `learning/`, `pentest/`, `tmp/`, `out/`) and protected offline storage — never in a public Git branch.
 
 ---
 
-## 1. Current RC6 Verification Snapshot at `78dced9` (2026-12-28)
+## 1. Current RC6 Verification Snapshot at `ede834f` (2026-12-28)
 
 ### 1.1 Verified Local Ignored/Untracked Originals Backup & Clean-Temp Restore Proof
 
-Git mirror/bundle verification alone does **not** back up gitignored or untracked research data. To guarantee zero data loss prior to any owner-executed history rewrite, [`tools/backup_local_originals.py`](../tools/backup_local_originals.py) (unit-tested in [`tests/test_backup_local_originals.py`](../tests/test_backup_local_originals.py)) was executed read-only against the live working repository at `78dced9950cb5ba773dc58bc34079aed895cb8be` to archive every gitignored/untracked original research, experiment, learning, private, flasher-stage, and local-config file strictly outside Git:
+Git mirror/bundle verification alone does **not** back up gitignored or untracked research data. To guarantee zero data loss prior to any owner-executed history rewrite, [`tools/backup_local_originals.py`](../tools/backup_local_originals.py) (unit-tested in [`tests/test_backup_local_originals.py`](../tests/test_backup_local_originals.py)) was executed read-only against the live working repository at `ede834f4f51430953ff357a5c57075cc1289053a` to archive every gitignored/untracked original research, experiment, learning, private, flasher-stage, and local-config file strictly outside Git (superseding the earlier `78dced9` `13,679`-file archive by `+5` archived WorkBuddy skill files / `+23,491 B`):
+
+- **Local `.workbuddy-ai/` archival verification:** All `5` legacy skill files (`23,491 B`: `analyze-logs`, `audit-own-network`, `build-firmware`, `hardware-connect`, `run-action`) are archived under `private/workbuddy_archive_2026-12-28/skills/` (LF-normalized SHA-256 parity with `eb3fd3c:.workbuddy-ai/skills/*`), all `20` legacy memory and evidence-map files (`19` `.workbuddy-ai/memory/*` + `tmp_evidence_map.json`) remain under `private/recovered-history/.workbuddy-ai/`, `.workbuddy-ai/` is absent on disk in the parent working tree (`0` remaining files or directories), and `git ls-files .workbuddy-ai` returns `0` tracked files.
 
 | Artifact (stored strictly outside Git under `C:\fg\backups\`) | Size (B) | SHA-256 | Notes |
 | --- | ---: | --- | --- |
-| `C:\fg\backups\flippergotchi_local_originals_2026-12-28.zip` | `152,671,405` (`145.60 MiB`) | `9f61c3957da2a0a2a76aeb3b9047cdad6dd30c12754a35df6e913f27096bbd0d` | `ZIP_DEFLATED` (`13,679` files; `1,163,853,223 B` / `1.08 GiB` uncompressed) |
-| `C:\fg\backups\flippergotchi_local_originals_2026-12-28.manifest.json` | `4,291,718` | `a7cb2f1fd5e0463a5cf96f65acca89c3d5eb68505bf5fec78f3d5c3cf0dcbcfc` | Per-file path, byte size, SHA-256, category, and explicit exclusion audit (`verified=true`) |
-| `C:\fg\backups\flippergotchi_local_originals_2026-12-28.sha256` | `234` | *(sidecar)* | Standard `sha256sum` lines covering both `.zip` and `.manifest.json` |
-| `C:\fg\backups\flippergotchi_local_originals_2026-12-28.restore_receipt.json` | `792` | *(receipt)* | Machine-readable proof of clean-temp extraction + 100% source SHA-256 parity |
+| `C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.zip` | `152,682,477` (`145.61 MiB`) | `5d26f0795fff039cd7e014588272e592e066105a9cd22a0bb747b050db06ded8` | `ZIP_DEFLATED` (`13,684` files; `1,163,876,714 B` / `1.08 GiB` uncompressed) |
+| `C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.manifest.json` | `4,293,070` | `f7afcee6bdf05f306787d744c1c06e4cad6fe09de9e69f1e7aa57dfc869244a9` | Per-file path, byte size, SHA-256, category, and explicit exclusion audit (`verified=true`) |
+| `C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.sha256` | `250` | *(sidecar)* | Standard `sha256sum` lines covering both `.zip` and `.manifest.json` |
+| `C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.restore_receipt.json` | `800` | *(receipt)* | Machine-readable proof of clean-temp extraction + 100% source SHA-256 parity |
 
-**Archived original data breakdown (`13,679` files, `1,163,853,223 B` uncompressed):**
+**Archived original data breakdown (`13,684` files, `1,163,876,714 B` uncompressed):**
 
 | Category | Files | Uncompressed Size (B) | Scope |
 | --- | ---: | ---: | --- |
@@ -37,62 +39,63 @@ Git mirror/bundle verification alone does **not** back up gitignored or untracke
 | `tmp/archive` | 6,052 | 428,389,001 | Historical archived debug probes, legacy `out`, `s3_backup_2026-12-25`, `rf_sim_demo`, `espsdr_flipper_*` |
 | `tmp/runs` | 2,010 | 249,234,493 | Raw `2026-12-s2/` and `2026-12-s3-unified/` hardware transcripts & JSONLs |
 | `learning` | 263 | 5,089,589 | `learning/evidence/`, `learning/lesson_notes/`, `learning/notes/` raw files |
-| `private` | 463 | 4,167,347 | `private/recovered-history/` (plus `config/`, `notes/`, `recovered/`, `reports/` if populated) |
+| `private` | 468 | 4,190,838 | `private/recovered-history/` (`463` files, `4,167,347 B`) + `private/workbuddy_archive_2026-12-28/` (`5` files, `23,491 B`) |
 | `release` | 17 | 3,673,881 | Local `release/esp_flasher/` staging bundles |
 | `tmp/esp_flasher` | 16 | 2,168,202 | Protected restore/flash staging (`marauder_restore_stage/`, `espsdr_s2/`, `uart_stress*`) |
 | `docs` | 1 | 153,135 | Local compiled `docs/flippergotchi_report.pdf` |
 | `out` | 12 | 9,253 | Legacy `out/` `.log` / `.err.log` captures |
 | `tmp` | 1 | 834 | `tmp/README.txt` |
 | `local_config` | 1 | 153 | `.vscode/settings.json` |
-| **Total Archived** | **13,679** | **1,163,853,223** | `pentest/` currently has `0` ignored/untracked files (auto-included if present) |
+| **Total Archived** | **13,684** | **1,163,876,714** | `pentest/` currently has `0` ignored/untracked files (auto-included if present) |
 
 **Explicitly excluded pure regenerable caches/builds (zero silent omissions):**
-- **Pure regenerable caches & build artifacts (`17,549` files, `4,075,235,890 B`):** `.tooling/` local Arduino/ESP toolchain downloads (`17,507` files, `3,987,561,814 B`), `firmware/**/build/` outputs (`25` files, `86,253,598 B`), `firmware/flipper_app/dist/` (`2` files, `898,776 B`), `__pycache__/*.pyc` (`14` files, `419,519 B`), and `firmware/flipper_app/.vscode/compile_commands.json` (`1` file, `102,183 B`).
+- **Pure regenerable caches & build artifacts (`17,552` files, `4,075,359,211 B`):** `.tooling/` local Arduino/ESP toolchain downloads (`17,507` files, `3,987,561,814 B`), `firmware/**/build/` outputs (`25` files, `86,253,598 B`), `firmware/flipper_app/dist/` (`2` files, `898,776 B`), `__pycache__/*.pyc` (`17` files, `542,840 B`), and `firmware/flipper_app/.vscode/compile_commands.json` (`1` file, `102,183 B`).
 - **Clean nested Git repositories (`17` repos, `0` dirty entries):** `16` clean upstream library/SDK clones under `.tooling/` (`15` Arduino libraries + `.tooling/esp-csi`) and `1` clean fork clone at `firmware/esp32_firmware/ESP32Marauder` (`HEAD=c9052f2f723c...`, `dirty_entries=0`).
 - **Excluded symlinks:** `0`.
 
-**Actual Clean-Temp Restoration Demonstration (2026-12-27T23:41:40Z):**
+**Actual Clean-Temp Restoration Demonstration (2026-12-28T15:48:32Z):**
 - Command executed:
   ```powershell
   python tools/backup_local_originals.py restore-verify `
-    --archive C:\fg\backups\flippergotchi_local_originals_2026-12-28.zip `
-    --restore-dir C:\fg\backups\restore_test_2026-12-28 `
+    --archive C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.zip `
+    --manifest C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.manifest.json `
+    --restore-dir C:\fg\backups\restore_test_ede834f `
     --compare-source <parent-repo> `
     --cleanup `
-    --receipt-out C:\fg\backups\flippergotchi_local_originals_2026-12-28.restore_receipt.json
+    --receipt-out C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.restore_receipt.json
   ```
-- **Verified result:** `verified=true`, `expected_file_count = extracted_file_count = restored_disk_file_count = source_files_verified = 13,679`, `total_bytes_verified = 1,163,853,223 B`, **`mismatch_count = 0`**, `cleanup_completed = true` (`C:\fg\backups\restore_test_2026-12-28` confirmed removed on disk).
+- **Verified result:** `verified=true`, `expected_file_count = extracted_file_count = restored_disk_file_count = source_files_verified = 13,684`, `total_bytes_verified = 1,163,876,714 B`, **`mismatch_count = 0`**, `cleanup_completed = true` (`C:\fg\backups\restore_test_ede834f` confirmed removed on disk).
 
-### 1.2 Refreshed `78dced9` Offline Git Mirror, Bundle, and Disposable `git-filter-repo 2.47.0` Dry-Run
+### 1.2 Refreshed `ede834f` Offline Git Mirror, Bundle, and Disposable `git-filter-repo 2.47.0` Dry-Run
 
-Prior M24 dry-run evidence ([M24 report §9.4](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md#94-rc6-verified-offline-backup--disposable-git-filter-repo-dry-run)) tested an earlier snapshot (`173` rewritten commits). On `2026-12-28`, the offline Git backup and disposable `git-filter-repo 2.47.0` dry-run were refreshed directly against **`78dced9950cb5ba773dc58bc34079aed895cb8be`** (live repository and `origin` left 100% untouched; `0` force-pushes):
+Prior M24 (`173` rewritten commits, [M24 report §9.4](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md#94-rc6-verified-offline-backup--disposable-git-filter-repo-dry-run)) and M25 (`78dced9`, `206` rewritten commits) dry-runs tested earlier snapshots. On `2026-12-28`, the offline Git backup and disposable `git-filter-repo 2.47.0` dry-run were refreshed directly against **`ede834f4f51430953ff357a5c57075cc1289053a`** (live repository and `origin` left 100% untouched; `0` force-pushes):
 
-- **Offline bare mirror (`C:\fg\backups\flippergotchi_backup_2026-12-28.git`):** `HEAD=78dced9950cb5ba773dc58bc34079aed895cb8be`, `10/10` refs identical to the parent repository, `git fsck --full --no-reflogs` exit `0`.
-- **Complete Git bundle (`C:\fg\backups\flippergotchi_backup_2026-12-28.bundle`):** `2,939,545 B` (`2.80 MiB`), `14` refs (`10` repository refs + `HEAD` + `3` linked worktree `HEAD`s), `git bundle verify` okay (`The bundle records a complete history.`), SHA-256 `9a4c6f50f4838327837cdf3bb14bacb89be62cd010819c7df5e8ba47276e3bbd` (sidecar `flippergotchi_backup_2026-12-28.bundle.sha256`).
-- **Disposable `git-filter-repo 2.47.0` dry-run (`C:\fg\backups\flippergotchi_sanitized_dryrun_78dced9.git` → checkout `C:\fg\backups\flippergotchi_sanitized_checkout_78dced9`):**
-  - Pruned `9` non-`master` refs (leaving `refs/heads/master` only), applied offline private rules from `C:\fg\backups\filter_rules_private\` (`526` purge-path rules, `610` replace-text/replace-message rules, `1` mailmap rule — kept strictly offline, never committed or printed).
-  - Rewrote `234` parsed commits into `206` non-empty commits (`28` empty commits dropped; first changed commit `4fa3e70b1931f5fd4b69efd391a6f3a025f8631d`; rewritten `HEAD=ba6524e8321c8720260304b847797eb72d4cd75d`); `git fsck --full --no-reflogs` exit `0`.
-  - **Exact `HEAD` tree OID parity vs `78dced9`:** Parent `78dced9` and rewritten `ba6524e8321c` share identical `HEAD^{tree}` OID **`4d95cee96508c046d8bb673189f2e29ea4650e3a`** (**`885/885`** tracked entries identical, `0` added, `0` removed, `0` content diffs).
-  - **Integrity checks on sanitized checkout:** `check_doc_links.py` OK (`173` md), `check_no_secrets.py` OK (`810` text files), `check_reward_parity.py` OK, `audit_release_privacy.py --fail-on-current-sensitive` exit `0`.
+- **Offline bare mirror (`C:\fg\backups\flippergotchi_backup_ede834f_2026-12-28.git`):** `HEAD=ede834f4f51430953ff357a5c57075cc1289053a`, `11/11` mirror refs identical to the parent repository, `git fsck --full --no-reflogs` exit `0`.
+- **Complete Git bundle (`C:\fg\backups\flippergotchi_backup_ede834f_2026-12-28.bundle`):** `3,233,853 B` (`3.08 MiB`), `12` refs (`11` repository refs + `HEAD`), `git bundle verify` okay (`The bundle records a complete history.`), SHA-256 `e4b980596ce96eefe8d667fb3158bdfb8e73334ea65ed592f6bb1d84071eabb2` (sidecar `flippergotchi_backup_ede834f_2026-12-28.bundle.sha256`, `114 B`).
+- **Disposable `git-filter-repo 2.47.0` dry-run (`C:\fg\backups\flippergotchi_sanitized_dryrun_ede834f.git` → checkout `C:\fg\backups\flippergotchi_sanitized_checkout_ede834f`):**
+  - Pruned `10` non-`master` refs (leaving `refs/heads/master` only), applied offline private rules from `C:\fg\backups\filter_rules_private\` (`526` purge-path rules including all `20` `.workbuddy-ai/memory/*` & `.workbuddy-ai/tmp_evidence_map.json` paths, `610` replace-text/replace-message rules, `1` mailmap rule — kept strictly offline, never committed or printed).
+  - Rewrote `259` parsed commits into `231` non-empty commits (`28` empty commits dropped; first changed commit `4fa3e70b1931f5fd4b69efd391a6f3a025f8631d`; rewritten `HEAD=ba66c1fadaf0b037f68c9434dfba83d516fa5357`); `git fsck --full --no-reflogs` exit `0`.
+  - **Exact `HEAD` tree OID parity vs `ede834f`:** Parent `ede834f` and rewritten `ba66c1fadaf0` share identical `HEAD^{tree}` OID **`446e216836509dbbbe60c9205f41e192d43614ea`** (**`899/899`** tracked entries identical, `0` added, `0` removed, `0` content diffs).
+  - **Integrity checks on sanitized checkout:** `check_doc_links.py` OK (`183` md), `check_no_secrets.py` OK (`829` text files), `check_reward_parity.py` OK, `audit_release_privacy.py --fail-on-current-sensitive` exit `0`.
 
-| Audit Metric (`tools/audit_release_privacy.py --history`) | Current Unrewritten `78dced9` | Disposable Sanitized Dry-Run (`ba6524e8321c`) | Status |
+| Audit Metric (`tools/audit_release_privacy.py --history`) | Current Unrewritten `ede834f` | Disposable Sanitized Dry-Run (`ba66c1fadaf0`) | Status |
 | --- | ---: | ---: | --- |
-| Current tracked files (`HEAD`) | `885` | `885` | Exact `HEAD^{tree}` OID parity (`4d95cee9...`) |
+| Current tracked files (`HEAD`) | `899` | `899` | Exact `HEAD^{tree}` OID parity (`446e2168...`) |
 | Current-tree path candidates | `0` | `0` | Clean |
-| Current-tree true-sensitive findings | `0` | `0` | Clean (`349` benign false positives) |
+| Current-tree true-sensitive findings | `0` | `0` | Clean (`374` benign false positives) |
 | Current-tree binary/media metadata assets / sensitive | `27` / `0` | `27` / `0` | Clean (`8` PNGs, `18` SVGs, `1` synthetic PCAP) |
-| Reachable commits (all local refs / `master`) | `236` (`234` on `master`) | `206` | `28` empty history-purge commits dropped |
-| Reachable Git blobs | `2,808` | `2,485` | `323` sensitive/obsolete blobs removed |
-| Nonstandard refs (`refs/codex/...`, etc.) | `1` (`10` refs total) | `0` | All `9` non-`master` refs pruned |
-| Historical sensitive path candidates | `465` | `0` | All `526` purge-path rules cleared |
+| Reachable commits (all local refs / `master`) | `259` (`259` on `master`) | `231` | `28` empty history-purge commits dropped |
+| Reachable Git blobs | `2,970` | `2,654` | `316` sensitive/obsolete blobs removed |
+| Nonstandard refs (`refs/codex/...`, etc.) | `1` (`11` refs total) | `0` | All `10` non-`master` refs pruned (`1` bare ref; `3` with `origin` tracking refs in clone) |
+| Historical sensitive path candidates | `465` | `0` | All `526` purge-path rules cleared (incl. all `20` `.workbuddy-ai/memory/*` & `tmp_*`; `15` clean historical `.workbuddy-ai/skills/*` doc blobs verified `0` true-sensitive) |
 | Historical binary true-sensitive blobs (raw `.log`/`.un~`) | `110` (`119` total) | `0` | `9` benign blobs remain (`8` PNGs + `1` synthetic PCAP) |
-| Historical text true-sensitive blobs (fast scanner) | `366` | `27` *(all benign)* | **`0` effective leaks** (see audit note below) |
+| Historical text true-sensitive blobs (fast scanner) | `370` | `31` *(all benign)* | **`0` effective leaks** (see audit note below) |
 | Historical commit-message sensitive hits | `5` | `0` | All `5` scrubbed via `--replace-message` |
-| Personal-domain author commits (`gmail.com`) | `44` | `0` | `206/206` placeholder/noreply via `--mailmap` |
-| Cross-seed matches vs original unrewritten private seeds (`121` MACs, `5` targets, `2` values, `1` cred, `1` user) across all `2,485` blobs & `206` commit messages | *(source of seeds)* | **`0`** | **Zero original private seeds survive anywhere** |
-| Effective true-sensitive leaks in rewritten history | — | **`0`** | All `27` fast-scanner blob hits audited benign (see note below) |
+| Personal-domain author commits (`gmail.com`) | `50` | `0` | `231/231` placeholder/noreply via `--mailmap` |
+| Cross-seed matches vs original unrewritten private seeds (`121` MACs, `5` targets, `2` values, `1` cred, `1` user) across all `2,654` blobs & `231` commit messages | *(source of seeds)* | **`0`** | **Zero original private seeds survive anywhere** |
+| Effective true-sensitive leaks in rewritten history | — | **`0`** | All `31` fast-scanner blob hits audited benign (see note below) |
 
-> **Audit note on the `27` fast-scanner historical blob hits in `ba6524e8321c`:** Independent line-level re-verification confirmed **`0` effective true-sensitive leaks**: `9` M24 `.c`/`.py` blobs (`flippergotchi.c`, `run_rc1_endurance.py`, `test_rc1_tx_suite.py`, `wifi_softap_peer_test.py`) reference only the standard ESP-IDF SoftAP default `192.168.4.1` (`0` hits in full `scan_text_content()`); `16` historical lesson-note markdown blobs contain prose only (`0` hits in `scan_text_content()`); `1` historical `Agent.md` cites only synthetic Wireshark pseudo-PCAP `10.70.1.x`/`10.70.6.x` examples; and `1` pre-rename `learning/tools/audit_handshake.py` triggers on a 7-character Python identifier.
+> **Audit note on the `31` fast-scanner historical blob hits in `ba66c1fadaf0`:** Independent line-level re-verification confirmed **`0` effective true-sensitive leaks**: `12` M24–M26 `.c`/`.py` blobs (`3× flippergotchi.c`, `4× run_rc1_endurance.py`, `4× test_rc1_tx_suite.py`, `1× wifi_softap_peer_test.py`) reference only the standard ESP-IDF SoftAP default `192.168.4.1` (`0` hits in full `scan_text_content()`); `17` historical lesson-note markdown blobs contain prose only (`0` hits in `scan_text_content()`); `1` historical `Agent.md` cites only synthetic Wireshark pseudo-PCAP `10.70.1.x`/`10.70.6.x` examples; and `1` pre-rename `learning/tools/audit_handshake.py` triggers on a 7-character Python identifier on line 296.
 
 ---
 
@@ -116,7 +119,7 @@ Audited read-only via `python tools/audit_release_privacy.py --history` (and cro
 | `docs/rf_characterization_campaign.md:226` | `real_hardware_mac` | True sensitive (real Espressif-OUI S3 hardware MAC) | **Fixed in M24** (replaced with redacted placeholder; `0` findings at `78dced9`) |
 | `docs/sdr_lte_integration_plan.md:571` | `real_hardware_mac` | True sensitive (same real Espressif-OUI S3 hardware MAC) | **Fixed in M24** (replaced with redacted placeholder; `0` findings at `78dced9`) |
 
-**Benign false positives explicitly classified in the current tree (`349` at `78dced9`; `219` at `98fb62a`):**
+**Benign false positives explicitly classified in the current tree (`374` at `ede834f`; `349` at `78dced9`; `219` at `98fb62a`):**
 - **Dev-bench directory convention (`C:\fg\...`):** Non-personal root bench path used by maintainer build docs; contains no Windows username, though RC2/RC5 clean builds and public quickstart must never require it.
 - **RFC 7042 / documentation / broadcast / null MACs:** `02:00:00:00:00:01`, `02:00:00:00:00:aa`, `02:11:22:33:44:55`, `aa:bb:cc:dd:ee:ff`, `aa:bb:cc:dd:ee:01/02`, `00:00:00:00:00:00`, `ff:ff:ff:ff:ff:ff`.
 - **Synthetic pseudo-PCAP & standard SoftAP IPs (`10.70.1.1`, `10.70.6.1`, `10.70.255.1`, `192.168.4.1`):** Synthetic IPv4 headers in `analysis/export_wireshark.py` and the historical analysis skill, plus the standard ESP-IDF SoftAP gateway `192.168.4.1`.
@@ -124,7 +127,7 @@ Audited read-only via `python tools/audit_release_privacy.py --history` (and cro
 - **Legal copyright & repository URL attribution:** Maintainer name in `LICENSE` (`Copyright (c) 2026 Haotian Hang`) and public repository owner slug `haotianh9`.
 - **Two UTF-16LE JSON summaries previously skipped as binary:** `learning/evidence/manual_reconnect_primary_2026-06-17/raw_pcap_summary.json` and `learning/notes/c1_rf_discovery/data/raw_80211/raw_2026-06-08/pcap_summary.json` were decoded as UTF-16LE and verified to contain only aggregate packet-type counters and a legacy repo-relative filename — zero sensitive identifiers.
 
-### 2.3 Current-Tree Binary, Image, SVG, PCAP, and PDF Metadata Audit (`27` assets at `78dced9`)
+### 2.3 Current-Tree Binary, Image, SVG, PCAP, and PDF Metadata Audit (`27` assets at `ede834f`)
 
 | Asset(s) | Format | Metadata Inspected | Classification | Notes |
 | --- | --- | --- | --- | --- |
@@ -138,7 +141,7 @@ Audited read-only via `python tools/audit_release_privacy.py --history` (and cro
 
 ## 3. Reachable Unrewritten Git-History Surface (Why Live Rewrite Is Required)
 
-The expanded single-pass history audit (`201` commits at `98fb62a`, growing to `234` commits on `master` / `236` across all `10` local refs at `78dced9` without altering the historical sensitive root commits) identified `465` standard historical path candidates (expanded to `526` rules including `61` legacy pre-migration lesson-notes path aliases uncovered during the dry-run), `110` true-sensitive binary blobs, `5` commit messages carrying exposed values, and `44` personal-domain author commits (`43` at `98fb62a`):
+The expanded single-pass history audit (`201` commits at `98fb62a`, `234` on `master` at `78dced9`, growing to `259` commits across all `11` local refs at `ede834f` without altering the historical sensitive root commits) identified `465` standard historical path candidates (expanded to `526` rules including `61` legacy pre-migration lesson-notes path aliases uncovered during the dry-run), `110` true-sensitive binary blobs, `5` commit messages carrying exposed values, and `50` personal-domain author commits (`44` at `78dced9`, `43` at `98fb62a`):
 
 ### 3.1 Historical Path Candidates (`465` standard + `61` legacy aliases = `526` purge rules)
 
@@ -175,7 +178,7 @@ The expanded single-pass history audit (`201` commits at `98fb62a`, growing to `
   - `6c71f1b770` (2026-10-18) — `historical_capture_mac_match`, `historical_configured_target_match`, `historical_private_value_match`, `mac_like`
   - `751caa9979` (2026-10-18) — `historical_capture_mac_match`, `historical_configured_target_match`, `historical_private_value_match`, `mac_like`
   > Because these values appear in commit messages, `--invert-paths` alone is **insufficient** — the rewrite MUST include `--replace-message` (and `--replace-text` for historical `app_config.h` defaults and surviving docs/reports). Both were verified clean (`0` hits) in §1.2.
-- **Commit Author Email Metadata:** `44` commits on `master` at `78dced9` (`43` at `98fb62a`) carry a personal `gmail.com` email address; all `44` mapped cleanly to `0` personal-domain commits via `--mailmap` in §1.2.
+- **Commit Author Email Metadata:** `50` commits on `master` at `ede834f` (`44` at `78dced9`, `43` at `98fb62a`) carry a personal `gmail.com` email address; all `50` mapped cleanly to `0` personal-domain commits via `--mailmap` in §1.2.
 - **Non-Standard Local Ref:** `refs/codex/turn-diffs/checkpoints/...` and local `swarm-*` branch refs exist in the local repository only (`git ls-remote origin` confirmed only `HEAD` and `refs/heads/master`). Prune all non-`master` refs in the disposable rewrite mirror before force-pushing.
 
 ### 3.4 Historical Cleanup Milestones Preserved
@@ -197,26 +200,26 @@ Complete every applicable item before flipping repository visibility:
 
 ---
 
-## 5. GitHub-Side Cleanup Inventory & Checklist (Read-Only Audit at `78dced9`)
+## 5. GitHub-Side Cleanup Inventory & Checklist (Read-Only Audit at `ede834f`)
 
-Changing a private GitHub repository to public immediately exposes its historical GitHub Actions workflow runs, logs, retained artifacts, caches, issues, comments, and PRs. Read-only inspection of `haotianh9/flippergotchi` via authenticated `gh api` on `2026-12-28` (`0` items modified or deleted) established the exact cleanup inventory:
+Changing a private GitHub repository to public immediately exposes its historical GitHub Actions workflow runs, logs, retained artifacts, caches, issues, comments, and PRs. Read-only inspection of `haotianh9/flippergotchi` via authenticated `gh api` on `2026-12-28` (`0` items deleted) established the exact cleanup inventory (non-destructive About metadata — description, Quickstart homepage, and `8` topics — was applied via `gh repo edit` and confirmed with `visibility: PRIVATE` intact; hiding unused Packages/Deployments in the About sidebar is a GitHub Web UI toggle with no REST API flag):
 
-| GitHub Surface (`haotianh9/flippergotchi`) | Verified Count (2026-12-28) | Details / Privacy Check | Required Owner Action Before Public Flip |
+| GitHub Surface (`haotianh9/flippergotchi`) | Verified Count (2026-12-28, `ede834f`) | Details / Privacy Check | Required Owner Action Before Public Flip |
 | --- | ---: | --- | --- |
-| Repository visibility & features | **Private** | `default_branch=master`, `has_wiki=false`, `has_discussions=false`, `deployments=0`, `environments=0` | Keep **Private** until every RC6/RC7/RC9 gate is signed off |
-| Remote Git refs (`git ls-remote origin`) | **2** (`1` branch, `0` tags) | `HEAD` & `refs/heads/master` at `78dced9950cb...`; zero stale `swarm-*` / `codex` remote refs | Confirm only clean rewritten `master` (+ approved tag) after rewrite |
-| Actions workflow runs | **134** | `127` `CI: FAP build and repository integrity`, `6` `CI: FAP build, S3 unified build, and repository integrity`, `1` `.github/workflows/build.yml`; `2026-11-18T20:04:55Z` (`44387206895`, `67b9281`) → `2026-12-27T23:14:09Z` (`52186559618`, `78dced9`) | **DELETE all pre-rewrite runs** (deleting a run deletes its logs; re-run CI fresh on rewritten `master`) |
-| Actions artifacts | **279** (`279` active, `0` expired) | `31,789,454 B` (`30.32 MiB`) total across pre-rewrite runs | **DELETE all pre-rewrite artifacts** (verify `0` remaining after run deletion) |
+| Repository visibility & About metadata | **Private** | `default_branch=master`, description/homepage/`8` topics applied; `has_wiki=false`, `has_discussions=false`, `deployments=0`, `environments=0` | Keep **Private** until every RC6/RC7/RC9 gate is signed off; toggle About Packages/Deployments in Web UI if desired |
+| Remote Git refs (`git ls-remote origin`) | **2** (`1` branch, `0` tags) | `HEAD` & `refs/heads/master` at `ede834f4f514...`; zero stale `swarm-*` / `codex` remote refs | Confirm only clean rewritten `master` (+ approved tag) after rewrite |
+| Actions workflow runs | **144** | Latest `52321071512` (`ede834f`, `2026-12-28T15:00:52Z`) spanning `2026-11-18T20:04:55Z` (`44387206895`) → `2026-12-28T15:00:52Z` | **DELETE all pre-rewrite runs** (deleting a run deletes its logs; re-run CI fresh on rewritten `master`) |
+| Actions artifacts | **327** (`327` active, `0` expired) | `57,507,698 B` (`54.84 MiB`) total across pre-rewrite runs | **DELETE all pre-rewrite artifacts** (verify `0` remaining after run deletion) |
 | Actions caches | **1** | ID `10747649602`, ref `refs/heads/master`, key `Linux-fbt-toolchain-39`, `303,679,102 B` (`289.61 MiB`) | **DELETE** pre-rewrite cache so post-rewrite CI populates cleanly |
-| Issues & issue comments | **2** open / `0` closed (**5** comments) | `#1` (`3` comments, `2026-11-19`), `#2` (`2` comments, `2026-12-26`); read-only scan of all titles/bodies/comments vs full historical private seeds returned **`0` true-sensitive findings** | Owner verifies **comment edit histories** in GitHub UI (API returns current body only) |
+| Issues & issue comments | **2** open / `0` closed (**7** comments) | `#1` (`3` comments), `#2` (`4` comments); read-only scan of all titles/bodies/comments vs full historical private seeds returned **`0` true-sensitive findings** | Owner verifies **comment edit histories** in GitHub UI (API returns current body only) |
 | Pull requests | **0** | `0` open, `0` closed, `0` PR comments | None |
-| Releases / draft releases | **1** draft / `0` published | ID `500097090`, tag `v1.0.0-alpha.1-rc1.1-draft`, `draft=true`, `prerelease=true`, `target_commitish=283c3b947510...`, `8` assets; title/body scan returned **`0` true-sensitive findings** | **DELETE or recreate** after live history rewrite & fresh post-rewrite CI build so release assets/provenance point to rewritten `master` |
+| Releases / draft releases | **1** draft / `0` published | ID `500097090`, tag `v1.0.0-alpha.1-rc1.2-draft`, `draft=true`, `prerelease=true`, `target_commitish=68c1bd6b4024...`, `8` assets; title/body scan returned **`0` true-sensitive findings** | **DELETE or recreate** after live history rewrite & fresh post-rewrite CI build so release assets/provenance point to rewritten `master` |
 
 ### Owner-Executed GitHub Cleanup Checklist & Ready-to-Run `gh` Commands
 
 > **STRICT RULE:** Execute these deletion commands **only after** completing Phase 5 live history rewrite on `origin`, and **never** from an automated agent without explicit owner execution.
 
-- [ ] **1. Delete all pre-rewrite Actions artifacts (`279` active) and workflow runs (`134` total):**
+- [ ] **1. Delete all pre-rewrite Actions artifacts (`327` active) and workflow runs (`144` total):**
   ```powershell
   # Preview counts first (read-only)
   gh api --paginate repos/haotianh9/flippergotchi/actions/artifacts --jq '.artifacts[] | [.id, .name, .created_at]'
@@ -235,7 +238,7 @@ Changing a private GitHub repository to public immediately exposes its historica
   gh api --paginate repos/haotianh9/flippergotchi/actions/caches --jq '.actions_caches[].id' |
     ForEach-Object { gh api -X DELETE "repos/haotianh9/flippergotchi/actions/caches/$_" }
   ```
-- [ ] **3. Reconcile staged draft pre-release (`ID 500097090`, targeting pre-rewrite `283c3b9`):**
+- [ ] **3. Reconcile staged draft pre-release (`ID 500097090`, targeting pre-rewrite `68c1bd6`):**
   ```powershell
   # Delete pre-rewrite staging draft before cutting a post-rewrite release from fresh CI artifacts
   gh api -X DELETE repos/haotianh9/flippergotchi/releases/500097090
@@ -283,7 +286,7 @@ Use the three offline private rule files stored strictly outside the repository 
 
 1. `purge-paths.txt` (`526` active rules: `465` standard historical path candidates + `61` legacy pre-migration lesson-note aliases; synthetic fixtures `tests/fixtures/**` and `learning/notes/c2_owned_link/data/handshake_audit/selfcheck.hc22000` explicitly preserved).
 2. `replace-strings.txt` (`610` active literal replacement rules for `--replace-text` and `--replace-message`, scrubbing the exposed Wi-Fi passphrase, real SSIDs/BSSIDs/MACs, `FLIP_*` device names, and workstation user paths).
-3. `mailmap.txt` (`1` rule mapping personal `gmail.com` author/committer emails on all `44` commits to GitHub's noreply address).
+3. `mailmap.txt` (`1` rule mapping personal `gmail.com` author/committer emails on all `50` commits to GitHub's noreply address).
 
 Execute on a **fresh disposable bare mirror** first (never on your only working copy):
 
@@ -334,9 +337,9 @@ git for-each-ref
 
 1. Freeze all concurrent pushes/branches on `origin`.
 2. Push rewritten `master` from `D:/tmp/fg-rewrite.git` with controlled force-push; verify `git ls-remote origin` lists only `HEAD` and `refs/heads/master`.
-3. Complete §5 (delete all `279` pre-rewrite artifacts, `134` pre-rewrite workflow runs, `1` Actions cache, and pre-rewrite draft release `500097090`; verify issue `#1`/`#2` edit histories; request GitHub Support unreachable-object cache purge).
+3. Complete §5 (delete all `327` pre-rewrite artifacts, `144` pre-rewrite workflow runs, `1` Actions cache, and pre-rewrite draft release `500097090`; verify issue `#1`/`#2` edit histories; request GitHub Support unreachable-object cache purge).
 4. Re-clone fresh from `origin` into a brand-new directory (never merge old local history into rewritten history!) and re-run `python tools/audit_release_privacy.py --history --fail-on-current-sensitive`.
-5. Restore local ignored original research data into your local working checkout from the verified offline archive (`C:\fg\backups\flippergotchi_local_originals_2026-12-28.zip` via [`tools/backup_local_originals.py`](../tools/backup_local_originals.py) or [`tools/preserve_private_evidence.py`](../tools/preserve_private_evidence.py)), keeping all restored raw data strictly gitignored.
+5. Restore local ignored original research data into your local working checkout from the verified offline archive (`C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.zip` via [`tools/backup_local_originals.py`](../tools/backup_local_originals.py) or [`tools/preserve_private_evidence.py`](../tools/preserve_private_evidence.py)), keeping all restored raw data strictly gitignored.
 6. Complete [RC7 licensing sign-off](../THIRD_PARTY_NOTICES.md), run fresh post-rewrite CI & release packaging, and record RC9 approval in [docs/first_public_release.md](first_public_release.md) before changing repository visibility to Public.
 
 ---
