@@ -25,7 +25,7 @@ This is the developer/maintainer entrance, not the end-user installation path. T
 | Which dependencies and firmware images exist? | [firmware/](../firmware/README.md), [Flipper app](../firmware/flipper_app/README.md), [ESP32 index](../firmware/esp32_firmware/README.md), [Unified S3](../firmware/esp32_firmware/unified/README.md), [pins](../firmware/esp32_firmware/DEPENDENCIES.md) |
 | Which upstream source checkouts are available for optional study and independent reference experiments? | [Nine peer vendor references](../vendor/README.md), [code provenance and licenses](../THIRD_PARTY_NOTICES.md) |
 | Where should new code live? | [Project structure](../PROJECT_STRUCTURE.md), [tools/](../tools/README.md), [analysis/](../analysis/README.md), [tests/](../tests/README.md) |
-| How should an agent run approved work? | [AGENTS.md](../AGENTS.md) |
+| How should an agent run approved work? | [AGENTS.md](../AGENTS.md), [shared skills](../.agents/skills) |
 
 ## Experiments and contracts
 

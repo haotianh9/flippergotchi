@@ -23,7 +23,7 @@ LINK_RE = re.compile(r"\]\(([^)#]+?)(?:#[^)]*)?\)")
 MALFORMED_IMAGE_RE = re.compile(
     r"^![^\[\s].*\([^)]+\.(?:svg|png|jpe?g|gif|webp)\)\s*$", re.IGNORECASE
 )
-SKIP_DIRS = {"vendor", ".tooling", ".git", "node_modules", "__pycache__", ".workbuddy-ai"}
+SKIP_DIRS = {"vendor", ".tooling", ".git", "node_modules", "__pycache__"}
 OPTIONAL_DEPENDENCY_ROOTS = ("ESP32Marauder", "vendor/ESP32Marauder")
 
 # These literals only survive in explicitly historical notes.

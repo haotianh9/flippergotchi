@@ -26,7 +26,7 @@ before hunting for evidence.
   - the v1.0 hardware smoke-test set (2026-10-18) and the full v1.0 re-validation set (2026-10-19,
     5 runs, all PASS): Survey/Auto regression, Protocol-Lab gate blocked-then-authorized, Owned Link
     router-transport-only, and the post-revert re-arm check. Recorded in
-    `.workbuddy-ai/memory/2026-10-19.md`.
+    the private local agent archive (2026-10-19).
 - `supplemental/`
   - extra teaching or debugging runs that are useful, but not part of the main retained validation baseline
 - `validation_snapshot_2026-05-23.md`

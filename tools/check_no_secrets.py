@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_DIRS = {"vendor", ".tooling", ".git", "node_modules", "__pycache__", ".workbuddy-ai"}
+SKIP_DIRS = {"vendor", ".tooling", ".git", "node_modules", "__pycache__"}
 EXEMPT_PATHS = {
     "tests/fixtures",
     "tests/test_analysis.py",  # intentionally contains synthetic candidate-secret strings

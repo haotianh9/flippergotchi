@@ -258,8 +258,8 @@ PROVENANCE_ZONES: tuple[ProvenanceZone, ...] = (
         allowed_spdx=("LicenseRef-MITNC-1.0",),
         gate=None,
         in_rc1_binary=False,
-        summary="GitHub Actions CI workflow and local developer workflow skill notes.",
-        prefixes=(".github/", ".workbuddy-ai/"),
+        summary="GitHub Actions CI workflow and shared contributor skill notes.",
+        prefixes=(".github/", ".agents/skills/"),
     ),
     ProvenanceZone(
         zone_id="root_repo_files",

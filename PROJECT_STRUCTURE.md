@@ -14,7 +14,7 @@ This page owns **where code and data live**. [README](README.md) is the user ent
 | [firmware/esp32_firmware/rf_benchmark/](firmware/esp32_firmware/rf_benchmark) | Independent passive S2/S3 reference measurement firmware |
 | [firmware/esp32_firmware/uart_stress/](firmware/esp32_firmware/uart_stress) | Synthetic transport diagnostic firmware |
 | [firmware/usb_cdc_probe/](firmware/usb_cdc_probe), [firmware/usb_csi_probe/](firmware/usb_csi_probe) | Historical bring-up probes; not product backends |
-| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 Unified Radio OS (12 components incl. `safety/` + `fg_tx_power` + `ble_gatt` + clean-room `sdr_tx.{h,c}` + `lte_cell`/`nr_ssb` + `fgradio sched`; 3 explicit profiles: `public_unified`, `rx_only`, `private_lab`) — **`unified-rc1-0` `public_unified` (`8c7a2eb7...`, `910,416 B`) live** (`12/12` 10-min soak `61,312 B`, `10/10` S3 TX checks, `r9` 14/14, `r7` 14/14, 8/8 native Flipper) |
+| [firmware/esp32_firmware/unified/](firmware/esp32_firmware/unified/README.md) | ESP-IDF 6.1.1 S3 unified runtime, shared-radio arbitration and standard communication profiles; current tested baseline RC1-2 ([M26](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md)) |
 
 Start with the [firmware index](firmware/README.md), [ESP32 firmware index](firmware/esp32_firmware/README.md), and
 [dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md). The implemented FAP
@@ -35,7 +35,7 @@ stable for existing scripts, CI and reproducible experiments; new tools should r
 | Integrity | `check_doc_links.py`, `check_reward_parity.py`, `check_no_secrets.py`, `clean_workspace.py`, manifest verification helpers |
 
 Full operation and approval boundaries: [AGENTS.md](AGENTS.md), [hardware guide](docs/current_hardware_development_guide.md).
-The tool directory is not an independent analysis framework.
+Shared parsing and analysis belong in `analysis/`.
 
 ## Offline analysis — [analysis/](analysis/README.md)
 
@@ -60,7 +60,7 @@ procedures and metric definitions belong with their [experiment designs](experim
   It is not a second source of implementation plans. The [evidence policy](docs/evidence_policy.md)
   governs raw data and teaching references; raw captures stay outside Git.
 - [CI workflow](.github/workflows/build.yml) builds the FAP and runs repository/analysis checks.
-  A passing CI build is not hardware acceptance.
+  CI checks builds and repository integrity; the experiment reports record hardware acceptance.
 
 ## Content tracks
 
@@ -73,7 +73,7 @@ and evidence, not duplicated firmware trees. Keep curated education on the same 
 
 - [docs/](docs/README.md): canonical documentation, report source, generated fragments, and retired historical notes in [docs/archive/](docs/archive/README.md).
 - [vendor/](vendor/README.md): nine peer, optional, pinned read-only development references, including `vendor/newmodem` (nrwave). Ordinary clones and the intended public unified build do not initialize them. The separate standalone ESP-SDR tools and legacy Marauder working fork retain their own dependencies. Other roadmap references remain link-only unless explicitly promoted.
-- `.workbuddy-ai/`: local agent tooling; private memory and temporary evidence maps must never be tracked or distributed.
+- [AGENTS.md](AGENTS.md) and [.agents/skills/](.agents/skills): shared contributor instructions and task-specific skills. Keep private agent notes and scratch state under ignored local paths.
 - `tmp/` and `release/`: local ignored working/build artifacts (not tracked source directories). `tmp/` is organized as `tmp/esp_flasher/` (restore/staging — protected), `tmp/runs/` (`2026-12-s2/`, `2026-12-s3-unified/`), and `tmp/archive/` (incl. archived legacy `out/` scratch files, `legacy_out_2026-06/`). Use `python tools/clean_workspace.py` (default `--dry-run`) for safe hygiene checks.
 
 Do not create a `shared/` placeholder or a second command-schema owner. Current command
