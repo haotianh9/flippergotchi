@@ -1,6 +1,8 @@
 # RC7 Deep Forensic Provenance Audit & Owner Licensing Decision Dossier
 
-**RC7 Gate Status (2026-12-28): NO-GO — Awaiting Explicit Owner Sign-Off on Gates G1, G2, and G4.**
+**RC7 Gate Status (2026-12-28): NO-GO — Owner selected MITNC retention; actual compatible-distribution clearance remains open.**
+
+**Owner decision addendum:** retain MITNC-1.0 on rights-cleared original work, do not apply the prepared GPL conversion patches. Pursue G1 documented linkage permission/qualified legal review, G2 permission or demonstrable independent implementation, G4 accurate provenance-specific notices, and G5 dependency separation/review. Hold any uncleared source or binary from public distribution. A removed optional gitlink does not alter source derivation or SDK linkage. All options and recommendations below are historical audit alternatives, not authorization to relicense; the current execution path is in [first public release](first_public_release.md). Official Apps Catalog submission is deferred. No legal clearance is established by this decision.
 **Audited Source Baseline:** `78dced9950cb5ba773dc58bc34079aed895cb8be` (`78dced9`)
 **Frozen RC1-1 Binary Baseline:** `283c3b947510f703f4e4e147ff728e08a8aa2a67` ([CI Run 52178448469](https://github.com/haotianh9/flippergotchi/actions/runs/52178448469), `6/6` GREEN)
 **Companion Notices & Verification:** [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) · [LICENSE](../LICENSE) · [docs/sbom_rc1.spdx.json](sbom_rc1.spdx.json) · [docs/first_public_release.md](first_public_release.md) · [tools/check_source_provenance.py](../tools/check_source_provenance.py)

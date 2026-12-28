@@ -1,5 +1,7 @@
 # Third-Party Notices, Licensing Analysis, and Code Provenance
 
+**Owner decision (2026-12-28): MITNC retention; NO-GO for unresolved distribution.** Do not apply proposed GPL-conversion patches or change original license by inference. Seek sufficient permissions or documented independent/compatible implementation and qualified legal review for G1/G2/G4/G5; withhold uncleared material. The options and findings below are an audit record. Optional reference gitlinks may be replaced by pinned link-only references if useful, but neither removal nor source-only publication resolves derivation/linkage by itself. See [current release work order](docs/first_public_release.md).
+
 **RC7 Gate Status (2026-12-28): NO-GO — Maintainer Licensing Decision Gate open (Awaiting Explicit Owner Sign-Off on Gates G1, G2, and G4).**
 See [LICENSE](LICENSE), [RC7 forensic provenance dossier](docs/rc7_licensing_provenance_dossier.md), [first-public-release gates](docs/first_public_release.md), [ESP32 dependency inventory](firmware/esp32_firmware/DEPENDENCIES.md), [source-tree provenance verifier](tools/check_source_provenance.py), and the machine-readable SPDX 2.3 SBOM at [docs/sbom_rc1.spdx.json](docs/sbom_rc1.spdx.json) (generated and validated by `python tools/generate_release_sbom.py --validate`).
 

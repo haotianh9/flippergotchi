@@ -1,5 +1,7 @@
 # Publication Privacy, Metadata, and Git-History Audit (RC6)
 
+**Owner decision (2026-12-28):** formal Git-history sanitation of this same repository is approved. Execute the live owner-only procedure after RC1-2/rights-cleared source freeze, refresh and verify all local originals and Git backups and the disposable rewrite at the exact final refs. M25's successful backup/dry-run is prior evidence. Rotate exposed credentials now. Do not infer publication approval or authorization for agents to force-push; retain private visibility, preserve attribution, reconcile draft provenance and rebuild/revalidate after rewrite. See [current release work order](first_public_release.md).
+
 > **RC6 GO/NO-GO STATUS (2026-12-28, audited at `78dced9`): NO-GO — Repository MUST remain Private.**
 >
 > All **non-destructive RC6 readiness proofs** are now complete and verified at `78dced9`:
