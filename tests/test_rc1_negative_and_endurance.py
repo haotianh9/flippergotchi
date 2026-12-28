@@ -27,6 +27,9 @@ class _VirtualClock:
         self.now = 0.0
         self.step_s = step_s
 
+    def peek(self) -> float:
+        return self.now
+
     def __call__(self) -> float:
         val = self.now
         self.now += self.step_s
@@ -441,8 +444,8 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             out_dir = Path(tmp) / "passive_60m"
             dummy_s3 = Path(tmp) / "Firmware.bin"
             dummy_s3.write_bytes(b"s3-rc1-1-image")
-            sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=61800)
             clock = _VirtualClock(step_s=10.0)
+            sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=61800, clock_fn=clock.peek)
             ev = endur.run_endurance_on_serial(
                 sim,
                 mode="passive",
@@ -458,6 +461,13 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertTrue(ev.session_complete)
             self.assertTrue(ev.full_60min_qualified)
             self.assertFalse(ev.mixed_tx_qualified)
+            self.assertTrue(ev.checks["no_unanswered_commands"])
+            self.assertTrue(ev.checks["s3_uptime_covered"])
+            self.assertTrue(ev.checks["final_probe_answered"])
+            self.assertEqual(ev.metrics["unanswered_cmd_count"], 0)
+            self.assertEqual(ev.metrics["max_consecutive_unanswered"], 0)
+            self.assertGreaterEqual(ev.metrics["s3_uptime_delta_s"], 3540.0)
+            self.assertTrue(ev.metrics["final_probe_answered"])
             self.assertTrue(ev.metrics["tx_always_disarmed"])
             self.assertEqual(ev.metrics["tx_ops_admitted"], 0)
             self.assertGreaterEqual(ev.metrics["actual_cross_service_transitions"], 100)
@@ -480,8 +490,14 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
     def test_full_60min_mixed_endurance_with_peer_hooks_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "mixed_60m"
-            sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=61500, ble_peer_connected=True, wifi_peer_connected=True)
             clock = _VirtualClock(step_s=8.0)
+            sim = rc1.FakeRadioSerial(
+                profile="public_unified",
+                heap_int_min=61500,
+                ble_peer_connected=True,
+                wifi_peer_connected=True,
+                clock_fn=clock.peek,
+            )
 
             def _mock_ble() -> str:
                 m = ble_peer.MockBleAdapter()
@@ -536,14 +552,15 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
 
         # 2. Heap floor at 59,999 B MUST FAIL
         with tempfile.TemporaryDirectory() as tmp:
-            sim_low_heap = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=59999)
+            clock_low = _VirtualClock(step_s=15.0)
+            sim_low_heap = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=59999, clock_fn=clock_low.peek)
             ev_low = endur.run_endurance_on_serial(
                 sim_low_heap,
                 mode="passive",
                 duration_s=3600.0,
                 min_transitions=100,
                 out_dir=Path(tmp) / "low_heap",
-                clock_fn=_VirtualClock(step_s=15.0),
+                clock_fn=clock_low,
             )
             self.assertFalse(ev_low.passed)
             self.assertFalse(ev_low.checks["heap_int_min_floor_60k"])
@@ -590,14 +607,15 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
 
         # 5. Short smoke run passes smoke but NEVER claims 60-min qualification
         with tempfile.TemporaryDirectory() as tmp:
-            sim_smoke = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=62000)
+            clock_smoke = _VirtualClock(step_s=2.0)
+            sim_smoke = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=62000, clock_fn=clock_smoke.peek)
             ev_smoke = endur.run_endurance_on_serial(
                 sim_smoke,
                 mode="passive",
                 duration_s=60.0,
                 min_transitions=4,
                 out_dir=Path(tmp) / "smoke",
-                clock_fn=_VirtualClock(step_s=2.0),
+                clock_fn=clock_smoke,
             )
             self.assertTrue(ev_smoke.passed, ev_smoke.failures)
             self.assertEqual(ev_smoke.verdict, "PASS_SMOKE_ONLY")
@@ -606,33 +624,37 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
     def test_reboot_ramp_obs_drop_uart_overflow_and_heap_leak_fail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             # Reboot (boot_id changes)
-            sim_rb = rc1.FakeRadioSerial(profile="public_unified", inject_reboot_after_cmds=10)
+            clk_rb = _VirtualClock(step_s=5.0)
+            sim_rb = rc1.FakeRadioSerial(profile="public_unified", inject_reboot_after_cmds=10, clock_fn=clk_rb.peek)
             ev_rb = endur.run_endurance_on_serial(
-                sim_rb, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "rb", clock_fn=_VirtualClock(step_s=5.0)
+                sim_rb, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "rb", clock_fn=clk_rb
             )
             self.assertFalse(ev_rb.passed)
             self.assertFalse(ev_rb.checks["single_boot_id"])
 
             # CSI ramp
-            sim_ramp = rc1.FakeRadioSerial(profile="public_unified", inject_csi_ramp=True)
+            clk_ramp = _VirtualClock(step_s=5.0)
+            sim_ramp = rc1.FakeRadioSerial(profile="public_unified", inject_csi_ramp=True, clock_fn=clk_ramp.peek)
             ev_ramp = endur.run_endurance_on_serial(
-                sim_ramp, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "ramp", clock_fn=_VirtualClock(step_s=5.0)
+                sim_ramp, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "ramp", clock_fn=clk_ramp
             )
             self.assertFalse(ev_ramp.passed)
             self.assertFalse(ev_ramp.checks["zero_csi_ramps"])
 
             # Observation ring drop
-            sim_obs = rc1.FakeRadioSerial(profile="public_unified", inject_obs_drops=2)
+            clk_obs = _VirtualClock(step_s=5.0)
+            sim_obs = rc1.FakeRadioSerial(profile="public_unified", inject_obs_drops=2, clock_fn=clk_obs.peek)
             ev_obs = endur.run_endurance_on_serial(
-                sim_obs, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "obs", clock_fn=_VirtualClock(step_s=5.0)
+                sim_obs, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "obs", clock_fn=clk_obs
             )
             self.assertFalse(ev_obs.passed)
             self.assertFalse(ev_obs.checks["zero_obs_drops"])
 
             # Heap leak
-            sim_leak = rc1.FakeRadioSerial(profile="public_unified", inject_heap_leak_per_cmd=500)
+            clk_leak = _VirtualClock(step_s=5.0)
+            sim_leak = rc1.FakeRadioSerial(profile="public_unified", inject_heap_leak_per_cmd=500, clock_fn=clk_leak.peek)
             ev_leak = endur.run_endurance_on_serial(
-                sim_leak, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "leak", clock_fn=_VirtualClock(step_s=5.0)
+                sim_leak, mode="passive", duration_s=60.0, min_transitions=4, out_dir=Path(tmp) / "leak", clock_fn=clk_leak
             )
             self.assertFalse(ev_leak.passed)
             self.assertFalse(ev_leak.checks["heap_net_delta_bounded"])
@@ -685,12 +707,14 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             out_dir = Path(tmp) / "bridge_drain"
             # Simulates Phase 4b: pre-queued bridge junk + 2-byte stale RX buffer glitch
             # (produces UERR on first \r\n) + 1 missed initial UINFO probe (recovered on retry).
+            clock_drain = _VirtualClock(step_s=2.0)
             sim = rc1.FakeRadioSerial(
                 profile="public_unified",
                 heap_int_min=76708,
                 inject_pre_rx_junk=["[boot] stale cdc line"],
                 inject_bridge_glitch_on_first_line=True,
                 inject_uinfo_miss_count=1,
+                clock_fn=clock_drain.peek,
             )
             sleeps: list[float] = []
             ev = endur.run_endurance_on_serial(
@@ -699,7 +723,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
                 duration_s=60.0,
                 min_transitions=4,
                 out_dir=out_dir,
-                clock_fn=_VirtualClock(step_s=2.0),
+                clock_fn=clock_drain,
                 sleep_fn=sleeps.append,
                 bridge_drain_wait_s=0.15,
             )
@@ -727,12 +751,14 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # 1. Pre-existing historical fault_count=2, uart_overflows=36, uptime_ms=420000
             # with ZERO new faults/overflows during the soak -> PASSES while honestly reporting raw start/end.
+            clk_ok = _VirtualClock(step_s=2.0)
             sim_inherited = rc1.FakeRadioSerial(
                 profile="public_unified",
                 heap_int_min=61200,
                 initial_fault_count=2,
                 initial_uart_overflows=36,
                 initial_uptime_ms=420000,
+                clock_fn=clk_ok.peek,
             )
             out_ok = Path(tmp) / "inherited_clean"
             ev_ok = endur.run_endurance_on_serial(
@@ -741,7 +767,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
                 duration_s=60.0,
                 min_transitions=4,
                 out_dir=out_ok,
-                clock_fn=_VirtualClock(step_s=2.0),
+                clock_fn=clk_ok,
             )
             self.assertTrue(ev_ok.passed, ev_ok.failures)
             self.assertEqual(ev_ok.metrics["fault_count_start"], 2)
@@ -760,6 +786,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertIn("inherited_boot_session", md)
 
             # 2. In-soak fault on inherited boot (2 -> 3 => delta=1) MUST FAIL!
+            clk_fault = _VirtualClock(step_s=2.0)
             sim_fault = rc1.FakeRadioSerial(
                 profile="public_unified",
                 heap_int_min=61200,
@@ -767,6 +794,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
                 initial_uart_overflows=36,
                 initial_uptime_ms=420000,
                 inject_fault_on_cmd=12,
+                clock_fn=clk_fault.peek,
             )
             ev_fault = endur.run_endurance_on_serial(
                 sim_fault,
@@ -774,7 +802,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
                 duration_s=60.0,
                 min_transitions=4,
                 out_dir=Path(tmp) / "inherited_in_soak_fault",
-                clock_fn=_VirtualClock(step_s=2.0),
+                clock_fn=clk_fault,
             )
             self.assertFalse(ev_fault.passed)
             self.assertFalse(ev_fault.checks["rf_owner_idle_and_zero_faults"])
@@ -783,6 +811,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertEqual(ev_fault.metrics["fault_count_delta"], 1)
 
             # 3. In-soak UART overflow on inherited boot (36 -> 37 => delta=1) MUST FAIL!
+            clk_ovf = _VirtualClock(step_s=2.0)
             sim_ovf = rc1.FakeRadioSerial(
                 profile="public_unified",
                 heap_int_min=61200,
@@ -790,6 +819,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
                 initial_uart_overflows=36,
                 initial_uptime_ms=420000,
                 inject_uart_overflow_on_cmd=12,
+                clock_fn=clk_ovf.peek,
             )
             ev_ovf = endur.run_endurance_on_serial(
                 sim_ovf,
@@ -797,7 +827,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
                 duration_s=60.0,
                 min_transitions=4,
                 out_dir=Path(tmp) / "inherited_in_soak_ovf",
-                clock_fn=_VirtualClock(step_s=2.0),
+                clock_fn=clk_ovf,
             )
             self.assertFalse(ev_ovf.passed)
             self.assertFalse(ev_ovf.checks["zero_transport_errors"])
@@ -806,10 +836,12 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertEqual(ev_ovf.metrics["uart_overflows_delta"], 1)
 
             # 4. Inherited boot NEVER relaxes heap_int_min_floor >= 60000!
+            clk_low = _VirtualClock(step_s=2.0)
             sim_low = rc1.FakeRadioSerial(
                 profile="public_unified",
                 heap_int_min=59999,
                 initial_uptime_ms=420000,
+                clock_fn=clk_low.peek,
             )
             ev_low = endur.run_endurance_on_serial(
                 sim_low,
@@ -817,7 +849,7 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
                 duration_s=60.0,
                 min_transitions=4,
                 out_dir=Path(tmp) / "inherited_low_heap",
-                clock_fn=_VirtualClock(step_s=2.0),
+                clock_fn=clk_low,
             )
             self.assertFalse(ev_low.passed)
             self.assertFalse(ev_low.checks["heap_int_min_floor_60k"])
@@ -828,6 +860,297 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertEqual(endur._counter_in_soak_delta([2, 2, 3, 3]), 1)
             self.assertEqual(endur._counter_in_soak_delta([2, 2, 2]), 0)
             self.assertEqual(endur._counter_in_soak_delta([2]), 2)
+
+    def _build_passive_hang_events(
+        self,
+        *,
+        active_cycles: int = 271,
+        extra_active_ops_before_hang: int = 4,
+        unanswered_cmds_after_hang: int = 129,
+        uptime_start_ms: int = 9385,
+        uptime_end_ms: int = 3219989,
+        hang_mono_s: float = 3215.439,
+        end_mono_s: float = 3612.543,
+        boot_id: str = "06ded3f1",
+    ) -> list[dict[str, object]]:
+        """Build a synthetic passive 60-min log matching the Phase 4A 53.6-min hang shape."""
+        events: list[dict[str, object]] = [
+            {
+                "kind": "session_start",
+                "mono_s": 0.0,
+                "mode": "passive",
+                "target_duration_s": 3600.0,
+                "min_transitions": 100,
+                "git_commit": "78dced9",
+            }
+        ]
+        seq = 0
+
+        def _add_cmd(phase: str, cmd: str, mono_s: float, lines: list[str]) -> None:
+            nonlocal seq
+            seq += 1
+            events.append(
+                {
+                    "kind": "cmd",
+                    "seq": seq,
+                    "mono_s": round(mono_s, 3),
+                    "phase": phase,
+                    "cmd": cmd,
+                    "retry": False,
+                    "lines": lines,
+                    "uart_drops": 0,
+                    "uart_crc_err": 0,
+                    "uart_seq_err": 0,
+                    "parse_err": 0,
+                }
+            )
+
+        # Baseline (6 cmds: seq 1..6)
+        _add_cmd("baseline", "UTX_DISARM", 0.4, ["UTX_DISARM ok=1 rf_owner=IDLE tx_armed=0"])
+        _add_cmd("baseline", "UINFO", 0.7, [f"UINFO fw=unified-rc1-1 profile=public_unified boot_id={boot_id} uptime_ms={uptime_start_ms}"])
+        _add_cmd(
+            "baseline",
+            "UMEM",
+            1.0,
+            ["UMEM iram_margin=99072 bss_margin=57264 heap_int_free=127108 heap_int_min=127020 heap_int_largest=55296 stack_hwm=3464 guard_ok=1"],
+        )
+        _add_cmd(
+            "baseline",
+            "USTATUS",
+            1.3,
+            [f"USTATUS owner=IDLE lease_id=0 fault_count=0 uart_overflows=0 obs_drops=0 guard_ok=1 uptime_ms={uptime_start_ms + 564} tx_armed=0"],
+        )
+        _add_cmd("baseline", "UTX_STATUS", 1.6, ["UTX_STATUS armed=0 scope=none rf_owner=IDLE"])
+        _add_cmd("baseline", "UTASK stats", 1.8, ["UTASK stats deadline_misses=0"])
+
+        # Active cycles (10 cmds per cycle => 271 * 10 = 2710 cmds, seq 7..2716)
+        span_ms = max(0, uptime_end_ms - uptime_start_ms)
+        for cyc in range(1, active_cycles + 1):
+            frac = cyc / max(1, active_cycles)
+            cur_mono = 2.0 + (hang_mono_s - 6.0) * frac
+            cur_up = uptime_start_ms + int(span_ms * frac)
+            if cyc == active_cycles:
+                cur_up = uptime_end_ms
+            _add_cmd("passive", "UWIFI channel=6 ms=600", cur_mono - 3.0, ["UWIFI ok=1 channel=6 ms=600 frames=30 guard_ok=1"])
+            _add_cmd("passive", "USDR freq=2437 samples=4096 rate=80 gain=auto", cur_mono - 2.5, ["USDR ok=1 freq=2437 samples=4096 guard_ok=1"])
+            _add_cmd("passive", "UBLE ms=600", cur_mono - 2.0, ["UBLE ok=1 ms=600 adv=25 guard_ok=1"])
+            _add_cmd("passive", "UCSI channel=6 ms=1200", cur_mono - 1.5, ["UCSI ok=1 frames=12 amp_mean_x100=1100 amp_std_x100=500 ramp_detected=0 guard_ok=1"])
+            _add_cmd("passive", "USCHED policy=rr budget_ms=6000 profile=4service", cur_mono - 0.5, ["USCHED ok=1 steps=20 misses=0 ramp_hits=0 guard_ok=1"])
+            _add_cmd("passive", "UINFO", cur_mono - 0.3, [f"UINFO fw=unified-rc1-1 profile=public_unified boot_id={boot_id} uptime_ms={max(uptime_start_ms, cur_up - 500)}"])
+            _add_cmd(
+                "passive",
+                "UMEM",
+                cur_mono - 0.2,
+                ["UMEM iram_margin=99072 bss_margin=57264 heap_int_free=126496 heap_int_min=80428 heap_int_largest=55296 stack_hwm=1960 guard_ok=1"],
+            )
+            _add_cmd(
+                "passive",
+                "USTATUS",
+                cur_mono - 0.1,
+                [f"USTATUS owner=IDLE fault_count=0 uart_overflows=0 obs_drops=0 guard_ok=1 uptime_ms={cur_up} tx_armed=0"],
+            )
+            _add_cmd("passive", "UTX_STATUS", cur_mono - 0.05, ["UTX_STATUS armed=0 scope=none rf_owner=IDLE"])
+            _add_cmd("passive", "UTASK stats", cur_mono, ["UTASK stats deadline_misses=0"])
+            events.append({"kind": "checkpoint", "cycle": cyc, "mono_s": round(cur_mono, 3)})
+
+        # Final 4 answered passive commands of cycle 272 (seq 2717..2720) before USCHED hangs at seq 2721
+        extra_ops = [
+            ("UWIFI channel=6 ms=600", ["UWIFI ok=1 channel=6 ms=600 frames=32 guard_ok=1"]),
+            ("USDR freq=2437 samples=4096 rate=80 gain=auto", ["USDR ok=1 freq=2437 samples=4096 guard_ok=1"]),
+            ("UBLE ms=600", ["UBLE ok=1 ms=600 adv=28 guard_ok=1"]),
+            ("UCSI channel=6 ms=1200", ["UCSI ok=1 frames=10 amp_mean_x100=1100 amp_std_x100=500 ramp_detected=0 guard_ok=1"]),
+        ]
+        for idx, (cmd_txt, resp) in enumerate(extra_ops[:extra_active_ops_before_hang], start=1):
+            _add_cmd("passive", cmd_txt, hang_mono_s - 4.0 + idx, resp)
+
+        # Unanswered commands after hang (e.g. 129 empty-line commands: seq 2721..2849, last 3 in teardown)
+        dead_cycle_cmds = [
+            "USCHED policy=rr budget_ms=6000 profile=4service",
+            "UINFO",
+            "UMEM",
+            "USTATUS",
+            "UTX_STATUS",
+            "UTASK stats",
+            "UWIFI channel=6 ms=600",
+            "USDR freq=2437 samples=4096 rate=80 gain=auto",
+            "UBLE ms=600",
+            "UCSI channel=6 ms=1200",
+        ]
+        teardown_cmds = ["UTX_DISARM", "USTATUS", "UTX_STATUS"]
+        dead_body = max(0, unanswered_cmds_after_hang - len(teardown_cmds))
+        dead_span = max(1.0, end_mono_s - hang_mono_s)
+        for j in range(dead_body):
+            t_dead = hang_mono_s + dead_span * ((j + 1) / max(1, unanswered_cmds_after_hang))
+            _add_cmd("passive", dead_cycle_cmds[j % len(dead_cycle_cmds)], t_dead, [])
+        for k, td_cmd in enumerate(teardown_cmds[:unanswered_cmds_after_hang], start=1):
+            t_dead = end_mono_s - (len(teardown_cmds) - k) * 1.5
+            _add_cmd("teardown", td_cmd, t_dead, [])
+
+        events.append(
+            {
+                "kind": "session_end",
+                "mono_s": round(end_mono_s, 3),
+                "elapsed_s": round(end_mono_s, 3),
+                "completed_cycles": active_cycles + 13,
+                "complete": True,
+                "stop_reason": "target_duration_reached",
+            }
+        )
+        return events
+
+    def test_phase4a_53min_hang_with_empty_lines_fails_closed(self) -> None:
+        """Regression test for Phase 4A live hang: 2720 valid cmds then 129 empty lines to 3612s MUST FAIL."""
+        events = self._build_passive_hang_events(
+            active_cycles=271,
+            extra_active_ops_before_hang=4,
+            unanswered_cmds_after_hang=129,
+            uptime_start_ms=9385,
+            uptime_end_ms=3219989,
+            hang_mono_s=3215.439,
+            end_mono_s=3612.543,
+            boot_id="06ded3f1",
+        )
+        ev = endur.evaluate_endurance_events(
+            events,
+            mode="passive",
+            target_duration_s=3600.0,
+            min_transitions=100,
+        )
+        self.assertFalse(ev.passed)
+        self.assertEqual(ev.verdict, "FAIL")
+        self.assertEqual(ev.qualification_kind, "FAIL")
+        self.assertFalse(ev.full_60min_qualified)
+        self.assertFalse(ev.checks["no_unanswered_commands"])
+        self.assertFalse(ev.checks["s3_uptime_covered"])
+        self.assertFalse(ev.checks["final_probe_answered"])
+        self.assertFalse(ev.checks["duration_target_met"])
+        self.assertEqual(ev.metrics["total_cmd_count"], 2849)
+        self.assertEqual(ev.metrics["answered_cmd_count"], 2720)
+        self.assertEqual(ev.metrics["unanswered_cmd_count"], 129)
+        self.assertEqual(ev.metrics["max_consecutive_unanswered"], 129)
+        self.assertEqual(ev.metrics["first_unanswered_seq"], 2721)
+        self.assertEqual(ev.metrics["s3_uptime_start_ms"], 9385)
+        self.assertEqual(ev.metrics["s3_uptime_end_ms"], 3219989)
+        self.assertAlmostEqual(ev.metrics["s3_uptime_delta_s"], 3210.604, places=3)
+        self.assertFalse(ev.metrics["final_probe_answered"])
+        # Existing metrics remain accurately tracked alongside the failure.
+        self.assertEqual(ev.metrics["actual_cross_service_transitions"], 1087)
+        self.assertEqual(ev.metrics["heap_int_min_floor"], 80428)
+        self.assertTrue(ev.checks["heap_int_min_floor_60k"])
+        self.assertTrue(ev.checks["single_boot_id"])
+        self.assertTrue(ev.checks["tx_always_disarmed"])
+
+    def test_unanswered_single_cmd_nonmatching_noise_and_final_probe_hang_fail_closed(self) -> None:
+        # 1. Start with a clean passing 60-min passive run from FakeRadioSerial.
+        with tempfile.TemporaryDirectory() as tmp:
+            clk = _VirtualClock(step_s=10.0)
+            sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=62400, clock_fn=clk.peek)
+            out_ok = Path(tmp) / "clean_60m"
+            ev_ok = endur.run_endurance_on_serial(
+                sim,
+                mode="passive",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=out_ok,
+                clock_fn=clk,
+            )
+            self.assertTrue(ev_ok.passed, ev_ok.failures)
+            self.assertEqual(ev_ok.verdict, "PASS")
+            base_events = endur.load_endurance_jsonl(out_ok / "endurance_raw.jsonl")
+
+            # 2. A single mid-soak unanswered command MUST fail even when full uptime and final probes recover.
+            mid_drop = json.loads(json.dumps(base_events))
+            mid_cmd_idx = next(i for i, e in enumerate(mid_drop) if e.get("kind") == "cmd" and e.get("cmd", "").startswith("USCHED"))
+            mid_drop[mid_cmd_idx]["lines"] = []
+            ev_mid = endur.evaluate_endurance_events(mid_drop, mode="passive", target_duration_s=3600.0, min_transitions=100)
+            self.assertFalse(ev_mid.passed)
+            self.assertEqual(ev_mid.verdict, "FAIL")
+            self.assertFalse(ev_mid.checks["no_unanswered_commands"])
+            self.assertTrue(ev_mid.checks["s3_uptime_covered"])
+            self.assertTrue(ev_mid.checks["final_probe_answered"])
+            self.assertEqual(ev_mid.metrics["unanswered_cmd_count"], 1)
+            self.assertEqual(ev_mid.metrics["max_consecutive_unanswered"], 1)
+
+            # 3. Non-matching noise or stale unrelated reply on a command counts as unanswered and FAILS.
+            noise_events = json.loads(json.dumps(base_events))
+            noise_events[mid_cmd_idx]["lines"] = ["I (12345) esp_log: unrelated debug noise"]
+            ev_noise = endur.evaluate_endurance_events(noise_events, mode="passive", target_duration_s=3600.0, min_transitions=100)
+            self.assertFalse(ev_noise.passed)
+            self.assertFalse(ev_noise.checks["no_unanswered_commands"])
+            self.assertEqual(ev_noise.metrics["unanswered_cmd_count"], 1)
+
+            stale_events = json.loads(json.dumps(base_events))
+            stale_events[mid_cmd_idx]["lines"] = ["UWIFI ok=1 channel=6 ms=600 frames=10 guard_ok=1"]
+            ev_stale = endur.evaluate_endurance_events(stale_events, mode="passive", target_duration_s=3600.0, min_transitions=100)
+            self.assertFalse(ev_stale.passed)
+            self.assertFalse(ev_stale.checks["no_unanswered_commands"])
+
+            # 4. S3 survives past 3600s uptime, then hangs on final teardown UINFO/UMEM/USTATUS -> MUST FAIL!
+            for probe in ("UINFO", "UMEM", "USTATUS"):
+                td_hung = json.loads(json.dumps(base_events))
+                td_idx = max(
+                    i for i, e in enumerate(td_hung)
+                    if e.get("kind") == "cmd" and e.get("phase") == "teardown" and e.get("cmd") == probe
+                )
+                td_hung[td_idx]["lines"] = []
+                ev_td = endur.evaluate_endurance_events(td_hung, mode="passive", target_duration_s=3600.0, min_transitions=100)
+                self.assertFalse(ev_td.passed, f"hanging final {probe} must fail")
+                self.assertEqual(ev_td.verdict, "FAIL")
+                self.assertFalse(ev_td.checks["final_probe_answered"])
+                self.assertFalse(ev_td.checks["no_unanswered_commands"])
+                self.assertFalse(ev_td.metrics["final_probes_detail"][probe])
+
+            # 5. Live runner encountering a mid-soak silent hang writes FAIL verdict to summary and report.
+            clk_hang = _VirtualClock(step_s=10.0)
+            inner_sim = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=62400, clock_fn=clk_hang.peek)
+
+            class _HangAfterNCmdsSerial:
+                def __init__(self, inner: rc1.FakeRadioSerial, hang_after: int) -> None:
+                    self._inner = inner
+                    self._hang_after = hang_after
+                    self._writes = 0
+
+                def reset_input_buffer(self) -> None:
+                    self._inner.reset_input_buffer()
+
+                def flush(self) -> None:
+                    self._inner.flush()
+
+                def write(self, data: bytes) -> None:
+                    self._writes += 1
+                    if self._writes <= self._hang_after:
+                        self._inner.write(data)
+
+                def readline(self) -> bytes:
+                    if self._writes > self._hang_after:
+                        return b""
+                    return self._inner.readline()
+
+            hung_out = Path(tmp) / "live_hang"
+            ev_live_hang = endur.run_endurance_on_serial(
+                _HangAfterNCmdsSerial(inner_sim, hang_after=250),
+                mode="passive",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=hung_out,
+                clock_fn=clk_hang,
+            )
+            self.assertFalse(ev_live_hang.passed)
+            self.assertEqual(ev_live_hang.verdict, "FAIL")
+            self.assertFalse(ev_live_hang.full_60min_qualified)
+            self.assertFalse(ev_live_hang.checks["no_unanswered_commands"])
+            self.assertFalse(ev_live_hang.checks["s3_uptime_covered"])
+            self.assertFalse(ev_live_hang.checks["final_probe_answered"])
+            self.assertGreater(ev_live_hang.metrics["unanswered_cmd_count"], 10)
+            self.assertGreater(ev_live_hang.metrics["max_consecutive_unanswered"], 10)
+            summary_json = json.loads((hung_out / "endurance_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary_json["verdict"], "FAIL")
+            self.assertFalse(summary_json["checks"]["no_unanswered_commands"])
+            self.assertFalse(summary_json["checks"]["s3_uptime_covered"])
+            md_report = (hung_out / "endurance_report.md").read_text(encoding="utf-8")
+            self.assertIn("`[FAIL]` `no_unanswered_commands`", md_report)
+            self.assertIn("`[FAIL]` `s3_uptime_covered`", md_report)
+            self.assertIn("`[FAIL]` `final_probe_answered`", md_report)
 
 
 if __name__ == "__main__":

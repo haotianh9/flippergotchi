@@ -61,6 +61,9 @@ from test_unified_r2 import _coerce_value  # noqa: E402
 # Hard RC3 / TX-E thresholds — NEVER relax heap floor below 60,000 B.
 HARD_HEAP_INT_MIN_FLOOR = 60000
 FULL_QUALIFICATION_DURATION_S = 3600.0
+MIN_S3_UPTIME_RATIO = 0.95
+MAX_S3_UPTIME_SLACK_S = 60.0
+FINAL_REQUIRED_PROBES = ("UINFO", "UMEM", "USTATUS")
 DEFAULT_MIN_TRANSITIONS = 100
 DEFAULT_HEAP_DELTA_LIMIT = 4096
 DEFAULT_MIN_STACK_HWM_BYTES = 512
@@ -277,6 +280,32 @@ def _counter_in_soak_delta(samples: list[int]) -> int:
     return delta
 
 
+def _required_s3_uptime_s(target_duration_s: float) -> float:
+    """Minimum S3 uptime delta required across a single boot for target_duration_s.
+
+    Enforces >= 95% of target_duration_s AND at most 60 s slack on long runs
+    (so a 3600 s qualification requires >= 3540 s, strictly exceeding 3420 s).
+    """
+    return max(target_duration_s * MIN_S3_UPTIME_RATIO, target_duration_s - MAX_S3_UPTIME_SLACK_S)
+
+
+def _cmd_response_matched(sent_cmd: str, parsed_recs: list[tuple[str, dict[str, Any]]]) -> bool:
+    """Return True iff the command elicited at least one matching recognized S3 response line."""
+    if not parsed_recs:
+        return False
+    cmd_str = sent_cmd.strip()
+    if not cmd_str:
+        return True
+    token = cmd_str.split()[0]
+    if token in ("STOP", "stopscan"):
+        expected = {"USTOP"}
+    elif token in ENDURANCE_PREFIXES:
+        expected = {token}
+    else:
+        return True
+    return any(rec_cmd in expected for rec_cmd, _ in parsed_recs)
+
+
 @dataclass
 class EnduranceEvaluation:
     mode: str
@@ -402,6 +431,19 @@ def evaluate_endurance_events(
     uart_crc_errors = 0
     uart_seq_errors = 0
     parser_errors = 0
+    total_cmd_count = 0
+    answered_cmd_count = 0
+    unanswered_cmd_count = 0
+    consecutive_unanswered = 0
+    max_consecutive_unanswered = 0
+    first_unanswered_seq: int | None = None
+    first_unanswered_mono_s: float | None = None
+    last_cmd_answered: bool | None = None
+    teardown_cmd_count = 0
+    teardown_unanswered_count = 0
+    teardown_answered_probes: set[str] = set()
+    last_probe_answered: dict[str, bool | None] = {p: None for p in FINAL_REQUIRED_PROBES}
+    probe_answered_count: dict[str, int] = {p: 0 for p in FINAL_REQUIRED_PROBES}
 
     for item in events:
         kind = str(item.get("kind", ""))
@@ -426,16 +468,54 @@ def evaluate_endurance_events(
             continue
         if kind == "cmd":
             phase = str(item.get("phase", "unknown"))
+            sent_cmd = str(item.get("cmd", "") or "")
             if item.get("retry"):
                 retries += 1
             host_uart_drops += int(item.get("uart_drops", 0) or 0)
             uart_crc_errors += int(item.get("uart_crc_err", 0) or 0)
             uart_seq_errors += int(item.get("uart_seq_err", 0) or 0)
             parser_errors += int(item.get("parse_err", 0) or 0)
-            for raw_line in item.get("lines", []):
+            parsed_in_cmd: list[tuple[str, dict[str, Any]]] = []
+            for raw_line in item.get("lines") or []:
                 rec = parse_endurance_line(str(raw_line))
                 if rec is not None:
+                    parsed_in_cmd.append(rec)
                     flat_records.append((rec[0], rec[1], phase))
+
+            total_cmd_count += 1
+            cmd_answered = _cmd_response_matched(sent_cmd, parsed_in_cmd)
+            last_cmd_answered = cmd_answered
+            if phase == "teardown":
+                teardown_cmd_count += 1
+                if not cmd_answered:
+                    teardown_unanswered_count += 1
+            if cmd_answered:
+                answered_cmd_count += 1
+                consecutive_unanswered = 0
+            else:
+                unanswered_cmd_count += 1
+                consecutive_unanswered += 1
+                max_consecutive_unanswered = max(max_consecutive_unanswered, consecutive_unanswered)
+                if first_unanswered_seq is None and item.get("seq") is not None:
+                    first_unanswered_seq = int(item["seq"])
+                if first_unanswered_mono_s is None and isinstance(item.get("mono_s"), (int, float)):
+                    first_unanswered_mono_s = float(item["mono_s"])
+
+            cmd_tok = sent_cmd.strip().split()[0] if sent_cmd.strip() else ""
+            if cmd_tok in FINAL_REQUIRED_PROBES:
+                probe_ok = any(r_cmd == cmd_tok for r_cmd, _ in parsed_in_cmd)
+                last_probe_answered[cmd_tok] = probe_ok
+                if probe_ok:
+                    probe_answered_count[cmd_tok] += 1
+                    if phase == "teardown":
+                        teardown_answered_probes.add(cmd_tok)
+            elif not cmd_tok:
+                for r_cmd, _ in parsed_in_cmd:
+                    if r_cmd in FINAL_REQUIRED_PROBES:
+                        last_probe_answered[r_cmd] = True
+                        probe_answered_count[r_cmd] += 1
+                        if phase == "teardown":
+                            teardown_answered_probes.add(r_cmd)
             continue
         if kind == "peer":
             line = str(item.get("line", ""))
@@ -466,6 +546,7 @@ def evaluate_endurance_events(
     profiles: set[str] = set()
 
     heap_frees: list[int] = []
+    heap_frees_non_teardown: list[int] = []
     heap_mins: list[int] = []
     heap_largests: list[int] = []
     stack_hwms: list[int] = []
@@ -545,7 +626,10 @@ def evaluate_endurance_events(
 
         elif cmd == "UMEM":
             if fields.get("heap_int_free") is not None:
-                heap_frees.append(int(fields["heap_int_free"]))
+                hf_val = int(fields["heap_int_free"])
+                heap_frees.append(hf_val)
+                if phase != "teardown":
+                    heap_frees_non_teardown.append(hf_val)
             if fields.get("heap_int_min") is not None:
                 heap_mins.append(int(fields["heap_int_min"]))
             if fields.get("heap_int_largest") is not None:
@@ -723,15 +807,17 @@ def evaluate_endurance_events(
     if utask_stats_seen:
         deadline_misses_total = max_utask_deadline_misses
 
-    # Heap statistics
-    if len(heap_frees) >= 3:
+    # Heap statistics: skip cold-boot warmup sample heap_frees[0] only when >=2
+    # non-teardown post-baseline samples exist so a 1-cycle soak cannot hide a leak
+    # behind an immediate teardown UMEM probe.
+    if len(heap_frees_non_teardown) >= 3 and len(heap_frees) >= 3:
         heap_baseline = heap_frees[1]
         heap_net_delta = heap_frees[-1] - heap_baseline
         heap_steady_mean = round(sum(heap_frees[1:]) / len(heap_frees[1:]), 1)
-    elif len(heap_frees) == 2:
+    elif len(heap_frees) >= 2:
         heap_baseline = heap_frees[0]
         heap_net_delta = heap_frees[-1] - heap_baseline
-        heap_steady_mean = round(sum(heap_frees) / 2.0, 1)
+        heap_steady_mean = round(sum(heap_frees) / len(heap_frees), 1)
     elif len(heap_frees) == 1:
         heap_baseline = heap_frees[0]
         heap_net_delta = 0
@@ -763,6 +849,43 @@ def evaluate_endurance_events(
 
     uptime_ms_start = uptime_ms_samples[0] if uptime_ms_samples else None
     uptime_ms_end = uptime_ms_samples[-1] if uptime_ms_samples else None
+    s3_uptime_start_ms = uptime_ms_start
+    s3_uptime_end_ms = uptime_ms_end
+    s3_uptime_monotonic = (
+        len(uptime_ms_samples) >= 2
+        and all(b >= a for a, b in zip(uptime_ms_samples, uptime_ms_samples[1:]))
+    )
+    if s3_uptime_start_ms is not None and s3_uptime_end_ms is not None:
+        s3_uptime_delta_s: float | None = round((s3_uptime_end_ms - s3_uptime_start_ms) / 1000.0, 3)
+    else:
+        s3_uptime_delta_s = None
+    s3_uptime_required_s = round(_required_s3_uptime_s(target_duration_s), 3)
+    s3_uptime_covered = (
+        len(boot_ids) == 1
+        and s3_uptime_monotonic
+        and s3_uptime_delta_s is not None
+        and s3_uptime_delta_s >= s3_uptime_required_s
+    )
+
+    if total_cmd_count > 0:
+        final_probes_detail = {
+            p: bool(last_probe_answered[p] is True and (probe_answered_count[p] >= 2 or p in teardown_answered_probes))
+            for p in FINAL_REQUIRED_PROBES
+        }
+        final_probe_answered = (
+            all(final_probes_detail.values())
+            and teardown_unanswered_count == 0
+            and last_cmd_answered is True
+        )
+        no_unanswered_commands = unanswered_cmd_count == 0 and answered_cmd_count > 0
+    else:
+        final_probes_detail = {
+            p: sum(1 for c, _, _ in flat_records if c == p) >= 2
+            for p in FINAL_REQUIRED_PROBES
+        }
+        final_probe_answered = bool(flat_records) and all(final_probes_detail.values())
+        no_unanswered_commands = unanswered_cmd_count == 0 and bool(flat_records)
+
     if uptime_ms_start is None:
         heap_int_min_session_kind = "unknown"
         heap_int_min_fresh_boot: bool | None = None
@@ -789,9 +912,36 @@ def evaluate_endurance_events(
         )
     _check(
         ev,
+        "no_unanswered_commands",
+        no_unanswered_commands,
+        f"unanswered_cmd_count={unanswered_cmd_count} "
+        f"max_consecutive_unanswered={max_consecutive_unanswered} "
+        f"answered={answered_cmd_count}/{total_cmd_count}"
+        + (f" first_unanswered_seq={first_unanswered_seq}" if first_unanswered_seq is not None else "")
+        + (f" first_unanswered_mono_s={first_unanswered_mono_s:.3f}" if first_unanswered_mono_s is not None else ""),
+    )
+    _check(
+        ev,
+        "s3_uptime_covered",
+        s3_uptime_covered,
+        f"s3_uptime_delta_s={s3_uptime_delta_s} required>={s3_uptime_required_s:.2f} "
+        f"(start_ms={s3_uptime_start_ms}, end_ms={s3_uptime_end_ms}, "
+        f"monotonic={s3_uptime_monotonic}, boot_ids={len(boot_ids)})",
+    )
+    _check(
+        ev,
+        "final_probe_answered",
+        final_probe_answered,
+        f"probes={final_probes_detail} teardown_unanswered={teardown_unanswered_count} "
+        f"last_cmd_answered={last_cmd_answered}",
+    )
+    _check(
+        ev,
         "duration_target_met",
-        elapsed_s >= target_duration_s,
-        f"elapsed_s={elapsed_s:.2f} required>={target_duration_s:.2f}",
+        elapsed_s >= target_duration_s and s3_uptime_covered and final_probe_answered,
+        f"elapsed_s={elapsed_s:.2f} required>={target_duration_s:.2f} "
+        f"s3_uptime_delta_s={s3_uptime_delta_s} (required>={s3_uptime_required_s:.2f}) "
+        f"final_probe_answered={final_probe_answered}",
     )
     _check(
         ev,
@@ -960,10 +1110,16 @@ def evaluate_endurance_events(
         )
 
     ev.passed = all(ev.checks.values())
+    full_60min_uptime_required_s = _required_s3_uptime_s(FULL_QUALIFICATION_DURATION_S)
     ev.full_60min_qualified = (
         ev.passed
         and ev.session_complete
         and elapsed_s >= FULL_QUALIFICATION_DURATION_S
+        and unanswered_cmd_count == 0
+        and final_probe_answered
+        and s3_uptime_covered
+        and s3_uptime_delta_s is not None
+        and s3_uptime_delta_s >= full_60min_uptime_required_s
         and actual_cross_service_transitions >= DEFAULT_MIN_TRANSITIONS
         and heap_int_min_floor is not None
         and heap_int_min_floor >= HARD_HEAP_INT_MIN_FLOOR
@@ -1016,8 +1172,23 @@ def evaluate_endurance_events(
         "wifi_peer_bidi_passes": wifi_peer_bidi_passes,
         "usched_steps_total": usched_steps_total,
         "boot_ids": sorted(boot_ids),
+        "total_cmd_count": total_cmd_count,
+        "answered_cmd_count": answered_cmd_count,
+        "unanswered_cmd_count": unanswered_cmd_count,
+        "max_consecutive_unanswered": max_consecutive_unanswered,
+        "first_unanswered_seq": first_unanswered_seq,
+        "first_unanswered_mono_s": round(first_unanswered_mono_s, 3) if first_unanswered_mono_s is not None else None,
         "uptime_ms_start": uptime_ms_start,
         "uptime_ms_end": uptime_ms_end,
+        "s3_uptime_start_ms": s3_uptime_start_ms,
+        "s3_uptime_end_ms": s3_uptime_end_ms,
+        "s3_uptime_delta_s": s3_uptime_delta_s,
+        "s3_uptime_required_s": s3_uptime_required_s,
+        "s3_uptime_monotonic": s3_uptime_monotonic,
+        "final_probe_answered": final_probe_answered,
+        "final_probes_detail": final_probes_detail,
+        "teardown_cmd_count": teardown_cmd_count,
+        "teardown_unanswered_count": teardown_unanswered_count,
         "heap_int_min_session_kind": heap_int_min_session_kind,
         "heap_int_min_fresh_boot": heap_int_min_fresh_boot,
         "heap_baseline": heap_baseline,
@@ -1094,6 +1265,9 @@ def render_markdown_report(ev: EnduranceEvaluation) -> str:
             "| Metric | Value | Gate |",
             "| --- | --- | --- |",
             f"| Duration | `{m.get('elapsed_s')} s` | `>= {m.get('target_duration_s')} s` (60-min qual: `3600 s`) |",
+            f"| S3 Device Uptime (start -> end, delta) | `{m.get('s3_uptime_start_ms')} -> {m.get('s3_uptime_end_ms')} ms` (`{m.get('s3_uptime_delta_s')} s`, monotonic=`{m.get('s3_uptime_monotonic')}`) | `>= {m.get('s3_uptime_required_s')} s` on single `boot_id` |",
+            f"| Commands Answered / Unanswered (Max Consecutive) | `{m.get('answered_cmd_count')}/{m.get('total_cmd_count')}` / `{m.get('unanswered_cmd_count')}` (`max_consec={m.get('max_consecutive_unanswered')}`) | `unanswered == 0` |",
+            f"| Final End-of-Soak Probes (`UINFO`/`UMEM`/`USTATUS`) | `{m.get('final_probe_answered')}` (`{m.get('final_probes_detail')}`) | `True` (all answered) |",
             f"| Actual Cross-Service Transitions | `{m.get('actual_cross_service_transitions')}` | `>= 100` (valid acquire/stop/release only) |",
             f"| Valid Operations / Repeats / Rejections / Retries | `{m.get('valid_operations')} / {m.get('same_service_repeats')} / {m.get('rejected_operations')} / {m.get('retries')}` | counted separately |",
             f"| Completed Cycles | `{m.get('completed_cycles')}` | tracked separately from transitions |",
@@ -1277,7 +1451,8 @@ def run_endurance_on_serial(
     def _exec(fh: Any, cmd: str, tout: float, phase: str, expect: tuple[str, ...]) -> list[str]:
         nonlocal seq
         seq += 1
-        got = _send_cmd(ser, cmd, tout, expect, settle_s=eff_settle)
+        eff_tout = tout if clock_fn is time.monotonic else min(tout, 0.002)
+        got = _send_cmd(ser, cmd, eff_tout, expect, settle_s=eff_settle)
         _emit(
             fh,
             {
@@ -1436,17 +1611,20 @@ def run_endurance_on_serial(
         finally:
             try:
                 _exec(fh, "UTX_DISARM", 1.5, "teardown", ("UTX_DISARM",))
+                _exec(fh, "UINFO", 1.5, "teardown", ("UINFO",))
+                _exec(fh, "UMEM", 1.5, "teardown", ("UMEM",))
                 _exec(fh, "USTATUS", 1.5, "teardown", ("USTATUS",))
                 _exec(fh, "UTX_STATUS", 1.5, "teardown", ("UTX_STATUS",))
             except Exception:
                 pass
+            end_elapsed_s = round(clock_fn() - t_start, 3)
             _emit(
                 fh,
                 {
                     "kind": "session_end",
                     "ts_utc": datetime.now(timezone.utc).isoformat(),
-                    "mono_s": round(clock_fn() - t_start, 3),
-                    "elapsed_s": round(clock_fn() - t_start, 3),
+                    "mono_s": end_elapsed_s,
+                    "elapsed_s": end_elapsed_s,
                     "completed_cycles": completed_cycles,
                     "complete": complete,
                     "stop_reason": stop_reason,
@@ -1605,7 +1783,7 @@ def main(argv: list[str] | None = None) -> int:
         target = args.direct_port or (f"flipper-bridge={args.port}" if args.port else ("mock-serial" if args.mock_serial else "offline"))
         qual = "FULL 60-MIN QUALIFICATION" if args.duration_s >= FULL_QUALIFICATION_DURATION_S else "SMOKE ONLY (NOT 60-MIN QUAL)"
         print(f"[dry-run] RC1 Endurance Runner (mode={args.mode}, target={target}, duration_s={args.duration_s:g}, {qual})")
-        print(f"[dry-run] Hard gates: heap_int_min_floor>={HARD_HEAP_INT_MIN_FLOOR} B, transitions>={args.min_transitions}, single boot_id, 0 ramps, 0 guard/obs/UART errors")
+        print(f"[dry-run] Hard gates: heap_int_min_floor>={HARD_HEAP_INT_MIN_FLOOR} B, transitions>={args.min_transitions}, single boot_id, 0 unanswered cmds, S3 uptime covered, final probes answered, 0 ramps, 0 guard/obs/UART errors")
         if args.mode == "passive":
             print("[dry-run] Passive contract: TX strictly disarmed throughout (tx_always_disarmed=true); never relabeled mixed.")
         else:
@@ -1638,18 +1816,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.mock_serial:
         import test_rc1_tx_suite as rc1  # noqa: E402
 
-        sim = rc1.FakeRadioSerial(
-            profile="public_unified",
-            ble_peer_connected=args.ble_peer,
-            wifi_peer_connected=args.wifi_peer,
-        )
         v_now = [0.0]
-        v_step = max(1.0, args.duration_s / 450.0)
+        v_step = min(8.0, max(1.0, args.duration_s / 450.0))
 
         def _vclock() -> float:
             cur = v_now[0]
             v_now[0] += v_step
             return cur
+
+        sim = rc1.FakeRadioSerial(
+            profile="public_unified",
+            ble_peer_connected=args.ble_peer,
+            wifi_peer_connected=args.wifi_peer,
+            clock_fn=lambda: v_now[0],
+        )
 
         ble_hook = None
         wifi_hook = None
