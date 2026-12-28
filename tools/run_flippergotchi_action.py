@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Launch one FlipperGotchi action over Flipper USB, optionally capture host NDJSON, and pull fresh artifacts.
 
+SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
 This supports the normal development topology:
 
     computer --USB--> Flipper --UART--> ESP32
@@ -30,17 +32,15 @@ from typing import Iterable
 try:
     import serial  # type: ignore
     from serial.tools import list_ports  # type: ignore
-except ImportError as exc:  # pragma: no cover - dependency guard
-    raise SystemExit("pyserial is required: pip install pyserial") from exc
+except ImportError:  # pragma: no cover - dependency guard (checked lazily on serial use)
+    serial = None  # type: ignore[assignment]
+    list_ports = None  # type: ignore[assignment]
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fgflipper  # noqa: E402
-
-fgflipper.ensure_ufbt_scripts()
-
-from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
+from flipper_serial_cli import FlipperSerialClient  # noqa: E402
 
 
 APP_PATH = "/ext/apps/GPIO/flippergotchi.fap"
@@ -62,7 +62,13 @@ class RunArtifacts:
 filename_index = fgflipper.filename_index
 
 
+def _require_serial() -> None:
+    if serial is None or list_ports is None:  # pragma: no cover - dependency guard
+        raise SystemExit("pyserial is required: pip install pyserial")
+
+
 def detect_flipper_ports() -> tuple[str | None, str | None]:
+    _require_serial()
     control = None
     stream = None
     for port in list_ports.comports():
@@ -82,6 +88,7 @@ def detect_flipper_ports() -> tuple[str | None, str | None]:
 
 
 def _stream_port_present(port: str | None) -> bool:
+    _require_serial()
     return bool(port) and any(info.device == port for info in list_ports.comports())
 
 
@@ -110,11 +117,11 @@ def refresh_control_port(current_port: str) -> str:
     return detected_control or current_port
 
 
-def open_storage_with_retry(port: str, retries: int = 12, delay_s: float = 0.5) -> FlipperStorage:
+def open_storage_with_retry(port: str, retries: int = 12, delay_s: float = 0.5) -> FlipperSerialClient:
     return fgflipper.open_storage(port, attempts=retries, delay_s=delay_s)
 
 
-def walk_files(storage: FlipperStorage, subdir: str) -> list[str]:
+def walk_files(storage: FlipperSerialClient, subdir: str) -> list[str]:
     remote_dir = f"{APP_DATA_ROOT}/{subdir}"
     for path, _dirs, files in storage.walk(remote_dir):
         if path == remote_dir:
@@ -129,7 +136,7 @@ def latest_newer_file(files: Iterable[str], prefix: str, min_index: int) -> str 
     return sorted(candidates, key=filename_index)[-1]
 
 
-def snapshot_indices(storage: FlipperStorage) -> dict[str, int]:
+def snapshot_indices(storage: FlipperSerialClient) -> dict[str, int]:
     result: dict[str, int] = {}
     result["logs"] = max((filename_index(name) for name in walk_files(storage, "logs")), default=-1)
     result["telemetry"] = max((filename_index(name) for name in walk_files(storage, "telemetry")), default=-1)
@@ -152,6 +159,7 @@ class NdjsonCapture(threading.Thread):
         self.lines_written = 0
 
     def run(self) -> None:
+        _require_serial()
         self.outfile.parent.mkdir(parents=True, exist_ok=True)
         last_error: Exception | None = None
         while not self.stop_event.is_set():
@@ -331,6 +339,8 @@ def pull_artifacts_once(
 
 
 def nudge_flipper_cli(port: str) -> None:
+    if serial is None:
+        return
     try:
         with serial.Serial(port, SERIAL_BAUD, timeout=0.2) as ser:
             ser.reset_input_buffer()
@@ -353,6 +363,7 @@ def wait_for_cli_ready(port: str, timeout_s: float = 25.0) -> bool:
     the app, then polls ``device_info`` until the CLI answers, so a pull only
     starts once the CLI is genuinely back.
     """
+    _require_serial()
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:

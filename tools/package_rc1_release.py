@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cross-platform release packager and provenance validator for Unified ESP32-S3 Radio OS (RC1+).
 
-Stdlib-only (Windows/Linux), SPDX-License-Identifier: LicenseRef-MITNC-1.0.
+Stdlib-only (Windows/Linux), SPDX-License-Identifier: LicenseRef-MITNC-1.0
 Never flashes hardware and never includes a standalone ``esp_sdr`` bundle.
 
 Capabilities:

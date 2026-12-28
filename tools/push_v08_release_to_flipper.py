@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Copy the FlipperGotchi v0.8 app and ESP flasher bundle onto Flipper storage."""
+"""Copy the FlipperGotchi v0.8 app and ESP flasher bundle onto Flipper storage.
+
+SPDX-License-Identifier: LicenseRef-MITNC-1.0
+"""
 
 from __future__ import annotations
 
@@ -10,10 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fgflipper  # noqa: E402
-
-fgflipper.ensure_ufbt_scripts()
-
-from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
+from flipper_serial_cli import FlipperSerialClient  # noqa: E402
 
 REMOTE_APP_DIR = "/ext/apps/GPIO"
 REMOTE_APP = f"{REMOTE_APP_DIR}/flippergotchi.fap"
@@ -23,7 +23,7 @@ REMOTE_BLIND_BOOT = f"{REMOTE_FLASHER_ROOT}/00_flippergotchi_boot.bin"
 REMOTE_BLIND_PART = f"{REMOTE_FLASHER_ROOT}/01_flippergotchi_partitions.bin"
 REMOTE_BLIND_FW = f"{REMOTE_FLASHER_ROOT}/02_flippergotchi_firmware.bin"
 
-def ensure_dir(storage: FlipperStorage, path: str) -> None:
+def ensure_dir(storage: FlipperSerialClient, path: str) -> None:
     current = ""
     for part in [segment for segment in path.split("/") if segment]:
         current += f"/{part}"

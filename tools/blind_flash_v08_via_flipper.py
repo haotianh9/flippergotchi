@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Best-effort blind ESP32 flashing via Flipper ESP Flasher.
 
+SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
 NOTE: This helper targets legacy ESP32-S2 Marauder v0.8 only. For ESP32-S3
 Unified Radio OS flashing via Flipper Zero, use ``tools/flash_s3_via_flipper.py``.
 
@@ -32,14 +34,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fgflipper  # noqa: E402
-
-fgflipper.ensure_ufbt_scripts()
-
-from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
+from flipper_serial_cli import FlipperSerialClient  # noqa: E402
 
 APP_PATH = "/ext/apps/GPIO/esp_flasher.fap"
 
-def send_cli(storage: FlipperStorage, command: str, pause_s: float = 0.3) -> str:
+def send_cli(storage: FlipperSerialClient, command: str, pause_s: float = 0.3) -> str:
     # The GUI can re-enumerate or briefly stop answering while a scene changes.
     # Missing a prompt echo must not abort a whole flash sequence; the following
     # command re-sends on the same handle after the same pause.
@@ -52,7 +51,7 @@ def send_cli(storage: FlipperStorage, command: str, pause_s: float = 0.3) -> str
         return result.decode("utf-8", errors="ignore")
     return str(result)
 
-def send_key(storage: FlipperStorage, key: str, press_type: str = "short", pause_s: float = 0.35) -> None:
+def send_key(storage: FlipperSerialClient, key: str, press_type: str = "short", pause_s: float = 0.35) -> None:
     """Inject a key press.
 
     The Flipper GUI discards a Short/Long event unless that key is already
@@ -67,7 +66,7 @@ def send_key(storage: FlipperStorage, key: str, press_type: str = "short", pause
     else:
         send_cli(storage, f"input send {key} {press_type}", pause_s)
 
-def send_down(storage: FlipperStorage, count: int, pause_s: float = 0.35) -> None:
+def send_down(storage: FlipperSerialClient, count: int, pause_s: float = 0.35) -> None:
     for _ in range(max(0, count)):
         send_key(storage, "down", "short", pause_s)
 

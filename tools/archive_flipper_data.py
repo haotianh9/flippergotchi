@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Archive generated FlipperGotchi SD data to the PC and optionally prune it.
 
+SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
 Only generated session artifacts are touched (logs, telemetry, modules,
 windows, raw_frames, active_trials). Configuration and profile files stay on
 the Flipper. Every file is downloaded and MD5-verified against the device
@@ -18,20 +20,24 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import fgflipper  # noqa: E402
-
-fgflipper.ensure_ufbt_scripts()
-
-from flipper.storage import FlipperStorage  # noqa: E402
 from archive_safety import deletion_candidates, md5_file, verify_local_copy  # noqa: E402
-from fg_file_stream import StreamError, stream_file  # noqa: E402
+from flipper_serial_cli import FlipperSerialClient  # noqa: E402
 from run_flippergotchi_action import detect_flipper_ports, open_storage_with_retry  # noqa: E402
+
+try:
+    from fg_file_stream import StreamError, stream_file  # noqa: E402
+except ImportError:  # pragma: no cover - pyserial optional until --stream is used
+    class StreamError(RuntimeError):  # type: ignore[no-redef]
+        pass
+
+    def stream_file(*_args, **_kwargs):  # type: ignore[no-redef]
+        raise SystemExit("pyserial is required for --stream: pip install pyserial")
 
 APP_DATA = "/ext/apps_data/flippergotchi"
 DATA_DIRS = ("logs", "telemetry", "modules", "windows", "raw_frames", "active_trials")
 
 
-def collect_device_files(storage: FlipperStorage) -> list[tuple[str, str]]:
+def collect_device_files(storage: FlipperSerialClient) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     for subdir in DATA_DIRS:
         base = f"{APP_DATA}/{subdir}"
@@ -44,7 +50,7 @@ def collect_device_files(storage: FlipperStorage) -> list[tuple[str, str]]:
     return found
 
 
-def reopen_control_storage(storage: FlipperStorage, port: str) -> FlipperStorage:
+def reopen_control_storage(storage: FlipperSerialClient, port: str) -> FlipperSerialClient:
     """Get a fresh CLI handle after stream mode re-enumerates the control CDC.
 
     ``stream_file`` stops/restarts the supplied storage handle while launching
