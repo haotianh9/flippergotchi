@@ -55,6 +55,9 @@ def _init_minimal_repo(tmp: Path) -> Path:
         "# Notices\n\n- esp-sdr: 3ab3b65\n", encoding="utf-8"
     )
     (repo / "docs" / "rc7_licensing_provenance_dossier.md").write_text("# Dossier\n", encoding="utf-8")
+    (repo / "docs" / "mitnc_permissions_and_clearance_pack.md").write_text(
+        "# MITNC Clearance Pack\n", encoding="utf-8"
+    )
     (repo / "docs" / "sbom_rc1.spdx.json").write_text("{}\n", encoding="utf-8")
     (repo / "tools" / "helper.py").write_text(
         '"""Helper.\n\nSPDX-License-Identifier: LicenseRef-MITNC-1.0\n"""\n',
@@ -80,10 +83,31 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         self.assertFalse(report["flipper_app_license_present"])
         self.assertEqual(report["sdr_rx_files_count"], 6)
 
-        # RC7 must honestly stay NO-GO until owner explicitly signs off on G1/G2/G4.
+        # RC7 must honestly stay NO-GO until owner resolves G1/G2/G4 clearance.
         self.assertEqual(report["rc7_status"], "NO-GO")
         open_gate_ids = {g["gate"] for g in report["open_gates"]}
         self.assertEqual(open_gate_ids, {"G1", "G2", "G4"})
+
+        # Gate G5 AST scan reports CLEAR once 0 in-process flipper imports remain,
+        # or ADVISORY while any remain (compatible before and after G5 decoupling merges).
+        self.assertIn(report["gate_g5_status"], ("CLEAR", "ADVISORY"))
+        self.assertGreater(report["gate_g5_scanned_files_count"], 50)
+        if report["gate_g5_inprocess_flipper_count"] == 0:
+            self.assertEqual(report["gate_g5_status"], "CLEAR")
+            self.assertEqual(report["gate_g5_inprocess_flipper_files"], [])
+            self.assertEqual(report["gate_g5_inprocess_flipper_imports"], [])
+            self.assertEqual(prov.evaluate_exit_code(report, fail_on_g5_advisory=True), 0)
+        else:
+            self.assertEqual(report["gate_g5_status"], "ADVISORY")
+            self.assertEqual(
+                len(report["gate_g5_inprocess_flipper_files"]),
+                report["gate_g5_inprocess_flipper_count"],
+            )
+            self.assertGreaterEqual(
+                len(report["gate_g5_inprocess_flipper_imports"]),
+                report["gate_g5_inprocess_flipper_count"],
+            )
+            self.assertEqual(prov.evaluate_exit_code(report, fail_on_g5_advisory=True), 1)
 
         # Default exit code passes inventory/unexpected checks; strict flags fail honestly.
         self.assertEqual(prov.evaluate_exit_code(report), 0)
@@ -104,6 +128,7 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         self.assertEqual(payload["rc7_status"], "NO-GO")
         self.assertEqual(payload["uninventoried_count"], 0)
         self.assertEqual(payload["flipper_app_ch_count"], 50)
+        self.assertIn(payload["gate_g5_status"], ("CLEAR", "ADVISORY"))
 
 
 class TestSourceProvenanceSyntheticRepos(unittest.TestCase):
@@ -112,10 +137,95 @@ class TestSourceProvenanceSyntheticRepos(unittest.TestCase):
             repo = _init_minimal_repo(Path(tmp))
             report = prov.audit_source_provenance(repo)
             self.assertEqual(report["rc7_status"], "READY")
+            self.assertEqual(report["gate_g5_status"], "CLEAR")
+            self.assertEqual(report["gate_g5_inprocess_flipper_count"], 0)
             self.assertEqual(report["uninventoried_count"], 0)
             self.assertEqual(report["spdx_missing_total"], 0)
             self.assertEqual(report["spdx_malformed_total"], 0)
-            self.assertEqual(prov.evaluate_exit_code(report, strict_spdx=True, fail_on_open_gates=True), 0)
+            self.assertEqual(
+                prov.evaluate_exit_code(
+                    report,
+                    strict_spdx=True,
+                    fail_on_open_gates=True,
+                    fail_on_g5_advisory=True,
+                ),
+                0,
+            )
+
+    def test_g5_ast_scan_clear_with_comments_strings_and_subprocess_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_minimal_repo(Path(tmp))
+            (repo / "analysis").mkdir()
+            (repo / "tools" / "clean_cli.py").write_text(
+                '"""Clean CLI helper.\n\n'
+                "SPDX-License-Identifier: LicenseRef-MITNC-1.0\n\n"
+                'Note: replaces `from flipper.storage import FlipperStorage` with subprocess.\n'
+                '"""\n'
+                "# import flipper\n"
+                "import subprocess\n"
+                "CMD = ['python', 'storage.py', 'receive']\n"
+                "DOC = 'from flipper.storage import FlipperStorage'\n",
+                encoding="utf-8",
+            )
+            (repo / "analysis" / "clean_analysis.py").write_text(
+                "# SPDX-License-Identifier: LicenseRef-MITNC-1.0\n"
+                "import json\n"
+                "TEXT = 'import flipper.utils'\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "tools/clean_cli.py", "analysis/clean_analysis.py")
+            report = prov.audit_source_provenance(repo)
+            self.assertEqual(report["gate_g5_status"], "CLEAR")
+            self.assertEqual(report["gate_g5_inprocess_flipper_count"], 0)
+            self.assertEqual(report["gate_g5_inprocess_flipper_files"], [])
+            self.assertEqual(report["gate_g5_scanned_files_count"], 3)
+            self.assertEqual(prov.evaluate_exit_code(report, fail_on_g5_advisory=True), 0)
+
+    def test_g5_ast_scan_detects_inprocess_imports_in_tools_and_analysis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _init_minimal_repo(Path(tmp))
+            (repo / "analysis").mkdir()
+            (repo / "tools" / "uses_from.py").write_text(
+                "# SPDX-License-Identifier: LicenseRef-MITNC-1.0\n"
+                "from flipper.storage import FlipperStorage\n",
+                encoding="utf-8",
+            )
+            (repo / "analysis" / "uses_import.py").write_text(
+                "# SPDX-License-Identifier: LicenseRef-MITNC-1.0\n"
+                "import flipper\n"
+                "import importlib\n"
+                "mod = importlib.import_module('flipper.utils')\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "tools/uses_from.py", "analysis/uses_import.py")
+            report = prov.audit_source_provenance(repo)
+            self.assertEqual(report["gate_g5_status"], "ADVISORY")
+            self.assertEqual(report["gate_g5_inprocess_flipper_count"], 2)
+            self.assertEqual(
+                report["gate_g5_inprocess_flipper_files"],
+                ["analysis/uses_import.py", "tools/uses_from.py"],
+            )
+            kinds = {(f["path"], f["kind"], f["module"]) for f in report["gate_g5_inprocess_flipper_imports"]}
+            self.assertIn(("tools/uses_from.py", "from_import", "flipper.storage"), kinds)
+            self.assertIn(("analysis/uses_import.py", "import", "flipper"), kinds)
+            self.assertIn(("analysis/uses_import.py", "dynamic_import", "flipper.utils"), kinds)
+            # Default exit code stays advisory (0), while --fail-on-g5-advisory fails closed (1).
+            self.assertEqual(prov.evaluate_exit_code(report), 0)
+            self.assertEqual(prov.evaluate_exit_code(report, fail_on_g5_advisory=True), 1)
+
+            # Removing the imports transitions Gate G5 cleanly back to CLEAR.
+            (repo / "tools" / "uses_from.py").write_text(
+                "# SPDX-License-Identifier: LicenseRef-MITNC-1.0\nimport serial\n",
+                encoding="utf-8",
+            )
+            (repo / "analysis" / "uses_import.py").write_text(
+                "# SPDX-License-Identifier: LicenseRef-MITNC-1.0\nimport json\n",
+                encoding="utf-8",
+            )
+            report_clear = prov.audit_source_provenance(repo)
+            self.assertEqual(report_clear["gate_g5_status"], "CLEAR")
+            self.assertEqual(report_clear["gate_g5_inprocess_flipper_count"], 0)
+            self.assertEqual(prov.evaluate_exit_code(report_clear, fail_on_g5_advisory=True), 0)
 
     def test_flags_uninventoried_tracked_file(self):
         with tempfile.TemporaryDirectory() as tmp:

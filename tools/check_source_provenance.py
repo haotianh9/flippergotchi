@@ -12,8 +12,11 @@ allowlists) by inspecting every file tracked in Git (`git ls-files --stage`):
    (`.c`, `.h`, `.cpp`, `.ino`, `.py`, `.ps1`, `.sh`, `.ld`, `.cmake`, `.S`).
 3. Verifies every tracked `vendor/` gitlink pin is documented in
    `THIRD_PARTY_NOTICES.md` and required RC7 documents exist.
-4. Evaluates open RC7 maintainer decision gates (G1, G2, G4) honestly without
-   inferring or modifying any license.
+4. Runs an AST import scan across all tracked Python files in `tools/` and
+   `analysis/` for Gate G5 in-process `import flipper` / `from flipper`
+   statements (reporting `CLEAR` at 0 hits or `ADVISORY` if any remain).
+5. Evaluates open RC7 maintainer decision gates (G1, G2, G4) honestly under
+   the owner's MITNC-retention decision without inferring or modifying any license.
 
 Stdlib-only (Windows/Linux). Never modifies repository files.
 """
@@ -21,6 +24,7 @@ Stdlib-only (Windows/Linux). Never modifies repository files.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import subprocess
@@ -46,18 +50,12 @@ REQUIRED_RC7_DOCS = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "docs/rc7_licensing_provenance_dossier.md",
+    "docs/mitnc_permissions_and_clearance_pack.md",
     "docs/sbom_rc1.spdx.json",
 )
 
-# Host Python helper scripts that add user-installed uFBT scripts to sys.path
-# and perform in-process `from flipper.storage import FlipperStorage` (GPL-3.0-or-later).
-INPROCESS_FLIPPER_RPC_TOOLS = frozenset({
-    "tools/fgflipper.py",
-    "tools/archive_flipper_data.py",
-    "tools/blind_flash_v08_via_flipper.py",
-    "tools/push_v08_release_to_flipper.py",
-    "tools/run_flippergotchi_action.py",
-})
+# Directories scanned via Python AST for Gate G5 in-process `flipper` imports.
+G5_SCAN_PREFIXES = ("tools/", "analysis/")
 
 
 @dataclass(frozen=True)
@@ -165,7 +163,8 @@ PROVENANCE_ZONES: tuple[ProvenanceZone, ...] = (
         summary=(
             "Original FlipperGotchi Flipper Zero FAP source (50 C/H files, single-owner "
             "history since 191d84e) dynamically resolving 149 symbols against GPL-3.0-or-later "
-            "Flipper Zero SDK 1.4.3 (API 87.1). Awaiting owner G1/G4 sign-off."
+            "Flipper Zero SDK 1.4.3 (API 87.1). MITNC retained by owner; awaiting documented "
+            "rightsholder linking permission or IP-counsel clearance (or distribution hold)."
         ),
         prefixes=("firmware/flipper_app/",),
     ),
@@ -176,10 +175,10 @@ PROVENANCE_ZONES: tuple[ProvenanceZone, ...] = (
         gate="G5_advisory",
         in_rc1_binary=False,
         summary=(
-            "Optional host Python developer helpers importing user-installed uFBT "
-            "flipper.storage.FlipperStorage (GPL-3.0-or-later) in-process. Never bundled."
+            "Host Python scripts dynamically detected by AST scan as importing user-installed "
+            "uFBT flipper.* (GPL-3.0-or-later) in-process. Never bundled; clears automatically "
+            "when decoupled to pyserial / external subprocess CLI."
         ),
-        exact_paths=tuple(sorted(INPROCESS_FLIPPER_RPC_TOOLS)),
     ),
     ProvenanceZone(
         zone_id="host_tools_general",
@@ -313,10 +312,115 @@ def list_tracked_entries(repo: Path) -> list[tuple[str, str, str]]:
     return entries
 
 
-def classify_entry(mode: str, rel_path: str) -> ProvenanceZone | None:
+ZONES_BY_ID: dict[str, ProvenanceZone] = {z.zone_id: z for z in PROVENANCE_ZONES}
+
+
+def _is_flipper_module_name(name: str | None) -> bool:
+    return bool(name and (name == "flipper" or name.startswith("flipper.")))
+
+
+def scan_file_inprocess_flipper_imports(path: Path) -> list[dict[str, Any]]:
+    """AST-scan one Python file for in-process `import flipper` / `from flipper` usage."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(text, filename=str(path))
+    except (OSError, SyntaxError):
+        return []
+
+    hits: list[dict[str, Any]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _is_flipper_module_name(alias.name):
+                    hits.append({
+                        "line": node.lineno,
+                        "kind": "import",
+                        "module": alias.name,
+                        "statement": f"import {alias.name}",
+                    })
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and _is_flipper_module_name(node.module):
+                imported = ", ".join(alias.name for alias in node.names)
+                hits.append({
+                    "line": node.lineno,
+                    "kind": "from_import",
+                    "module": node.module,
+                    "statement": f"from {node.module} import {imported}",
+                })
+        elif isinstance(node, ast.Call):
+            func_name: str | None = None
+            if isinstance(node.func, ast.Name) and node.func.id in ("__import__", "import_module"):
+                func_name = node.func.id
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "import_module":
+                func_name = "import_module"
+            if func_name is None:
+                continue
+            target_mod: str | None = None
+            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                target_mod = node.args[0].value
+            else:
+                for kw in node.keywords:
+                    if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                        target_mod = kw.value.value
+                        break
+            if _is_flipper_module_name(target_mod):
+                hits.append({
+                    "line": node.lineno,
+                    "kind": "dynamic_import",
+                    "module": target_mod,
+                    "statement": f"{func_name}({target_mod!r})",
+                })
+
+    hits.sort(key=lambda item: (item["line"], item["module"], item["kind"]))
+    return hits
+
+
+def scan_repo_g5_flipper_imports(
+    repo: Path,
+    entries: list[tuple[str, str, str]],
+) -> dict[str, Any]:
+    """AST-scan all tracked `.py` files under `tools/` and `analysis/` for Gate G5."""
+    scanned_files = 0
+    findings: list[dict[str, Any]] = []
+    inprocess_files_set: set[str] = set()
+
+    for mode, _sha, rel in entries:
+        if mode == "160000":
+            continue
+        if not rel.startswith(G5_SCAN_PREFIXES) or not rel.lower().endswith(".py"):
+            continue
+        scanned_files += 1
+        file_hits = scan_file_inprocess_flipper_imports(repo / rel)
+        if file_hits:
+            inprocess_files_set.add(rel)
+            for hit in file_hits:
+                findings.append({"path": rel, **hit})
+
+    inprocess_files = sorted(inprocess_files_set)
+    findings.sort(key=lambda item: (item["path"], item["line"], item["module"]))
+    status = "CLEAR" if not inprocess_files else "ADVISORY"
+    return {
+        "status": status,
+        "scanned_files_count": scanned_files,
+        "inprocess_files_count": len(inprocess_files),
+        "inprocess_files": inprocess_files,
+        "findings": findings,
+    }
+
+
+def classify_entry(
+    mode: str,
+    rel_path: str,
+    *,
+    g5_inprocess_files: frozenset[str] = frozenset(),
+) -> ProvenanceZone | None:
     """Match a tracked entry to its most specific ProvenanceZone."""
     is_gitlink = mode == "160000"
+    if not is_gitlink and rel_path in g5_inprocess_files:
+        return ZONES_BY_ID["host_tools_flipper_rpc"]
     for zone in PROVENANCE_ZONES:
+        if zone.zone_id == "host_tools_flipper_rpc":
+            continue
         if zone.gitlink_prefix is not None:
             if is_gitlink and rel_path.startswith(zone.gitlink_prefix):
                 return zone
@@ -363,9 +467,11 @@ def extract_spdx_header(path: Path, max_lines: int = 40) -> tuple[str | None, st
 
 
 def audit_source_provenance(repo: Path) -> dict[str, Any]:
-    """Run complete tracked-tree provenance and SPDX readiness audit."""
+    """Run complete tracked-tree provenance, Gate G5 AST, and SPDX readiness audit."""
     repo = repo.resolve()
     entries = list_tracked_entries(repo)
+    g5 = scan_repo_g5_flipper_imports(repo, entries)
+    g5_files_set = frozenset(g5["inprocess_files"])
 
     zone_counts: Counter[str] = Counter()
     zone_code_counts: Counter[str] = Counter()
@@ -384,7 +490,7 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
     sdr_rx_spdx_tags: dict[str, str | None] = {}
 
     for mode, sha, rel in entries:
-        zone = classify_entry(mode, rel)
+        zone = classify_entry(mode, rel, g5_inprocess_files=g5_files_set)
         if zone is None:
             uninventoried.append(rel)
             continue
@@ -456,13 +562,15 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
     # Evaluate honest RC7 open gates without inferring or changing any license.
     open_gates: list[dict[str, str]] = []
     fap_license_present = (repo / "firmware" / "flipper_app" / "LICENSE").is_file()
-    if fap_ch_files and not fap_license_present:
+    g1_marked_open = "G1" in notices_text and "OPEN" in notices_text
+    if fap_ch_files and (not fap_license_present or g1_marked_open):
         open_gates.append({
             "gate": "G1",
             "status": "OPEN",
             "reason": (
-                f"firmware/flipper_app/LICENSE absent; {len(fap_ch_files)} FAP C/H files "
-                "dynamically link to GPL-3.0-or-later Flipper Zero SDK without owner G1 sign-off."
+                f"{len(fap_ch_files)} FAP C/H files dynamically link to GPL-3.0-or-later "
+                "Flipper Zero SDK (API 87.1); MITNC retained by owner — awaiting documented "
+                "rightsholder linking permission, qualified IP-counsel review, or distribution hold."
             ),
         })
     if fap_ch_files and len(fap_ch_spdx) < len(fap_ch_files):
@@ -471,11 +579,12 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
             "status": "OPEN",
             "reason": (
                 f"{len(fap_ch_files) - len(fap_ch_spdx)}/{len(fap_ch_files)} C/H files under "
-                "firmware/flipper_app/ lack SPDX-License-Identifier headers pending owner sign-off."
+                "firmware/flipper_app/ lack SPDX-License-Identifier headers (add provenance-verified "
+                "SPDX headers only after Gate G1 clearance)."
             ),
         })
     if sdr_rx_files:
-        # Gate G2 stays OPEN while sdr_rx sources carry LicenseRef-MITNC-1.0 and notices mark G2 OPEN.
+        # Gate G2 stays OPEN while sdr_rx sources carry LicenseRef-MITNC-1.0 or notices mark G2 OPEN.
         sdr_mitnc = any(v == "LicenseRef-MITNC-1.0" for v in sdr_rx_spdx_tags.values())
         g2_marked_open = "G2" in notices_text and "OPEN" in notices_text
         if sdr_mitnc or g2_marked_open:
@@ -484,22 +593,33 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
                 "status": "OPEN",
                 "reason": (
                     f"{len(sdr_rx_files)} tracked files under unified/components/sdr_rx/ "
-                    "await explicit owner sign-off (Option A GPL-3.0-or-later, Option B counsel/upstream "
-                    "confirmation, or Option C public alpha exclusion)."
+                    "(including tracked sdr_tx.c) retain MITNC headers while acknowledging "
+                    "GPL-3.0-or-later esp-sdr/NoModem hardware findings and Tier-3 touchpoints; "
+                    "awaiting documented rightsholder permission, true clean-room spec-driven "
+                    "rewrite + independent review, or distribution hold."
                 ),
             })
 
+    g5_summary = (
+        f"CLEAR: 0 in-process flipper imports across {g5['scanned_files_count']} scanned Python "
+        "files in tools/ and analysis/."
+        if g5["status"] == "CLEAR"
+        else (
+            f"ADVISORY: {g5['inprocess_files_count']} tracked host Python file(s) import "
+            "user-installed uFBT flipper.* (GPL-3.0-or-later) in-process; never bundled."
+        )
+    )
     advisory_boundaries = [
         {
             "id": "G5_inprocess_flipper_rpc",
-            "files_count": zone_counts["host_tools_flipper_rpc"],
-            "summary": (
-                "Optional host Python scripts importing user-installed uFBT flipper.storage "
-                "(GPL-3.0-or-later) in-process; never bundled into release archives."
-            ),
+            "status": g5["status"],
+            "files_count": g5["inprocess_files_count"],
+            "files": g5["inprocess_files"],
+            "summary": g5_summary,
         },
         {
             "id": "esp_sdr_bridge_overlay",
+            "status": "ADVISORY" if zone_counts["esp_sdr_bridge_overlay"] else "CLEAR",
             "files_count": zone_counts["esp_sdr_bridge_overlay"],
             "summary": (
                 "Historical S2 ESP-SDR bridge overlay (excluded from RC1 binaries); any binary "
@@ -532,7 +652,7 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
     rc7_status = "NO-GO" if (open_gates or uninventoried or spdx_unexpected or missing_required_docs or undocumented_vendor_gitlinks) else "READY"
 
     return {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "rc7_status": rc7_status,
         "tracked_entries_total": len(entries),
         "code_files_total": sum(zone_code_counts.values()),
@@ -550,6 +670,11 @@ def audit_source_provenance(repo: Path) -> dict[str, Any]:
         "flipper_app_ch_with_spdx": len(fap_ch_spdx),
         "flipper_app_license_present": fap_license_present,
         "sdr_rx_files_count": len(sdr_rx_files),
+        "gate_g5_status": g5["status"],
+        "gate_g5_scanned_files_count": g5["scanned_files_count"],
+        "gate_g5_inprocess_flipper_count": g5["inprocess_files_count"],
+        "gate_g5_inprocess_flipper_files": g5["inprocess_files"],
+        "gate_g5_inprocess_flipper_imports": g5["findings"],
         "open_gates": open_gates,
         "advisory_boundaries": advisory_boundaries,
         "spdx_missing_by_zone": dict(sorted(missing_by_zone.items())),
@@ -564,6 +689,7 @@ def evaluate_exit_code(
     *,
     strict_spdx: bool = False,
     fail_on_open_gates: bool = False,
+    fail_on_g5_advisory: bool = False,
 ) -> int:
     """Compute CLI exit code from an audit report."""
     hard_fail = bool(
@@ -577,6 +703,8 @@ def evaluate_exit_code(
     if strict_spdx and (report["spdx_missing_total"] or report["spdx_malformed_total"]):
         return 1
     if fail_on_open_gates and report["open_gates"]:
+        return 1
+    if fail_on_g5_advisory and report.get("gate_g5_status") != "CLEAR":
         return 1
     return 0
 
@@ -603,7 +731,15 @@ def format_text_report(report: dict[str, Any]) -> str:
             f"LICENSE present: {report['flipper_app_license_present']})"
         ),
         f"  S3 sdr_rx files: {report['sdr_rx_files_count']}",
+        (
+            f"  Gate G5 (host in-process flipper imports): {report['gate_g5_status']} "
+            f"({report['gate_g5_inprocess_flipper_count']} file(s) across "
+            f"{report['gate_g5_scanned_files_count']} scanned .py files in tools/ & analysis/)"
+        ),
     ]
+    if report["gate_g5_inprocess_flipper_imports"]:
+        for item in report["gate_g5_inprocess_flipper_imports"]:
+            lines.append(f"    - {item['path']}:{item['line']}: {item['statement']}")
     if report["uninventoried_files"]:
         lines.append("  ERROR — Uninventoried tracked files:")
         for f in report["uninventoried_files"][:25]:
@@ -627,7 +763,7 @@ def format_text_report(report: dict[str, Any]) -> str:
         for item in report["spdx_malformed_files"]:
             lines.append(f"    - {item['path']}: {item['raw_tag']!r}")
     if report["open_gates"]:
-        lines.append("  OPEN RC7 GATES (awaiting explicit owner sign-off):")
+        lines.append("  OPEN RC7 GATES (MITNC retained; awaiting clearance or distribution hold):")
         for g in report["open_gates"]:
             lines.append(f"    - {g['gate']} ({g['status']}): {g['reason']}")
     return "\n".join(lines)
@@ -648,6 +784,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Fail while RC7 owner licensing decision gates (G1/G2/G4) remain open",
     )
+    parser.add_argument(
+        "--fail-on-g5-advisory",
+        action="store_true",
+        help="Fail if Gate G5 AST scan detects any in-process flipper imports in tools/ or analysis/",
+    )
     args = parser.parse_args(argv)
 
     report = audit_source_provenance(args.repo)
@@ -664,6 +805,7 @@ def main(argv: list[str] | None = None) -> int:
         report,
         strict_spdx=args.strict_spdx,
         fail_on_open_gates=args.fail_on_open_gates,
+        fail_on_g5_advisory=args.fail_on_g5_advisory,
     )
 
 
