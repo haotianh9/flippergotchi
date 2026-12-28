@@ -48,6 +48,16 @@ typedef struct {
     bool guard_ok;
 } fc_sched_result_t;
 
+#define FC_STRESS_RATE_MIN     100U
+#define FC_STRESS_RATE_MAX     100000U
+#define FC_STRESS_RATE_DEFAULT 5000U
+#define FC_STRESS_LEN_MIN      16U
+#define FC_STRESS_LEN_MAX      4096U
+#define FC_STRESS_LEN_DEFAULT  1024U
+#define FC_STRESS_MS_MIN       100U
+#define FC_STRESS_MS_MAX       120000U
+#define FC_STRESS_MS_DEFAULT   5000U
+
 typedef struct {
     void (*write_bytes)(const void *data, size_t len, void *ctx);
     void (*write_str)(const char *s, void *ctx);
@@ -57,6 +67,8 @@ typedef struct {
     bool (*cell_selftest_fn)(fc_cell_selftest_result_t *out, void *ctx);
     bool (*sched_run_fn)(const char *policy, uint32_t budget_ms, const char *profile,
                          fc_sched_result_t *out, void *ctx);
+    bool (*stress_run_fn)(uint32_t rate_bps, uint32_t payload_len,
+                          uint32_t duration_ms, void *ctx);
     void *ctx;
 } flipper_compat_io_t;
 

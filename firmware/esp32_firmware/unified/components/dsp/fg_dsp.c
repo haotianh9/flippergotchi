@@ -90,10 +90,11 @@ static int8_t clamp_i8(int32_t v)
     return (int8_t)v;
 }
 
-uint32_t fg_dsp_pack_iq8(const uint32_t *words, uint32_t count, int8_t *out_iq8)
+uint32_t fg_dsp_pack_iq8_chunk(const uint32_t *words, uint32_t count,
+                               int8_t *out_iq8, uint32_t crc_in)
 {
     if (words == NULL || out_iq8 == NULL || count == 0U) {
-        return 0U;
+        return crc_in;
     }
     for (uint32_t k = 0U; k < count; k++) {
         int32_t iv = ((int32_t)fg_dsp_unpack_i(words[k])) >> 2;
@@ -102,7 +103,15 @@ uint32_t fg_dsp_pack_iq8(const uint32_t *words, uint32_t count, int8_t *out_iq8)
         out_iq8[2U * k] = clamp_i8(iv);
         out_iq8[2U * k + 1U] = clamp_i8(qv);
     }
-    return esp_rom_crc32_le(0U, (const uint8_t *)out_iq8, count * 2U);
+    return esp_rom_crc32_le(crc_in, (const uint8_t *)out_iq8, count * 2U);
+}
+
+uint32_t fg_dsp_pack_iq8(const uint32_t *words, uint32_t count, int8_t *out_iq8)
+{
+    if (words == NULL || out_iq8 == NULL || count == 0U) {
+        return 0U;
+    }
+    return fg_dsp_pack_iq8_chunk(words, count, out_iq8, 0U);
 }
 
 void fg_dsp_iq_stats(const uint32_t *words, uint32_t count, fg_dsp_iq_stats_t *out)
@@ -263,7 +272,12 @@ bool fg_dsp_selftest(fg_dsp_selftest_t *out)
     };
     int8_t iq8[8] = {0};
     uint32_t crc = fg_dsp_pack_iq8(test_words, 4U, iq8);
-    out->iq8_roundtrip_ok = (crc != 0U) && (iq8[0] == 25) && (iq8[1] == 10) &&
+    int8_t iq8_chunked[8] = {0};
+    uint32_t crc_c = fg_dsp_pack_iq8_chunk(test_words, 2U, iq8_chunked, 0U);
+    crc_c = fg_dsp_pack_iq8_chunk(test_words + 2U, 2U, iq8_chunked + 4U, crc_c);
+    out->iq8_roundtrip_ok = (crc != 0U) && (crc_c == crc) &&
+                            (memcmp(iq8, iq8_chunked, sizeof(iq8)) == 0) &&
+                            (iq8[0] == 25) && (iq8[1] == 10) &&
                             (iq8[2] == -50) && (iq8[3] == -20);
     fg_dsp_iq_stats_t st;
     fg_dsp_iq_stats(test_words, 4U, &st);

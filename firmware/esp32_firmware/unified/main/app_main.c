@@ -1,12 +1,16 @@
 /*
  * FlipperGotchi Radio OS — R2 minimal unified coexistence proof (ESP32-S3).
  *
- * Strictly receive-only UART0 line-protocol server (115200 8N1, CH343 bridge):
+ * UART0 line-protocol server (115200 8N1 default, runtime UBAUD 1000000):
  *   UINFO
  *   USTATUS
  *   UMEM
+ *   UBAUD [115200|1000000 [revert_s]]
+ *   USTRESS [rate=<100-100000>] [len=<16-4096>] [ms=<100-120000>]
  *   UWIFI channel=<1-14> ms=<100-30000>
  *   USDR freq=<1842-2700> samples=<256-16380> [rate=<80|40|16>] [gain=<auto|0-82>]
+ *   USDR_CAP freq=<1842-2700> samples=<256-16380> [rate=<16|40|80>] [gain=<auto|0-82>]
+ *            [bursts=<1-32>] [tx=<uart0|usb_jtag>]
  *   UCYCLE count=<1-50> [channel=6] [ms=1000] [freq=2437] [samples=4096]
  *          [rate=80] [gain=auto] [order=wifi_first|sdr_first]
  *   ULEASE_TEST
@@ -28,6 +32,7 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_rom_crc.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -48,6 +53,7 @@
 
 #define FW_VERSION "unified-rc1-2"
 #include "flipper_compat.h"
+#include "iq_transport.h"
 #include "obs.h"
 #include "radio_hal.h"
 #include "radio_kernel.h"
@@ -55,16 +61,35 @@
 #include "sdr_tx.h"
 #include "wifi_rx.h"
 
-#define CONSOLE_UART UART_NUM_0
-#define CONSOLE_BAUD 115200
-#define LINE_MAX_LEN 256U
-#define POLL_LINE_LEN 32U
+#define CONSOLE_UART           UART_NUM_0
+#define CONSOLE_BAUD           115200U
+#define CONSOLE_BAUD_FAST      1000000U
+#define UBAUD_REVERT_DEFAULT_S 30U
+#define UBAUD_REVERT_MIN_S     5U
+#define UBAUD_REVERT_MAX_S     300U
+#define USDR_CAP_CHUNK_SAMPLES 256U /* 512 B stack chunk; zero large malloc */
+#define USDR_CAP_MAX_BURSTS    32U
+#define USTRESS_CHUNK_BYTES    256U /* 256 B stack chunk; zero heap alloc */
+#define LINE_MAX_LEN           256U
+#define POLL_LINE_LEN          32U
 
 static uint32_t s_boot_id;
 static uint32_t s_uart_overflows;
 static char s_poll_line[POLL_LINE_LEN];
 static size_t s_poll_pos;
 static bool s_poll_discard;
+static uint32_t s_console_baud = CONSOLE_BAUD;
+static uint32_t s_baud_revert_s;
+static int64_t s_baud_deadline_us;
+static uint32_t s_usdr_cap_seq;
+static int64_t s_usdr_cap_last_end_us;
+
+static void console_baud_touch_activity(void)
+{
+    if (s_console_baud != CONSOLE_BAUD && s_baud_revert_s > 0U) {
+        s_baud_deadline_us = esp_timer_get_time() + (int64_t)s_baud_revert_s * 1000000LL;
+    }
+}
 
 static void uart_write_all(const void *data, size_t len, void *ctx)
 {
@@ -72,6 +97,8 @@ static void uart_write_all(const void *data, size_t len, void *ctx)
     if (len == 0U) {
         return;
     }
+    fg_wdt_feed();
+    console_baud_touch_activity();
     (void)uart_write_bytes(CONSOLE_UART, data, len);
     (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(500));
 }
@@ -337,7 +364,8 @@ static void cmd_uinfo(void)
     replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d"
            " ble=%d gatt=%d wifi_ap=%d espnow=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
-           " gain_max=%d boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64
+           " gain_max=%d baud=%" PRIu32 " iq_tx=%s"
+           " boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64
            " stage=%s rf_uncertain=%d teardown_faults=%" PRIu32
            " prev_fault_svc=%s prev_fault_stage=%s prev_fault_uptime_ms=%" PRIu32
            " prev_fault_lease=%" PRIu32 "\n",
@@ -346,6 +374,7 @@ static void cmd_uinfo(void)
            sdr_tx ? 1 : 0, auto_tx ? 1 : 0,
            ble_en ? 1 : 0, gatt_en ? 1 : 0, lab_tx ? 1 : 0, lab_tx ? 1 : 0,
            (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
+           s_console_baud, iq_transport_name(iq_transport_active()),
            reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000,
            diag.stage, diag.rf_uncertain ? 1 : 0, diag.teardown_faults,
            diag.prev_fault_svc, diag.prev_fault_stage,
@@ -457,6 +486,505 @@ static void cmd_uwifi(char *args)
     wifi_rx_result_t res;
     (void)wifi_rx_run((uint8_t)channel, ms, &res);
     print_wifi_result(&res);
+}
+
+static bool console_baud_check_revert(void)
+{
+    if (s_console_baud == CONSOLE_BAUD || s_baud_deadline_us <= 0) {
+        return false;
+    }
+    if (esp_timer_get_time() < s_baud_deadline_us) {
+        return false;
+    }
+    (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(200));
+    (void)uart_set_baudrate(CONSOLE_UART, CONSOLE_BAUD);
+    (void)uart_flush_input(CONSOLE_UART);
+    s_console_baud = CONSOLE_BAUD;
+    s_baud_revert_s = 0U;
+    s_baud_deadline_us = 0;
+    replyf("UBAUD_REVERT baud=%" PRIu32 " reason=idle_timeout\n", s_console_baud);
+    return true;
+}
+
+static void cmd_ubaud(char *args)
+{
+    char *save = NULL;
+    char *tok1 = strtok_r(args, " \t", &save);
+    if (tok1 == NULL) {
+        uint32_t rem_s = 0U;
+        if (s_console_baud != CONSOLE_BAUD && s_baud_deadline_us > 0) {
+            int64_t diff = s_baud_deadline_us - esp_timer_get_time();
+            rem_s = (diff > 0) ? (uint32_t)((diff + 999999LL) / 1000000LL) : 0U;
+        }
+        replyf("UBAUD ok=1 baud=%" PRIu32 " default=%" PRIu32 " revert_s=%" PRIu32
+               " remaining_s=%" PRIu32 " iq_tx=%s\n",
+               s_console_baud, CONSOLE_BAUD, s_baud_revert_s, rem_s,
+               iq_transport_name(iq_transport_active()));
+        return;
+    }
+
+    uint32_t target_baud = 0U;
+    uint32_t revert_s = UBAUD_REVERT_DEFAULT_S;
+    bool have_baud = false;
+    bool have_revert = false;
+
+    if (strchr(tok1, '=') != NULL) {
+        for (char *tok = tok1; tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+            if (parse_u32_kv(tok, "baud", &target_baud)) { have_baud = true; continue; }
+            if (parse_u32_kv(tok, "revert_s", &revert_s)) { have_revert = true; continue; }
+            replyf("UERR code=EINVAL msg=bad_ubaud_arg:%s\n", tok);
+            return;
+        }
+    } else {
+        char *end = NULL;
+        unsigned long b = strtoul(tok1, &end, 10);
+        if (end == tok1 || *end != '\0') {
+            replyf("UERR code=EINVAL msg=bad_ubaud_arg:%s\n", tok1);
+            return;
+        }
+        target_baud = (uint32_t)b;
+        have_baud = true;
+        char *tok2 = strtok_r(NULL, " \t", &save);
+        if (tok2 != NULL) {
+            unsigned long r = strtoul(tok2, &end, 10);
+            if (end == tok2 || *end != '\0') {
+                replyf("UERR code=EINVAL msg=bad_ubaud_arg:%s\n", tok2);
+                return;
+            }
+            revert_s = (uint32_t)r;
+            have_revert = true;
+        }
+        if (strtok_r(NULL, " \t", &save) != NULL) {
+            replyf("UERR code=EINVAL msg=bad_ubaud_arg\n");
+            return;
+        }
+    }
+
+    if (!have_baud || (target_baud != CONSOLE_BAUD && target_baud != CONSOLE_BAUD_FAST)) {
+        replyf("UERR code=EINVAL msg=ubaud_unsupported\n");
+        return;
+    }
+
+    uint32_t eff_revert_s = 0U;
+    if (target_baud == CONSOLE_BAUD_FAST) {
+        eff_revert_s = have_revert ? revert_s : UBAUD_REVERT_DEFAULT_S;
+        if (eff_revert_s < UBAUD_REVERT_MIN_S || eff_revert_s > UBAUD_REVERT_MAX_S) {
+            replyf("UERR code=EINVAL msg=ubaud_revert_range\n");
+            return;
+        }
+    } else if (have_revert && revert_s != 0U) {
+        replyf("UERR code=EINVAL msg=ubaud_revert_range\n");
+        return;
+    }
+
+    uint32_t prev_baud = s_console_baud;
+    /* Emit confirmation at current baud before reconfiguring UART divider. */
+    replyf("UBAUD ok=1 baud=%" PRIu32 " prev_baud=%" PRIu32 " revert_s=%" PRIu32 "\n",
+           target_baud, prev_baud, eff_revert_s);
+    (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    if (target_baud != prev_baud) {
+        esp_err_t err = uart_set_baudrate(CONSOLE_UART, target_baud);
+        if (err != ESP_OK) {
+            replyf("UERR code=EIO msg=ubaud_set_fail:%d\n", (int)err);
+            return;
+        }
+        (void)uart_flush_input(CONSOLE_UART);
+    }
+    s_console_baud = target_baud;
+    s_baud_revert_s = eff_revert_s;
+    if (target_baud != CONSOLE_BAUD) {
+        s_baud_deadline_us = esp_timer_get_time() + (int64_t)eff_revert_s * 1000000LL;
+    } else {
+        s_baud_deadline_us = 0;
+    }
+}
+
+/* Strictly non-RF UART stress emitter matching uart_stress.ino / verify_uart_stress.py.
+ * Zero dynamic heap allocation and zero RF hardware touch (rf_owner stays IDLE). */
+static bool run_uart_stress(uint32_t rate_bps, uint32_t payload_len, uint32_t duration_ms,
+                            uint32_t *sent_out, int64_t *elapsed_us_out)
+{
+    if (rate_bps < FC_STRESS_RATE_MIN || rate_bps > FC_STRESS_RATE_MAX ||
+        payload_len < FC_STRESS_LEN_MIN || payload_len > FC_STRESS_LEN_MAX ||
+        duration_ms < FC_STRESS_MS_MIN || duration_ms > FC_STRESS_MS_MAX) {
+        return false;
+    }
+
+    int64_t start_us = esp_timer_get_time();
+    int64_t end_us = start_us + (int64_t)duration_ms * 1000LL;
+    uint64_t frame_bytes = (uint64_t)payload_len + 48ULL;
+    uint64_t interval_us = (frame_bytes * 1000000ULL) / (uint64_t)rate_bps;
+    if (interval_us == 0ULL) {
+        interval_us = 1ULL;
+    }
+
+    replyf("FGSTRESS_START,%" PRIu32 ",%" PRIu32 ",%" PRIu32 "\n",
+           rate_bps, payload_len, duration_ms);
+
+    uint32_t seq = 1U;
+    uint32_t sent = 0U;
+    int64_t next_at_us = start_us;
+    char hdr[64];
+    char chunk[USTRESS_CHUNK_BYTES];
+
+    for (;;) {
+        fg_wdt_feed();
+        console_baud_touch_activity();
+        if (uart_poll_stop(NULL)) {
+            break;
+        }
+        int64_t now_us = esp_timer_get_time();
+        if (now_us >= end_us) {
+            break;
+        }
+        if (now_us < next_at_us) {
+            int64_t wait_us = next_at_us - now_us;
+            int64_t rem_us = end_us - now_us;
+            if (rem_us < wait_us) {
+                wait_us = rem_us;
+            }
+            if (wait_us >= 2000LL) {
+                uint32_t wait_ms = (uint32_t)(wait_us / 1000LL);
+                if (wait_ms > 20U) {
+                    wait_ms = 20U;
+                }
+                vTaskDelay(pdMS_TO_TICKS(wait_ms));
+            } else if (wait_us > 0LL) {
+                esp_rom_delay_us((uint32_t)wait_us);
+            }
+            continue;
+        }
+
+        next_at_us = now_us + (int64_t)interval_us;
+
+        uint32_t csum = 0U;
+        for (uint32_t i = 0U; i < payload_len; i++) {
+            csum += (uint32_t)(uint8_t)('a' + ((i + seq) % 26U));
+        }
+        csum %= 65521U;
+
+        int hlen = snprintf(hdr, sizeof(hdr), "FGSTRESS,%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",",
+                            seq, payload_len, csum);
+        if (hlen > 0) {
+            size_t n = ((size_t)hlen < sizeof(hdr)) ? (size_t)hlen : (sizeof(hdr) - 1U);
+            (void)uart_write_bytes(CONSOLE_UART, hdr, n);
+        }
+        for (uint32_t off = 0U; off < payload_len; off += USTRESS_CHUNK_BYTES) {
+            uint32_t n = (payload_len - off > USTRESS_CHUNK_BYTES)
+                             ? USTRESS_CHUNK_BYTES
+                             : (payload_len - off);
+            for (uint32_t j = 0U; j < n; j++) {
+                chunk[j] = (char)('a' + ((off + j + seq) % 26U));
+            }
+            (void)uart_write_bytes(CONSOLE_UART, chunk, n);
+            fg_wdt_feed();
+        }
+        const char nl = '\n';
+        (void)uart_write_bytes(CONSOLE_UART, &nl, 1U);
+
+        seq++;
+        sent++;
+    }
+
+    int64_t elapsed_us = esp_timer_get_time() - start_us;
+    replyf("FGSTRESS_END,%" PRIu32 ",%" PRId64 "\n", sent, elapsed_us);
+    (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(500));
+    fg_wdt_feed();
+
+    if (sent_out != NULL) {
+        *sent_out = sent;
+    }
+    if (elapsed_us_out != NULL) {
+        *elapsed_us_out = elapsed_us;
+    }
+    return true;
+}
+
+static void cmd_ustress(char *args)
+{
+    uint32_t rate = FC_STRESS_RATE_DEFAULT;
+    uint32_t plen = FC_STRESS_LEN_DEFAULT;
+    uint32_t dur_ms = FC_STRESS_MS_DEFAULT;
+
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "rate", &rate)) continue;
+        if (parse_u32_kv(tok, "len", &plen)) continue;
+        if (parse_u32_kv(tok, "ms", &dur_ms)) continue;
+        replyf("UERR code=EINVAL msg=bad_ustress_arg:%s\n", tok);
+        return;
+    }
+    if (rate < FC_STRESS_RATE_MIN || rate > FC_STRESS_RATE_MAX ||
+        plen < FC_STRESS_LEN_MIN || plen > FC_STRESS_LEN_MAX ||
+        dur_ms < FC_STRESS_MS_MIN || dur_ms > FC_STRESS_MS_MAX) {
+        replyf("UERR code=EINVAL msg=ustress_range\n");
+        return;
+    }
+
+    uint32_t sent = 0U;
+    int64_t elapsed_us = 0;
+    bool ok = run_uart_stress(rate, plen, dur_ms, &sent, &elapsed_us);
+    replyf("USTRESS ok=%d rate=%" PRIu32 " len=%" PRIu32 " ms=%" PRIu32
+           " sent=%" PRIu32 " elapsed_us=%" PRId64 " rf_owner=%s\n",
+           ok ? 1 : 0, rate, plen, dur_ms, sent, elapsed_us, current_rf_owner_name());
+}
+
+static bool fc_stress_run_bridge(uint32_t rate_bps, uint32_t payload_len,
+                                 uint32_t duration_ms, void *ctx)
+{
+    (void)ctx;
+    return run_uart_stress(rate_bps, payload_len, duration_ms, NULL, NULL);
+}
+
+typedef struct {
+    uint32_t seq;
+    uint32_t freq_mhz;
+    uint32_t rate_msps;
+    bool gain_manual;
+    int32_t gain_code;
+    bool pll_in_window;
+    int64_t ts_us;
+    int64_t capture_us;
+    int64_t gap_us;
+    uint32_t samples;
+    uint32_t crc32;
+    uint32_t clipped;
+    float clipping_pct;
+    double power_mean;
+    bool emitted;
+    bool guard_ok;
+    iq_transport_id_t transport;
+} usdr_cap_ctx_t;
+
+/* Two-pass zero-large-malloc IQ8 stream callback directly from Bank 0.
+ * Pass 1: fg_dsp_iq_stats + running IEEE CRC32 in 256-sample (512 B) chunks.
+ * Pass 2: USDR_CAP_HDR + chunked IQ8 (I, -Q) binary payload + USDR_CAP_END
+ *         emitted BEFORE sdr_rx_session_close() re-seeds Bank 0 canary. */
+static void usdr_cap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap_us, void *ctx)
+{
+    usdr_cap_ctx_t *uc = (usdr_cap_ctx_t *)ctx;
+    int8_t chunk[USDR_CAP_CHUNK_SAMPLES * 2U];
+    char line_buf[320];
+
+    int64_t now_us = esp_timer_get_time();
+    int64_t cap_start_us = now_us - cap_us;
+    int64_t gap_us = 0;
+    if (s_usdr_cap_last_end_us > 0 && cap_start_us > s_usdr_cap_last_end_us) {
+        gap_us = cap_start_us - s_usdr_cap_last_end_us;
+    }
+    s_usdr_cap_last_end_us = now_us;
+
+    /* Pass 1: stats + running IQ8 CRC32 directly from Bank 0 (0 B heap alloc). */
+    fg_dsp_iq_stats_t st;
+    fg_dsp_iq_stats(words, count, &st);
+    uint32_t iq8_crc = 0U;
+    for (uint32_t off = 0U; off < count; off += USDR_CAP_CHUNK_SAMPLES) {
+        uint32_t n = (count - off > USDR_CAP_CHUNK_SAMPLES)
+                         ? USDR_CAP_CHUNK_SAMPLES
+                         : (count - off);
+        iq8_crc = fg_dsp_pack_iq8_chunk(words + off, n, chunk, iq8_crc);
+    }
+
+    uc->ts_us = now_us;
+    uc->capture_us = cap_us;
+    uc->gap_us = gap_us;
+    uc->samples = count;
+    uc->crc32 = iq8_crc;
+    uc->clipped = st.clipped;
+    uc->clipping_pct = st.clipping_pct;
+    uc->power_mean = st.power_mean;
+    fg_wdt_feed();
+
+    /* Pass 2: emit USDR_CAP_HDR, chunked IQ8 (I, -Q) bytes, and USDR_CAP_END. */
+    uint32_t total_bytes = count * 2U;
+    int hlen = snprintf(
+        line_buf, sizeof(line_buf),
+        "USDR_CAP_HDR seq=%" PRIu32 " ts_us=%" PRId64 " freq_mhz=%" PRIu32
+        " rate_msps=%" PRIu32 " samples=%" PRIu32 " bytes=%" PRIu32
+        " gain_mode=%s gain_code=%" PRId32 " iq_fmt=iq8_qneg"
+        " clipped=%" PRIu32 " pll_in_window=%d crc32=%08" PRIx32
+        " capture_us=%" PRId64 " gap_us=%" PRId64 "\n",
+        uc->seq, uc->ts_us, uc->freq_mhz, uc->rate_msps, count, total_bytes,
+        uc->gain_manual ? "manual" : "auto", uc->gain_code,
+        st.clipped, uc->pll_in_window ? 1 : 0, iq8_crc, cap_us, gap_us);
+    if (hlen > 0) {
+        size_t n = ((size_t)hlen < sizeof(line_buf)) ? (size_t)hlen : (sizeof(line_buf) - 1U);
+        (void)iq_transport_write_id(uc->transport, line_buf, n);
+    }
+
+    esp_err_t tx_err = ESP_OK;
+    for (uint32_t off = 0U; off < count; off += USDR_CAP_CHUNK_SAMPLES) {
+        uint32_t n = (count - off > USDR_CAP_CHUNK_SAMPLES)
+                         ? USDR_CAP_CHUNK_SAMPLES
+                         : (count - off);
+        (void)fg_dsp_pack_iq8_chunk(words + off, n, chunk, 0U);
+        esp_err_t werr = iq_transport_write_id(uc->transport, chunk, (size_t)n * 2U);
+        if (werr != ESP_OK && tx_err == ESP_OK) {
+            tx_err = werr;
+        }
+        fg_wdt_feed();
+        console_baud_touch_activity();
+    }
+
+    radio_guard_status_t g = radio_hal_check_guard(false);
+    uc->guard_ok = g.all_ok && (tx_err == ESP_OK);
+    int elen = snprintf(
+        line_buf, sizeof(line_buf),
+        "USDR_CAP_END ok=%d seq=%" PRIu32 " samples=%" PRIu32 " bytes=%" PRIu32
+        " crc32=%08" PRIx32 " guard_ok=%d transport=%s\n",
+        uc->guard_ok ? 1 : 0, uc->seq, count, total_bytes, iq8_crc,
+        g.all_ok ? 1 : 0, iq_transport_name(uc->transport));
+    if (elen > 0) {
+        size_t n = ((size_t)elen < sizeof(line_buf)) ? (size_t)elen : (sizeof(line_buf) - 1U);
+        (void)iq_transport_write_id(uc->transport, line_buf, n);
+    }
+    (void)iq_transport_flush_id(uc->transport, 1000U);
+    uc->emitted = true;
+}
+
+static void cmd_usdr_cap(char *args)
+{
+    uint32_t freq = 0U;
+    uint32_t samples = 0U;
+    uint32_t rate = 16U;
+    int32_t gain = SDR_RX_GAIN_AUTO;
+    uint32_t bursts = 1U;
+    const char *tx_str = NULL;
+
+    char *save = NULL;
+    for (char *tok = strtok_r(args, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+        if (parse_u32_kv(tok, "freq", &freq)) continue;
+        if (parse_u32_kv(tok, "samples", &samples)) continue;
+        if (parse_u32_kv(tok, "rate", &rate)) continue;
+        if (parse_gain_kv(tok, &gain)) continue;
+        if (parse_u32_kv(tok, "bursts", &bursts)) continue;
+        if (parse_str_kv(tok, "tx", &tx_str)) continue;
+        replyf("UERR code=EINVAL msg=bad_usdr_cap_arg:%s\n", tok);
+        return;
+    }
+
+    if (freq < SDR_RX_FREQ_MIN_MHZ || freq > SDR_RX_FREQ_MAX_MHZ ||
+        samples < SDR_RX_SAMPLES_MIN || samples > SDR_RX_SAMPLES_MAX ||
+        (rate != 80U && rate != 40U && rate != 16U) ||
+        bursts < 1U || bursts > USDR_CAP_MAX_BURSTS) {
+        replyf("UERR code=EINVAL msg=usdr_cap_range\n");
+        return;
+    }
+
+    iq_transport_id_t transport = iq_transport_active();
+    if (tx_str != NULL) {
+        if (!iq_transport_parse(tx_str, &transport)) {
+            replyf("UERR code=EINVAL msg=bad_iq_transport:%s\n", tx_str);
+            return;
+        }
+        if (!iq_transport_is_available(transport)) {
+            replyf("UERR code=ENOTSUP msg=iq_transport_unavailable:%s\n", tx_str);
+            return;
+        }
+    }
+
+    fg_wdt_feed();
+    if (fg_fault_is_rf_uncertain()) {
+        radio_guard_status_t g = radio_hal_check_guard(true);
+        replyf("USDR_CAP_END ok=0 seq=%" PRIu32 " samples=0 bytes=0 crc32=00000000"
+               " guard_ok=%d step=rf_uncertain err=%d\n",
+               s_usdr_cap_seq, g.all_ok ? 1 : 0, (int)ESP_ERR_INVALID_STATE);
+        return;
+    }
+
+    sdr_rx_session_t sess;
+    esp_err_t err = sdr_rx_session_open(&sess, freq, rate, gain);
+    if (err != ESP_OK) {
+        radio_guard_status_t g = radio_hal_check_guard(true);
+        replyf("USDR_CAP_END ok=0 seq=%" PRIu32 " samples=0 bytes=0 crc32=00000000"
+               " guard_ok=%d step=hal_acquire err=%d\n",
+               s_usdr_cap_seq, g.all_ok ? 1 : 0, (int)err);
+        return;
+    }
+
+    fg_fault_set_stage(FG_SVC_SDR_RX, FG_STAGE_SDR_RUN, sess.lease_id,
+                       (uint8_t)RADIO_OWNER_SDR_RX, fg_tx_gate_is_armed());
+
+    bool all_ok = true;
+    const char *step = "ok";
+    usdr_cap_ctx_t last_uc;
+    memset(&last_uc, 0, sizeof(last_uc));
+    bool have_last = false;
+
+    for (uint32_t b = 0U; b < bursts; b++) {
+        fg_wdt_feed();
+        console_baud_touch_activity();
+        if (b > 0U && uart_poll_stop(NULL)) {
+            step = "cancelled";
+            break;
+        }
+        usdr_cap_ctx_t uc;
+        memset(&uc, 0, sizeof(uc));
+        uc.seq = s_usdr_cap_seq++;
+        uc.freq_mhz = sess.freq_mhz;
+        uc.rate_msps = sess.rate_msps;
+        uc.gain_manual = sess.gain_manual;
+        uc.gain_code = sess.gain_code;
+        uc.pll_in_window = sess.pll_in_window;
+        uc.transport = transport;
+
+        int64_t cap_us = 0;
+        uint32_t sentinel_hits = 0U;
+        err = sdr_rx_session_capture(&sess, samples, usdr_cap_burst_cb, &uc,
+                                     &cap_us, &sentinel_hits);
+        if (err != ESP_OK || !uc.emitted) {
+            all_ok = false;
+            if (err == ESP_ERR_TIMEOUT) {
+                step = "dump_timeout";
+            } else if (err == ESP_ERR_INVALID_RESPONSE) {
+                step = "sentinel_left";
+            } else {
+                step = "capture_err";
+            }
+            radio_guard_status_t g = radio_hal_check_guard(false);
+            replyf("USDR_CAP_END ok=0 seq=%" PRIu32 " samples=0 bytes=0 crc32=00000000"
+                   " guard_ok=%d step=%s err=%d\n",
+                   uc.seq, g.all_ok ? 1 : 0, step, (int)err);
+            break;
+        }
+        if (!uc.guard_ok) {
+            all_ok = false;
+            step = "guard_fail";
+        }
+        last_uc = uc;
+        have_last = true;
+    }
+
+    radio_guard_status_t close_guard = {0};
+    (void)sdr_rx_session_close(&sess, all_ok, all_ok ? "usdr_cap" : step, &close_guard);
+    fg_fault_set_idle();
+    fg_wdt_feed();
+
+    if (have_last) {
+        obs_v1_t obs;
+        memset(&obs, 0, sizeof(obs));
+        obs.source_kind = OBS_SRC_SDR_RX;
+        obs.ts_us = last_uc.ts_us;
+        obs.freq_mhz = last_uc.freq_mhz;
+        obs.bw_khz = last_uc.rate_msps * 1000U;
+        obs.sample_rate_hz = last_uc.rate_msps * 1000000U;
+        snprintf(obs.gain_mode, sizeof(obs.gain_mode), "%s",
+                 last_uc.gain_manual ? "manual" : "auto");
+        obs.gain_code = last_uc.gain_code;
+        obs.power_val = (float)last_uc.power_mean;
+        snprintf(obs.power_unit, sizeof(obs.power_unit), "%s", "code2");
+        obs.clipping_pct = last_uc.clipping_pct;
+        obs.capture_us = last_uc.capture_us;
+        obs.requested_us = (last_uc.rate_msps > 0U)
+                               ? ((int64_t)last_uc.samples / (int64_t)last_uc.rate_msps)
+                               : 0;
+        snprintf(obs.calibration, sizeof(obs.calibration), "%s", "uncalibrated");
+        obs.valid = all_ok && close_guard.all_ok;
+        obs.crc32 = last_uc.crc32;
+        (void)obs_record(&obs, NULL);
+    }
 }
 
 static void cmd_usdr(char *args)
@@ -2786,7 +3314,7 @@ static void cmd_ubootloader(char *args)
     esp_restart();
 }
 
-static void handle_line(char *line)
+static bool handle_line(char *line)
 {
     while (*line == ' ' || *line == '\t') {
         line++;
@@ -2796,16 +3324,16 @@ static void handle_line(char *line)
         line[--len] = '\0';
     }
     if (len == 0) {
-        return;
+        return false;
     }
 
     if (strcmp(line, "fgcap") == 0) {
         cmd_fgcap();
-        return;
+        return true;
     }
     if (strcmp(line, "STOP") == 0 || strcmp(line, "stop") == 0) {
         cmd_ustop();
-        return;
+        return true;
     }
 
     if (fg_fault_is_rf_uncertain() &&
@@ -2815,11 +3343,11 @@ static void handle_line(char *line)
          strncmp(line, "ble ", 4) == 0 || strncmp(line, "csi", 3) == 0 ||
          strncmp(line, "join", 4) == 0 || strncmp(line, "fgradio sched", 13) == 0)) {
         replyf("FGRADIO ERR rf_uncertain\n");
-        return;
+        return true;
     }
 
     if (flipper_compat_handle_line(line)) {
-        return;
+        return true;
     }
 
     char *sp = strpbrk(line, " \t");
@@ -2837,10 +3365,16 @@ static void handle_line(char *line)
         cmd_ustatus();
     } else if (strcmp(line, "UMEM") == 0) {
         cmd_umem();
+    } else if (strcmp(line, "UBAUD") == 0) {
+        cmd_ubaud(args);
+    } else if (strcmp(line, "USTRESS") == 0) {
+        cmd_ustress(args);
     } else if (strcmp(line, "UWIFI") == 0) {
         cmd_uwifi(args);
     } else if (strcmp(line, "USDR") == 0) {
         cmd_usdr(args);
+    } else if (strcmp(line, "USDR_CAP") == 0) {
+        cmd_usdr_cap(args);
     } else if (strcmp(line, "UCYCLE") == 0) {
         cmd_ucycle(args);
     } else if (strcmp(line, "ULEASE_TEST") == 0) {
@@ -2933,7 +3467,9 @@ static void handle_line(char *line)
         esp_restart();
     } else {
         replyf("UERR code=EUNKNOWN msg=%s\n", line);
+        return false;
     }
+    return true;
 }
 
 static bool fc_cell_scan_bridge(bool is_nr, uint32_t freq_mhz, uint32_t bursts,
@@ -3010,6 +3546,7 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(uart_driver_install(CONSOLE_UART, 1024, 1024, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(CONSOLE_UART, &ucfg));
+    iq_transport_init_uart0((int)CONSOLE_UART);
 
     s_boot_id = esp_random();
     fg_fault_diag_init(s_boot_id, esp_reset_reason());
@@ -3028,6 +3565,7 @@ void app_main(void)
         .cell_scan_fn = fc_cell_scan_bridge,
         .cell_selftest_fn = fc_cell_selftest_bridge,
         .sched_run_fn = fc_sched_run_bridge,
+        .stress_run_fn = fc_stress_run_bridge,
         .ctx = NULL,
     };
     flipper_compat_init(&fc_io);
@@ -3039,6 +3577,9 @@ void app_main(void)
     uint8_t ch = 0;
     for (;;) {
         fg_wdt_feed();
+        if (console_baud_check_revert()) {
+            pos = 0;
+        }
         int r = uart_read_bytes(CONSOLE_UART, &ch, 1, pdMS_TO_TICKS(50));
         if (r <= 0) {
             continue;
@@ -3048,7 +3589,9 @@ void app_main(void)
         }
         if (ch == '\n') {
             line[pos] = '\0';
-            handle_line(line);
+            if (handle_line(line)) {
+                console_baud_touch_activity();
+            }
             fg_wdt_feed();
             pos = 0;
             continue;
