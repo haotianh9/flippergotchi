@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Shared helpers for the FlipperGotchi host-side tools in ``tools/``.
 
-``detect_flipper_control_port`` and ``open_storage`` were previously
-copy-pasted into four scripts. Both bodies are taken verbatim from
-``tools/push_flippergotchi_fap.py`` so behaviour is unchanged.
+SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
+Uses the independent MITNC ``flipper_serial_cli`` transport (pure ``pyserial``
+Flipper CLI plus external-process ``storage.py`` invocation for binary file
+transfers) with zero in-process ``import flipper`` coupling.
 
 Each script adds its own directory to ``sys.path`` before importing::
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import fgflipper
 
-Requires ``pyserial`` and the uFBT CLI scripts (``~/.ufbt/current/scripts``).
+Requires ``pyserial``. Binary file transfers additionally use the user's
+separately installed uFBT ``storage.py`` CLI as an external subprocess.
 """
 
 from __future__ import annotations
@@ -19,8 +22,17 @@ import hashlib
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from flipper_serial_cli import (  # noqa: E402
+    FlipperSerialClient,
+    detect_flipper_control_port as _detect_flipper_control_port,
+    open_flipper_cli,
+)
 
 UFBT_SCRIPTS = Path.home() / ".ufbt" / "current" / "scripts"
 FILE_INDEX_RE = re.compile(r"(\d+)")
@@ -28,15 +40,13 @@ CANONICAL_TEXT_SUFFIXES = {".json", ".jsonl", ".log", ".txt", ".csv", ".md"}
 
 
 def ensure_ufbt_scripts() -> None:
-    """Put the uFBT CLI scripts on ``sys.path`` so ``flipper.*`` imports work.
+    """Deprecated compatibility no-op retained for callers.
 
-    Callers that already did this are unaffected (idempotent), so this module
-    stays usable even when imported from a script that has not set up the path.
+    Flipper CLI access now uses ``flipper_serial_cli`` directly over
+    ``pyserial`` with zero ``sys.path`` injection or in-process ``flipper.*``
+    imports.
     """
-    if not UFBT_SCRIPTS.exists():
-        raise SystemExit(f"UFBT scripts not found at {UFBT_SCRIPTS}")
-    if str(UFBT_SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(UFBT_SCRIPTS))
+    return None
 
 
 def detect_flipper_control_port() -> str | None:
@@ -46,42 +56,16 @@ def detect_flipper_control_port() -> str | None:
     only accepts the CDC "control" interface (``MI_00`` / ``...X.0``) so the
     other USB serial interfaces and Bluetooth links are ignored.
     """
-    try:
-        from serial.tools import list_ports  # type: ignore
-    except ImportError as exc:  # pragma: no cover
-        raise SystemExit("pyserial is required: pip install pyserial") from exc
-
-    for port in list_ports.comports():
-        vid = getattr(port, "vid", None)
-        pid = getattr(port, "pid", None)
-        hwid = (port.hwid or "").upper()
-        location = (port.location or "").upper()
-        if not ((vid == 0x0483 and pid == 0x5740) or ("VID:PID=0483:5740" in hwid)):
-            continue
-        if location.endswith("X.0") or "MI_00" in hwid:
-            return port.device
-    return None
+    return _detect_flipper_control_port()
 
 
-def open_storage(port: str, attempts: int = 12, delay_s: float = 0.5):
-    """Open and start a ``FlipperStorage`` on ``port``, retrying briefly.
+def open_storage(port: str, attempts: int = 12, delay_s: float = 0.5) -> FlipperSerialClient:
+    """Open and start a :class:`FlipperSerialClient` on ``port``, retrying briefly.
 
     The Flipper's CDC port re-enumerates when an app takes over the link, so the
     first few opens can fail. Raises ``RuntimeError`` after ``attempts`` tries.
     """
-    ensure_ufbt_scripts()
-    from flipper.storage import FlipperStorage  # type: ignore  # noqa: E402
-
-    last_error: Exception | None = None
-    for _ in range(attempts):
-        try:
-            storage = FlipperStorage(port)
-            storage.start()
-            return storage
-        except Exception as exc:  # pragma: no cover
-            last_error = exc
-            time.sleep(delay_s)
-    raise RuntimeError(f"Unable to open Flipper storage on {port}: {last_error}")
+    return open_flipper_cli(port, attempts=attempts, delay_s=delay_s)
 
 
 def filename_index(name: str) -> int:
