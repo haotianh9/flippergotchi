@@ -16,7 +16,9 @@ Apply this style to all Chinese and English documents, README files, reports, pl
 
 The current tested system is `unified-rc1-2` on ESP32-S3 with a matching Flipper Zero application. M26 used the exact CI binaries at `68c1bd6` and completed separate 60-minute passive and mixed-service tests, Wi-Fi STA, authenticated BLE server exchange, RX-only verification and rollback. See the [M26 report](experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md) for measurements and failures.
 
-The first alpha uses the existing hardware and conservative nominal Wi-Fi/BLE driver power settings. The [release checklist](docs/first_public_release.md) owns release scope, remaining tests and distribution decisions. The S2/Marauder and standalone ESP-SDR builds are reference backends; their historical procedures remain in the [firmware index](firmware/esp32_firmware/README.md). The [Radio OS roadmap](docs/sdr_lte_integration_plan.md) covers longer-term research.
+The first alpha uses the existing hardware and conservative nominal Wi-Fi/BLE driver power settings. The [release checklist](docs/first_public_release.md) owns release scope, remaining tests and distribution decisions. The S2/Marauder and standalone ESP-SDR builds are reference backends; their historical procedures remain in the [firmware index](firmware/esp32_firmware/README.md). The [Radio OS roadmap](docs/sdr_lte_integration_plan.md) covers longer-term research, with the [post-release plan](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) as the current next-work order after alpha.
+
+After the first release, create `develop` from the cleaned `master`. Integrate changes through `develop` and short-lived feature branches, then merge validated releases into `master`. All remote branches follow the same privacy, licensing and CI rules; keep local originals and uncleared material in protected ignored archives.
 
 ## Documents and skills
 

@@ -87,7 +87,7 @@ Show Releases in About. Hide unused Packages and Deployments if the repository U
 - [ ] Build from the cleaned source; verify six CI jobs, exact artifact identities and changed-executable hardware evidence. Refresh the manifest, notices, SBOM, checksums and existing private draft against the cleaned source. Check the README, Quickstart and examples against the actual scope.
 - [ ] The owner approves the final source/binary scope, tag and visibility after the applicable gates pass. Publish the release as `v1.0.0-alpha.1` and verify downloaded assets.
 
-The repository stays private while the distribution or privacy gate remains open.
+The repository stays private while the distribution or privacy gate remains open. After the first release, create `develop` from the cleaned `master` and follow the [post-release development plan](sdr_lte_integration_plan.md#9-post-release-development-plan).
 
 ## 4. Historical milestone evidence
 

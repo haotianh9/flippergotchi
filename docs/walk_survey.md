@@ -276,6 +276,8 @@ Firmware floor stays **off** unless that gate passes.
 
 ## Acceptance order (from Issue #1)
 
+The [post-release plan](sdr_lte_integration_plan.md#93-stage-2--portable-observation-and-data-integrity) prioritizes a complete portable data path before new scientific comparisons. The historical tests below retain their original results; M26 stationary endurance does not establish a completed portable field survey.
+
 | Stage | Work | Status |
 | --- | --- | --- |
 | P0 | UART diagnostic hardware acceptance | Done — 2026-11-20 Experiment 1 |

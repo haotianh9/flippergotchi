@@ -18,7 +18,7 @@ This is the developer/maintainer entrance, not the end-user installation path. T
 
 | Question | Authoritative source |
 | --- | --- |
-| What is the next system milestone and eventual unified architecture? | [Radio OS roadmap](sdr_lte_integration_plan.md), especially §8 (R0–R10) |
+| What is the next system milestone and eventual unified architecture? | [Radio OS roadmap](sdr_lte_integration_plan.md), [post-release plan](sdr_lte_integration_plan.md#9-post-release-development-plan) and historical R0–R10 in §8 |
 | What does the current FAP / ESP32 actually implement? | [Implemented architecture](flippergotchi_architecture.md) |
 | Which functions are hardware-accepted, partial, or open? | [Validation matrix](flippergotchi_validation_matrix.md) |
 | How are current hardware images built, deployed and recovered? | [Hardware development guide](current_hardware_development_guide.md) |

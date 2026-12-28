@@ -23,6 +23,10 @@ baseline snapshot — do not mix the three.
 
 ---
 
+## Post-release research order
+
+The [post-release roadmap](docs/sdr_lte_integration_plan.md#97-stage-6--autonomous-cross-protocol-observation-and-scientific-comparison) schedules scientific cross-protocol policy evaluation after portable data integrity and individual measurement services pass. Retain the existing matched multi-location and reliability criteria. M26 provides an engineering stability baseline; policy superiority remains a separate experiment.
+
 ## Current evidence and scope update (2026-12-20)
 
 The original v1.0 specification below is retained for context. The

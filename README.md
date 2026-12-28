@@ -45,7 +45,7 @@ Clean CI uses pinned ESP-IDF 6.1.1 and uFBT 0.2.6 / Flipper SDK 1.4.3 (API 87.1)
 
 ## Developer resources
 
-[Documentation](docs/README.md) · [Project structure](PROJECT_STRUCTURE.md) · [Radio OS roadmap](docs/sdr_lte_integration_plan.md) · [Experiments](experiments/README.md) · [Data policy](docs/evidence_policy.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+[Documentation](docs/README.md) · [Project structure](PROJECT_STRUCTURE.md) · [Radio OS roadmap](docs/sdr_lte_integration_plan.md) · [Post-release plan](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) · [Experiments](experiments/README.md) · [Data policy](docs/evidence_policy.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 ## Default Update Path
 
@@ -114,7 +114,7 @@ RC1-2 的 CI 构建产物（`68c1bd6`）通过两次独立启动的 60 分钟测
 
 ### 开发者资源
 
-[文档索引](docs/README.md) · [项目结构](PROJECT_STRUCTURE.md) · [Radio OS 路线图](docs/sdr_lte_integration_plan.md) · [实验](experiments/README.md) · [数据政策](docs/evidence_policy.md) · [更新日志](CHANGELOG.md) · [安全政策](SECURITY.md)
+[文档索引](docs/README.md) · [项目结构](PROJECT_STRUCTURE.md) · [Radio OS 路线图](docs/sdr_lte_integration_plan.md) · [首发后开发计划](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) · [实验](experiments/README.md) · [数据政策](docs/evidence_policy.md) · [更新日志](CHANGELOG.md) · [安全政策](SECURITY.md)
 
 ### 默认更新流程
 
