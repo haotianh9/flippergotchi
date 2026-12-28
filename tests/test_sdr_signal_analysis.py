@@ -25,6 +25,7 @@ import lte_mib_vectors as lte_mib  # noqa: E402
 import lte_pss_vectors as lte_pss  # noqa: E402
 import nr_mib_vectors as nr_mib  # noqa: E402
 import run_space_obs_benchmark as bench  # noqa: E402
+import s3_iq_capture  # noqa: E402
 import sdr_signal_analysis as sdr  # noqa: E402
 
 
@@ -246,6 +247,55 @@ class TestStage3Primitives(unittest.TestCase):
             raw[10] ^= 0x55
             iq_path.write_bytes(bytes(raw))
             with self.assertRaises(ValueError):
+                sdr.load_iq8_capture(meta_path, verify_crc=True)
+
+    def test_s3_iq_capture_multiburst_sidecar_replays_with_verified_crc(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fg_s3_cap_replay_") as tmp:
+            out_prefix = Path(tmp) / "multi_burst_cap"
+            mock_ser = s3_iq_capture.MockS3IqSerial(tone_mhz=1.5, amplitude=64.0)
+            res = s3_iq_capture.run_capture_session(
+                ser=mock_ser,
+                freq_mhz=2140,
+                samples=1024,
+                rate_msps=16,
+                bursts=3,
+                out_prefix=out_prefix,
+            )
+            iq_path = Path(res["written_files"]["iq8"])
+            meta_path = Path(res["written_files"]["json"])
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertNotIn("crc32", meta)
+            self.assertNotIn("samples", meta)
+            self.assertEqual(meta["total_samples"], 3072)
+            self.assertEqual(meta["overall_crc32"], res["overall_crc32"])
+
+            # Replay via both .json sidecar and .iq8 path and verify CRC32, sample count, and tone sign.
+            for target_path in (meta_path, iq_path):
+                rep = sdr.replay_iq8_capture(target_path, fft_size=256)
+                self.assertTrue(rep["crc32_ok"])
+                self.assertEqual(rep["crc32"], res["overall_crc32"])
+                self.assertEqual(rep["samples"], 3072)
+                self.assertAlmostEqual(rep["sample_rate_hz"], 16_000_000.0, delta=1.0)
+                self.assertAlmostEqual(rep["center_freq_hz"], 2_140_000_000.0, delta=1.0)
+                self.assertAlmostEqual(
+                    rep["spectrum_summary"]["peak_freq_hz"],
+                    2_141_500_000.0,
+                    delta=80_000.0,
+                )
+
+            # Corrupt 1 byte and verify overall_crc32 fallback fails closed.
+            orig_bytes = iq_path.read_bytes()
+            corrupted = bytearray(orig_bytes)
+            corrupted[42] ^= 0xAA
+            iq_path.write_bytes(bytes(corrupted))
+            with self.assertRaisesRegex(ValueError, "CRC32 mismatch"):
+                sdr.replay_iq8_capture(meta_path, fft_size=256)
+
+            # Restore payload and verify total_samples fallback fails closed on count mismatch.
+            iq_path.write_bytes(orig_bytes)
+            meta["total_samples"] = 3071
+            meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "sample count mismatch"):
                 sdr.load_iq8_capture(meta_path, verify_crc=True)
 
 

@@ -1223,7 +1223,10 @@ def load_iq8_capture(path: str | Path, *, verify_crc: bool = True) -> dict[str, 
 
     payload = iq_path.read_bytes()
     actual_crc = iq8_crc32_hex(payload)
-    expected_crc = str(meta.get("crc32", "")).lower()
+    raw_crc = meta.get("crc32")
+    if raw_crc in (None, ""):
+        raw_crc = meta.get("overall_crc32", "")
+    expected_crc = str(raw_crc).lower()
     crc_ok = (not expected_crc) or (actual_crc == expected_crc)
     if verify_crc and expected_crc and not crc_ok:
         raise ValueError(f"IQ8 CRC32 mismatch: expected {expected_crc}, got {actual_crc}")
@@ -1232,6 +1235,8 @@ def load_iq8_capture(path: str | Path, *, verify_crc: bool = True) -> dict[str, 
     negate_q = iq_fmt in ("iq8_qneg", "cap16", "iq8_mirrored")
     samples = iq8_unpack(payload, negate_q=negate_q)
     expected_samples = meta.get("samples")
+    if expected_samples is None:
+        expected_samples = meta.get("total_samples")
     if expected_samples is not None and int(expected_samples) != len(samples):
         raise ValueError(f"IQ8 sample count mismatch: expected {expected_samples}, got {len(samples)}")
 
