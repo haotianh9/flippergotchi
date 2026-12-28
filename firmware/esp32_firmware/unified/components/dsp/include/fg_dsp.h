@@ -71,6 +71,11 @@ void fg_dsp_init_hann(float *win, uint32_t n);
 bool fg_dsp_radix2_fft(float *re, float *im, uint32_t n);
 uint8_t fg_dsp_power_to_code(float p);
 
+/* Pack raw 32-bit dump words into ESP-SDR IQ8 wire format (Q negated on wire)
+ * and update a running IEEE CRC32 (pass crc_in=0 for the first chunk). */
+uint32_t fg_dsp_pack_iq8_chunk(const uint32_t *words, uint32_t count,
+                               int8_t *out_iq8, uint32_t crc_in);
+
 /* Pack raw 32-bit dump words into ESP-SDR IQ8 wire format (Q negated on wire). */
 uint32_t fg_dsp_pack_iq8(const uint32_t *words, uint32_t count, int8_t *out_iq8);
 

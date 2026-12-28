@@ -52,6 +52,8 @@ DEFAULT_STATUS_UUID = "f9a00001-4647-4c41-4200-000000000003"
 DEFAULT_PERIPHERAL_STATUS_BANNER = "host-winrt-periph sec=enc"
 DEFAULT_PERIPHERAL_DURATION_S = 30.0
 MAX_ECHO_PAYLOAD_BYTES = 64
+DEFAULT_DISCOVERY_ATTEMPTS = 3
+DEFAULT_DISCOVERY_RETRY_DELAY_S = 0.35
 DEFAULT_RECONNECT_ATTEMPTS = 5
 DEFAULT_RECONNECT_SCAN_TIMEOUT_S = 2.0
 DEFAULT_RECONNECT_DELAY_S = 0.35
@@ -603,6 +605,8 @@ class MockBleAdapter:
         readvertise_after_unauth_disconnect: bool = True,
         readvertise_settle_scans: int = 0,
         connect_fail_once_after_unauth: bool = False,
+        initial_discover_misses: int = 0,
+        initial_discover_errors: int = 0,
         status_banner: str = "unified-rc1-1 pwr=-9 sec=enc",
     ) -> None:
         self.device_name = device_name
@@ -622,6 +626,8 @@ class MockBleAdapter:
         self.readvertise_after_unauth_disconnect = readvertise_after_unauth_disconnect
         self.readvertise_settle_scans = max(0, int(readvertise_settle_scans))
         self.connect_fail_once_after_unauth = connect_fail_once_after_unauth
+        self._pending_initial_misses = max(0, int(initial_discover_misses))
+        self._pending_initial_errors = max(0, int(initial_discover_errors))
         self.status_banner = status_banner
 
         self.echo_buf: bytes = b"FG-INIT"
@@ -655,7 +661,13 @@ class MockBleAdapter:
     ) -> list[BleAdvertisement]:
         del timeout_s
         self.discover_count += 1
+        if self._pending_initial_errors > 0:
+            self._pending_initial_errors -= 1
+            raise BleAdapterUnavailableError("transient_initial_discovery_error")
         if not self.advertising:
+            return []
+        if self._pending_initial_misses > 0:
+            self._pending_initial_misses -= 1
             return []
         if self._pending_readv_misses > 0:
             self._pending_readv_misses -= 1
@@ -707,6 +719,7 @@ class BlePeerReport:
     rtt_ms_min: float | None = None
     rtt_ms_mean: float | None = None
     rtt_ms_max: float | None = None
+    discovery_attempts: int = 0
     reconnect_attempts: int = 0
     clean_disconnect: bool = False
     stop_rescan_checked: bool = False
@@ -747,6 +760,8 @@ async def run_ble_gatt_peer_test(
     scan_timeout_s: float = 5.0,
     notify_timeout_s: float = 2.0,
     connect_timeout_s: float = 10.0,
+    discovery_attempts: int = DEFAULT_DISCOVERY_ATTEMPTS,
+    discovery_retry_delay_s: float | None = None,
     reconnect_attempts: int = DEFAULT_RECONNECT_ATTEMPTS,
     reconnect_scan_timeout_s: float = DEFAULT_RECONNECT_SCAN_TIMEOUT_S,
     reconnect_delay_s: float | None = None,
@@ -782,18 +797,39 @@ async def run_ble_gatt_peer_test(
         rep.detail = "invalid_rounds"
         return rep
 
-    # 1. Discover S3 GATT Server advertisement
-    try:
-        advs = await adapter.discover(scan_timeout_s, name=device_name, service_uuid=svc_uuid)
-    except BleAdapterUnavailableError as exc:
-        rep.status = STATUS_BLOCKED_NO_PEER
-        rep.detail = str(exc)
-        _record(rep, "peer_discovered", False, str(exc))
-        return rep
+    # 1. Discover S3 GATT Server advertisement with bounded retry loop so
+    # transient bleak/WinRT scan-window misses recover automatically without
+    # weakening any subsequent unauth-rejection, pairing, or CRC32 checks.
+    max_disc_attempts = max(1, int(discovery_attempts))
+    eff_disc_delay_s = (
+        (0.0 if adapter.backend_name == "mock" else DEFAULT_DISCOVERY_RETRY_DELAY_S)
+        if discovery_retry_delay_s is None
+        else max(0.0, float(discovery_retry_delay_s))
+    )
+    advs: list[BleAdvertisement] = []
+    last_disc_exc: BleAdapterUnavailableError | None = None
+    for attempt in range(1, max_disc_attempts + 1):
+        rep.discovery_attempts = attempt
+        try:
+            advs = await adapter.discover(scan_timeout_s, name=device_name, service_uuid=svc_uuid)
+            last_disc_exc = None
+        except BleAdapterUnavailableError as exc:
+            last_disc_exc = exc
+            advs = []
+        if advs:
+            break
+        if attempt < max_disc_attempts and eff_disc_delay_s > 0.0:
+            await asyncio.sleep(eff_disc_delay_s)
 
     if not advs:
         rep.status = STATUS_BLOCKED_NO_PEER
-        rep.detail = f"S3 GATT peripheral ({device_name} / {svc_uuid}) not discovered"
+        if last_disc_exc is not None:
+            rep.detail = str(last_disc_exc)
+        else:
+            rep.detail = (
+                f"S3 GATT peripheral ({device_name} / {svc_uuid}) not discovered "
+                f"after {max_disc_attempts} attempt(s)"
+            )
         _record(rep, "peer_discovered", False, rep.detail)
         return rep
 
@@ -1958,6 +1994,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--status-uuid", default=DEFAULT_STATUS_UUID, help="Target GATT STATUS characteristic UUID")
     ap.add_argument("--rounds", type=int, default=3, help="Number of bounded Write/Notify/Read rounds")
     ap.add_argument("--scan-timeout", type=float, default=5.0, help="Discovery timeout in seconds")
+    ap.add_argument(
+        "--discovery-attempts",
+        type=int,
+        default=DEFAULT_DISCOVERY_ATTEMPTS,
+        help=f"Step 1 initial BLE discovery retry count (default: {DEFAULT_DISCOVERY_ATTEMPTS})",
+    )
+    ap.add_argument(
+        "--discovery-delay",
+        type=float,
+        default=None,
+        help="Optional retry delay in seconds between Step 1 initial discovery scans (default: 0.35s live, 0.0s mock)",
+    )
     ap.add_argument("--notify-timeout", type=float, default=2.0, help="Per-round Notify timeout in seconds")
     ap.add_argument(
         "--reconnect-attempts",
@@ -2014,6 +2062,8 @@ def main(argv: list[str] | None = None) -> int:
             rounds=args.rounds,
             scan_timeout_s=args.scan_timeout,
             notify_timeout_s=args.notify_timeout,
+            discovery_attempts=args.discovery_attempts,
+            discovery_retry_delay_s=args.discovery_delay,
             reconnect_attempts=args.reconnect_attempts,
             reconnect_scan_timeout_s=args.reconnect_scan_timeout,
             reconnect_delay_s=args.reconnect_delay,
@@ -2030,6 +2080,8 @@ def main(argv: list[str] | None = None) -> int:
             rounds=args.rounds,
             scan_timeout_s=args.scan_timeout,
             notify_timeout_s=args.notify_timeout,
+            discovery_attempts=args.discovery_attempts,
+            discovery_retry_delay_s=args.discovery_delay,
             reconnect_attempts=args.reconnect_attempts,
             reconnect_scan_timeout_s=args.reconnect_scan_timeout,
             reconnect_delay_s=args.reconnect_delay,

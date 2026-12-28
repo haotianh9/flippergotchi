@@ -52,9 +52,10 @@
 #define FC_MIN_BINS      128U
 #define FC_MAX_BINS      512U
 #define FC_MAX_AVG       16U
-#define FC_SNAP_MIN      256U
-#define FC_SNAP_MAX      4096U
-#define FC_SNAP_DEFAULT  2048U
+#define FC_SNAP_MIN           256U
+#define FC_SNAP_MAX           4096U
+#define FC_SNAP_DEFAULT       2048U
+#define FC_SNAP_CHUNK_SAMPLES 256U
 #define FC_BEACON_RING   16U
 #define FC_DEDUP_SLOTS   32U
 #define FC_MAC_SLOTS     64U
@@ -419,18 +420,45 @@ static void fc_handle_fgsdr_power(uint32_t ms)
 }
 
 typedef struct {
-    int8_t *iq8;
+    uint32_t freq_mhz;
+    uint32_t rate_msps;
     uint32_t count;
     uint32_t crc32;
     int64_t cap_us;
+    bool emitted;
 } fc_snap_ctx_t;
 
 static void fc_snap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap_us, void *ctx)
 {
     fc_snap_ctx_t *sc = (fc_snap_ctx_t *)ctx;
+    int8_t chunk[FC_SNAP_CHUNK_SAMPLES * 2U];
+
+    /* Pass 1: stream-compute IQ8 CRC32 directly from Bank 0 (0 B heap alloc). */
+    uint32_t crc = 0U;
+    for (uint32_t off = 0U; off < count; off += FC_SNAP_CHUNK_SAMPLES) {
+        uint32_t n = (count - off > FC_SNAP_CHUNK_SAMPLES) ? FC_SNAP_CHUNK_SAMPLES : (count - off);
+        crc = fg_dsp_pack_iq8_chunk(words + off, n, chunk, crc);
+    }
     sc->count = count;
+    sc->crc32 = crc;
     sc->cap_us = cap_us;
-    sc->crc32 = fg_dsp_pack_iq8(words, count, sc->iq8);
+
+    /* Pass 2: emit header + chunked IQ8 (I, -Q) bytes before session_close re-seeds Bank 0. */
+    fc_replyf("FGSDR SNAPSHOT SAMPLES:%" PRIu32 " RATE:%" PRIu32 " FREQ:%" PRIu32 "\n",
+              count, sc->rate_msps, sc->freq_mhz);
+    fc_replyf("DATA %" PRIu32 " %08" PRIx32 " %" PRId64 "\n",
+              count, crc, cap_us);
+
+    for (uint32_t off = 0U; off < count; off += FC_SNAP_CHUNK_SAMPLES) {
+        uint32_t n = (count - off > FC_SNAP_CHUNK_SAMPLES) ? FC_SNAP_CHUNK_SAMPLES : (count - off);
+        (void)fg_dsp_pack_iq8_chunk(words + off, n, chunk, 0U);
+        size_t nbytes = (size_t)n * 2U;
+        for (size_t boff = 0U; boff < nbytes; boff += 256U) {
+            size_t sub = (nbytes - boff > 256U) ? 256U : (nbytes - boff);
+            fc_write_bytes((const uint8_t *)chunk + boff, sub);
+        }
+    }
+    sc->emitted = true;
 }
 
 static void fc_handle_fgsdr_snapshot(uint32_t samples)
@@ -439,33 +467,22 @@ static void fc_handle_fgsdr_snapshot(uint32_t samples)
         fc_write_str("FGSDR ERR samples\n");
         return;
     }
-    int8_t *buf = (int8_t *)malloc((size_t)samples * 2U);
-    if (buf == NULL) {
-        fc_write_str("FGSDR ERR oom\n");
-        return;
-    }
-    fc_snap_ctx_t sc = {.iq8 = buf};
+    fc_snap_ctx_t sc = {
+        .freq_mhz = s_sdr_freq_mhz,
+        .rate_msps = s_sdr_rate_msps,
+        .count = 0U,
+        .crc32 = 0U,
+        .cap_us = 0,
+        .emitted = false,
+    };
     sdr_rx_result_t res;
     s_mode = FC_MODE_SDR;
     esp_err_t err = sdr_rx_capture_cb(s_sdr_freq_mhz, samples, s_sdr_rate_msps,
                                       s_sdr_gain, fc_snap_burst_cb, &sc, &res);
-    if (err != ESP_OK) {
-        free(buf);
+    if (err != ESP_OK || !sc.emitted) {
         fc_write_str("FGSDR ERR capture\n");
         return;
     }
-
-    fc_replyf("FGSDR SNAPSHOT SAMPLES:%" PRIu32 " RATE:%" PRIu32 " FREQ:%" PRIu32 "\n",
-              samples, s_sdr_rate_msps, s_sdr_freq_mhz);
-    fc_replyf("DATA %" PRIu32 " %08" PRIx32 " %" PRId64 "\n",
-              sc.count, sc.crc32, sc.cap_us);
-
-    size_t total = (size_t)sc.count * 2U;
-    for (size_t off = 0; off < total; off += 256U) {
-        size_t chunk = (total - off > 256U) ? 256U : (total - off);
-        fc_write_bytes((const uint8_t *)buf + off, chunk);
-    }
-    free(buf);
     fc_write_str("FGRADIO DONE STATUS:OK\n");
 }
 
@@ -963,6 +980,69 @@ bool flipper_compat_handle_line(char *line)
         } else {
             fc_write_str("FGCAP API:2 CHIP:ESP32S3 SDR:1 BLE:0 LTE_RX:0 FLAGS:CSI,SDR\n");
         }
+        return true;
+    }
+
+    if (strncmp(line, "fgstress", 8) == 0 && (line[8] == '\0' || line[8] == ' ' || line[8] == '\t')) {
+        uint32_t rate = FC_STRESS_RATE_DEFAULT;
+        uint32_t plen = FC_STRESS_LEN_DEFAULT;
+        uint32_t dur_ms = FC_STRESS_MS_DEFAULT;
+        uint32_t pos_idx = 0U;
+        bool saw_kv = false;
+        char *save = NULL;
+        for (char *tok = strtok_r(line + 8, " \t", &save); tok != NULL; tok = strtok_r(NULL, " \t", &save)) {
+            char *eq = strchr(tok, '=');
+            if (eq != NULL) {
+                saw_kv = true;
+                const char *val = eq + 1;
+                char *end = NULL;
+                unsigned long v = strtoul(val, &end, 10);
+                if (*val == '\0' || end == val || *end != '\0') {
+                    fc_write_str("FGRADIO ERR ARG\n");
+                    return true;
+                }
+                if (strncmp(tok, "rate=", 5) == 0) {
+                    rate = (uint32_t)v;
+                } else if (strncmp(tok, "len=", 4) == 0) {
+                    plen = (uint32_t)v;
+                } else if (strncmp(tok, "ms=", 3) == 0) {
+                    dur_ms = (uint32_t)v;
+                } else {
+                    fc_write_str("FGRADIO ERR ARG\n");
+                    return true;
+                }
+            } else {
+                if (saw_kv || pos_idx >= 3U) {
+                    fc_write_str("FGRADIO ERR ARG\n");
+                    return true;
+                }
+                char *end = NULL;
+                unsigned long v = strtoul(tok, &end, 10);
+                if (end == tok || *end != '\0') {
+                    fc_write_str("FGRADIO ERR ARG\n");
+                    return true;
+                }
+                if (pos_idx == 0U) rate = (uint32_t)v;
+                else if (pos_idx == 1U) plen = (uint32_t)v;
+                else dur_ms = (uint32_t)v;
+                pos_idx++;
+            }
+        }
+        if (rate < FC_STRESS_RATE_MIN || rate > FC_STRESS_RATE_MAX ||
+            plen < FC_STRESS_LEN_MIN || plen > FC_STRESS_LEN_MAX ||
+            dur_ms < FC_STRESS_MS_MIN || dur_ms > FC_STRESS_MS_MAX) {
+            fc_write_str("FGRADIO ERR ARG\n");
+            return true;
+        }
+        if (s_io.stress_run_fn == NULL) {
+            fc_write_str("FGRADIO ERR UNSUPPORTED\n");
+            return true;
+        }
+        if (!s_io.stress_run_fn(rate, plen, dur_ms, s_io.ctx)) {
+            fc_write_str("FGRADIO ERR STRESS\n");
+            return true;
+        }
+        fc_write_str("FGRADIO DONE STATUS:OK\n");
         return true;
     }
 
