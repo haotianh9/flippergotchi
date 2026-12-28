@@ -1,36 +1,19 @@
-# FlipperGotchi Radio OS — unified Wi-Fi, SDR, LTE and 5G roadmap
+# FlipperGotchi Radio OS — development roadmap
 
-Status: **Milestone 23 `unified-rc1-0` validated on live S3/Flipper — `public_unified` (`8c7a2eb7...`, `910,416 B`, boots `DISARMED`), `rx_only` (`d373139f...`, `0` TX symbols), `private_lab` (`b69fd146...`), `12/12` 10-min soak (`61,312 B`), `10/10` S3 TX checks, `14/14` R9/R7, `8/8` Flipper** (updated 2026-12-27).
-Full evidence-backed closeout, commit history, SHA-256s, and open items live in
-[`unified_radio_os_campaign_summary_2026-12-25.md`](../experiments/sdr_integration/unified_radio_os_campaign_summary_2026-12-25.md).
-Development branch: `master`.
+**Baseline (2026-12-28):** M26 `unified-rc1-2` on ESP32-S3 and Flipper Zero. The exact CI pair (`68c1bd6`) passed independent 60-minute passive and mixed workloads, Wi-Fi STA 10/10, BLE server 158/160 actual peer exchanges, RX-only verification and rollback. See the [M26 report](../experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md).
 
-**Next delivery target:** [S3 Unified RC1 / first public alpha](first_public_release.md) owns the release scope and publication gates. R0–R10 remain the long-term research roadmap. Green engineering regressions are not full R9 scientific acceptance or public-release acceptance. The revised alpha prioritizes normal low-power Wi-Fi/BLE laboratory TX in the same disarmed-by-default unified image; [low-power TX contract](low_power_radio_tx.md) owns admission, measurement and TX-A–TX-F acceptance.
+The repository remains private while the [first-release checklist](first_public_release.md) covers distribution and history cleanup. After the first release, work proceeds on `develop` using [the post-release plan in section 9](#9-post-release-development-plan). Sections 1–8 preserve the original S2/S3 research phases, design decisions and R0–R10 evidence. The [validation matrix](flippergotchi_validation_matrix.md) records accepted results.
 
-| Stage | Current status (key evidence) |
+| Research stage | Current evidence and remaining question |
 | --- | --- |
-| Phase 1–2 (S2) | **Pass** — direct-USB RX and 30-action Flipper bridge (`0` drops) |
-| R0–R1 | **Pass** — S2/S3 CH343 bring-up, paired sweeps (9 SVGs), Flipper↔S3 `23/23` |
-| R2–R5 | **Pass** — `unified/` coexistence (`session_325..402`, 10-min Walk, `0` drops), `radio_kernel`/`dsp`/`obs_v1`/`CSI_SUM`, `0x6001cd0c` ramp fix ([R5 HW](../experiments/sdr_integration/r5_s3_hw_validation_2026-12-25.md), [R7 HW](../experiments/sdr_integration/r7_s3_hw_validation_2026-12-25.md)) |
-| R6–R7 (LTE/NR) | **Live** — clean-room PSS/SSS/PBCH/MIB (`8/8` on-silicon selftests `ok=1`), `fgcell` + Flipper `LTEScan`/`NRScan` (`6/6` + `6/6` in loop; [R8-3 HW](../experiments/sdr_integration/r8_3_s3_hw_validation_2026-12-25.md)) |
-| R8 (4-radio + self-update) | **10-min RC3/R8 gate PASS (`unified-rc1-0`); 60-min soak open** — **`8c7a2eb7...` 10-min soak `12/12 PASSED`** (`608.886 s`, `15` cycles, `0` reboots/ramp/guard/cmd fails, `0 B` delta `126,396 -> 126,396`, **`heap_int_min_floor=61,312 B >= 60,000 B`**, `bss_margin=57,296 B`; [M23 RC1 report](../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md), [M22 report](../experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md)) |
-| R9 / RC1 (Lab TX + scheduler) | **Engineering & RC1 TX-A/B/C/D/F PASS (`unified-rc1-0`); multi-site & 2nd-BLE-peer open** — **`public_unified` `8c7a2eb7...`**: `10/10` S3 TX checks (`UTX_POWER` `2.0 dBm` / `-9 dBm`, `sdr_calibrated=0`, `UBLE_GATT_SELFTEST`/`SRV`, `UBLE_ADV`, `UWIFI_AP ch=11`, `UESPNOW 5/5`, `USDR_TX` `build_disabled`), `14/14` R9/R7, `8/8` Flipper (`0` drops/perr), `two_board_s2_rf_ok` ambient CH11 `delta=-2.0` ([M23 RC1 report](../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)); prior M22 `N=5` A/B (`EDF` `1.0` vs `RR` `6.0` misses `p=0.0625`, `UCB` `92.8%` med duty; [M22 report](../experiments/sdr_integration/r9_4_p0_ram_ota_and_ab_stats_2026-12-26.md)) |
+| R0–R1 | S2 reference and S3 CH343/Flipper bring-up measured; native USB data path, additional RF characterization open |
+| R2–R5 | Single S3 runtime, resource kernel, DSP, observations and standard Wi-Fi/BLE integration tested |
+| R6–R7 | LTE/NR PSS, SSS and PBCH/MIB verified on synthetic signals; real broadcast decode open |
+| R8 | M26 strict passive and mixed 60-minute workloads passed; qualify later changes and new services separately |
+| R9 | RR/EDF/UCB implemented and pilot tested; portable Walk Survey and scientific policy comparison open |
+| R10 | Conditional external hardware and authorized advanced laboratory research |
 
-Next physical items: set `CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50` (IDF 6.1.1 min; frees `~1.75 KB` above `60,000 B` floor), fix `boot_id` coercer in legacy graders & `test_sdr_tx_trial.py` `7/11` grader assumptions, widen loopback CFO search (`±200 kHz`) / capture window for uncoupled S3/S2 crystals (or run outdoor/high-gain OTA LTE/NR capture with a Band 1/3/7/40 antenna), 60-min R8 soak, native-USB ring `SPEC`, distance/orientation (E08/E09), and calibrated RF (E25). Owner tracks §8.13 licensing separately (`vendor/` read-only; new code clean-room `LicenseRef-MITNC-1.0`).
-
-This plan extends FlipperGotchi from a Wi-Fi protocol-layer tool into a portable
-**physical-layer radio sensing platform**. ESP32-S2 is the validated reference board;
-ESP32-S3 is the primary integration target. It follows the same evidence discipline as the Walk Survey milestone:
-Each phase has acceptance tests. Store raw captures in ignored paths and retain evidence of the results.
-
-**Progression and scope (2026-12-23).** Preserve accepted standalone S2 and Flipper bridge results, then prove a single S3 runtime for ordinary Wi-Fi and RX-SDR before expanding services. The final laboratory image includes supported Wi-Fi/BLE, SDR and cellular research services, with authorized, low-power and contained transmission capability; field cellular operation remains receive-only. The first release now targets qualified standard Wi-Fi/BLE TX, not a passive-only product. No routine reboot, reflash, dual-image selection or operator-visible radio mode switch is a valid final architecture. The RF hardware remains shared, so the kernel must admit, queue or reject incompatible tasks. Sections 1–7 retain the initial phase record and constraints; §8 owns forward engineering decisions and R0–R10 gates.
-
-Canonical companions:
-
-- [`current_hardware_bandwidth_constraints.md`](current_hardware_bandwidth_constraints.md) — UART/SD retention limits this plan must respect
-- [`flippergotchi_architecture.md`](flippergotchi_architecture.md) — service ownership; new services are added there when they exist
-- [`walk_survey.md`](walk_survey.md) — the current autonomous-agent milestone, which stays untouched until SDR manual modes are stable
-- [`radio_state_restore_acceptance.md`](radio_state_restore_acceptance.md) — the stop/disconnect/crash recovery contract that the resource kernel must extend
+The target is one shared runtime with automatic resource arbitration, explicit bounded authorization for supported communication tasks, and passive autonomous observation. Flipper controls the instrument and retains portable observations. ESP32 performs capture and time-critical processing. The host handles heavier decoding, analysis and visualization. Keep raw research data in local ignored archives. Reuse existing [power](low_power_radio_tx.md), [transport](current_hardware_bandwidth_constraints.md), [recovery](radio_state_restore_acceptance.md) and [evidence](evidence_policy.md) contracts.
 
 ## 1. Safety and licensing boundary (receive-first, then authorized transmit)
 
@@ -434,6 +417,8 @@ UI: keep the existing action catalog and familiar navigation, but submit tasks r
 
 ### 8.7 Radio OS roadmap (R0–R10)
 
+The status column records the 2026-12-25/26 campaign. M26 has since completed both strict 60-minute workloads. The current release and post-release gates are separate from this historical record.
+
 Revised numbering keeps R0–R6 and original evidence references; R7 becomes the new NR service, the original R7 transition/acceptance gate moves into R8, and original R8 autonomous research moves to R9. R10 is optional extended laboratory research. E01–E25 remain unchanged. No completed gate is relabeled as accepted without evidence.
 
 | Stage | Work / deliverable | Acceptance gate and dependency | Status 2026-12-25 |
@@ -484,7 +469,11 @@ For task a = (instrument, frequency, bandwidth, dwell, configuration), estimate 
 
 Metrics: valid capture coverage = valid acquired time / measured requested observation time; integration ratio = Q_unified / Q_standalone for a matched metric where a ratio is meaningful (use differences for dB or signed quantities); deadline misses, restoration failures, latency/jitter, task completion, queue/heap/stack trends, UART drops, valid observation accuracy, energy and information gain per unit time. Report unavailable values explicitly and retain failures and uncertainty.
 
-### 8.10 Immediate work order — S3-first
+<a name="810-immediate-work-order--s3-first"></a>
+
+### 8.10 Initial S3 work order (historical)
+
+This section records the pre-R2 work order. M26 supersedes the earlier immediate priorities; section 9 sets post-release work.
 
 Four parallel work packages (no hardware flashing without explicit approval):
 - **WP1 Hardware/R1:** address recorded S3 enumeration problem, identify exact board and console path, validate power/wiring/restore and Flipper transport (E01–E04). The upstream NoModem README now documents a USB-UART console alternative; this is a lead to evaluate, not a fix proved on this board.
@@ -494,7 +483,7 @@ Four parallel work packages (no hardware flashing without explicit approval):
 
 After R2 acceptance build R3/R4, then migrate R5 functions incrementally. Do not block the minimal Wi-Fi/SDR feasibility study on ChipCell, BirriaSDR purchase, full LTE/NR implementation, or professional calibration equipment. Review license and board limitations before making release claims. Preserve existing standalone firmware and S2 hardware as controls.
 
-§8.11 is the offline evidence snapshot (2026-12-20); §8.12 is the canonical reference-measurement design. §8.13 records new projects' provenance and integration roles. None of revised R2–R10 tasks are claimed complete.
+Sections 8.11–8.13 retain the earlier evidence, reference-measurement design and source inventory. The current status table and section 9 govern remaining work.
 
 ### 8.11 R0 offline baseline (collected 2026-12-20)
 
@@ -665,6 +654,7 @@ These are reviewed upstream capabilities and proposed integration roles, not har
 | [newmodem / nrwave](https://github.com/HeroesLament/newmodem/tree/68d3b533c653906fca58b8353e505f27dad5e092) | MIT OR Apache-2.0; independent Rust implementation referencing hardware knowledge, not NoModem code. Author reports limited 5 MHz TDD NR link and mobility experiments. See [feature/evidence table](https://github.com/HeroesLament/newmodem/blob/68d3b533c653906fca58b8353e505f27dad5e092/ARE_WE_5G_YET.md): sequence-number and concealed-identity gaps; encryption/conformance not established for all paths | R7 peer developer reference at `vendor/newmodem` (pin `68d3b53`); host library and narrow C ABI research only after feasibility. Prototype security and conformance remain research tasks |
 | [ChipCell](https://github.com/whstudio123/ChipCell/tree/7e934e4a6901b243a9d4ccabe1f371c827599d0b) | GPL-3.0, independent ESP32-S31 single-user LTE base-station prototype; reported 5 MHz TDD unlike current NoModem UE FDD path. [Interop note](https://github.com/whstudio123/ChipCell/blob/7e934e4a6901b243a9d4ccabe1f371c827599d0b/docs/interop.md) explicitly unverified. Default image can emit on power-up | R10 independent authorized lab research/reference only; not an R6 dependency and not a Flipper field service. Do not power/flash an emitting configuration outside approved containment |
 | [BirriaSDR](https://github.com/luigifcruz/BirriaSDR/tree/3b227724d7a8ea9f447248b45ce8c586f818ed5f) | MIT, supported MT7961/MT7972 USB Wi-Fi dongles repurposed as RX-only SDR; reports up to 80 MS/s complex, 14-bit IQ, uncalibrated gain/sensitivity | Optional independent host reference receiver and streaming/error-model study. Not an ESP32 or Flipper driver; check actual band overlap and calibration. Professional measurement still needed for absolute power |
+| [ESP32 Space Observatory](https://github.com/Keven-Crick/esp32-space-observatory/tree/98ee134872ca3ba3571f590fac893993c30dae36) | GPLv3, ESP-SDR-based receive-only capture, host LTE/NR broadcast decoding, timed snapshots, band panoramas, orbital association and optional Flipper receive observations. C6 Starlink DTC evidence over the US; S3 BLE and snapshot tests, live satellite/cell decode open | Independent local reference and synthetic-data benchmark for section 9; retain its own license and use a separate checkout, with no new mandatory dependency or firmware swap in the final product |
 | [GNSS-SDR](https://github.com/gnss-sdr/gnss-sdr) | GPL-3.0-or-later, modular source/conditioning/acquisition/tracking/observables/PVT pipeline | DSP interface and parameter-estimation reference; GNSS requires suitable RF front end, not the verified S3/Birria frequency ranges |
 | [OpenRTX](https://github.com/OpenRTX/OpenRTX/tree/d7ad4963cd03dc594f0cdffae9b222f07b575018) | GPL-3.0, portable radio firmware, platform abstraction, FM/M17 and audio pipeline | Embedded modularity reference; optional independent narrowband radio later, not evidence S3 can implement its RF bands |
 | [OpenTitan](https://github.com/lowRISC/opentitan) | Apache-2.0, open silicon root of trust, RTL and secure boot/key management | Security architecture study; use appropriate existing MCU security facilities and protect test credentials; no assumption OpenTitan is a drop-in SIM |
@@ -674,4 +664,143 @@ Reference setup: keep S2 and the existing router for independent Wi-Fi measureme
 
 Licensing gate (updated 2026-12-25): owner confirmed §8.13 licensing is tracked separately and does not block R6/R7 engineering progress. The eight then-existing read-only `vendor/` submodules remained untouched (newmodem was added later as a ninth peer reference), and all new FlipperGotchi R6/R7 firmware and analysis files (`components/cell_abi/`, `components/cell_pss/`, `components/nr_sync/`, `analysis/lte_pss_vectors.py`, `analysis/cell_nr_vectors.py`) are clean-room `LicenseRef-MITNC-1.0`. Combined binary redistribution of GPL/AGPL upstream code still requires separate license compatibility review before any external release; do not modify root `LICENSE` in this revision.
 
-The review used upstream documentation as of 2026-12-23. Published upstream results do not replace local tests. No new firmware, RF emission, Git submodule update, license change or hardware operation is performed by this document revision.
+The original upstream inventory was reviewed on 2026-12-23; the Space Observatory entry was reviewed on 2026-12-28. Use [third-party notices](../THIRD_PARTY_NOTICES.md) and [RC7](mitnc_permissions_and_clearance_pack.md) for the actual per-file provenance and distribution decisions.
+
+
+## 9. Post-release development plan
+
+### 9.1 Release order and development workflow
+
+Start from the actual rights-cleared first public release. The version labels below are proposed milestones; release only the functions that pass their tests. Keep the existing hardware for the first six stages.
+
+| Stage | Deliverable | Proposed milestone |
+| --- | --- | --- |
+| 1 | Maintain alpha, complete standard communications | alpha.2 |
+| 2 | Reliable one-start portable Walk Survey | alpha.2 |
+| 3 | Shared IQ capture, transport and spectrum pipeline | alpha.3 |
+| 4 | Live LTE/NR public broadcast reception and decoding | alpha.3–alpha.4 |
+| 5 | Local Radio Observatory, including Flipper Sub-GHz observations | alpha.4 |
+| 6 | Autonomous cross-protocol observation and scientific comparison | beta.1 |
+| 7 | Conditional hardware extensions and advanced laboratory research | later |
+
+After the approved history cleanup and first release, create `develop` from the cleaned `master`. Keep `master` for validated releases, `develop` for integration, and short-lived `feature/*` branches for individual changes. Use the existing six-job CI, the common [AGENTS.md](../AGENTS.md) and [.agents/skills/](../.agents/skills) on all branches. Merge after relevant tests pass and preserve exact release tags. All remote branches will be public: keep private captures, credentials, unresolved third-party material and private agent state in protected local archives. A distribution problem in the first release remains a problem on a public development branch; use [RC7](mitnc_permissions_and_clearance_pack.md) before publishing affected code. Retain the MITNC license on rights-cleared original material. Use independent reference tools under their own terms.
+
+Keep four evidence states in reports: implemented, synthetic/offline tested, hardware tested, and qualified for the supported release scope. A successful service start is distinct from a successful data exchange. An unavailable instrument or peer is a recorded constraint and does not prevent work on unrelated capabilities.
+
+### 9.2 Stage 1 — Maintain the release and complete standard communications
+
+Use the first release and M26 measurements as the regression baseline. Work in the existing `radio_hal`, `radio_kernel`, `wifi_rx`, `ble_rx`, `safety` and Flipper lab-control services.
+
+| Work | Next action | Acceptance |
+| --- | --- | --- |
+| User-reported bugs | Reproduce against exact release identity; add a regression before fixing | Reproducer passes; affected behavior and recovery pass |
+| Build and installation | Keep pinned SDKs, manifests and checksum validation; exercise install, first measurement, stop, export and rollback | Independent repeatable workflow on the supported board and host |
+| Wi-Fi STA and SoftAP | Retain STA data integrity; use an existing compatible computer/phone for real authenticated SoftAP data exchange | Actual received and returned data, errors, clean disconnect and restore; at least 10 recorded attempts per supported mode |
+| BLE peripheral and central | Retain server evidence; qualify the central role with a compatible existing peripheral when available | Authenticated read/write/notification and clean stop, integrity and connection outcomes |
+| ESP-NOW | Defer real peer qualification until a compatible second device is available | Authorized peer delivery and response, verified data; keep unsupported until tested |
+| Transport and recovery | Review radio owner, deadline, cancellation, queue pressure, memory, and host disconnect/reset regressions | Existing RC1-2 bounds retained; new failures reproducible and fixed |
+
+The current nominal Wi-Fi and BLE power policy remains in [low_power_radio_tx.md](low_power_radio_tx.md). All normal receive/communication services share the same runtime. Add a new standard service only when supported by the actual chip, with explicit authorization and bounded operation. Use existing host tests and hardware tools; avoid expanding the feature list simply to fill a release. External RF calibration remains a later optional measurement task for standard communications.
+
+### 9.3 Stage 2 — Portable observation and data integrity
+
+Continue [Walk Survey / Issue 1](walk_survey.md) before relying on its results for policy optimization. M26 stationary mixed-service endurance does not resolve the historical portable UART-loss results.
+
+1. Reproduce the old transport failure using deterministic synthetic payloads and existing UART diagnostics; measure sequence loss, queue occupancy and consumer timing. Check whether loss arises at ESP32 output, Flipper UART, parser, SD write or host export. Reuse the existing tools rather than introducing a second transport stack.
+2. Keep the observation path bounded: prioritize event summaries and explicit health records, account for omitted samples, and separate raw snapshots from ordinary logs. Resume interrupted export using the existing framed archive protocol. Test truncated sessions, unavailable/full SD and host disconnects.
+3. Run three independent portable sessions of at least 30 minutes on the unified S3 pair. Start once, walk with the device, use real manual MARK events, stop, export and verify completeness offline. No PC tethering is needed for routine survey. Use session-local pseudonyms and keep exact locations private.
+4. Save the firmware identity, run duration, sample validity, coverage, queue/drop counters, battery/endurance observations, MARKs and export checksums. Compare with stationary controls. Valid empty observations and transport failures receive distinct labels.
+
+Acceptance: three complete portable runs, no unexplained data loss, valid nonzero counters when signals are present, recorded interruptions/stop reasons, verified export and no unintended reset. Preserve failed attempts. Once the collection path passes, use the existing AB/BA mechanism for the scientific work in stage 6. The release does not wait for policy superiority.
+
+### 9.4 Stage 3 — SDR capture, transport and shared signal processing
+
+Use `firmware/esp32_firmware/unified/components/sdr_rx/`, `dsp/`, `observation/`, `flipper_compat/`, existing `analysis/esp_sdr_iq.py` and host capture clients.
+
+The current adapter supports 16/40/80 MS/s and up to 16,380 complex samples per burst within 1842–2700 MHz. The Flipper snapshot API currently caps the burst at 4,096 samples. At 16 MS/s these are 1.02375 ms and 0.256 ms respectively. The 115200 baud 8N1 path carries at most 11,520 bytes/s before application overhead. A 16,000-point IQ8 snapshot requires 32,000 bytes and at least 2.78 s on that link. These are sample-count and link-rate calculations; effective analog bandwidth, capture gaps and actual latency require measurement.
+
+| Task | Implementation target | Evidence |
+| --- | --- | --- |
+| Common IQ record | Extend the existing format with sample count/rate, center frequency, gain, quantization/IQ convention, sequence, capture timestamp, clipping, CRC and gap validity | Known synthetic signal round-trip; host and firmware metadata agree |
+| Long bounded bursts | Expose full-burst receive capture through a bounded host path using the current capture-session API | Exact sample count/CRC; 100 repeated captures, measured heap and clean restoration |
+| Independent transport paths | Keep Flipper UART for control/summary. Evaluate the S3 native USB path if the actual board exposes it; otherwise use the validated direct CH343 UART path exclusively when the Flipper connection is disconnected. Avoid simultaneous competing UART0 drivers. | Measured goodput, gaps, retry/drop counters and transport ownership; no inferred streaming capacity from link speed |
+| Spectrum/panorama | Reuse shared FFT/PSD, windows, power scaling and gain metadata. Stitch frequency segments on a common axis, preserve gaps and noise-floor estimates. | Known signals, repeated frequencies, consistent relative power; compare standalone and unified S3 at matched settings |
+| Clock and artifact study | Measure local oscillator error, IQ sign, clipping, gain dependence, board spurs and repeatability with controlled owned references and receive-only public broadcasts | Measured frequency error and variance, documented corrections, artifact/empty-signal controls |
+
+The upstream observatory reports roughly 1 ms snapshots every 36 ms on C6 and every 77 ms on its tested S3. Use these as comparative results, not requirements for the current CH343-equipped board. Record valid acquired time divided by requested observation time; the radio and transport are burst-limited. Store compact observation summaries on Flipper and raw snapshots on the host. A continuous raw stream becomes a separate capability only after measured bandwidth, memory and recovery tests.
+
+Start with host decoding on files and synthetic inputs. Move computation onto S3 only after profiling demonstrates a clear latency, energy or transfer benefit. Keep the existing fixed SRAM dump-bank guard and 60,000 B internal heap floor; avoid moving time-critical DMA buffers into PSRAM without hardware validation.
+
+### 9.5 Stage 4 — Actual LTE/NR broadcast reception
+
+The M20 synthetic OFDM tests decoded LTE and NR MIB on S3, while indoor LTE/NR sweeps yielded zero detections in nine tested channels per protocol. The priority is to close the RF-to-decode evidence gap with the existing receive-only services. See [R9-2 report](../experiments/sdr_integration/r9_2_e2e_mib_and_r8_soak_2026-12-26.md).
+
+Use the current `cell_abi`, `cell_pss`, `nr_sync` and vector-test files. Run an independent Space Observatory checkout at [98ee134](https://github.com/Keven-Crick/esp32-space-observatory/tree/98ee134872ca3ba3571f590fac893993c30dae36) first with its [synthetic samples](https://github.com/Keven-Crick/esp32-space-observatory/blob/98ee134872ca3ba3571f590fac893993c30dae36/samples/README.md). It uses GPLv3, and its firmware extends ESP-SDR. Keep the reference implementation and recordings separate. Compare observable results and design independent interfaces from public specifications; apply the actual distribution review before publishing any reused material.
+
+| Order | Work | Acceptance |
+| --- | --- | --- |
+| C1 | Decode synthetic LTE/NR broadcast fixtures offline; add noise, frequency/time offset, bandwidth and incorrect/empty fixtures | Known PCI/MIB values and CRC; record detection probability and false positives over a declared input range |
+| C2 | Receive actual public LTE synchronization/broadcast signals using the present S3 and antenna | Repeatable PSS/SSS, CRC-valid MIB and consistent cell ID/frame observations on separate captures |
+| C3 | Improve gap-aware frequency/timing acquisition, repeated broadcast observations and host-side decoding | Matched comparison with current blind snapshots using equal observation time and recorded gaps |
+| C4 | Extend public LTE system-information decode, then NR MIB and SIB1 | CRC-valid data and consistent public broadcast fields; qualify each supported bandwidth/numerology separately |
+| C5 | Integrate the accepted RX decoder into shared observations and Flipper summary views | End-to-end capture/decode/export, validity and timing metadata, no degradation of accepted Wi-Fi/BLE restoration |
+
+For the first local experiments select documented European downlink allocations within the current tuning range, starting with LTE Band 1 or Band 7. Band 3 overlaps only part of the current S3 LO range. Determine actual carrier/bandwidth availability from reception and suitable public reference data; a frequency allocation alone does not establish a detectable cell. A 16 MS/s snapshot can cover one LTE subframe in time, subject to the valid sample count, but supported bandwidth also depends on the analog path and sampling margin. Use host-side frequency correction and timing analysis before embedded optimization. Record temperature, sample rate, board/antenna and frequency-error evidence; do not copy the other project's measured 30 ppm S3 value as our board's correction.
+
+Restrict this stage to permitted broadcast and synchronization observations. Retain public technical fields and aggregate reception quality; keep local cell observations and time/location combinations private. No subscriber traffic, identifiers, network attachment or cellular transmission is needed for these experiments.
+
+### 9.6 Stage 5 — Radio Observatory and Flipper Sub-GHz
+
+Build the observatory as another consumer of the same observation records. It should work with files/synthetic data, direct S3 capture, and portable Flipper session exports. Use the existing host analysis tree rather than duplicating the DSP library.
+
+| Module | First version |
+| --- | --- |
+| Local viewer | Loopback-only web or desktop view with time-series, spectrum/waterfall, Wi-Fi/BLE aggregates and reception status; explicit distinction between replay/synthetic and live measurements |
+| Broadcast observations | Display decoded public system information and quality/CRC flags from stage 4, with UTC timestamps and acquisition gaps |
+| Flipper Sub-GHz | Add bounded receive-only relative-level observations through supported Flipper APIs; evaluate the built-in CC1101 on an owned reference signal before long ambient scans. Keep the existing Flipper UART controller and independent Sub-GHz resource ownership coherent. |
+| Orbital context | Compute predicted satellite passes from dated public orbital elements and host UTC time, with an independent test fixture and expiry handling |
+| Space reception study | Compare measured signals with appropriate locally available broadcast allocations, Doppler trends and pass geometry. Keep candidate and confirmed associations distinct. Require repeated valid decodes and independent checks before attributing a signal to a satellite. |
+
+The reference observatory demonstrated Starlink Direct to Cell at 1992.5 MHz in the US on C6. Its S3 indoor test received BLE but did not decode satellites or terrestrial cells; European presets are synthetic-validated. Verify local service and broadcast frequency availability before attempting the space reception stage. Begin with ground-cell reception and an offline orbital display. Use only the present antenna/board for initial attempts and retain empty/failed observations. The Flipper add-on in the reference repository was tested on a simulated device; actual CC1101 sensitivity and timing need local evidence.
+
+Acceptance for the first observatory milestone: reproducible local display of retained sessions, real received observations with valid metadata, matched capture/decoder results, no external data sharing by default, and accurate synthetic/replay/measurement labels. Satellite confirmation is an independent research gate; a working viewer, frequency peak or predicted pass does not establish a received satellite. Keep station location and raw data local.
+
+### 9.7 Stage 6 — Autonomous cross-protocol observation and scientific comparison
+
+Integrate accepted measurement tasks into the existing resource kernel and policy framework. Reuse `analysis/radio_os_scheduler.py`, `analysis/replay_scheduler.py`, [optimization specification](../AUTONOMOUS_AGENT_OPTIMIZATION.md), and the [Walk Survey experiment](walk_survey.md).
+
+Define a task by instrument, frequency, observation length and resource requirements. A policy chooses among feasible tasks with measured setup/capture/restore cost, valid coverage and uncertainty. Compare fixed sweep / round robin, EDF and the existing UCB policy before adding more advanced methods. Keep automatic observation receive-only; manual communication tasks use their separate explicit authorization.
+
+1. Record decision inputs, available actions, selection reason, timing, outcome and missing observations in the common schema. The same trace should replay deterministically offline.
+2. Measure task cost and measurement quality from accepted stage 2–5 data. Model a missed or invalid observation separately from a valid quiet band. Compare policies on identical replay inputs before on-device tests.
+3. Predeclare discovery, repeated-measurement coverage, valid decoded broadcast count, deadline misses, resource overhead, energy/battery and loss metrics. Normalize by wall time and valid observation time. Use fixed protocol-specific weights or report each metric separately; avoid scoring changes after seeing results.
+4. Run paired, randomized trials at matched wall-clock budgets with comparable transport reliability. Preserve the existing at least three locations and at least three trials per arm/location acceptance minimum; use five or more where feasible and report paired uncertainty. Hold out sites or sessions when choosing policy parameters. Keep failures in denominators and report unequal loss as a confounder.
+5. Promote a policy only when the preregistered improvement criteria and resource/deadline limits pass on held-out evidence. Keep RR/manual as reproducible baselines. Extend battery-powered one-start operation after the portable and observation tests pass.
+
+Use the common software/hardware qualification gates: exact artifact hashes, at least 100 valid cross-service transitions, separate >=3,600 s passive and representative mixed workloads after relevant executable/configuration changes, >=60,000 B internal heap, verified restoration and accounted transport loss. The earlier N=5 scheduler blocks are a pilot; retain them and test their conclusions using new matched data. Scientific superiority remains a separate result from release engineering.
+
+### 9.8 Stage 7 — Conditional extensions and long-term maintenance
+
+The core plan uses the existing S3, S2 reference and Flipper. Reconsider additional hardware after the preceding tests identify a specific constraint.
+
+| Extension | Trigger for starting |
+| --- | --- |
+| ESP32-C6 or another compatible board | A measured antenna/front-end or peer-communication constraint that the existing boards cannot resolve. Compare the same observation protocol across boards. |
+| External antenna/receiver or calibrated RF equipment | A stated sensitivity, frequency range, independent power or isolation question requiring that equipment. Select the equipment after documenting the gap. |
+| Extended standard Wi-Fi/BLE/ESP-NOW capabilities | Documented native hardware support, real compatible peer, actual data exchange and resource budget |
+| Advanced SDR/cellular laboratory research (R10) | Separate authorized equipment, sufficient RF isolation, physical verification and rights review. Prioritize simulation and receive-side work while these prerequisites are unavailable. |
+| GNSS, narrowband digital voice, other bands | Suitable independent front end and demonstrated need; separate hardware and acceptance decision |
+
+Keep releases small and maintain the existing core. Update the bilingual README, Quickstart, validation matrix and affected learning lessons with actual results after each milestone. The [learning track](../learning/README.md) should connect RF sampling, IQ/FFT, frequency synchronization, public broadcast decoding, orbital predictions and autonomous measurement to the actual experiments. Place new code in existing firmware, tools and analysis owners; introduce a new module only when its responsibility and interface are clear.
+
+### 9.9 First work after the alpha tag
+
+Run these in order, with independent software tasks in parallel:
+
+1. Create `develop` from the cleaned first-release commit and verify the existing CI on that branch. Retain the released pair for recovery.
+2. Triage remaining core communication bugs and finish available-peer tests (stage 1).
+3. Reproduce the portable UART-loss condition and run the first complete manual-MARK Walk Survey (stage 2).
+4. Run the independent Space Observatory synthetic/demo baseline and document measured compatibility with our existing vector and IQ formats (stages 3–4).
+5. Implement and test the common IQ capture metadata and full-burst host path; measure actual USB/UART throughput before further decoder integration.
+6. Perform the first local passive LTE broadcast experiment. Use the result to decide the timing, frequency-error and signal-quality work.
+7. Update the current milestone evidence and release feature list. Keep the first-public-release checklist unchanged until its own gates close.
