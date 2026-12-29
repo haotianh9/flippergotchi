@@ -64,6 +64,11 @@ experiments/**/*.part
 !firmware/esp32_firmware/unified/partitions.csv
 # Sanitized public example session fixture (JSONL only; raw experiment JSONLs stay ignored).
 !examples/rc1_sample_session/**/*.jsonl
+# Tracked 3D-printed hardware enclosure BOM and build helper scripts (keep npm deps & rebuild outputs ignored).
+!hardware/s3_backpack/BOM.csv
+!hardware/s3_backpack/build/
+hardware/s3_backpack/**/node_modules/
+hardware/s3_backpack/rebuilt/
 
 # Temporary
 tmp/

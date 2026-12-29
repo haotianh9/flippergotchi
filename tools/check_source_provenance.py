@@ -210,6 +210,36 @@ PROVENANCE_ZONES: tuple[ProvenanceZone, ...] = (
         prefixes=("tests/",),
     ),
     ProvenanceZone(
+        zone_id="hardware_s3_backpack_enclosure_assets",
+        classification="third_party_derived_hardware_assets",
+        allowed_spdx=(),
+        gate=None,
+        in_rc1_binary=False,
+        summary=(
+            "Adapted ESP32-S3 backpack CAD/STL/3MF models (CC BY-NC-SA snap profiles from "
+            "BDizzle / MisterBeaver), Bambu Studio BBL slicer presets, and reference assembly "
+            "illustrations. Governed by hardware/s3_backpack/ATTRIBUTION.md, not root MITNC."
+        ),
+        prefixes=(
+            "hardware/s3_backpack/cad/",
+            "hardware/s3_backpack/print/",
+            "hardware/s3_backpack/build/profiles/",
+            "hardware/s3_backpack/images/",
+        ),
+    ),
+    ProvenanceZone(
+        zone_id="hardware_s3_backpack_scripts_and_docs",
+        classification="original_mitnc",
+        allowed_spdx=("LicenseRef-MITNC-1.0",),
+        gate=None,
+        in_rc1_binary=False,
+        summary=(
+            "Original FlipperGotchi hardware enclosure documentation, BOM, attribution notice, "
+            "and OpenSCAD/clearance host helper scripts (external openscad-wasm npm tool unbundled)."
+        ),
+        prefixes=("hardware/s3_backpack/",),
+    ),
+    ProvenanceZone(
         zone_id="docs_and_sbom",
         classification="original_mitnc",
         allowed_spdx=("LicenseRef-MITNC-1.0",),

@@ -22,6 +22,7 @@ This is the developer/maintainer entrance, not the end-user installation path. T
 | What does the current FAP / ESP32 actually implement? | [Implemented architecture](flippergotchi_architecture.md) |
 | Which functions are hardware-accepted, partial, or open? | [Validation matrix](flippergotchi_validation_matrix.md) |
 | How are current hardware images built, deployed and recovered? | [Hardware development guide](current_hardware_development_guide.md) |
+| Where are the 3D-printed S3 enclosure CAD, STL/3MF plates, and BOM? | [ESP32-S3 backpack enclosure](../hardware/s3_backpack/README.md), [CAD attribution](../hardware/s3_backpack/ATTRIBUTION.md) |
 | Which dependencies and firmware images exist? | [firmware/](../firmware/README.md), [Flipper app](../firmware/flipper_app/README.md), [ESP32 index](../firmware/esp32_firmware/README.md), [Unified S3](../firmware/esp32_firmware/unified/README.md), [pins](../firmware/esp32_firmware/DEPENDENCIES.md) |
 | Which upstream source checkouts are available for optional study and independent reference experiments? | [Nine peer vendor references](../vendor/README.md), [code provenance and licenses](../THIRD_PARTY_NOTICES.md) |
 | Where should new code live? | [Project structure](../PROJECT_STRUCTURE.md), [tools/](../tools/README.md), [analysis/](../analysis/README.md), [tests/](../tests/README.md) |
