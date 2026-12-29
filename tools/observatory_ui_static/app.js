@@ -217,15 +217,23 @@ function renderLiveStatus(live) {
     ? `Live Acquisition Active (${latest.run_id})`
     : `Latest Observatory Run (${latest.run_id})`;
 
+  const cycleSuffix = latest.cycles_total === 0
+    ? "/continuous"
+    : (latest.cycles_total !== null && latest.cycles_total !== undefined ? "/" + latest.cycles_total : "");
   const parts = [
     `state=${latest.state}`,
     latest.band ? `band=${latest.band}` : null,
     latest.cycle !== null && latest.cycle !== undefined
-      ? `cycle=${latest.cycle}${latest.cycles_total ? "/" + latest.cycles_total : ""}`
+      ? `cycle=${latest.cycle}${cycleSuffix}`
       : null,
-    latest.current_freq_mhz ? `freq=${fmtNum(latest.current_freq_mhz, 1)} MHz` : null,
+    latest.current_freq_mhz !== null && latest.current_freq_mhz !== undefined
+      ? `freq=${fmtNum(latest.current_freq_mhz, 1)} MHz`
+      : null,
     `bursts=${latest.bursts_captured ?? 0}`,
     `decoded=${latest.decoded_bursts ?? 0} (LTE MIB ${latest.lte_mib_decoded ?? 0}, NR MIB ${latest.nr_mib_decoded ?? 0})`,
+    latest.rf_owner ? `rf=${latest.rf_owner}` : null,
+    latest.baud ? `baud=${latest.baud}` : null,
+    latest.message ? `event=${latest.message}` : null,
     latest.failures_count ? `failures=${latest.failures_count}` : null,
     latest.updated_at_utc ? `updated=${latest.updated_at_utc}` : null,
   ].filter(Boolean);

@@ -1045,6 +1045,14 @@ def _stat_fingerprint(path: Path) -> tuple[int, int]:
         return (0, 0)
 
 
+def _first_not_none(mapping: dict[str, Any], *keys: str, default: Any = None) -> Any:
+    """Return the first non-None value for ``keys`` in ``mapping`` (preserving 0 and False)."""
+    for k in keys:
+        if k in mapping and mapping[k] is not None:
+            return mapping[k]
+    return default
+
+
 def _normalize_live_status_record(
     payload: dict[str, Any],
     status_path: Path,
@@ -1052,7 +1060,7 @@ def _normalize_live_status_record(
     *,
     matched_session_id: str | None = None,
 ) -> dict[str, Any]:
-    """Normalize a ``live_status.json`` document from ``auto_radio_observatory.py``."""
+    """Normalize a ``live_status.json`` document from ``auto_radio_observatory.py`` (including ``fg-observatory-live-v1``)."""
     try:
         st = status_path.stat()
         mtime_dt = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc)
@@ -1068,16 +1076,14 @@ def _normalize_live_status_record(
         rel_path = status_path.name
 
     raw_state = str(
-        payload.get("state")
-        or payload.get("status")
-        or payload.get("phase")
-        or "unknown"
+        _first_not_none(payload, "state", "status", "phase", default="unknown")
     ).strip().lower()
     active_flag = payload.get("active")
     is_active = bool(active_flag) if isinstance(active_flag, bool) else (raw_state in ACTIVE_LIVE_STATES)
 
     totals = payload.get("totals") if isinstance(payload.get("totals"), dict) else {}
     band_plan = payload.get("band_plan") if isinstance(payload.get("band_plan"), dict) else {}
+    device_state = payload.get("device_state") if isinstance(payload.get("device_state"), dict) else {}
     band_val = (
         payload.get("band")
         or payload.get("band_label")
@@ -1085,40 +1091,52 @@ def _normalize_live_status_record(
         or band_plan.get("band")
         or ""
     )
-    bursts_cap = (
-        payload.get("bursts_captured")
-        if payload.get("bursts_captured") is not None
-        else totals.get("bursts_captured", 0)
-    )
-    lte_mib = payload.get("lte_mib_decoded", totals.get("lte_mib_decoded", 0))
-    nr_mib = payload.get("nr_mib_decoded", totals.get("nr_mib_decoded", 0))
-    lte_pci = payload.get("lte_pci_detected", totals.get("lte_pci_detected", 0))
-    nr_pci = payload.get("nr_pci_detected", totals.get("nr_pci_detected", 0))
+    bursts_cap = _first_not_none(payload, "bursts_captured", default=_first_not_none(totals, "bursts_captured", default=0))
+    lte_mib = _first_not_none(payload, "lte_mib_decoded", default=_first_not_none(totals, "lte_mib_decoded", default=0))
+    nr_mib = _first_not_none(payload, "nr_mib_decoded", default=_first_not_none(totals, "nr_mib_decoded", default=0))
+    lte_pci = _first_not_none(payload, "lte_pci_detected", default=_first_not_none(totals, "lte_pci_detected", default=0))
+    nr_pci = _first_not_none(payload, "nr_pci_detected", default=_first_not_none(totals, "nr_pci_detected", default=0))
+    failures_cnt = _first_not_none(payload, "failures_count", default=_first_not_none(totals, "failures_count", default=0))
     decoded_bursts = payload.get("decoded_bursts")
     if decoded_bursts is None:
         decoded_bursts = int(lte_pci or 0) + int(nr_pci or 0)
 
+    cycle_val = _first_not_none(payload, "cycle_current", "cycle", "current_cycle", default=1)
+    cycles_total_val = _first_not_none(payload, "cycles_target", "cycles_total", "target_cycles", "cycles", default=None)
+    cur_freq_val = _first_not_none(payload, "current_candidate_freq_mhz", "current_freq_mhz", "freq_mhz", default=None)
+    rf_owner_val = _first_not_none(
+        payload, "rf_owner", default=_first_not_none(device_state, "rf_owner", "owner", default=None)
+    )
+    baud_val = _first_not_none(
+        payload, "baud", default=_first_not_none(device_state, "baud", default=None)
+    )
+    msg_val = str(_first_not_none(payload, "message", "last_event", default="") or "")
+    last_event_val = str(_first_not_none(payload, "last_event", "message", default="") or "")
+
     return {
+        "schema_version": payload.get("schema_version"),
         "run_id": str(payload.get("run_id") or status_path.parent.name),
         "state": raw_state,
-        "phase": str(payload.get("phase") or payload.get("stage") or raw_state),
+        "phase": str(_first_not_none(payload, "phase", "stage", default=raw_state) or raw_state),
         "active": is_active,
         "source": str(payload.get("source") or "unknown"),
         "band": str(band_val),
-        "cycle": payload.get("cycle", payload.get("current_cycle", 1)),
-        "cycles_total": payload.get("cycles_total", payload.get("target_cycles", payload.get("cycles"))),
-        "current_freq_mhz": payload.get("current_freq_mhz", payload.get("freq_mhz")),
+        "cycle": cycle_val,
+        "cycles_total": cycles_total_val,
+        "cycles_completed": _first_not_none(payload, "cycles_completed", default=None),
+        "current_freq_mhz": cur_freq_val,
         "bursts_captured": int(bursts_cap or 0),
         "decoded_bursts": int(decoded_bursts or 0),
         "lte_pci_detected": int(lte_pci or 0),
         "lte_mib_decoded": int(lte_mib or 0),
         "nr_pci_detected": int(nr_pci or 0),
         "nr_mib_decoded": int(nr_mib or 0),
-        "failures_count": int(payload.get("failures_count", totals.get("failures_count", 0)) or 0),
-        "rf_owner": payload.get("rf_owner"),
-        "baud": payload.get("baud"),
-        "message": str(payload.get("message") or ""),
-        "updated_at_utc": str(payload.get("updated_at_utc") or payload.get("timestamp_utc") or mtime_utc),
+        "failures_count": int(failures_cnt or 0),
+        "rf_owner": rf_owner_val,
+        "baud": baud_val,
+        "message": msg_val,
+        "last_event": last_event_val,
+        "updated_at_utc": str(_first_not_none(payload, "updated_at_utc", "timestamp_utc", default=mtime_utc) or mtime_utc),
         "mtime_utc": mtime_utc,
         "age_s": age_s,
         "rel_path": rel_path,

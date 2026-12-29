@@ -744,6 +744,84 @@ class TestLiveHttpServerAllSixTabs(unittest.TestCase):
             st_ov2, ov2 = self._get_json(f"/api/session/obs-{obs_dir.name}/overview")
             self.assertEqual(st_ov2, 200)
             self.assertEqual(ov2["burst_count"], 2)
+
+            # Regression test for exact fg-observatory-live-v1 schema emitted by observatory_pipeline.py:
+            # cycle_current, cycles_target (including 0 = continuous), current_candidate_freq_mhz,
+            # last_event, and nested device_state.{rf_owner, baud}.
+            (obs_dir / "live_status.json").write_text(
+                json.dumps({
+                    "schema_version": "fg-observatory-live-v1",
+                    "run_id": obs_dir.name,
+                    "source": "mock",
+                    "band": "eu_band1",
+                    "state": "capturing",
+                    "phase": "candidate_capture",
+                    "cycle_current": 2,
+                    "cycles_target": 0,
+                    "cycles_completed": 1,
+                    "current_candidate_freq_mhz": 2140.0,
+                    "last_event": "candidate_batch_checkpoint",
+                    "totals": {
+                        "bursts_captured": 10,
+                        "lte_pci_detected": 4,
+                        "lte_mib_decoded": 2,
+                        "nr_pci_detected": 0,
+                        "nr_mib_decoded": 0,
+                        "failures_count": 0,
+                    },
+                    "device_state": {
+                        "rf_owner": "SDR_RX",
+                        "baud": 1000000,
+                    },
+                    "updated_at_utc": "2026-12-29T15:02:00Z",
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            st_v1, live_v1 = self._get_json("/api/live/status")
+            self.assertEqual(st_v1, 200)
+            self.assertTrue(live_v1["active"])
+            latest_v1 = live_v1["latest"]
+            self.assertEqual(latest_v1["cycle"], 2)
+            self.assertEqual(latest_v1["cycles_total"], 0)
+            self.assertEqual(latest_v1["cycles_completed"], 1)
+            self.assertEqual(latest_v1["current_freq_mhz"], 2140.0)
+            self.assertEqual(latest_v1["rf_owner"], "SDR_RX")
+            self.assertEqual(latest_v1["baud"], 1000000)
+            self.assertEqual(latest_v1["message"], "candidate_batch_checkpoint")
+            self.assertEqual(latest_v1["last_event"], "candidate_batch_checkpoint")
+            self.assertEqual(latest_v1["bursts_captured"], 10)
+            self.assertEqual(latest_v1["lte_mib_decoded"], 2)
+
+            # Completed finite multi-cycle fg-observatory-live-v1 checkpoint:
+            (obs_dir / "live_status.json").write_text(
+                json.dumps({
+                    "schema_version": "fg-observatory-live-v1",
+                    "run_id": obs_dir.name,
+                    "source": "mock",
+                    "band": "eu_band1",
+                    "state": "completed",
+                    "cycle_current": 2,
+                    "cycles_target": 2,
+                    "cycles_completed": 2,
+                    "current_candidate_freq_mhz": None,
+                    "last_event": "run_completed",
+                    "device_state": {
+                        "rf_owner": "IDLE",
+                        "baud": 115200,
+                    },
+                    "updated_at_utc": "2026-12-29T15:03:00Z",
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            st_v1_done, live_v1_done = self._get_json("/api/live/status")
+            self.assertEqual(st_v1_done, 200)
+            self.assertFalse(live_v1_done["active"])
+            latest_done = live_v1_done["latest"]
+            self.assertEqual(latest_done["cycle"], 2)
+            self.assertEqual(latest_done["cycles_total"], 2)
+            self.assertEqual(latest_done["rf_owner"], "IDLE")
+            self.assertEqual(latest_done["baud"], 115200)
+            self.assertEqual(latest_done["message"], "run_completed")
         finally:
             # Clean up dynamic test artifacts so test order independence holds.
             for p in (dyn_prefix.with_suffix(".iq8"), dyn_prefix.with_suffix(".json")):
