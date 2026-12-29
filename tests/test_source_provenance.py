@@ -78,8 +78,8 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         self.assertEqual(report["undocumented_vendor_gitlinks"], [])
         self.assertEqual(report["vendor_gitlinks_count"], 9)
 
-        # Exact audited counts for FAP (50 C/H files) and sdr_rx (6 files).
-        self.assertEqual(report["flipper_app_ch_count"], 50)
+        # Exact audited counts for FAP (52 C/H files incl. subghz_obs.{h,c}) and sdr_rx (6 files).
+        self.assertEqual(report["flipper_app_ch_count"], 52)
         self.assertEqual(report["flipper_app_ch_with_spdx"], 0)
         self.assertFalse(report["flipper_app_license_present"])
         self.assertEqual(report["sdr_rx_files_count"], 6)
@@ -163,7 +163,7 @@ class TestSourceProvenanceRealRepo(unittest.TestCase):
         self.assertEqual(payload["uninventoried_count"], 0)
         self.assertEqual(payload["spdx_malformed_total"], 0)
         self.assertEqual(payload["spdx_unexpected_total"], 0)
-        self.assertEqual(payload["flipper_app_ch_count"], 50)
+        self.assertEqual(payload["flipper_app_ch_count"], 52)
         self.assertEqual(payload["gate_g5_status"], "CLEAR")
         self.assertEqual(payload["python_spdx_summary"]["directories"]["tools"]["missing"], 0)
         self.assertEqual(payload["python_spdx_summary"]["directories"]["analysis"]["missing"], 0)
