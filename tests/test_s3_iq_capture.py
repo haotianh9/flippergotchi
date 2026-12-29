@@ -504,6 +504,59 @@ class TestS3IqCaptureSessionAndBaudRevert(unittest.TestCase):
         self.assertTrue(res_leg["all_crc_ok"])
         self.assertEqual(res_leg["final_device_state"]["rf_owner"], "IDLE")
 
+    def test_dynamic_timeout_scaling_100_bursts_115200_and_1mbaud(self) -> None:
+        # 100 bursts x 16,380 samples = 3,276,000 B -> 32.76 s wire @ 1 Mbaud, 284.375 s @ 115200.
+        t_1m = cap.estimate_capture_timeout_s(100, 16380, 1_000_000)
+        t_115 = cap.estimate_capture_timeout_s(100, 16380, 115_200)
+        t_1b_1m = cap.estimate_capture_timeout_s(1, 16380, 1_000_000)
+        t_1b_115 = cap.estimate_capture_timeout_s(1, 16380, 115_200)
+
+        exp_1m = max(30.0, 32.76 * 1.8 + 15.0 + 100 * 0.15)
+        exp_115 = max(30.0, 284.375 * 1.8 + 15.0 + 100 * 0.15)
+        self.assertAlmostEqual(t_1m, exp_1m, places=6)
+        self.assertAlmostEqual(t_115, exp_115, places=6)
+        self.assertGreater(t_1m, 32.8)
+        self.assertGreater(t_115, 284.4)
+        self.assertEqual(t_1b_1m, 30.0)
+        self.assertEqual(t_1b_115, 30.0)
+
+        # Dynamic default propagates through run_capture_session when deadline_s is omitted.
+        ser_115 = cap.MockS3IqSerial()
+        res_115 = cap.run_capture_session(
+            ser=ser_115,
+            freq_mhz=2140,
+            samples=4096,
+            bursts=100,
+            capture_baud=115200,
+        )
+        exp_4k_115 = cap.estimate_capture_timeout_s(100, 4096, 115200)
+        self.assertGreater(exp_4k_115, 100.0)
+        self.assertAlmostEqual(res_115["deadline_s"], round(exp_4k_115, 3), places=3)
+
+        # Explicit timeout override takes precedence over dynamic default.
+        ser_ovr = cap.MockS3IqSerial()
+        res_ovr = cap.run_capture_session(
+            ser=ser_ovr,
+            freq_mhz=2140,
+            samples=512,
+            bursts=10,
+            capture_baud=1000000,
+            deadline_s=120.0,
+        )
+        self.assertEqual(res_ovr["deadline_s"], 120.0)
+
+        # CLI accepts --timeout alias and computes dynamic default when omitted.
+        args_auto = cap.parse_args(["--dry-run", "--bursts", "100", "--samples", "16380", "--baud", "1000000"])
+        self.assertIsNone(args_auto.deadline_s)
+        args_ovr = cap.parse_args(
+            ["--dry-run", "--bursts", "100", "--samples", "16380", "--baud", "1000000", "--timeout", "120"]
+        )
+        self.assertEqual(args_ovr.deadline_s, 120.0)
+        self.assertEqual(
+            cap.main(["--dry-run", "--bursts", "100", "--samples", "16380", "--baud", "115200"]),
+            0,
+        )
+
 
 class TestS3FirmwareStaticContracts(unittest.TestCase):
     """Static source checks verifying zero-large-malloc, non-RF USTRESS, and UBAUD safety."""

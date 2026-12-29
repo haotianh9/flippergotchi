@@ -36,14 +36,17 @@ import cmath
 import csv
 import dataclasses
 import datetime as dt
+import io
 import json
 import math
+import os
 import random
 import statistics
 import sys
 import time
+from collections import Counter
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 ANALYSIS_DIR = Path(__file__).resolve().parent
@@ -52,6 +55,7 @@ for _p in (ANALYSIS_DIR, TOOLS_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import cellular_decoder_stress as cds  # noqa: E402
 import s3_iq_capture as s3cap  # noqa: E402
 import sdr_signal_analysis as sdr  # noqa: E402
 
@@ -63,6 +67,7 @@ except ImportError:  # pragma: no cover - stdlib-only CI path
 HAS_NUMPY: bool = _np is not None
 
 SCHEMA_VERSION = "fg-observatory-v1"
+LIVE_STATUS_SCHEMA_VERSION = "fg-observatory-live-v1"
 HEAP_INT_MIN_FLOOR_BYTES = 60_000
 SUPPORTED_MAX_SAMPLES = s3cap.SAMPLES_MAX  # 16,380
 SUPPORTED_MIN_SAMPLES = s3cap.SAMPLES_MIN  # 256
@@ -70,6 +75,11 @@ SUPPORTED_RATES_MSPS = s3cap.ALLOWED_RATES_MSPS  # (16, 40, 80)
 FREQ_MIN_MHZ = s3cap.FREQ_MIN_MHZ  # 1842
 FREQ_MAX_MHZ = s3cap.FREQ_MAX_MHZ  # 2700
 DEFAULT_XTAL_HARMONIC_MHZ = 40.0
+DEFAULT_BURSTS_PER_CANDIDATE = 10
+DEFAULT_ESCALATE_BURSTS = 50
+DEFAULT_ESCALATE_ON = "pss"
+ALLOWED_ESCALATE_ON = ("pss", "pci", "snr", "none")
+ALLOWED_TARGET_MOTIONS = ("static_terrestrial", "moving_or_leo")
 
 BAND_PRESETS: dict[str, dict[str, Any]] = {
     "eu_band1": {
@@ -147,6 +157,10 @@ class MockCarrierSpec:
     snr_db: float = 12.0
     bandwidth_mhz: float | None = None
     label: str = ""
+    num_tx_ports: int = 1
+    channel_profile: str = "awgn"
+    spurs: tuple[tuple[float, float], ...] = ()
+    dc_offset_lsb: tuple[float, float] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -173,7 +187,10 @@ class ObservatoryConfig:
     rate_msps: int = 16
     sweep_samples: int = 4096
     capture_samples: int = SUPPORTED_MAX_SAMPLES
-    bursts_per_candidate: int = 3
+    bursts_per_candidate: int = DEFAULT_BURSTS_PER_CANDIDATE
+    escalate_bursts: int = DEFAULT_ESCALATE_BURSTS
+    escalate_on: str = DEFAULT_ESCALATE_ON  # "pss", "pci", "snr", "none"
+    escalate_snr_db: float = 8.0
     max_candidates: int = 3
     gain: str | int = "auto"
     fft_size: int = 256
@@ -182,6 +199,15 @@ class ObservatoryConfig:
     decode_lte: bool = True
     decode_nr: bool = True
     decode_mib: bool = True
+    # Physical CFO attribution options
+    target_motion: str = "static_terrestrial"  # "static_terrestrial" or "moving_or_leo"
+    known_doppler_hz: float | None = None
+    carrier_center_offset_hz: float = 0.0
+    carrier_center_uncertainty_hz: float = 0.0
+    doppler_uncertainty_hz: float | None = None
+    # Continuous multi-cycle observation options
+    cycles: int = 1  # 1 = single cycle; 0 = continuous until KeyboardInterrupt
+    interval_s: float = 0.0
     spur_harmonic_base_mhz: float = DEFAULT_XTAL_HARMONIC_MHZ
     spur_tolerance_hz: float = 350_000.0
     dc_guard_hz: float = 200_000.0
@@ -197,7 +223,7 @@ class ObservatoryConfig:
     transport: str = "direct"  # "direct" or "flipper-bridge"
     capture_baud: int = s3cap.DEFAULT_INIT_BAUD
     revert_s: int = s3cap.REVERT_DEFAULT_S
-    deadline_s: float = 30.0
+    deadline_s: float | None = None
     # Replay options
     replay_path: Path | None = None
     # Mock options
@@ -350,10 +376,34 @@ def validate_config(cfg: ObservatoryConfig) -> dict[str, Any]:
         raise ValueError(
             f"capture_samples {cfg.capture_samples} out of range [{SUPPORTED_MIN_SAMPLES}, {SUPPORTED_MAX_SAMPLES}]"
         )
-    if not (s3cap.BURSTS_MIN <= cfg.bursts_per_candidate <= s3cap.BURSTS_MAX):
+    if not (s3cap.BURSTS_MIN <= cfg.bursts_per_candidate <= s3cap.BATCH_BURSTS_MAX):
         raise ValueError(
-            f"bursts_per_candidate {cfg.bursts_per_candidate} out of range [{s3cap.BURSTS_MIN}, {s3cap.BURSTS_MAX}]"
+            f"bursts_per_candidate {cfg.bursts_per_candidate} out of range [{s3cap.BURSTS_MIN}, {s3cap.BATCH_BURSTS_MAX}]"
         )
+    if not (0 <= cfg.escalate_bursts <= s3cap.BATCH_BURSTS_MAX):
+        raise ValueError(
+            f"escalate_bursts {cfg.escalate_bursts} out of range [0, {s3cap.BATCH_BURSTS_MAX}]"
+        )
+    if cfg.escalate_on not in ALLOWED_ESCALATE_ON:
+        raise ValueError(
+            f"escalate_on must be in {ALLOWED_ESCALATE_ON}, got {cfg.escalate_on!r}"
+        )
+    if cfg.target_motion not in ALLOWED_TARGET_MOTIONS:
+        raise ValueError(
+            f"target_motion must be in {ALLOWED_TARGET_MOTIONS}, got {cfg.target_motion!r}"
+        )
+    if cfg.carrier_center_uncertainty_hz < 0.0:
+        raise ValueError("carrier_center_uncertainty_hz must be >= 0")
+    if cfg.doppler_uncertainty_hz is not None and cfg.doppler_uncertainty_hz < 0.0:
+        raise ValueError("doppler_uncertainty_hz must be >= 0")
+    if cfg.cycles < 0:
+        raise ValueError(f"cycles must be >= 0 (0 = continuous), got {cfg.cycles}")
+    if cfg.source == "replay" and cfg.cycles == 0:
+        raise ValueError("continuous cycles=0 is not supported in replay mode")
+    if cfg.interval_s < 0.0:
+        raise ValueError(f"interval_s must be >= 0.0, got {cfg.interval_s}")
+    if cfg.deadline_s is not None and cfg.deadline_s <= 0.0:
+        raise ValueError(f"deadline_s must be > 0 when specified, got {cfg.deadline_s}")
     if cfg.max_candidates < 1:
         raise ValueError("max_candidates must be >= 1")
     if cfg.fft_size < 64 or (cfg.fft_size & (cfg.fft_size - 1)) != 0:
@@ -582,6 +632,180 @@ def compute_eta_capture(capture_us: int, gap_us: int) -> float:
     if denom <= 0:
         return 0.0
     return round(cap / float(denom), 8)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text via sibling temporary file + ``os.replace``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.tmp.{os.getpid()}.{time.monotonic_ns()}"
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        for attempt in range(4):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError:
+                if attempt >= 3:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+    except BaseException:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    """Atomically persist JSON payload so concurrent UI readers never observe partial files."""
+    _atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
+
+
+def decompose_physical_cfo(
+    apparent_cfo_hz: float | None,
+    carrier_freq_mhz: float,
+    *,
+    target_motion: str = "static_terrestrial",
+    known_doppler_hz: float | None = None,
+    carrier_center_offset_hz: float = 0.0,
+    carrier_center_uncertainty_hz: float = 0.0,
+    doppler_uncertainty_hz: float | None = None,
+    cfo_mad_hz: float | None = None,
+) -> dict[str, Any]:
+    """Decompose measured apparent CFO into receiver XTAL, carrier center offset, and Doppler.
+
+    Measured baseband offset satisfies:
+        ``apparent_cfo_hz = receiver_xtal_cfo_hz + carrier_center_offset_hz + doppler_hz``
+
+    Never unconditionally labels ``apparent_cfo_hz / carrier_freq_mhz`` as pure
+    receiver crystal error: explicitly distinguishes ``apparent_ppm`` from
+    ``xtal_ppm_estimate`` and flags ``xtal_ppm_valid=False`` (``confounded=True``)
+    whenever Doppler is uncompensated (e.g. ``moving_or_leo`` without known
+    Doppler), carrier center uncertainty is non-negligible, or dispersion is high.
+    """
+    motion = str(target_motion or "static_terrestrial")
+    fc_mhz = float(carrier_freq_mhz)
+    center_off = float(carrier_center_offset_hz or 0.0)
+    center_unc = max(0.0, float(carrier_center_uncertainty_hz or 0.0))
+
+    if apparent_cfo_hz is None or fc_mhz <= 0.0:
+        return {
+            "apparent_cfo_hz": None,
+            "apparent_ppm": None,
+            "carrier_freq_mhz": fc_mhz,
+            "target_motion": motion,
+            "carrier_center_offset_hz": round(center_off, 3),
+            "carrier_center_uncertainty_hz": round(center_unc, 3),
+            "doppler_hz": (
+                round(float(known_doppler_hz), 3)
+                if known_doppler_hz is not None
+                else (0.0 if motion == "static_terrestrial" else None)
+            ),
+            "doppler_compensated": (motion == "static_terrestrial") or (known_doppler_hz is not None),
+            "receiver_xtal_cfo_hz": None,
+            "residual_xtal_cfo_hz": None,
+            "xtal_ppm_estimate": None,
+            "xtal_ppm_uncertainty": None,
+            "xtal_ppm_valid": False,
+            "xtal_ppm_estimate_valid": False,
+            "confounded": True,
+            "confounding_factors": ["no_detection"],
+            "attribution_status": "no_detection",
+            "note": "No CFO detection available; receiver XTAL offset cannot be attributed.",
+        }
+
+    app_hz = float(apparent_cfo_hz)
+    app_ppm = app_hz / fc_mhz
+
+    if known_doppler_hz is not None:
+        eff_doppler: float | None = float(known_doppler_hz)
+        doppler_comp = True
+    elif motion == "static_terrestrial":
+        eff_doppler = 0.0
+        doppler_comp = True
+    else:
+        eff_doppler = None
+        doppler_comp = False
+
+    confounding: list[str] = []
+    if motion != "static_terrestrial" and not doppler_comp:
+        confounding.append("uncompensated_doppler")
+
+    residual_hz: float | None = None
+    xtal_ppm_est: float | None = None
+    if eff_doppler is not None:
+        residual_hz = app_hz - center_off - eff_doppler
+        xtal_ppm_est = residual_hz / fc_mhz
+
+    eff_dopp_unc = (
+        max(0.0, float(doppler_uncertainty_hz))
+        if doppler_uncertainty_hz is not None
+        else (0.0 if doppler_comp else None)
+    )
+    xtal_ppm_unc: float | None = None
+    if eff_dopp_unc is not None:
+        total_unc_hz = math.hypot(center_unc, eff_dopp_unc)
+        xtal_ppm_unc = total_unc_hz / fc_mhz
+
+    if center_unc > 0.0:
+        center_ppm_unc = center_unc / fc_mhz
+        ref_hz = max(abs(residual_hz if residual_hz is not None else app_hz), 1000.0)
+        if center_ppm_unc >= 2.0 or center_unc >= 0.25 * ref_hz:
+            confounding.append("carrier_center_offset_uncertainty")
+
+    if eff_dopp_unc is not None and eff_dopp_unc > 0.0 and (eff_dopp_unc / fc_mhz) >= 2.0:
+        confounding.append("doppler_uncertainty")
+
+    if cfo_mad_hz is not None and float(cfo_mad_hz) > 2500.0:
+        confounding.append("high_cfo_dispersion")
+
+    valid = (len(confounding) == 0) and (xtal_ppm_est is not None)
+    status = "valid_rx_xtal_estimate" if valid else "confounded"
+
+    if valid:
+        assert residual_hz is not None and xtal_ppm_est is not None and eff_doppler is not None
+        note = (
+            f"apparent_cfo_hz={app_hz:+.1f} Hz ({app_ppm:+.3f} apparent ppm) = "
+            f"rx_xtal ({residual_hz:+.1f} Hz, {xtal_ppm_est:+.3f} ppm) + "
+            f"carrier_center_offset ({center_off:+.1f} Hz) + doppler ({eff_doppler:+.1f} Hz); "
+            f"target_motion={motion}, XTAL ppm attribution valid."
+        )
+    else:
+        factors_s = ", ".join(confounding)
+        note = (
+            f"apparent_cfo_hz={app_hz:+.1f} Hz ({app_ppm:+.3f} apparent ppm) combines receiver XTAL "
+            f"error, nominal carrier center offset ({center_off:+.1f} +/- {center_unc:.1f} Hz), and "
+            f"target_motion={motion} Doppler ({'uncompensated' if eff_doppler is None else f'{eff_doppler:+.1f} Hz'}); "
+            f"XTAL ppm attribution is confounded ({factors_s})."
+        )
+
+    return {
+        "apparent_cfo_hz": round(app_hz, 3),
+        "apparent_ppm": round(app_ppm, 5),
+        "carrier_freq_mhz": fc_mhz,
+        "target_motion": motion,
+        "carrier_center_offset_hz": round(center_off, 3),
+        "carrier_center_uncertainty_hz": round(center_unc, 3),
+        "doppler_hz": round(eff_doppler, 3) if eff_doppler is not None else None,
+        "doppler_compensated": doppler_comp,
+        "receiver_xtal_cfo_hz": round(residual_hz, 3) if residual_hz is not None else None,
+        "residual_xtal_cfo_hz": round(residual_hz, 3) if residual_hz is not None else None,
+        "xtal_ppm_estimate": round(xtal_ppm_est, 5) if xtal_ppm_est is not None else None,
+        "xtal_ppm_uncertainty": round(xtal_ppm_unc, 5) if xtal_ppm_unc is not None else None,
+        "xtal_ppm_valid": valid,
+        "xtal_ppm_estimate_valid": valid,
+        "confounded": not valid,
+        "confounding_factors": confounding,
+        "attribution_status": status,
+        "note": note,
+    }
 
 
 def load_iq8_bursts_isolated(path: str | Path) -> list[dict[str, Any]]:
@@ -972,11 +1196,13 @@ class ObservatorySource:
         gain: str | int,
         bursts: int,
         stage: str,
+        burst_index_offset: int = 0,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Acquire ``bursts`` snapshots at ``freq_mhz``, returning ``(ok_bursts, failures)``."""
         ok_bursts: list[dict[str, Any]] = []
         failures: list[dict[str, Any]] = []
-        for b_idx in range(bursts):
+        for rel_idx in range(bursts):
+            b_idx = burst_index_offset + rel_idx
             try:
                 rec = self.capture_single_burst(
                     freq_mhz=freq_mhz,
@@ -1129,6 +1355,34 @@ class MockObservatoryBackend(ObservatorySource):
             if on_channel_cellular.kind == "lte":
                 sfn_val = (on_channel_cellular.sfn + burst_index) % 1024
                 can_pbch = samples >= 8192
+                use_wp3_synth = (
+                    can_pbch
+                    and samples == SUPPORTED_MAX_SAMPLES
+                    and (
+                        on_channel_cellular.num_tx_ports > 1
+                        or on_channel_cellular.channel_profile.lower() != "awgn"
+                        or bool(on_channel_cellular.spurs)
+                        or on_channel_cellular.dc_offset_lsb is not None
+                    )
+                )
+                if use_wp3_synth and on_channel_cellular.pci is not None:
+                    dc_pair = on_channel_cellular.dc_offset_lsb or self.cfg.mock_dc_offset
+                    syn_mp = cds.synthesize_lte_multiport_burst_16msps(
+                        on_channel_cellular.pci,
+                        num_tx_ports=on_channel_cellular.num_tx_ports,
+                        channel_profile=on_channel_cellular.channel_profile,
+                        snr_db=on_channel_cellular.snr_db,
+                        cfo_hz=on_channel_cellular.cfo_hz + residual_offset_hz,
+                        dl_bw_mhz=on_channel_cellular.dl_bw_mhz,
+                        sfn=sfn_val,
+                        dc_offset_lsb=complex(dc_pair[0], dc_pair[1]),
+                        spurs=on_channel_cellular.spurs,
+                        quantize_iq8=True,
+                        seed=burst_seed,
+                        use_numpy=want_np,
+                    )
+                    assert syn_mp["iq8_bytes"] is not None
+                    return bytes(syn_mp["iq8_bytes"])
                 syn = sdr.synthesize_lte_burst_16msps(
                     on_channel_cellular.pci,
                     total_samples=samples,
@@ -1605,8 +1859,9 @@ class ReplayObservatoryBackend(ObservatorySource):
         gain: str | int,
         bursts: int,
         stage: str,
+        burst_index_offset: int = 0,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        del samples, rate_msps, gain
+        del samples, rate_msps, gain, burst_index_offset
         bucket = self.sweep_by_freq if stage == "sweep" else self.capture_by_freq
         items = bucket.get(int(freq_mhz), [])
         if not items:
@@ -1652,6 +1907,7 @@ class LiveObservatoryBackend(ObservatorySource):
             ser=ser,
         )
         self._closed = False
+        self.last_deadline_s: float | None = None
 
     def _query_prefixed(self, cmd: str, prefix: str, deadline_s: float = 3.0) -> str | None:
         self.client.send_line(cmd)
@@ -1742,9 +1998,21 @@ class LiveObservatoryBackend(ObservatorySource):
         gain: str | int,
         bursts: int,
         stage: str,
+        burst_index_offset: int = 0,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         ok_bursts: list[dict[str, Any]] = []
         failures: list[dict[str, Any]] = []
+        eff_baud = (
+            self.cfg.capture_baud
+            if self.cfg.transport == "direct"
+            else s3cap.DEFAULT_INIT_BAUD
+        )
+        eff_deadline = (
+            float(self.cfg.deadline_s)
+            if self.cfg.deadline_s is not None
+            else s3cap.estimate_capture_timeout_s(bursts, samples, eff_baud)
+        )
+        self.last_deadline_s = eff_deadline
         try:
             if (
                 self.cfg.transport == "direct"
@@ -1758,7 +2026,7 @@ class LiveObservatoryBackend(ObservatorySource):
                 rate_msps=rate_msps,
                 gain=gain,
                 bursts=bursts,
-                deadline_s=self.cfg.deadline_s,
+                deadline_s=eff_deadline,
             )
             raw = bytes(res["payload"])
             for b_idx, b in enumerate(res["bursts"]):
@@ -1769,7 +2037,7 @@ class LiveObservatoryBackend(ObservatorySource):
                 rec["eta_capture"] = compute_eta_capture(int(b["capture_us"]), int(b["gap_us"]))
                 rec["iq8_bytes"] = chunk
                 rec["complex_samples"] = sdr.iq8_unpack(chunk, negate_q=True)
-                rec["burst_index"] = b_idx
+                rec["burst_index"] = burst_index_offset + b_idx
                 ok_bursts.append(rec)
         except (s3cap.IqCaptureError, TimeoutError, OSError, ValueError) as exc:
             kind = "timeout" if isinstance(exc, TimeoutError) else (
@@ -2189,10 +2457,15 @@ def analyze_single_burst(
     cfg: ObservatoryConfig,
     *,
     candidate_rank: int,
+    cycle_index: int = 1,
 ) -> dict[str, Any]:
-    """Analyze ONE isolated burst (IQ Explorer, Noise/Spur/Clip, Spectrum, LTE/NR wide-CFO).
+    """Analyze ONE isolated burst using WP3 hardened cellular decoding + signal quality.
 
-    Never accepts concatenated multi-burst arrays.
+    Applies pre-decimation DC removal + width-guarded FFT narrowband spur
+    notching (``detect_and_notch_spurs``), 3GPP 1/2/4-port CRS+SFBC LTE PBCH
+    decoding (``detect_lte_stress_hardened``), linearly interpolated DMRS-MRC
+    5G NR PBCH decoding (``detect_nr_stress_hardened``), and explicit physical
+    CFO attribution. Never accepts concatenated multi-burst arrays.
     """
     samples: list[complex] = burst["complex_samples"]
     fs_hz = float(burst["rate_msps"]) * 1e6
@@ -2219,30 +2492,107 @@ def analyze_single_burst(
         use_numpy=cfg.mock_use_numpy,
     )
 
+    lte_rate_ok = burst["rate_msps"] in (16,) or abs(fs_hz - sdr.LTE_RATE_HZ) < 1.0
+    nr_rate_ok = burst["rate_msps"] in (16,) or abs(fs_hz - sdr.NR_RATE_HZ) < 1.0
+    need_decode_prep = (cfg.decode_lte and lte_rate_ok) or (cfg.decode_nr and nr_rate_ok)
+
+    cleaned_samples: list[complex] = samples
+    notches_applied = 0
+    spur_suppression_db = 0.0
+    spurs_detected_count = 0
+    dc_removed_mag = 0.0
+    notched_spurs: list[dict[str, float]] = []
+    if need_decode_prep and len(samples) >= 64:
+        spur_res = cds.detect_and_notch_spurs(
+            samples,
+            sample_rate_hz=fs_hz,
+            remove_dc=True,
+            use_numpy=cfg.mock_use_numpy,
+        )
+        cleaned_samples = spur_res["samples"]
+        notches_applied = int(spur_res["notches_applied"])
+        spur_suppression_db = round(float(spur_res["max_spur_suppression_db"]), 2)
+        spurs_detected_count = len(spur_res["spurs_detected"])
+        dc_removed_mag = round(abs(spur_res["dc_removed"]), 4)
+        notched_spurs = [
+            {
+                "freq_hz": round(float(s.get("refined_freq_hz", s.get("coarse_freq_hz", 0.0))), 2),
+                "prominence_db": round(float(s.get("prominence_db", 0.0)), 2),
+                "suppression_db": round(float(s.get("suppression_db", 0.0)), 2),
+            }
+            for s in spur_res["spurs_detected"]
+        ]
+
+    spur_mitigation = {
+        "dc_removed_mag": dc_removed_mag,
+        "notches_applied": notches_applied,
+        "spurs_detected_count": spurs_detected_count,
+        "spur_suppression_db": spur_suppression_db,
+        "notched_spurs": notched_spurs,
+    }
+
     lte_res: dict[str, Any]
     if not cfg.decode_lte:
-        lte_res = {"status": "disabled", "detected": False, "mib_decoded": False, "pci": None, "cfo_hz": None, "cfo_ppm": None}
-    elif burst["rate_msps"] not in (16,) and abs(fs_hz - sdr.LTE_RATE_HZ) >= 1.0:
+        lte_res = {
+            "status": "disabled",
+            "detected": False,
+            "pss_detected": False,
+            "sss_detected": False,
+            "mib_decoded": False,
+            "pci": None,
+            "tx_ports": None,
+            "num_tx_ports": None,
+            "pbch_equalizer": None,
+            "cfo_hz": None,
+            "cfo_ppm": None,
+            "apparent_cfo_hz": None,
+            "apparent_ppm": None,
+            "cfo_attribution": None,
+            "notches_applied": 0,
+            "spur_suppression_db": 0.0,
+        }
+    elif not lte_rate_ok:
         lte_res = {
             "status": f"skipped_rate_{burst['rate_msps']}msps",
             "detected": False,
+            "pss_detected": False,
+            "sss_detected": False,
             "mib_decoded": False,
             "pci": None,
+            "tx_ports": None,
+            "num_tx_ports": None,
+            "pbch_equalizer": None,
             "cfo_hz": None,
             "cfo_ppm": None,
+            "apparent_cfo_hz": None,
+            "apparent_ppm": None,
+            "cfo_attribution": None,
+            "notches_applied": notches_applied,
+            "spur_suppression_db": spur_suppression_db,
         }
     else:
-        raw_lte = sdr.detect_lte_wide_cfo(
-            samples,
+        raw_lte = cds.detect_lte_stress_hardened(
+            cleaned_samples,
             sample_rate_hz=fs_hz,
             max_cfo_hz=cfg.max_cfo_hz,
             decimator="fir" if abs(fs_hz - sdr.DEFAULT_S3_RATE_HZ) < 1.0 else "none",
+            remove_dc=False,
+            notch_spurs=False,
             decode_mib=cfg.decode_mib,
-            remove_dc=True,
             use_numpy=cfg.mock_use_numpy,
         )
         cfo_hz = float(raw_lte.get("cfo_hz", 0.0))
         cfo_ppm = round(cfo_hz / float(freq_mhz), 4) if freq_mhz > 0 else 0.0
+        tx_ports = raw_lte.get("num_tx_ports")
+        cfo_attr = decompose_physical_cfo(
+            cfo_hz if raw_lte["detected"] else None,
+            float(freq_mhz),
+            target_motion=cfg.target_motion,
+            known_doppler_hz=cfg.known_doppler_hz,
+            carrier_center_offset_hz=cfg.carrier_center_offset_hz,
+            carrier_center_uncertainty_hz=cfg.carrier_center_uncertainty_hz,
+            doppler_uncertainty_hz=cfg.doppler_uncertainty_hz,
+        )
         lte_res = {
             "status": "ok",
             "detected": bool(raw_lte["detected"]),
@@ -2253,8 +2603,17 @@ def analyze_single_burst(
             "nid1": raw_lte["nid1"],
             "nid2": raw_lte["nid2"],
             "subframe": raw_lte["subframe"],
+            "tx_ports": tx_ports,
+            "num_tx_ports": tx_ports,
+            "pbch_equalizer": raw_lte.get("pbch_equalizer"),
+            "pbch_timing_offset": raw_lte.get("pbch_timing_offset"),
             "cfo_hz": round(cfo_hz, 3),
             "cfo_ppm": cfo_ppm,
+            "apparent_cfo_hz": cfo_attr["apparent_cfo_hz"],
+            "apparent_ppm": cfo_attr["apparent_ppm"],
+            "cfo_attribution": cfo_attr,
+            "notches_applied": notches_applied,
+            "spur_suppression_db": spur_suppression_db,
             "pss_corr_mag": raw_lte.get("pss_corr_mag", 0.0),
             "pss_papr_db": raw_lte.get("pss_papr_db", 0.0),
             "sss_score": raw_lte.get("sss_score", 0.0),
@@ -2263,28 +2622,61 @@ def analyze_single_burst(
 
     nr_res: dict[str, Any]
     if not cfg.decode_nr:
-        nr_res = {"status": "disabled", "detected": False, "mib_decoded": False, "pci": None, "cfo_hz": None, "cfo_ppm": None}
-    elif burst["rate_msps"] not in (16,) and abs(fs_hz - sdr.NR_RATE_HZ) >= 1.0:
+        nr_res = {
+            "status": "disabled",
+            "detected": False,
+            "pss_detected": False,
+            "sss_detected": False,
+            "mib_decoded": False,
+            "pci": None,
+            "pbch_equalizer": None,
+            "cfo_hz": None,
+            "cfo_ppm": None,
+            "apparent_cfo_hz": None,
+            "apparent_ppm": None,
+            "cfo_attribution": None,
+            "notches_applied": 0,
+            "spur_suppression_db": 0.0,
+        }
+    elif not nr_rate_ok:
         nr_res = {
             "status": f"skipped_rate_{burst['rate_msps']}msps",
             "detected": False,
+            "pss_detected": False,
+            "sss_detected": False,
             "mib_decoded": False,
             "pci": None,
+            "pbch_equalizer": None,
             "cfo_hz": None,
             "cfo_ppm": None,
+            "apparent_cfo_hz": None,
+            "apparent_ppm": None,
+            "cfo_attribution": None,
+            "notches_applied": notches_applied,
+            "spur_suppression_db": spur_suppression_db,
         }
     else:
-        raw_nr = sdr.detect_nr_wide_cfo(
-            samples,
+        raw_nr = cds.detect_nr_stress_hardened(
+            cleaned_samples,
             sample_rate_hz=fs_hz,
             max_cfo_hz=cfg.max_cfo_hz,
             decimator="fir" if abs(fs_hz - sdr.DEFAULT_S3_RATE_HZ) < 1.0 else "none",
+            remove_dc=False,
+            notch_spurs=False,
             decode_mib=cfg.decode_mib,
-            remove_dc=True,
             use_numpy=cfg.mock_use_numpy,
         )
-        cfo_hz = float(raw_nr.get("cfo_hz", 0.0))
+        cfo_hz = float(raw_nr.get("cfo_hz_aligned", raw_nr.get("cfo_hz", 0.0)))
         cfo_ppm = round(cfo_hz / float(freq_mhz), 4) if freq_mhz > 0 else 0.0
+        cfo_attr = decompose_physical_cfo(
+            cfo_hz if raw_nr["detected"] else None,
+            float(freq_mhz),
+            target_motion=cfg.target_motion,
+            known_doppler_hz=cfg.known_doppler_hz,
+            carrier_center_offset_hz=cfg.carrier_center_offset_hz,
+            carrier_center_uncertainty_hz=cfg.carrier_center_uncertainty_hz,
+            doppler_uncertainty_hz=cfg.doppler_uncertainty_hz,
+        )
         nr_res = {
             "status": "ok",
             "detected": bool(raw_nr["detected"]),
@@ -2294,8 +2686,16 @@ def analyze_single_burst(
             "pci": raw_nr["pci"],
             "nid1": raw_nr["nid1"],
             "nid2": raw_nr["nid2"],
+            "pbch_equalizer": raw_nr.get("pbch_equalizer"),
+            "pbch_timing_offset": raw_nr.get("pbch_timing_offset"),
             "cfo_hz": round(cfo_hz, 3),
+            "cfo_hz_aligned": round(cfo_hz, 3),
             "cfo_ppm": cfo_ppm,
+            "apparent_cfo_hz": cfo_attr["apparent_cfo_hz"],
+            "apparent_ppm": cfo_attr["apparent_ppm"],
+            "cfo_attribution": cfo_attr,
+            "notches_applied": notches_applied,
+            "spur_suppression_db": spur_suppression_db,
             "pss_corr_mag": raw_nr.get("pss_corr_mag", 0.0),
             "pss_papr_db": raw_nr.get("pss_papr_db", 0.0),
             "sss_score": raw_nr.get("sss_score", 0.0),
@@ -2314,6 +2714,7 @@ def analyze_single_burst(
     verdict = "+".join(verdict_parts) if verdict_parts else "no_decode"
 
     return {
+        "cycle_index": int(cycle_index),
         "candidate_rank": candidate_rank,
         "burst_index": int(burst.get("burst_index", 0)),
         "seq": int(burst["seq"]),
@@ -2335,6 +2736,10 @@ def analyze_single_burst(
         "guard_ok": bool(burst.get("guard_ok", True)),
         "iq_file": burst.get("iq_file", ""),
         "meta_file": burst.get("meta_file", ""),
+        "notches_applied": notches_applied,
+        "spur_suppression_db": spur_suppression_db,
+        "tx_ports": lte_res.get("tx_ports"),
+        "spur_mitigation": spur_mitigation,
         "spectrum": {
             "peak_freq_hz": round(spec["peak_freq_hz"], 1),
             "peak_db": round(spec["peak_db"], 3),
@@ -2366,12 +2771,69 @@ def analyze_single_burst(
     }
 
 
-def _aggregate_rat_stats(burst_analyses: Sequence[dict[str, Any]], key: str) -> dict[str, Any]:
-    """Aggregate cross-burst PCI, MIB, CFO (Hz), and CFO (ppm) statistics for LTE or NR."""
+def _evaluate_escalation(
+    initial_analyses: Sequence[dict[str, Any]],
+    candidate: dict[str, Any],
+    cfg: ObservatoryConfig,
+) -> tuple[bool, str]:
+    """Decide whether a candidate's initial burst batch triggers adaptive burst escalation."""
+    policy = str(cfg.escalate_on or "none").lower()
+    if policy == "none":
+        return False, "escalation_disabled"
+    if not initial_analyses:
+        return False, "no_initial_bursts"
+
+    n = len(initial_analyses)
+    if policy == "pss":
+        pss_hits = sum(
+            1
+            for b in initial_analyses
+            if b["lte"].get("pss_detected")
+            or b["lte"].get("detected")
+            or b["nr"].get("pss_detected")
+            or b["nr"].get("detected")
+        )
+        if pss_hits > 0:
+            return True, f"pss_detected ({pss_hits}/{n} initial bursts)"
+        return False, f"no_pss_hit (0/{n} initial bursts)"
+
+    if policy == "pci":
+        pci_hits = sum(
+            1
+            for b in initial_analyses
+            if b["lte"].get("detected") or b["nr"].get("detected")
+        )
+        if pci_hits > 0:
+            return True, f"pci_detected ({pci_hits}/{n} initial bursts)"
+        return False, f"no_pci_hit (0/{n} initial bursts)"
+
+    if policy == "snr":
+        max_snr = max(float(b["spectrum"]["snr_db"]) for b in initial_analyses)
+        cand_snr = float(candidate.get("cfar_snr_db", 0.0))
+        eff_snr = max(max_snr, cand_snr)
+        if eff_snr >= cfg.escalate_snr_db:
+            return True, f"snr_detected ({eff_snr:.2f} dB >= {cfg.escalate_snr_db:.2f} dB)"
+        return False, f"snr_below_threshold ({eff_snr:.2f} dB < {cfg.escalate_snr_db:.2f} dB)"
+
+    return False, f"unknown_policy:{policy}"
+
+
+def _aggregate_rat_stats(
+    burst_analyses: Sequence[dict[str, Any]],
+    key: str,
+    *,
+    freq_mhz: float = 0.0,
+    cfg: ObservatoryConfig | None = None,
+) -> dict[str, Any]:
+    """Aggregate cross-burst PCI, MIB, WP3 multi-burst consensus, and physical CFO attribution."""
     n_total = len(burst_analyses)
     pss_hits = sum(1 for b in burst_analyses if b[key].get("pss_detected"))
     det_bursts = [b[key] for b in burst_analyses if b[key].get("detected")]
     mib_bursts = [b[key] for b in burst_analyses if b[key].get("mib_decoded")]
+
+    eff_freq_mhz = float(freq_mhz)
+    if eff_freq_mhz <= 0.0 and burst_analyses:
+        eff_freq_mhz = float(burst_analyses[0].get("freq_mhz", 0.0))
 
     pci_counts: dict[str, int] = {}
     for d in det_bursts:
@@ -2393,6 +2855,88 @@ def _aggregate_rat_stats(burst_analyses: Sequence[dict[str, Any]], key: str) -> 
             if isinstance(m.get("mib"), dict) and "dl_bw_mhz" in m["mib"]
         }
     )
+    tx_ports_obs = [
+        int(m["tx_ports"])
+        for m in mib_bursts
+        if m.get("tx_ports") is not None
+    ]
+    tx_ports_detected = sorted(set(tx_ports_obs))
+    dominant_tx_ports = (
+        Counter(tx_ports_obs).most_common(1)[0][0] if tx_ports_obs else None
+    )
+
+    motion = cfg.target_motion if cfg is not None else "static_terrestrial"
+    known_dopp = cfg.known_doppler_hz if cfg is not None else None
+    center_off = cfg.carrier_center_offset_hz if cfg is not None else 0.0
+    center_unc = cfg.carrier_center_uncertainty_hz if cfg is not None else 0.0
+    dopp_unc = cfg.doppler_uncertainty_hz if cfg is not None else None
+
+    # Discontinuous multi-burst consensus combining (never crosses burst boundaries).
+    if eff_freq_mhz > 0.0 and burst_analyses:
+        raw_cons = cds.combine_multiburst_observations(
+            [b[key] for b in burst_analyses],
+            carrier_freq_mhz=eff_freq_mhz,
+            rat=key,
+        )
+    else:
+        raw_cons = {
+            "schema": "fg-multiburst-consensus-v1",
+            "rat": key,
+            "carrier_freq_mhz": eff_freq_mhz,
+            "total_bursts": n_total,
+            "detected_bursts": len(det_bursts),
+            "consensus_locked": False,
+            "consensus_pci": None,
+            "pci_votes": 0,
+            "pci_vote_share": 0.0,
+            "cfo_trimmed_median_hz": None,
+            "cfo_mad_hz": None,
+            "xtal_ppm": None,
+            "xtal_ppm_mad": None,
+            "mib_decode_count": len(mib_bursts),
+            "consensus_mib_valid": False,
+            "mib_agreement_rate": 0.0,
+            "consensus_mib": None,
+            "observed_sfns": sfns,
+        }
+
+    cons = dict(raw_cons)
+    cons_attr = decompose_physical_cfo(
+        cons.get("cfo_trimmed_median_hz"),
+        eff_freq_mhz,
+        target_motion=motion,
+        known_doppler_hz=known_dopp,
+        carrier_center_offset_hz=center_off,
+        carrier_center_uncertainty_hz=center_unc,
+        doppler_uncertainty_hz=dopp_unc,
+        cfo_mad_hz=cons.get("cfo_mad_hz"),
+    )
+    cons["apparent_cfo_hz"] = cons_attr["apparent_cfo_hz"]
+    cons["apparent_ppm"] = cons_attr["apparent_ppm"]
+    cons["target_motion"] = cons_attr["target_motion"]
+    cons["doppler_hz"] = cons_attr["doppler_hz"]
+    cons["carrier_center_offset_hz"] = cons_attr["carrier_center_offset_hz"]
+    cons["residual_xtal_cfo_hz"] = cons_attr["residual_xtal_cfo_hz"]
+    cons["xtal_ppm_estimate"] = cons_attr["xtal_ppm_estimate"]
+    cons["xtal_ppm_uncertainty"] = cons_attr["xtal_ppm_uncertainty"]
+    cons["xtal_ppm_valid"] = cons_attr["xtal_ppm_valid"]
+    cons["xtal_ppm_estimate_valid"] = cons_attr["xtal_ppm_valid"]
+    cons["xtal_ppm"] = cons_attr["xtal_ppm_estimate"] if cons_attr["xtal_ppm_valid"] else None
+    cons["cfo_attribution_note"] = cons_attr["note"]
+    cons["cfo_attribution"] = cons_attr
+
+    cfo_mean = round(statistics.fmean(cfos_hz), 3) if cfos_hz else None
+    cfo_ppm_mean = round(statistics.fmean(cfos_ppm), 4) if cfos_ppm else None
+    mean_attr = decompose_physical_cfo(
+        cfo_mean,
+        eff_freq_mhz,
+        target_motion=motion,
+        known_doppler_hz=known_dopp,
+        carrier_center_offset_hz=center_off,
+        carrier_center_uncertainty_hz=center_unc,
+        doppler_uncertainty_hz=dopp_unc,
+        cfo_mad_hz=cons.get("cfo_mad_hz"),
+    )
 
     return {
         "bursts_analyzed": n_total,
@@ -2402,12 +2946,18 @@ def _aggregate_rat_stats(burst_analyses: Sequence[dict[str, Any]], key: str) -> 
         "no_decode_count": n_total - len(det_bursts),
         "pci_counts": pci_counts,
         "dominant_pci": dominant_pci,
+        "tx_ports_detected": tx_ports_detected,
+        "dominant_tx_ports": dominant_tx_ports,
         "sfn_values": sfns,
         "dl_bw_mhz_values": dl_bws,
-        "cfo_hz_mean": round(statistics.fmean(cfos_hz), 3) if cfos_hz else None,
+        "cfo_hz_mean": cfo_mean,
         "cfo_hz_std": round(statistics.pstdev(cfos_hz), 3) if len(cfos_hz) >= 2 else (0.0 if cfos_hz else None),
-        "cfo_ppm_mean": round(statistics.fmean(cfos_ppm), 4) if cfos_ppm else None,
+        "cfo_ppm_mean": cfo_ppm_mean,
         "cfo_ppm_std": round(statistics.pstdev(cfos_ppm), 4) if len(cfos_ppm) >= 2 else (0.0 if cfos_ppm else None),
+        "apparent_cfo_hz_mean": mean_attr["apparent_cfo_hz"],
+        "apparent_ppm_mean": mean_attr["apparent_ppm"],
+        "cfo_attribution": mean_attr,
+        "consensus": cons,
     }
 
 
@@ -2417,9 +2967,13 @@ def aggregate_candidate_statistics(
     *,
     bursts_requested: int,
     burst_failures: int,
+    cfg: ObservatoryConfig | None = None,
+    escalation: dict[str, Any] | None = None,
+    cycle_index: int = 1,
 ) -> dict[str, Any]:
-    """Compute cross-burst timing, duty-cycle, quality, and LTE/NR summary for one candidate."""
+    """Compute cross-burst timing, duty-cycle, quality, consensus, and LTE/NR summary."""
     n_ok = len(burst_analyses)
+    freq_mhz = int(candidate["tune_freq_mhz"])
     cap_us_list = [int(b["capture_us"]) for b in burst_analyses]
     gap_us_list = [int(b["gap_us"]) for b in burst_analyses]
     total_cap_us = sum(cap_us_list)
@@ -2429,8 +2983,12 @@ def aggregate_candidate_statistics(
     inter_gap_sum = sum(inter_gaps) if len(gap_us_list) > 1 else 0
     batch_eta = compute_eta_capture(total_cap_us, inter_gap_sum if len(gap_us_list) > 1 else total_gap_us)
 
-    lte_agg = _aggregate_rat_stats(burst_analyses, "lte")
-    nr_agg = _aggregate_rat_stats(burst_analyses, "nr")
+    lte_agg = _aggregate_rat_stats(burst_analyses, "lte", freq_mhz=float(freq_mhz), cfg=cfg)
+    nr_agg = _aggregate_rat_stats(burst_analyses, "nr", freq_mhz=float(freq_mhz), cfg=cfg)
+
+    total_notches = sum(int(b.get("notches_applied", 0)) for b in burst_analyses)
+    bursts_notched = sum(1 for b in burst_analyses if int(b.get("notches_applied", 0)) > 0)
+    max_supp = max((float(b.get("spur_suppression_db", 0.0)) for b in burst_analyses), default=0.0)
 
     if n_ok == 0:
         verdict = "capture_failed"
@@ -2449,11 +3007,29 @@ def aggregate_candidate_statistics(
     else:
         verdict = "no_cellular_decode"
 
+    esc_info = dict(escalation) if escalation is not None else {
+        "policy": cfg.escalate_on if cfg is not None else "none",
+        "target_bursts": cfg.escalate_bursts if cfg is not None else bursts_requested,
+        "triggered": False,
+        "reason": "not_evaluated",
+        "initial_bursts_requested": bursts_requested,
+        "initial_bursts_captured": n_ok,
+        "escalated_bursts_requested": 0,
+        "escalated_bursts_captured": 0,
+        "total_bursts_requested": bursts_requested,
+        "total_bursts_captured": n_ok,
+    }
+
     return {
+        "cycle_index": int(cycle_index),
         "candidate_rank": int(candidate["rank"]),
-        "freq_mhz": int(candidate["tune_freq_mhz"]),
+        "freq_mhz": freq_mhz,
         "score": candidate.get("score", 0.0),
         "rationale": candidate.get("rationale", ""),
+        "initial_bursts_requested": int(esc_info["initial_bursts_requested"]),
+        "escalated_bursts_requested": int(esc_info["escalated_bursts_requested"]),
+        "escalation_triggered": bool(esc_info["triggered"]),
+        "escalation": esc_info,
         "bursts_requested": bursts_requested,
         "bursts_captured": n_ok,
         "bursts_failed": burst_failures,
@@ -2469,8 +3045,16 @@ def aggregate_candidate_statistics(
         "mean_snr_db": round(statistics.fmean(b["spectrum"]["snr_db"] for b in burst_analyses), 3) if n_ok else None,
         "mean_dc_offset_mag": round(statistics.fmean(b["iq_explorer"]["dc_offset_mag"] for b in burst_analyses), 3) if n_ok else None,
         "max_clipping_pct": round(max(b["noise_spur_clipping"]["clipping_pct"] for b in burst_analyses), 5) if n_ok else None,
+        "total_notches_applied": total_notches,
+        "bursts_with_spurs_notched": bursts_notched,
+        "max_spur_suppression_db": round(max_supp, 2),
+        "tx_ports": lte_agg["dominant_tx_ports"],
         "lte": lte_agg,
         "nr": nr_agg,
+        "multiburst_consensus": {
+            "lte": lte_agg["consensus"],
+            "nr": nr_agg["consensus"],
+        },
         "verdict": verdict,
     }
 
@@ -2549,7 +3133,7 @@ def _persist_single_burst(
         s3cap.write_npz_archive(npz_path, raw, sidecar["bursts"])
         sidecar["npz_file"] = npz_path.name
 
-    meta_path.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_json(meta_path, sidecar)
     return f"{subdir}/{iq_path.name}", f"{subdir}/{meta_path.name}"
 
 
@@ -2558,178 +3142,216 @@ def _write_spectrum_sweep_csv(
     panorama: dict[str, Any],
     sweep_points: Sequence[dict[str, Any]],
 ) -> None:
-    """Write ``spectrum_sweep.csv`` covering stitched panorama bins and nearest sweep metadata."""
+    """Atomically write ``spectrum_sweep.csv`` covering stitched panorama bins."""
     centers = [int(p["freq_mhz"]) for p in sweep_points]
-    with path.open("w", encoding="utf-8", newline="") as fh:
-        w = csv.writer(fh)
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(
+        [
+            "freq_hz",
+            "freq_mhz",
+            "psd_db",
+            "psd_linear",
+            "coverage_count",
+            "nearest_sweep_center_mhz",
+        ]
+    )
+    for f_hz, p_db, p_lin, cov in zip(
+        panorama.get("freqs_hz", []),
+        panorama.get("psd_db", []),
+        panorama.get("psd_linear", []),
+        panorama.get("coverage_counts", []),
+    ):
+        nearest = min(centers, key=lambda c: abs(c * 1e6 - f_hz)) if centers else ""
         w.writerow(
             [
-                "freq_hz",
-                "freq_mhz",
-                "psd_db",
-                "psd_linear",
-                "coverage_count",
-                "nearest_sweep_center_mhz",
+                f"{f_hz:.1f}",
+                f"{f_hz / 1e6:.6f}",
+                "" if p_db is None else f"{p_db:.4f}",
+                "" if p_lin is None else f"{p_lin:.6e}",
+                int(cov),
+                nearest,
             ]
         )
-        for f_hz, p_db, p_lin, cov in zip(
-            panorama.get("freqs_hz", []),
-            panorama.get("psd_db", []),
-            panorama.get("psd_linear", []),
-            panorama.get("coverage_counts", []),
-        ):
-            nearest = min(centers, key=lambda c: abs(c * 1e6 - f_hz)) if centers else ""
-            w.writerow(
-                [
-                    f"{f_hz:.1f}",
-                    f"{f_hz / 1e6:.6f}",
-                    "" if p_db is None else f"{p_db:.4f}",
-                    "" if p_lin is None else f"{p_lin:.6e}",
-                    int(cov),
-                    nearest,
-                ]
-            )
+    _atomic_write_text(path, buf.getvalue())
 
 
 def _write_waterfall_timeline_csv(
     path: Path,
     burst_analyses: Sequence[dict[str, Any]],
 ) -> None:
-    """Write gap-aware ``waterfall_timeline.csv`` (one row per isolated burst)."""
+    """Atomically write gap-aware ``waterfall_timeline.csv`` (one row per isolated burst)."""
     ordered = sorted(burst_analyses, key=lambda b: (int(b["ts_us"]), int(b["seq"])))
-    with path.open("w", encoding="utf-8", newline="") as fh:
-        w = csv.writer(fh)
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(
+        [
+            "timeline_index",
+            "candidate_rank",
+            "seq",
+            "freq_mhz",
+            "burst_start_us",
+            "burst_end_us",
+            "capture_us",
+            "gap_us",
+            "discontinuous_gap",
+            "eta_capture",
+            "peak_freq_mhz",
+            "peak_db",
+            "noise_floor_db",
+            "snr_db",
+            "dc_offset_mag",
+            "clipping_pct",
+            "lte_pci",
+            "nr_pci",
+            "verdict",
+            "cycle_index",
+        ]
+    )
+    for idx, b in enumerate(ordered):
         w.writerow(
             [
-                "timeline_index",
-                "candidate_rank",
-                "seq",
-                "freq_mhz",
-                "burst_start_us",
-                "burst_end_us",
-                "capture_us",
-                "gap_us",
-                "discontinuous_gap",
-                "eta_capture",
-                "peak_freq_mhz",
-                "peak_db",
-                "noise_floor_db",
-                "snr_db",
-                "dc_offset_mag",
-                "clipping_pct",
-                "lte_pci",
-                "nr_pci",
-                "verdict",
+                idx,
+                b["candidate_rank"],
+                b["seq"],
+                b["freq_mhz"],
+                b["burst_start_us"],
+                b["ts_us"],
+                b["capture_us"],
+                b["gap_us"],
+                1 if int(b["gap_us"]) > 0 else 0,
+                f"{b['eta_capture']:.8f}",
+                f"{b['spectrum']['peak_freq_hz'] / 1e6:.6f}",
+                f"{b['spectrum']['peak_db']:.3f}",
+                f"{b['spectrum']['noise_floor_db']:.3f}",
+                f"{b['spectrum']['snr_db']:.3f}",
+                f"{b['iq_explorer']['dc_offset_mag']:.4f}",
+                f"{b['noise_spur_clipping']['clipping_pct']:.5f}",
+                "" if b["lte"]["pci"] is None else b["lte"]["pci"],
+                "" if b["nr"]["pci"] is None else b["nr"]["pci"],
+                b["verdict"],
+                int(b.get("cycle_index", 1)),
             ]
         )
-        for idx, b in enumerate(ordered):
-            w.writerow(
-                [
-                    idx,
-                    b["candidate_rank"],
-                    b["seq"],
-                    b["freq_mhz"],
-                    b["burst_start_us"],
-                    b["ts_us"],
-                    b["capture_us"],
-                    b["gap_us"],
-                    1 if int(b["gap_us"]) > 0 else 0,
-                    f"{b['eta_capture']:.8f}",
-                    f"{b['spectrum']['peak_freq_hz'] / 1e6:.6f}",
-                    f"{b['spectrum']['peak_db']:.3f}",
-                    f"{b['spectrum']['noise_floor_db']:.3f}",
-                    f"{b['spectrum']['snr_db']:.3f}",
-                    f"{b['iq_explorer']['dc_offset_mag']:.4f}",
-                    f"{b['noise_spur_clipping']['clipping_pct']:.5f}",
-                    "" if b["lte"]["pci"] is None else b["lte"]["pci"],
-                    "" if b["nr"]["pci"] is None else b["nr"]["pci"],
-                    b["verdict"],
-                ]
-            )
+    _atomic_write_text(path, buf.getvalue())
 
 
 def _write_decode_summary_csv(
     path: Path,
     burst_analyses: Sequence[dict[str, Any]],
 ) -> None:
-    """Write per-burst ``decode_summary.csv`` with signal quality and LTE/NR metrics."""
-    with path.open("w", encoding="utf-8", newline="") as fh:
-        w = csv.writer(fh)
+    """Atomically write per-burst ``decode_summary.csv`` with WP3 decoder, spur, and CFO fields."""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(
+        [
+            "candidate_rank",
+            "freq_mhz",
+            "burst_index",
+            "seq",
+            "ts_us",
+            "capture_us",
+            "gap_us",
+            "eta_capture",
+            "crc32",
+            "pll_in_window",
+            "clipped",
+            "dc_offset_mag",
+            "clipping_pct",
+            "snr_db",
+            "lte_detected",
+            "lte_pci",
+            "lte_mib_decoded",
+            "lte_sfn",
+            "lte_dl_bw_mhz",
+            "lte_cfo_hz",
+            "lte_cfo_ppm",
+            "lte_pss_papr_db",
+            "lte_sss_score",
+            "nr_detected",
+            "nr_pci",
+            "nr_mib_decoded",
+            "nr_sfn",
+            "nr_cfo_hz",
+            "nr_cfo_ppm",
+            "nr_pss_papr_db",
+            "nr_sss_score",
+            "verdict",
+            "cycle_index",
+            "notches_applied",
+            "spur_suppression_db",
+            "lte_tx_ports",
+            "lte_pbch_equalizer",
+            "lte_apparent_cfo_hz",
+            "lte_apparent_ppm",
+            "lte_xtal_ppm_valid",
+            "nr_pbch_equalizer",
+            "nr_apparent_cfo_hz",
+            "nr_apparent_ppm",
+            "nr_xtal_ppm_valid",
+            "cfo_target_motion",
+            "cfo_attribution_status",
+        ]
+    )
+    for b in burst_analyses:
+        lte = b["lte"]
+        nr = b["nr"]
+        lte_mib = lte.get("mib") or {}
+        nr_mib = nr.get("mib") or {}
+        lte_attr = lte.get("cfo_attribution") or {}
+        nr_attr = nr.get("cfo_attribution") or {}
+        active_attr = lte_attr if lte.get("detected") else (nr_attr if nr.get("detected") else (lte_attr or nr_attr))
         w.writerow(
             [
-                "candidate_rank",
-                "freq_mhz",
-                "burst_index",
-                "seq",
-                "ts_us",
-                "capture_us",
-                "gap_us",
-                "eta_capture",
-                "crc32",
-                "pll_in_window",
-                "clipped",
-                "dc_offset_mag",
-                "clipping_pct",
-                "snr_db",
-                "lte_detected",
-                "lte_pci",
-                "lte_mib_decoded",
-                "lte_sfn",
-                "lte_dl_bw_mhz",
-                "lte_cfo_hz",
-                "lte_cfo_ppm",
-                "lte_pss_papr_db",
-                "lte_sss_score",
-                "nr_detected",
-                "nr_pci",
-                "nr_mib_decoded",
-                "nr_sfn",
-                "nr_cfo_hz",
-                "nr_cfo_ppm",
-                "nr_pss_papr_db",
-                "nr_sss_score",
-                "verdict",
+                b["candidate_rank"],
+                b["freq_mhz"],
+                b["burst_index"],
+                b["seq"],
+                b["ts_us"],
+                b["capture_us"],
+                b["gap_us"],
+                f"{b['eta_capture']:.8f}",
+                b["crc32"],
+                1 if b["pll_in_window"] else 0,
+                b["clipped"],
+                f"{b['iq_explorer']['dc_offset_mag']:.4f}",
+                f"{b['noise_spur_clipping']['clipping_pct']:.5f}",
+                f"{b['spectrum']['snr_db']:.3f}",
+                1 if lte["detected"] else 0,
+                "" if lte["pci"] is None else lte["pci"],
+                1 if lte["mib_decoded"] else 0,
+                "" if "sfn" not in lte_mib else lte_mib["sfn"],
+                "" if "dl_bw_mhz" not in lte_mib else lte_mib["dl_bw_mhz"],
+                "" if lte["cfo_hz"] is None else f"{lte['cfo_hz']:.3f}",
+                "" if lte["cfo_ppm"] is None else f"{lte['cfo_ppm']:.4f}",
+                "" if lte.get("pss_papr_db") is None else f"{lte['pss_papr_db']:.3f}",
+                "" if lte.get("sss_score") is None else f"{lte['sss_score']:.5f}",
+                1 if nr["detected"] else 0,
+                "" if nr["pci"] is None else nr["pci"],
+                1 if nr["mib_decoded"] else 0,
+                "" if "sfn" not in nr_mib else nr_mib["sfn"],
+                "" if nr["cfo_hz"] is None else f"{nr['cfo_hz']:.3f}",
+                "" if nr["cfo_ppm"] is None else f"{nr['cfo_ppm']:.4f}",
+                "" if nr.get("pss_papr_db") is None else f"{nr['pss_papr_db']:.3f}",
+                "" if nr.get("sss_score") is None else f"{nr['sss_score']:.5f}",
+                b["verdict"],
+                int(b.get("cycle_index", 1)),
+                int(b.get("notches_applied", 0)),
+                f"{float(b.get('spur_suppression_db', 0.0)):.2f}",
+                "" if lte.get("tx_ports") is None else lte["tx_ports"],
+                "" if not lte.get("pbch_equalizer") else lte["pbch_equalizer"],
+                "" if lte.get("apparent_cfo_hz") is None else f"{lte['apparent_cfo_hz']:.3f}",
+                "" if lte.get("apparent_ppm") is None else f"{lte['apparent_ppm']:.5f}",
+                "" if not lte_attr else (1 if lte_attr.get("xtal_ppm_valid") else 0),
+                "" if not nr.get("pbch_equalizer") else nr["pbch_equalizer"],
+                "" if nr.get("apparent_cfo_hz") is None else f"{nr['apparent_cfo_hz']:.3f}",
+                "" if nr.get("apparent_ppm") is None else f"{nr['apparent_ppm']:.5f}",
+                "" if not nr_attr else (1 if nr_attr.get("xtal_ppm_valid") else 0),
+                "" if not active_attr else active_attr.get("target_motion", ""),
+                "" if not active_attr else active_attr.get("attribution_status", ""),
             ]
         )
-        for b in burst_analyses:
-            lte_mib = b["lte"].get("mib") or {}
-            nr_mib = b["nr"].get("mib") or {}
-            w.writerow(
-                [
-                    b["candidate_rank"],
-                    b["freq_mhz"],
-                    b["burst_index"],
-                    b["seq"],
-                    b["ts_us"],
-                    b["capture_us"],
-                    b["gap_us"],
-                    f"{b['eta_capture']:.8f}",
-                    b["crc32"],
-                    1 if b["pll_in_window"] else 0,
-                    b["clipped"],
-                    f"{b['iq_explorer']['dc_offset_mag']:.4f}",
-                    f"{b['noise_spur_clipping']['clipping_pct']:.5f}",
-                    f"{b['spectrum']['snr_db']:.3f}",
-                    1 if b["lte"]["detected"] else 0,
-                    "" if b["lte"]["pci"] is None else b["lte"]["pci"],
-                    1 if b["lte"]["mib_decoded"] else 0,
-                    "" if "sfn" not in lte_mib else lte_mib["sfn"],
-                    "" if "dl_bw_mhz" not in lte_mib else lte_mib["dl_bw_mhz"],
-                    "" if b["lte"]["cfo_hz"] is None else f"{b['lte']['cfo_hz']:.3f}",
-                    "" if b["lte"]["cfo_ppm"] is None else f"{b['lte']['cfo_ppm']:.4f}",
-                    "" if b["lte"].get("pss_papr_db") is None else f"{b['lte']['pss_papr_db']:.3f}",
-                    "" if b["lte"].get("sss_score") is None else f"{b['lte']['sss_score']:.5f}",
-                    1 if b["nr"]["detected"] else 0,
-                    "" if b["nr"]["pci"] is None else b["nr"]["pci"],
-                    1 if b["nr"]["mib_decoded"] else 0,
-                    "" if "sfn" not in nr_mib else nr_mib["sfn"],
-                    "" if b["nr"]["cfo_hz"] is None else f"{b['nr']['cfo_hz']:.3f}",
-                    "" if b["nr"]["cfo_ppm"] is None else f"{b['nr']['cfo_ppm']:.4f}",
-                    "" if b["nr"].get("pss_papr_db") is None else f"{b['nr']['pss_papr_db']:.3f}",
-                    "" if b["nr"].get("sss_score") is None else f"{b['nr']['sss_score']:.5f}",
-                    b["verdict"],
-                ]
-            )
+    _atomic_write_text(path, buf.getvalue())
 
 
 def render_markdown_report(summary: dict[str, Any]) -> str:
@@ -2746,15 +3368,23 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     lines: list[str] = []
     lines.append(f"# Automated Radio Observatory Report — {band['label']}")
     lines.append("")
+    cycles_completed = int(summary.get("cycles_completed", 1))
+    cycles_target = int(summary.get("cycles_target", 1))
+    cycle_note = (
+        f" across `{cycles_completed}` cycle(s)"
+        if cycles_target != 1 or cycles_completed > 1
+        else ""
+    )
     lines.append(
-        f"Run `{summary['run_id']}` completed in `{summary['source']}` mode "
+        f"Run `{summary['run_id']}` completed in `{summary['source']}` mode{cycle_note} "
         f"(`{summary['started_at_utc']}` -> `{summary['finished_at_utc']}`) across "
         f"`{sweep['points_captured']}/{sweep['points_requested']}` sweep centers, "
         f"selected `{len(cand_sel['selected'])}` candidate carrier(s) while filtering "
         f"`{len(cand_sel['filtered_spurs'])}` static DC / clock harmonic spur(s), "
         f"captured `{totals['bursts_captured']}` isolated IQ burst(s) "
-        f"(`{totals['failures_count']}` failure(s), overall duty cycle "
-        f"$\\eta_{{\\text{{capture}}}} = {totals['eta_capture_overall']:.6f}$), "
+        f"(`{totals['failures_count']}` failure(s), `{totals.get('total_notches_applied', 0)}` "
+        f"FFT spur notch(es), max suppression `{totals.get('max_spur_suppression_db', 0.0):.2f} dB`, "
+        f"overall duty cycle $\\eta_{{\\text{{capture}}}} = {totals['eta_capture_overall']:.6f}$), "
         f"and decoded `{totals['lte_mib_decoded']}` LTE MIB(s) and "
         f"`{totals['nr_mib_decoded']}` 5G NR MIB(s) "
         f"(`{totals['no_decode_bursts']}` burst(s) with no cellular decode). "
@@ -2844,73 +3474,104 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     )
     lines.append("")
     if caps["candidates"]:
-        lines.append("| Rank | Freq (MHz) | Bursts OK/Req | Failed | Total Capture (us) | Total Gap (us) | Median Gap (us) | $\\eta_{\\text{capture}}$ | Verdict |")
-        lines.append("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+        lines.append("| Cycle | Rank | Freq (MHz) | Bursts OK/Req (Init+Esc) | Failed | Total Capture (us) | Total Gap (us) | Median Gap (us) | $\\eta_{\\text{capture}}$ | Verdict |")
+        lines.append("| ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |")
         for ca in caps["candidates"]:
+            init_r = int(ca.get("initial_bursts_requested", ca["bursts_requested"]))
+            esc_r = int(ca.get("escalated_bursts_requested", 0))
             lines.append(
-                f"| `{ca['candidate_rank']}` | `{ca['freq_mhz']}` | "
-                f"`{ca['bursts_captured']}/{ca['bursts_requested']}` | `{ca['bursts_failed']}` | "
+                f"| `{ca.get('cycle_index', 1)}` | `{ca['candidate_rank']}` | `{ca['freq_mhz']}` | "
+                f"`{ca['bursts_captured']}/{ca['bursts_requested']}` (`{init_r}+{esc_r}`) | `{ca['bursts_failed']}` | "
                 f"`{ca['total_capture_us']:,}` | `{ca['total_gap_us']:,}` | "
                 f"`{ca['median_gap_us']:.1f}` | `{ca['eta_capture']:.6f}` | `{ca['verdict']}` |"
             )
         lines.append("")
 
-    # Section 5: Per-Burst Signal Quality & LTE/NR Broadcast Decoding
-    lines.append("## 5. Per-Burst Signal Quality & LTE/NR Broadcast Decoding")
+    # Section 5: Per-Burst Signal Quality & WP3 Hardened LTE/NR Broadcast Decoding
+    lines.append("## 5. Per-Burst Signal Quality & WP3 Hardened LTE/NR Broadcast Decoding")
+    lines.append("")
+    lines.append(
+        "Measured apparent CFO combines receiver crystal offset, nominal carrier center error, and Doppler "
+        "($\\Delta f_{\\text{apparent}} = \\Delta f_{\\text{XTAL}} + \\Delta f_{\\text{center}} + \\Delta f_{\\text{Doppler}}$). "
+        "`apparent_ppm = apparent_cfo_hz / f_c_mhz` is reported separately from attributed receiver XTAL ppm."
+    )
     lines.append("")
     if caps["candidates"]:
-        lines.append("### Cross-Burst Aggregated Cellular Decode Statistics")
+        lines.append("### Multi-Burst Consensus, TX Ports, Spur Notching & Physical CFO Attribution")
         lines.append("")
-        lines.append("| Freq (MHz) | LTE PCI/MIB | LTE Dominant PCI | LTE CFO Mean (Hz / ppm) | NR PCI/MIB | NR Dominant PCI | NR CFO Mean (Hz / ppm) | No-Decode Bursts |")
-        lines.append("| ---: | ---: | ---: | --- | ---: | ---: | --- | ---: |")
+        lines.append("| Freq (MHz) | Notches / Max Supp (dB) | LTE PCI/MIB | LTE TX Ports | LTE Consensus & Apparent CFO | NR PCI/MIB | NR Consensus & Apparent CFO | CFO Attribution |")
+        lines.append("| ---: | --- | ---: | ---: | --- | ---: | --- | --- |")
         for ca in caps["candidates"]:
             lte = ca["lte"]
             nr = ca["nr"]
-            lte_cfo = (
-                "n/a"
-                if lte["cfo_hz_mean"] is None
-                else f"`{lte['cfo_hz_mean']:+.1f} Hz` (`{lte['cfo_ppm_mean']:+.2f} ppm`)"
-            )
-            nr_cfo = (
-                "n/a"
-                if nr["cfo_hz_mean"] is None
-                else f"`{nr['cfo_hz_mean']:+.1f} Hz` (`{nr['cfo_ppm_mean']:+.2f} ppm`)"
-            )
-            no_dec = sum(
-                1
-                for b in caps["bursts"]
-                if b["freq_mhz"] == ca["freq_mhz"] and b["verdict"] == "no_decode"
-            )
+            l_cons = lte.get("consensus") or {}
+            n_cons = nr.get("consensus") or {}
+            l_attr = l_cons.get("cfo_attribution") or lte.get("cfo_attribution") or {}
+            n_attr = n_cons.get("cfo_attribution") or nr.get("cfo_attribution") or {}
+
+            if l_cons.get("apparent_cfo_hz") is not None:
+                lte_s = (
+                    f"PCI `{l_cons.get('consensus_pci') or lte['dominant_pci']}` "
+                    f"(lock=`{l_cons.get('consensus_locked')}`, votes=`{l_cons.get('pci_votes', 0)}`), "
+                    f"`{l_cons['apparent_cfo_hz']:+.1f} Hz` (`{l_cons['apparent_ppm']:+.2f}` apparent ppm)"
+                )
+            else:
+                lte_s = "none"
+
+            if n_cons.get("apparent_cfo_hz") is not None:
+                nr_s = (
+                    f"PCI `{n_cons.get('consensus_pci') or nr['dominant_pci']}` "
+                    f"(lock=`{n_cons.get('consensus_locked')}`, votes=`{n_cons.get('pci_votes', 0)}`), "
+                    f"`{n_cons['apparent_cfo_hz']:+.1f} Hz` (`{n_cons['apparent_ppm']:+.2f}` apparent ppm)"
+                )
+            else:
+                nr_s = "none"
+
+            active_attr = l_attr if l_cons.get("apparent_cfo_hz") is not None else n_attr
+            if active_attr and active_attr.get("apparent_cfo_hz") is not None:
+                attr_s = (
+                    f"`{active_attr.get('attribution_status')}` "
+                    f"(motion=`{active_attr.get('target_motion')}`, "
+                    f"xtal_valid=`{active_attr.get('xtal_ppm_valid')}`)"
+                )
+            else:
+                attr_s = "n/a"
+
+            tx_ports_s = "n/a" if ca.get("tx_ports") is None else f"`{ca['tx_ports']}-TX`"
+            notch_s = f"`{ca.get('total_notches_applied', 0)}` / `{ca.get('max_spur_suppression_db', 0.0):.1f} dB`"
             lines.append(
-                f"| `{ca['freq_mhz']}` | `{lte['pci_detected_count']}/{lte['mib_decoded_count']}` | "
-                f"`{lte['dominant_pci']}` | {lte_cfo} | "
-                f"`{nr['pci_detected_count']}/{nr['mib_decoded_count']}` | "
-                f"`{nr['dominant_pci']}` | {nr_cfo} | `{no_dec}` |"
+                f"| `{ca['freq_mhz']}` | {notch_s} | `{lte['pci_detected_count']}/{lte['mib_decoded_count']}` | "
+                f"{tx_ports_s} | {lte_s} | `{nr['pci_detected_count']}/{nr['mib_decoded_count']}` | "
+                f"{nr_s} | {attr_s} |"
             )
         lines.append("")
 
     if caps["bursts"]:
         lines.append("### Per-Burst Decode & Quality Table")
         lines.append("")
-        lines.append("| Seq | Freq (MHz) | Capture / Gap (us) | $\\eta_{\\text{capture}}$ | DC (LSB) | Clip (%) | LTE PCI / MIB / SFN / CFO | NR PCI / MIB / SFN / CFO | Verdict |")
-        lines.append("| ---: | ---: | --- | ---: | ---: | ---: | --- | --- | --- |")
+        lines.append("| Seq | Freq (MHz) | Capture / Gap (us) | $\\eta_{\\text{capture}}$ | DC (LSB) | Notches / Supp | LTE PCI / MIB / Ports / SFN / Apparent CFO | NR PCI / MIB / SFN / Apparent CFO | Verdict |")
+        lines.append("| ---: | ---: | --- | ---: | ---: | --- | --- | --- | --- |")
         for b in caps["bursts"]:
             lm = b["lte"].get("mib") or {}
             nm = b["nr"].get("mib") or {}
             lte_s = (
-                f"PCI `{b['lte']['pci']}` MIB=`{b['lte']['mib_decoded']}` SFN=`{lm.get('sfn')}` `{b['lte']['cfo_hz']:+.0f} Hz`"
+                f"PCI `{b['lte']['pci']}` MIB=`{b['lte']['mib_decoded']}` "
+                f"ports=`{b['lte'].get('tx_ports')}` SFN=`{lm.get('sfn')}` "
+                f"`{b['lte']['cfo_hz']:+.0f} Hz`"
                 if b["lte"]["detected"]
                 else f"none (PAPR `{b['lte'].get('pss_papr_db', 0.0):.1f} dB`)"
             )
             nr_s = (
-                f"PCI `{b['nr']['pci']}` MIB=`{b['nr']['mib_decoded']}` SFN=`{nm.get('sfn')}` `{b['nr']['cfo_hz']:+.0f} Hz`"
+                f"PCI `{b['nr']['pci']}` MIB=`{b['nr']['mib_decoded']}` "
+                f"SFN=`{nm.get('sfn')}` `{b['nr']['cfo_hz']:+.0f} Hz`"
                 if b["nr"]["detected"]
                 else f"none (PAPR `{b['nr'].get('pss_papr_db', 0.0):.1f} dB`)"
             )
+            notch_b = f"`{b.get('notches_applied', 0)}` / `{b.get('spur_suppression_db', 0.0):.1f} dB`"
             lines.append(
                 f"| `{b['seq']}` | `{b['freq_mhz']}` | `{b['capture_us']:,} / {b['gap_us']:,}` | "
                 f"`{b['eta_capture']:.6f}` | `{b['iq_explorer']['dc_offset_mag']:.2f}` | "
-                f"`{b['noise_spur_clipping']['clipping_pct']:.4f}` | {lte_s} | {nr_s} | `{b['verdict']}` |"
+                f"{notch_b} | {lte_s} | {nr_s} | `{b['verdict']}` |"
             )
         lines.append("")
 
@@ -2938,7 +3599,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
 
 
 # =====================================================================
-# End-to-end 7-step orchestrator
+# End-to-end 7-step orchestrator (with adaptive escalation & live checkpoints)
 # =====================================================================
 
 
@@ -2955,12 +3616,25 @@ def _make_bundle_dir(cfg: ObservatoryConfig, band_name: str, started_utc: dt.dat
     return bundle
 
 
+def _sleep_interruptible(seconds: float) -> None:
+    """Sleep for ``seconds`` in short increments so ``KeyboardInterrupt`` fires promptly."""
+    if seconds <= 0.0:
+        return
+    deadline = time.monotonic() + float(seconds)
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            break
+        time.sleep(min(0.1, rem))
+
+
 def run_observatory_pipeline(
     cfg: ObservatoryConfig,
     *,
     live_ser: Any = None,
+    checkpoint_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Execute the complete 7-step Automated Radio Observatory acquisition pipeline."""
+    """Execute the Automated Radio Observatory acquisition pipeline (single or multi-cycle)."""
     band_plan = validate_config(cfg)
     started_dt = dt.datetime.now(dt.timezone.utc)
     started_utc = started_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2983,7 +3657,6 @@ def run_observatory_pipeline(
     capability_check: dict[str, Any] = {}
     final_device: dict[str, Any] = {}
     sweep_points: list[dict[str, Any]] = []
-    sweep_captures_for_pano: list[dict[str, Any]] = []
     candidate_selection: dict[str, Any] = {
         "noise_floor_db": 0.0,
         "selected": [],
@@ -2993,6 +3666,10 @@ def run_observatory_pipeline(
     }
     captured_burst_analyses: list[dict[str, Any]] = []
     candidate_summaries: list[dict[str, Any]] = []
+    cycle_records: list[dict[str, Any]] = []
+    cycles_completed = 0
+    current_cycle = 0
+    checkpoint_seq = 0
     panorama: dict[str, Any] = {
         "schema": "fg-sdr-panorama-v1",
         "center_freqs_hz": [],
@@ -3009,6 +3686,154 @@ def run_observatory_pipeline(
     }
     interrupted = False
 
+    artifacts = {
+        "run_config": "run_config.json",
+        "device_state": "device_state.json",
+        "failures": "failures.json",
+        "live_status": "live_status.json",
+        "summary_json": "observatory_summary.json",
+        "report_md": "observatory_report.md",
+        "spectrum_sweep_csv": "spectrum_sweep.csv",
+        "waterfall_timeline_csv": "waterfall_timeline.csv",
+        "decode_summary_csv": "decode_summary.csv",
+    }
+
+    def _compute_totals() -> dict[str, Any]:
+        total_cap_us = sum(int(b["capture_us"]) for b in captured_burst_analyses)
+        total_gap_us = sum(int(b["gap_us"]) for b in captured_burst_analyses)
+        eta_overall = compute_eta_capture(total_cap_us, total_gap_us)
+        lte_pci_cnt = sum(1 for b in captured_burst_analyses if b["lte"]["detected"])
+        lte_mib_cnt = sum(1 for b in captured_burst_analyses if b["lte"]["mib_decoded"])
+        nr_pci_cnt = sum(1 for b in captured_burst_analyses if b["nr"]["detected"])
+        nr_mib_cnt = sum(1 for b in captured_burst_analyses if b["nr"]["mib_decoded"])
+        no_dec_cnt = sum(1 for b in captured_burst_analyses if b["verdict"] == "no_decode")
+        total_notches = sum(int(b.get("notches_applied", 0)) for b in captured_burst_analyses)
+        max_supp = max(
+            (float(b.get("spur_suppression_db", 0.0)) for b in captured_burst_analyses),
+            default=0.0,
+        )
+        esc_cnt = sum(1 for c in candidate_summaries if c.get("escalation_triggered"))
+        return {
+            "bursts_captured": len(captured_burst_analyses),
+            "failures_count": len(failures),
+            "total_capture_us": total_cap_us,
+            "total_gap_us": total_gap_us,
+            "eta_capture_overall": eta_overall,
+            "lte_pci_detected": lte_pci_cnt,
+            "lte_mib_decoded": lte_mib_cnt,
+            "nr_pci_detected": nr_pci_cnt,
+            "nr_mib_decoded": nr_mib_cnt,
+            "no_decode_bursts": no_dec_cnt,
+            "total_notches_applied": total_notches,
+            "max_spur_suppression_db": round(max_supp, 2),
+            "candidates_escalated": esc_cnt,
+            "cycles_completed": cycles_completed,
+        }
+
+    def _build_summary_doc(*, finished_utc_val: str | None, active_dev: dict[str, Any]) -> dict[str, Any]:
+        pano_compact = {
+            "start_freq_mhz": round(float(panorama["start_freq_hz"]) / 1e6, 4),
+            "stop_freq_mhz": round(float(panorama["stop_freq_hz"]) / 1e6, 4),
+            "span_mhz": round(float(panorama["span_hz"]) / 1e6, 4),
+            "bin_hz": float(panorama["bin_hz"]),
+            "bin_count": len(panorama["freqs_hz"]),
+            "gaps_mhz": [
+                [round(a / 1e6, 4), round(b / 1e6, 4)] for a, b in panorama.get("gaps_hz", [])
+            ],
+        }
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id,
+            "source": cfg.source,
+            "started_at_utc": started_utc,
+            "finished_at_utc": finished_utc_val,
+            "interrupted": interrupted,
+            "cycles_target": int(cfg.cycles),
+            "cycles_completed": int(cycles_completed),
+            "interval_s": float(cfg.interval_s),
+            "cycles": list(cycle_records),
+            "band_plan": band_plan,
+            "capability_check": capability_check,
+            "initial_device_state": initial_device,
+            "final_device_state": active_dev,
+            "sweep": {
+                "points_requested": len(band_plan.get("sweep_centers_mhz", [])),
+                "points_captured": len(sweep_points),
+                "points": sweep_points,
+                "panorama": pano_compact,
+            },
+            "candidate_selection": candidate_selection,
+            "captures": {
+                "candidates": candidate_summaries,
+                "bursts": captured_burst_analyses,
+            },
+            "totals": _compute_totals(),
+            "failures": failures,
+            "artifacts": artifacts,
+        }
+
+    def _write_live_checkpoint(
+        *,
+        status: str,
+        phase: str,
+        last_event: str,
+        current_candidate_freq_mhz: int | None = None,
+        write_summary: bool = True,
+        finished_utc_val: str | None = None,
+        active_dev: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        nonlocal checkpoint_seq
+        checkpoint_seq += 1
+        now_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        dev_ref = active_dev if active_dev is not None else (final_device or initial_device)
+        totals_now = _compute_totals()
+        live_doc: dict[str, Any] = {
+            "schema_version": LIVE_STATUS_SCHEMA_VERSION,
+            "observatory_schema": SCHEMA_VERSION,
+            "run_id": run_id,
+            "bundle_name": bundle_dir.name,
+            "source": cfg.source,
+            "band": band_plan["band"],
+            "band_label": band_plan["label"],
+            "status": status,
+            "phase": phase,
+            "last_event": last_event,
+            "started_at_utc": started_utc,
+            "updated_at_utc": now_utc,
+            "finished_at_utc": finished_utc_val,
+            "interrupted": interrupted,
+            "cycle_current": current_cycle,
+            "cycles_target": int(cfg.cycles),
+            "cycles_completed": int(cycles_completed),
+            "continuous": cfg.cycles == 0,
+            "interval_s": float(cfg.interval_s),
+            "checkpoint_seq": checkpoint_seq,
+            "current_candidate_freq_mhz": current_candidate_freq_mhz,
+            "sweep": {
+                "points_requested": len(band_plan.get("sweep_centers_mhz", [])),
+                "points_captured": len(sweep_points),
+                "selected_candidates_mhz": [
+                    int(c["tune_freq_mhz"]) for c in candidate_selection.get("selected", [])
+                ],
+                "filtered_spurs_count": len(candidate_selection.get("filtered_spurs", [])),
+            },
+            "totals": totals_now,
+            "device_state": {
+                "rf_owner": dev_ref.get("rf_owner"),
+                "armed": dev_ref.get("armed"),
+                "baud": dev_ref.get("baud"),
+                "heap_int_min": dev_ref.get("heap_int_min"),
+            },
+            "summary_file": "observatory_summary.json",
+        }
+        if write_summary:
+            summary_snap = _build_summary_doc(finished_utc_val=finished_utc_val, active_dev=dev_ref)
+            _atomic_write_json(bundle_dir / "observatory_summary.json", summary_snap)
+        _atomic_write_json(bundle_dir / "live_status.json", live_doc)
+        if checkpoint_callback is not None:
+            checkpoint_callback(dict(live_doc))
+        return live_doc
+
     try:
         # Step 1: Device & capability check.
         initial_device = backend.probe_device()
@@ -3018,7 +3843,15 @@ def run_observatory_pipeline(
                 "Step 1 capability check failed: " + "; ".join(capability_check["errors"])
             )
 
-        # Step 2: Wideband band spectrum sweep.
+        _write_live_checkpoint(
+            status="running",
+            phase="initializing",
+            last_event="capability_check_passed",
+            write_summary=True,
+            active_dev=initial_device,
+        )
+
+        # Resolve sweep centers once before entering cycle loop.
         if isinstance(backend, ReplayObservatoryBackend):
             sweep_centers = backend.available_sweep_freqs()
             if band_plan["start_mhz"] is not None and band_plan["stop_mhz"] is not None:
@@ -3031,194 +3864,343 @@ def run_observatory_pipeline(
         else:
             sweep_centers = list(band_plan["sweep_centers_mhz"])
 
-        for sw_idx, f_mhz in enumerate(sweep_centers):
-            ok_sw, sw_fails = backend.capture_batch(
-                freq_mhz=f_mhz,
-                samples=cfg.sweep_samples,
-                rate_msps=cfg.rate_msps,
-                gain=cfg.gain,
-                bursts=1,
-                stage="sweep",
-            )
-            failures.extend(sw_fails)
-            if not ok_sw:
-                continue
+        # Multi-cycle observation loop (cycles=1 runs once; cycles=0 runs until KeyboardInterrupt).
+        while cfg.cycles == 0 or current_cycle < cfg.cycles:
+            current_cycle += 1
+            cyc_started_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            cyc_bursts_start = len(captured_burst_analyses)
+            cyc_fails_start = len(failures)
+            cycle_prefix = "" if current_cycle == 1 else f"c{current_cycle:03d}_"
 
-            # In replay mode a frequency can have multiple isolated bursts; average their
-            # PSDs per burst without ever concatenating time-domain samples!
-            first_b = ok_sw[0]
-            fs_hz = float(first_b["rate_msps"]) * 1e6
-            fc_hz = float(f_mhz) * 1e6
-            per_burst_psds: list[list[float]] = []
-            freqs_axis: list[float] = []
-            for sb in ok_sw:
-                eff_fft = min(cfg.fft_size, 1 << (max(64, len(sb["complex_samples"])).bit_length() - 1))
-                sp = sdr.compute_spectrum(
-                    sb["complex_samples"],
+            # Step 2: Wideband band spectrum sweep.
+            cycle_sweep_points: list[dict[str, Any]] = []
+            cycle_sweep_captures_for_pano: list[dict[str, Any]] = []
+            for sw_idx, f_mhz in enumerate(sweep_centers):
+                ok_sw, sw_fails = backend.capture_batch(
+                    freq_mhz=f_mhz,
+                    samples=cfg.sweep_samples,
+                    rate_msps=cfg.rate_msps,
+                    gain=cfg.gain,
+                    bursts=1,
+                    stage="sweep",
+                )
+                failures.extend(sw_fails)
+                if not ok_sw:
+                    continue
+
+                first_b = ok_sw[0]
+                fs_hz = float(first_b["rate_msps"]) * 1e6
+                fc_hz = float(f_mhz) * 1e6
+                per_burst_psds: list[list[float]] = []
+                freqs_axis: list[float] = []
+                for sb in ok_sw:
+                    eff_fft = min(cfg.fft_size, 1 << (max(64, len(sb["complex_samples"])).bit_length() - 1))
+                    sp = sdr.compute_spectrum(
+                        sb["complex_samples"],
+                        fs_hz,
+                        fft_size=eff_fft,
+                        window="hann",
+                        center_freq_hz=fc_hz,
+                        remove_dc=True,
+                        use_numpy=cfg.mock_use_numpy,
+                    )
+                    freqs_axis = sp["freqs_hz"]
+                    per_burst_psds.append(sp["psd_linear"])
+
+                avg_psd_lin = [
+                    sum(row[k] for row in per_burst_psds) / len(per_burst_psds)
+                    for k in range(len(freqs_axis))
+                ]
+                avg_psd_db = [10.0 * math.log10(max(v, 1e-18)) for v in avg_psd_lin]
+                peak_bin = max(range(len(avg_psd_lin)), key=lambda k: avg_psd_lin[k])
+                floor_db = float(statistics.median(avg_psd_db))
+                nsc = sdr.analyze_noise_spur_clipping(
+                    first_b["complex_samples"],
                     fs_hz,
-                    fft_size=eff_fft,
-                    window="hann",
+                    full_scale=127.0,
+                    fft_size=min(cfg.fft_size, 1 << (max(64, len(first_b["complex_samples"])).bit_length() - 1)),
                     center_freq_hz=fc_hz,
-                    remove_dc=True,
                     use_numpy=cfg.mock_use_numpy,
                 )
-                freqs_axis = sp["freqs_hz"]
-                per_burst_psds.append(sp["psd_linear"])
 
-            avg_psd_lin = [
-                sum(row[k] for row in per_burst_psds) / len(per_burst_psds)
-                for k in range(len(freqs_axis))
-            ]
-            avg_psd_db = [10.0 * math.log10(max(v, 1e-18)) for v in avg_psd_lin]
-            peak_bin = max(range(len(avg_psd_lin)), key=lambda k: avg_psd_lin[k])
-            floor_db = float(statistics.median(avg_psd_db))
-            nsc = sdr.analyze_noise_spur_clipping(
-                first_b["complex_samples"],
-                fs_hz,
-                full_scale=127.0,
-                fft_size=min(cfg.fft_size, 1 << (max(64, len(first_b["complex_samples"])).bit_length() - 1)),
-                center_freq_hz=fc_hz,
-                use_numpy=cfg.mock_use_numpy,
-            )
-
-            iq_rel, meta_rel = _persist_single_burst(
-                first_b,
-                bundle_dir=bundle_dir,
-                subdir="sweep",
-                stem=f"sweep_{sw_idx:03d}_{f_mhz}mhz_seq{int(first_b['seq']):04d}",
-                source=cfg.source,
-                write_npz=cfg.write_npz,
-            )
-            sweep_captures_for_pano.append(
-                {
-                    "center_freq_hz": fc_hz,
-                    "sample_rate_hz": fs_hz,
-                    "freqs_hz": freqs_axis,
-                    "psd_linear": avg_psd_lin,
-                }
-            )
-            sweep_points.append(
-                {
-                    "sweep_index": sw_idx,
-                    "freq_mhz": int(f_mhz),
-                    "rate_msps": int(first_b["rate_msps"]),
-                    "samples": int(first_b["samples"]),
-                    "seq": int(first_b["seq"]),
-                    "ts_us": int(first_b["ts_us"]),
-                    "capture_us": int(first_b["capture_us"]),
-                    "gap_us": int(first_b["gap_us"]),
-                    "eta_capture": float(first_b["eta_capture"]),
-                    "crc32": str(first_b["crc32"]),
-                    "pll_in_window": bool(first_b["pll_in_window"]),
-                    "peak_freq_hz": round(freqs_axis[peak_bin], 1),
-                    "peak_db": round(avg_psd_db[peak_bin], 3),
-                    "noise_floor_db": round(floor_db, 3),
-                    "snr_db": round(avg_psd_db[peak_bin] - floor_db, 3),
-                    "dc_offset_mag": round(nsc["dc_offset_mag"], 4),
-                    "clipping_pct": round(nsc["clipping_pct"], 5),
-                    "iq_file": iq_rel,
-                    "meta_file": meta_rel,
-                }
-            )
-
-        if sweep_captures_for_pano:
-            # Level per-sweep AGC noise floors to the common median floor before stitching
-            # so automatic gain reductions on occupied channels do not create stitching cliffs.
-            local_floors = [
-                max(float(statistics.median(c["psd_linear"])), 1e-18)
-                for c in sweep_captures_for_pano
-            ]
-            ref_floor = float(statistics.median(local_floors))
-            leveled_captures = []
-            for cap_item, loc_floor in zip(sweep_captures_for_pano, local_floors):
-                gain_norm = ref_floor / loc_floor
-                leveled_captures.append(
-                    {
-                        "center_freq_hz": cap_item["center_freq_hz"],
-                        "sample_rate_hz": cap_item["sample_rate_hz"],
-                        "freqs_hz": cap_item["freqs_hz"],
-                        "psd_linear": [v * gain_norm for v in cap_item["psd_linear"]],
-                    }
-                )
-            panorama = sdr.stitch_panorama(
-                leveled_captures,
-                usable_bw_fraction=cfg.usable_bw_fraction,
-                fft_size=cfg.fft_size,
-                use_numpy=cfg.mock_use_numpy,
-            )
-        else:
-            panorama = {
-                "schema": "fg-sdr-panorama-v1",
-                "center_freqs_hz": [],
-                "usable_bw_fraction": cfg.usable_bw_fraction,
-                "bin_hz": (cfg.rate_msps * 1e6) / cfg.fft_size,
-                "start_freq_hz": 0.0,
-                "stop_freq_hz": 0.0,
-                "span_hz": 0.0,
-                "freqs_hz": [],
-                "psd_linear": [],
-                "psd_db": [],
-                "coverage_counts": [],
-                "gaps_hz": [],
-            }
-
-        # Step 3: Candidate carrier selection & spur filtering.
-        replay_avail = (
-            backend.available_capture_freqs()
-            if isinstance(backend, ReplayObservatoryBackend)
-            else None
-        )
-        candidate_selection = select_candidates_from_sweep(
-            panorama,
-            sweep_points,
-            cfg,
-            replay_capture_freqs=replay_avail,
-        )
-
-        # Step 4 & Step 5: Batched IQ capture + per-burst signal quality & LTE/NR decoding.
-        for cand in candidate_selection["selected"]:
-            f_mhz = int(cand["tune_freq_mhz"])
-            rank = int(cand["rank"])
-            ok_bursts, cap_fails = backend.capture_batch(
-                freq_mhz=f_mhz,
-                samples=cfg.capture_samples,
-                rate_msps=cfg.rate_msps,
-                gain=cfg.gain,
-                bursts=cfg.bursts_per_candidate,
-                stage="capture",
-            )
-            failures.extend(cap_fails)
-
-            cand_analyses: list[dict[str, Any]] = []
-            for b_idx, burst in enumerate(ok_bursts):
-                burst["burst_index"] = b_idx
                 iq_rel, meta_rel = _persist_single_burst(
-                    burst,
+                    first_b,
                     bundle_dir=bundle_dir,
-                    subdir="captures",
-                    stem=f"cand_{rank:02d}_{f_mhz}mhz_b{b_idx:02d}_seq{int(burst['seq']):04d}",
+                    subdir="sweep",
+                    stem=f"{cycle_prefix}sweep_{sw_idx:03d}_{f_mhz}mhz_seq{int(first_b['seq']):04d}",
                     source=cfg.source,
                     write_npz=cfg.write_npz,
                 )
-                burst["iq_file"] = iq_rel
-                burst["meta_file"] = meta_rel
+                cycle_sweep_captures_for_pano.append(
+                    {
+                        "center_freq_hz": fc_hz,
+                        "sample_rate_hz": fs_hz,
+                        "freqs_hz": freqs_axis,
+                        "psd_linear": avg_psd_lin,
+                    }
+                )
+                cycle_sweep_points.append(
+                    {
+                        "cycle_index": current_cycle,
+                        "sweep_index": sw_idx,
+                        "freq_mhz": int(f_mhz),
+                        "rate_msps": int(first_b["rate_msps"]),
+                        "samples": int(first_b["samples"]),
+                        "seq": int(first_b["seq"]),
+                        "ts_us": int(first_b["ts_us"]),
+                        "capture_us": int(first_b["capture_us"]),
+                        "gap_us": int(first_b["gap_us"]),
+                        "eta_capture": float(first_b["eta_capture"]),
+                        "crc32": str(first_b["crc32"]),
+                        "pll_in_window": bool(first_b["pll_in_window"]),
+                        "peak_freq_hz": round(freqs_axis[peak_bin], 1),
+                        "peak_db": round(avg_psd_db[peak_bin], 3),
+                        "noise_floor_db": round(floor_db, 3),
+                        "snr_db": round(avg_psd_db[peak_bin] - floor_db, 3),
+                        "dc_offset_mag": round(nsc["dc_offset_mag"], 4),
+                        "clipping_pct": round(nsc["clipping_pct"], 5),
+                        "iq_file": iq_rel,
+                        "meta_file": meta_rel,
+                    }
+                )
 
-                analysis = analyze_single_burst(burst, cfg, candidate_rank=rank)
-                cand_analyses.append(analysis)
-                captured_burst_analyses.append(analysis)
+            sweep_points = cycle_sweep_points
+            if cycle_sweep_captures_for_pano:
+                local_floors = [
+                    max(float(statistics.median(c["psd_linear"])), 1e-18)
+                    for c in cycle_sweep_captures_for_pano
+                ]
+                ref_floor = float(statistics.median(local_floors))
+                leveled_captures = []
+                for cap_item, loc_floor in zip(cycle_sweep_captures_for_pano, local_floors):
+                    gain_norm = ref_floor / loc_floor
+                    leveled_captures.append(
+                        {
+                            "center_freq_hz": cap_item["center_freq_hz"],
+                            "sample_rate_hz": cap_item["sample_rate_hz"],
+                            "freqs_hz": cap_item["freqs_hz"],
+                            "psd_linear": [v * gain_norm for v in cap_item["psd_linear"]],
+                        }
+                    )
+                panorama = sdr.stitch_panorama(
+                    leveled_captures,
+                    usable_bw_fraction=cfg.usable_bw_fraction,
+                    fft_size=cfg.fft_size,
+                    use_numpy=cfg.mock_use_numpy,
+                )
+            else:
+                panorama = {
+                    "schema": "fg-sdr-panorama-v1",
+                    "center_freqs_hz": [],
+                    "usable_bw_fraction": cfg.usable_bw_fraction,
+                    "bin_hz": (cfg.rate_msps * 1e6) / cfg.fft_size,
+                    "start_freq_hz": 0.0,
+                    "stop_freq_hz": 0.0,
+                    "span_hz": 0.0,
+                    "freqs_hz": [],
+                    "psd_linear": [],
+                    "psd_db": [],
+                    "coverage_counts": [],
+                    "gaps_hz": [],
+                }
 
-            req_count = (
-                len(ok_bursts) + len(cap_fails)
+            # Step 3: Candidate carrier selection & spur filtering.
+            replay_avail = (
+                backend.available_capture_freqs()
                 if isinstance(backend, ReplayObservatoryBackend)
-                else cfg.bursts_per_candidate
+                else None
             )
-            cand_summary = aggregate_candidate_statistics(
-                cand,
-                cand_analyses,
-                bursts_requested=req_count,
-                burst_failures=len(cap_fails),
+            candidate_selection = select_candidates_from_sweep(
+                panorama,
+                sweep_points,
+                cfg,
+                replay_capture_freqs=replay_avail,
             )
-            candidate_summaries.append(cand_summary)
+
+            # Atomic live checkpoint immediately after sweep + candidate selection.
+            _write_spectrum_sweep_csv(bundle_dir / "spectrum_sweep.csv", panorama, sweep_points)
+            _write_live_checkpoint(
+                status="running",
+                phase="sweep_complete",
+                last_event=f"cycle_{current_cycle}_sweep_complete",
+                write_summary=True,
+                active_dev=initial_device,
+            )
+
+            # Step 4 & Step 5: Batched IQ capture (with adaptive escalation) + WP3 decoding.
+            is_replay = isinstance(backend, ReplayObservatoryBackend)
+            for cand in candidate_selection["selected"]:
+                f_mhz = int(cand["tune_freq_mhz"])
+                rank = int(cand["rank"])
+
+                ok_init, init_fails = backend.capture_batch(
+                    freq_mhz=f_mhz,
+                    samples=cfg.capture_samples,
+                    rate_msps=cfg.rate_msps,
+                    gain=cfg.gain,
+                    bursts=cfg.bursts_per_candidate,
+                    stage="capture",
+                    burst_index_offset=0,
+                )
+                failures.extend(init_fails)
+
+                initial_analyses: list[dict[str, Any]] = []
+                for b_idx, burst in enumerate(ok_init):
+                    burst["burst_index"] = b_idx
+                    iq_rel, meta_rel = _persist_single_burst(
+                        burst,
+                        bundle_dir=bundle_dir,
+                        subdir="captures",
+                        stem=f"{cycle_prefix}cand_{rank:02d}_{f_mhz}mhz_b{b_idx:02d}_seq{int(burst['seq']):04d}",
+                        source=cfg.source,
+                        write_npz=cfg.write_npz,
+                    )
+                    burst["iq_file"] = iq_rel
+                    burst["meta_file"] = meta_rel
+                    analysis = analyze_single_burst(
+                        burst, cfg, candidate_rank=rank, cycle_index=current_cycle
+                    )
+                    initial_analyses.append(analysis)
+                    captured_burst_analyses.append(analysis)
+
+                # Adaptive burst escalation on candidate signal hit.
+                initial_req = (
+                    len(ok_init) + len(init_fails)
+                    if is_replay
+                    else cfg.bursts_per_candidate
+                )
+                extra_req = 0
+                extra_fails: list[dict[str, Any]] = []
+                extra_analyses: list[dict[str, Any]] = []
+
+                if is_replay:
+                    esc_triggered = False
+                    esc_reason = "replay_source_fixed_archive"
+                elif cfg.escalate_on == "none":
+                    esc_triggered = False
+                    esc_reason = "escalation_disabled"
+                elif cfg.escalate_bursts <= cfg.bursts_per_candidate:
+                    esc_triggered = False
+                    esc_reason = "target_bursts_already_met"
+                else:
+                    esc_triggered, esc_reason = _evaluate_escalation(
+                        initial_analyses, cand, cfg
+                    )
+                    if esc_triggered:
+                        extra_req = cfg.escalate_bursts - cfg.bursts_per_candidate
+                        ok_extra, extra_fails = backend.capture_batch(
+                            freq_mhz=f_mhz,
+                            samples=cfg.capture_samples,
+                            rate_msps=cfg.rate_msps,
+                            gain=cfg.gain,
+                            bursts=extra_req,
+                            stage="capture",
+                            burst_index_offset=len(ok_init),
+                        )
+                        failures.extend(extra_fails)
+                        for rel_i, burst in enumerate(ok_extra):
+                            b_idx = len(ok_init) + rel_i
+                            burst["burst_index"] = b_idx
+                            iq_rel, meta_rel = _persist_single_burst(
+                                burst,
+                                bundle_dir=bundle_dir,
+                                subdir="captures",
+                                stem=f"{cycle_prefix}cand_{rank:02d}_{f_mhz}mhz_b{b_idx:02d}_seq{int(burst['seq']):04d}",
+                                source=cfg.source,
+                                write_npz=cfg.write_npz,
+                            )
+                            burst["iq_file"] = iq_rel
+                            burst["meta_file"] = meta_rel
+                            analysis = analyze_single_burst(
+                                burst, cfg, candidate_rank=rank, cycle_index=current_cycle
+                            )
+                            extra_analyses.append(analysis)
+                            captured_burst_analyses.append(analysis)
+
+                cand_analyses = initial_analyses + extra_analyses
+                esc_info = {
+                    "policy": cfg.escalate_on,
+                    "target_bursts": int(cfg.escalate_bursts),
+                    "triggered": esc_triggered,
+                    "reason": esc_reason,
+                    "initial_bursts_requested": int(initial_req),
+                    "initial_bursts_captured": len(initial_analyses),
+                    "escalated_bursts_requested": int(extra_req),
+                    "escalated_bursts_captured": len(extra_analyses),
+                    "total_bursts_requested": int(initial_req + extra_req),
+                    "total_bursts_captured": len(cand_analyses),
+                }
+                cand_summary = aggregate_candidate_statistics(
+                    cand,
+                    cand_analyses,
+                    bursts_requested=initial_req + extra_req,
+                    burst_failures=len(init_fails) + len(extra_fails),
+                    cfg=cfg,
+                    escalation=esc_info,
+                    cycle_index=current_cycle,
+                )
+                candidate_summaries.append(cand_summary)
+
+                # Atomic live checkpoint immediately after every candidate batch.
+                _write_waterfall_timeline_csv(
+                    bundle_dir / "waterfall_timeline.csv", captured_burst_analyses
+                )
+                _write_decode_summary_csv(
+                    bundle_dir / "decode_summary.csv", captured_burst_analyses
+                )
+                _atomic_write_json(
+                    bundle_dir / "failures.json",
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "count": len(failures),
+                        "failures": failures,
+                    },
+                )
+                _write_live_checkpoint(
+                    status="running",
+                    phase="candidate_capture",
+                    last_event=f"cycle_{current_cycle}_candidate_{f_mhz}mhz_complete",
+                    current_candidate_freq_mhz=f_mhz,
+                    write_summary=True,
+                    active_dev=initial_device,
+                )
+
+            cycles_completed += 1
+            cyc_bursts = captured_burst_analyses[cyc_bursts_start:]
+            cyc_finished_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            cycle_records.append(
+                {
+                    "cycle_index": current_cycle,
+                    "started_at_utc": cyc_started_utc,
+                    "finished_at_utc": cyc_finished_utc,
+                    "sweep_points_captured": len(sweep_points),
+                    "selected_candidates_mhz": [
+                        int(c["tune_freq_mhz"]) for c in candidate_selection.get("selected", [])
+                    ],
+                    "bursts_captured": len(cyc_bursts),
+                    "lte_mib_decoded": sum(1 for b in cyc_bursts if b["lte"]["mib_decoded"]),
+                    "nr_mib_decoded": sum(1 for b in cyc_bursts if b["nr"]["mib_decoded"]),
+                    "failures_count": len(failures) - cyc_fails_start,
+                }
+            )
+            _write_live_checkpoint(
+                status="running",
+                phase="cycle_complete",
+                last_event=f"cycle_{current_cycle}_complete",
+                write_summary=True,
+                active_dev=initial_device,
+            )
+
+            more_cycles = (cfg.cycles == 0) or (current_cycle < cfg.cycles)
+            if more_cycles and cfg.interval_s > 0.0:
+                _write_live_checkpoint(
+                    status="sleeping",
+                    phase="interval_wait",
+                    last_event=f"waiting_{cfg.interval_s:.2f}s_before_cycle_{current_cycle + 1}",
+                    write_summary=False,
+                    active_dev=initial_device,
+                )
+                _sleep_interruptible(cfg.interval_s)
 
     except KeyboardInterrupt:
         interrupted = True
@@ -3245,78 +4227,9 @@ def run_observatory_pipeline(
             }
 
     finished_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    summary = _build_summary_doc(finished_utc_val=finished_utc, active_dev=final_device)
 
-    # Compute overall duty cycle & totals across all captured bursts.
-    total_cap_us = sum(int(b["capture_us"]) for b in captured_burst_analyses)
-    total_gap_us = sum(int(b["gap_us"]) for b in captured_burst_analyses)
-    eta_overall = compute_eta_capture(total_cap_us, total_gap_us)
-    lte_pci_cnt = sum(1 for b in captured_burst_analyses if b["lte"]["detected"])
-    lte_mib_cnt = sum(1 for b in captured_burst_analyses if b["lte"]["mib_decoded"])
-    nr_pci_cnt = sum(1 for b in captured_burst_analyses if b["nr"]["detected"])
-    nr_mib_cnt = sum(1 for b in captured_burst_analyses if b["nr"]["mib_decoded"])
-    no_dec_cnt = sum(1 for b in captured_burst_analyses if b["verdict"] == "no_decode")
-
-    artifacts = {
-        "run_config": "run_config.json",
-        "device_state": "device_state.json",
-        "failures": "failures.json",
-        "summary_json": "observatory_summary.json",
-        "report_md": "observatory_report.md",
-        "spectrum_sweep_csv": "spectrum_sweep.csv",
-        "waterfall_timeline_csv": "waterfall_timeline.csv",
-        "decode_summary_csv": "decode_summary.csv",
-    }
-
-    pano_compact = {
-        "start_freq_mhz": round(float(panorama["start_freq_hz"]) / 1e6, 4),
-        "stop_freq_mhz": round(float(panorama["stop_freq_hz"]) / 1e6, 4),
-        "span_mhz": round(float(panorama["span_hz"]) / 1e6, 4),
-        "bin_hz": float(panorama["bin_hz"]),
-        "bin_count": len(panorama["freqs_hz"]),
-        "gaps_mhz": [
-            [round(a / 1e6, 4), round(b / 1e6, 4)] for a, b in panorama.get("gaps_hz", [])
-        ],
-    }
-
-    summary: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
-        "run_id": run_id,
-        "source": cfg.source,
-        "started_at_utc": started_utc,
-        "finished_at_utc": finished_utc,
-        "interrupted": interrupted,
-        "band_plan": band_plan,
-        "capability_check": capability_check,
-        "initial_device_state": initial_device,
-        "final_device_state": final_device,
-        "sweep": {
-            "points_requested": len(band_plan.get("sweep_centers_mhz", [])),
-            "points_captured": len(sweep_points),
-            "points": sweep_points,
-            "panorama": pano_compact,
-        },
-        "candidate_selection": candidate_selection,
-        "captures": {
-            "candidates": candidate_summaries,
-            "bursts": captured_burst_analyses,
-        },
-        "totals": {
-            "bursts_captured": len(captured_burst_analyses),
-            "failures_count": len(failures),
-            "total_capture_us": total_cap_us,
-            "total_gap_us": total_gap_us,
-            "eta_capture_overall": eta_overall,
-            "lte_pci_detected": lte_pci_cnt,
-            "lte_mib_decoded": lte_mib_cnt,
-            "nr_pci_detected": nr_pci_cnt,
-            "nr_mib_decoded": nr_mib_cnt,
-            "no_decode_bursts": no_dec_cnt,
-        },
-        "failures": failures,
-        "artifacts": artifacts,
-    }
-
-    # Step 6 & 7: Persist run config, device state, failures, CSVs, JSON summary, and Markdown report.
+    # Step 6 & 7: Atomically persist run config, device state, failures, CSVs, summary, live status, and report.
     run_config_doc = {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
@@ -3325,42 +4238,38 @@ def run_observatory_pipeline(
         "config": cfg.to_serializable_dict(),
         "band_plan": band_plan,
     }
-    (bundle_dir / "run_config.json").write_text(
-        json.dumps(run_config_doc, indent=2) + "\n", encoding="utf-8"
+    _atomic_write_json(bundle_dir / "run_config.json", run_config_doc)
+    _atomic_write_json(
+        bundle_dir / "device_state.json",
+        {
+            "schema_version": SCHEMA_VERSION,
+            "capability_check": capability_check,
+            "initial": initial_device,
+            "final": final_device,
+        },
     )
-    (bundle_dir / "device_state.json").write_text(
-        json.dumps(
-            {
-                "schema_version": SCHEMA_VERSION,
-                "capability_check": capability_check,
-                "initial": initial_device,
-                "final": final_device,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (bundle_dir / "failures.json").write_text(
-        json.dumps(
-            {
-                "schema_version": SCHEMA_VERSION,
-                "count": len(failures),
-                "failures": failures,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    _atomic_write_json(
+        bundle_dir / "failures.json",
+        {
+            "schema_version": SCHEMA_VERSION,
+            "count": len(failures),
+            "failures": failures,
+        },
     )
     _write_spectrum_sweep_csv(bundle_dir / "spectrum_sweep.csv", panorama, sweep_points)
     _write_waterfall_timeline_csv(bundle_dir / "waterfall_timeline.csv", captured_burst_analyses)
     _write_decode_summary_csv(bundle_dir / "decode_summary.csv", captured_burst_analyses)
-    (bundle_dir / "observatory_summary.json").write_text(
-        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-    )
+    _atomic_write_json(bundle_dir / "observatory_summary.json", summary)
     report_md = render_markdown_report(summary)
-    (bundle_dir / "observatory_report.md").write_text(report_md, encoding="utf-8")
+    _atomic_write_text(bundle_dir / "observatory_report.md", report_md)
+    _write_live_checkpoint(
+        status="interrupted" if interrupted else "completed",
+        phase="interrupted" if interrupted else "completed",
+        last_event="run_interrupted" if interrupted else "run_completed",
+        write_summary=False,
+        finished_utc_val=finished_utc,
+        active_dev=final_device,
+    )
 
     # Return summary plus in-memory bundle_dir reference for callers (not persisted into JSON).
     return {

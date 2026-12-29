@@ -20,6 +20,7 @@ for _p in (ROOT / "analysis", ROOT / "tools"):
         sys.path.insert(0, str(_p))
 
 import auto_radio_observatory as cli  # noqa: E402
+import cellular_decoder_stress as cds  # noqa: E402
 import observatory_pipeline as obs  # noqa: E402
 import s3_iq_capture as s3cap  # noqa: E402
 import sdr_signal_analysis as sdr  # noqa: E402
@@ -183,6 +184,7 @@ class TestMockEndToEndObservatory(unittest.TestCase):
                 sweep_samples=4096,
                 capture_samples=16380,
                 bursts_per_candidate=2,
+                escalate_on="none",
                 max_candidates=3,
                 capture_baud=1000000,
                 out_dir=out_dir,
@@ -248,6 +250,7 @@ class TestMockEndToEndObservatory(unittest.TestCase):
                 "run_config.json",
                 "device_state.json",
                 "failures.json",
+                "live_status.json",
                 "observatory_summary.json",
                 "observatory_report.md",
                 "spectrum_sweep.csv",
@@ -316,6 +319,7 @@ class TestMockEndToEndObservatory(unittest.TestCase):
                 sweep_samples=2048,
                 capture_samples=16380,
                 bursts_per_candidate=1,
+                escalate_on="none",
                 max_candidates=2,
                 out_dir=out_dir,
                 exact_out_dir=True,
@@ -565,6 +569,7 @@ class TestFailureResilienceAndLiveProtocol(unittest.TestCase):
                 sweep_samples=2048,
                 capture_samples=16380,
                 bursts_per_candidate=2,
+                escalate_on="none",
                 max_candidates=2,
                 capture_baud=1000000,
                 out_dir=out_dir,
@@ -724,6 +729,549 @@ class TestFailureResilienceAndLiveProtocol(unittest.TestCase):
                 self.assertTrue(any(f["kind"] == "keyboard_interrupt" for f in fail_doc["failures"]))
         finally:
             obs.MockObservatoryBackend = orig_cls  # type: ignore[misc]
+
+
+class TestSprint3HardeningEscalationCfoAndMultiCycle(unittest.TestCase):
+    def test_live_backend_dynamic_timeout_scaling_and_override(self) -> None:
+        # Verify LiveObservatoryBackend passes dynamic timeout for 100 bursts @ 1 Mbaud and 115200 baud.
+        for baud, transport, expected in (
+            (1_000_000, "direct", s3cap.estimate_capture_timeout_s(100, 16380, 1_000_000)),
+            (115_200, "direct", s3cap.estimate_capture_timeout_s(100, 16380, 115_200)),
+            (115_200, "flipper-bridge", s3cap.estimate_capture_timeout_s(100, 16380, 115_200)),
+        ):
+            ser = _FullMockUnifiedSerial()
+            cfg = obs.ObservatoryConfig(
+                source="live",
+                port="MOCK_PORT",
+                transport=transport,
+                capture_baud=baud,
+                deadline_s=None,
+            )
+            backend = obs.LiveObservatoryBackend(cfg, ser=ser)
+            seen_deadlines: list[float | None] = []
+
+            def _fake_capture(**kwargs):
+                seen_deadlines.append(kwargs.get("deadline_s"))
+                return {"payload": b"", "bursts": []}
+
+            backend.client.capture = _fake_capture  # type: ignore[method-assign]
+            try:
+                backend.capture_batch(
+                    freq_mhz=2140,
+                    samples=16380,
+                    rate_msps=16,
+                    gain="auto",
+                    bursts=100,
+                    stage="capture",
+                )
+            finally:
+                backend.finalize()
+
+            self.assertEqual(len(seen_deadlines), 1)
+            self.assertAlmostEqual(float(seen_deadlines[0]), expected, places=6)
+            self.assertAlmostEqual(float(backend.last_deadline_s), expected, places=6)
+            self.assertEqual(ser.baudrate, 115200)
+
+        # Explicit --timeout override passes through verbatim.
+        ser_ovr = _FullMockUnifiedSerial()
+        cfg_ovr = obs.ObservatoryConfig(
+            source="live",
+            port="MOCK_PORT",
+            capture_baud=1_000_000,
+            deadline_s=120.0,
+        )
+        backend_ovr = obs.LiveObservatoryBackend(cfg_ovr, ser=ser_ovr)
+        seen_ovr: list[float | None] = []
+        backend_ovr.client.capture = lambda **kw: (seen_ovr.append(kw.get("deadline_s")) or {"payload": b"", "bursts": []})  # type: ignore[method-assign]
+        try:
+            backend_ovr.capture_batch(
+                freq_mhz=2140, samples=16380, rate_msps=16, gain="auto", bursts=100, stage="capture"
+            )
+        finally:
+            backend_ovr.finalize()
+        self.assertEqual(seen_ovr, [120.0])
+
+        # CLI --dry-run --json reports dynamic timeout for 100 bursts and honors --timeout override.
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(
+                ["--source", "live", "--port", "COM9", "--band", "eu_band1", "--bursts", "100", "--baud", "1000000", "--dry-run", "--json"]
+            )
+        self.assertEqual(rc, 0)
+        dry = json.loads(buf.getvalue())
+        self.assertAlmostEqual(dry["estimated_timeout_s"], round(s3cap.estimate_capture_timeout_s(100, 16380, 1_000_000), 3), places=3)
+
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            rc2 = cli.main(
+                ["--source", "live", "--port", "COM9", "--band", "eu_band1", "--bursts", "100", "--baud", "1000000", "--timeout", "120", "--dry-run", "--json"]
+            )
+        self.assertEqual(rc2, 0)
+        self.assertEqual(json.loads(buf2.getvalue())["estimated_timeout_s"], 120.0)
+
+    def test_wp3_hardened_decoder_2tx_sfbc_eva_dc_spur_end_to_end(self) -> None:
+        # Synthesize 2 isolated bursts of 2-TX SFBC + EVA multipath + 42 LSB DC + +24 dB in-band spur.
+        b0 = cds.synthesize_lte_multiport_burst_16msps(
+            149,
+            num_tx_ports=2,
+            channel_profile="eva",
+            snr_db=12.0,
+            cfo_hz=35_000.0,
+            dl_bw_mhz=10.0,
+            sfn=348,
+            dc_offset_lsb=complex(42.0, -28.0),
+            spurs=((245_000.0, 24.0), (2_000_000.0, 22.0)),
+            quantize_iq8=True,
+            seed=311,
+        )
+        b1 = cds.synthesize_lte_multiport_burst_16msps(
+            149,
+            num_tx_ports=2,
+            channel_profile="eva",
+            snr_db=12.0,
+            cfo_hz=35_020.0,
+            dl_bw_mhz=10.0,
+            sfn=352,
+            dc_offset_lsb=complex(42.0, -28.0),
+            spurs=((245_000.0, 24.0), (2_000_000.0, 22.0)),
+            quantize_iq8=True,
+            seed=311,
+        )
+
+        # Prove un-notched / legacy 1-TX decoder fails on this 2-TX SFBC + EVA + DC + spur burst.
+        legacy_res = sdr.detect_lte_wide_cfo(
+            b0["samples"], sample_rate_hz=16e6, max_cfo_hz=60_000.0, remove_dc=True, decode_mib=True
+        )
+        self.assertFalse(legacy_res["mib_decoded"])
+
+        chunks = [bytes(b0["iq8_bytes"]), bytes(b1["iq8_bytes"])]
+        combined = b"".join(chunks)
+        burst_records = [
+            {
+                "seq": 0,
+                "ts_us": 1_001_024,
+                "freq_mhz": 2140,
+                "rate_msps": 16,
+                "samples": 16380,
+                "bytes": len(chunks[0]),
+                "byte_offset": 0,
+                "gain_mode": "auto",
+                "gain_code": -1,
+                "iq_fmt": "iq8_qneg",
+                "clipped": 0,
+                "pll_in_window": True,
+                "crc32": s3cap.crc32_hex(chunks[0]),
+                "crc_ok": True,
+                "capture_us": 1024,
+                "gap_us": 0,
+                "guard_ok": True,
+                "transport": "uart0",
+            },
+            {
+                "seq": 1,
+                "ts_us": 1_016_048,
+                "freq_mhz": 2140,
+                "rate_msps": 16,
+                "samples": 16380,
+                "bytes": len(chunks[1]),
+                "byte_offset": len(chunks[0]),
+                "gain_mode": "auto",
+                "gain_code": -1,
+                "iq_fmt": "iq8_qneg",
+                "clipped": 0,
+                "pll_in_window": True,
+                "crc32": s3cap.crc32_hex(chunks[1]),
+                "crc_ok": True,
+                "capture_us": 1024,
+                "gap_us": 14000,
+                "guard_ok": True,
+                "transport": "uart0",
+            },
+        ]
+        capture_dict = {
+            "schema_version": s3cap.SCHEMA_VERSION,
+            "captured_at_utc": "2026-12-29T00:00:00Z",
+            "port": "replay_wp3_fixture",
+            "init_baud": 115200,
+            "capture_baud": 1000000,
+            "iq_fmt": "iq8_qneg",
+            "freq_mhz": 2140,
+            "rate_msps": 16,
+            "samples_per_burst": 16380,
+            "bursts_requested": 2,
+            "bursts_captured": 2,
+            "total_samples": 16380 * 2,
+            "total_bytes": len(combined),
+            "overall_crc32": s3cap.crc32_hex(combined),
+            "all_crc_ok": True,
+            "all_guard_ok": True,
+            "bursts": burst_records,
+            "payload": combined,
+        }
+
+        with tempfile.TemporaryDirectory(prefix="fg_obs_wp3_2tx_") as tmp:
+            in_prefix = Path(tmp) / "wp3_2tx_eva_spur"
+            written = s3cap.write_iq8_artifacts(capture_dict, in_prefix)
+            out_dir = Path(tmp) / "out_wp3"
+            res = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="replay",
+                    replay_path=written["json"],
+                    out_dir=out_dir,
+                    exact_out_dir=True,
+                    max_cfo_hz=60_000.0,
+                    decode_lte=True,
+                    decode_nr=False,
+                )
+            )
+            summary = res["summary"]
+            bursts = summary["captures"]["bursts"]
+            self.assertEqual(len(bursts), 2)
+            for idx, exp_sfn in enumerate((348, 352)):
+                b = bursts[idx]
+                self.assertGreaterEqual(b["notches_applied"], 2)
+                self.assertGreater(b["spur_suppression_db"], 25.0)
+                self.assertTrue(b["lte"]["detected"])
+                self.assertEqual(b["lte"]["pci"], 149)
+                self.assertTrue(b["lte"]["mib_decoded"])
+                self.assertEqual(b["lte"]["tx_ports"], 2)
+                self.assertIn("2tx_sfbc", str(b["lte"]["pbch_equalizer"]))
+                self.assertEqual(b["lte"]["mib"]["sfn"], exp_sfn)
+
+            cand = summary["captures"]["candidates"][0]
+            self.assertEqual(cand["tx_ports"], 2)
+            self.assertGreaterEqual(cand["total_notches_applied"], 4)
+            self.assertGreater(cand["max_spur_suppression_db"], 25.0)
+            cons = cand["multiburst_consensus"]["lte"]
+            self.assertTrue(cons["consensus_locked"])
+            self.assertEqual(cons["consensus_pci"], 149)
+            self.assertEqual(cons["pci_votes"], 2)
+            self.assertTrue(cons["consensus_mib_valid"])
+            self.assertEqual(cons["consensus_mib"]["num_tx_ports"], 2)
+            self.assertEqual(cons["observed_sfns"], [348, 352])
+            self.assertAlmostEqual(cons["apparent_cfo_hz"], 35_010.0, delta=600.0)
+
+            # Verify decode_summary.csv and observatory_report.md persist WP3 fields.
+            with (out_dir / "decode_summary.csv").open("r", encoding="utf-8", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["lte_tx_ports"], "2")
+            self.assertGreaterEqual(int(rows[0]["notches_applied"]), 2)
+            self.assertGreater(float(rows[0]["spur_suppression_db"]), 25.0)
+            self.assertIn("2tx_sfbc", rows[0]["lte_pbch_equalizer"])
+
+            report_md = (out_dir / "observatory_report.md").read_text(encoding="utf-8")
+            self.assertIn("2-TX", report_md)
+            self.assertIn("Multi-Burst Consensus", report_md)
+            self.assertIn("apparent ppm", report_md)
+
+    def test_default_bursts_10_and_adaptive_burst_escalation(self) -> None:
+        # 1. Verify defaults raised from 3 -> 10 bursts and escalate-on=pss -> 50 bursts.
+        default_cfg = obs.ObservatoryConfig()
+        self.assertEqual(default_cfg.bursts_per_candidate, 10)
+        self.assertEqual(default_cfg.escalate_bursts, 50)
+        self.assertEqual(default_cfg.escalate_on, "pss")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["--source", "mock", "--band", "eu_band1", "--dry-run", "--json"])
+        self.assertEqual(rc, 0)
+        dry = json.loads(buf.getvalue())
+        self.assertEqual(dry["bursts_per_candidate"], 10)
+        self.assertEqual(dry["escalate_bursts"], 50)
+        self.assertEqual(dry["escalate_on"], "pss")
+
+        # 2. Adaptive escalation 10 -> 20 on PSS hit (single LTE candidate, fast).
+        with tempfile.TemporaryDirectory(prefix="fg_obs_esc_pss_") as tmp:
+            res = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2138,
+                    stop_mhz=2142,
+                    step_mhz=4,
+                    sweep_samples=2048,
+                    capture_samples=16380,
+                    bursts_per_candidate=10,
+                    escalate_bursts=20,
+                    escalate_on="pss",
+                    max_candidates=1,
+                    decode_lte=True,
+                    decode_nr=False,
+                    decode_mib=False,
+                    max_cfo_hz=45_000.0,
+                    out_dir=Path(tmp) / "esc_pss",
+                    exact_out_dir=True,
+                    mock_carriers=(
+                        obs.MockCarrierSpec(
+                            freq_mhz=2140.0, kind="lte", pci=149, sfn=348, cfo_hz=30_000.0, snr_db=12.0
+                        ),
+                    ),
+                )
+            )
+            cand = res["summary"]["captures"]["candidates"][0]
+            self.assertTrue(cand["escalation_triggered"])
+            self.assertEqual(cand["initial_bursts_requested"], 10)
+            self.assertEqual(cand["escalated_bursts_requested"], 10)
+            self.assertEqual(cand["bursts_requested"], 20)
+            self.assertEqual(cand["bursts_captured"], 20)
+            self.assertIn("pss_detected", cand["escalation"]["reason"])
+            self.assertEqual(res["summary"]["totals"]["candidates_escalated"], 1)
+            self.assertTrue(cand["lte"]["consensus"]["consensus_locked"])
+            self.assertEqual(cand["lte"]["consensus"]["consensus_pci"], 149)
+
+        # 3. Adaptive escalation 10 -> 50 on SNR trigger (fast small samples).
+        with tempfile.TemporaryDirectory(prefix="fg_obs_esc_50_") as tmp:
+            res50 = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2410,
+                    stop_mhz=2414,
+                    step_mhz=4,
+                    sweep_samples=1024,
+                    capture_samples=512,
+                    bursts_per_candidate=10,
+                    escalate_bursts=50,
+                    escalate_on="snr",
+                    escalate_snr_db=1.0,
+                    max_candidates=1,
+                    decode_lte=False,
+                    decode_nr=False,
+                    out_dir=Path(tmp) / "esc_50",
+                    exact_out_dir=True,
+                    mock_carriers=(
+                        obs.MockCarrierSpec(freq_mhz=2412.0, kind="ofdm_ism", snr_db=14.0, bandwidth_mhz=4.0),
+                    ),
+                )
+            )
+            cand50 = res50["summary"]["captures"]["candidates"][0]
+            self.assertTrue(cand50["escalation_triggered"])
+            self.assertEqual(cand50["initial_bursts_requested"], 10)
+            self.assertEqual(cand50["escalated_bursts_requested"], 40)
+            self.assertEqual(cand50["bursts_requested"], 50)
+            self.assertEqual(cand50["bursts_captured"], 50)
+
+        # 4. Negative control: ISM burst with escalate_on="pss" must NOT escalate.
+        with tempfile.TemporaryDirectory(prefix="fg_obs_no_esc_") as tmp:
+            res_no = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2410,
+                    stop_mhz=2414,
+                    step_mhz=4,
+                    sweep_samples=1024,
+                    capture_samples=4096,
+                    bursts_per_candidate=3,
+                    escalate_bursts=20,
+                    escalate_on="pss",
+                    max_candidates=1,
+                    max_cfo_hz=15_000.0,
+                    out_dir=Path(tmp) / "no_esc",
+                    exact_out_dir=True,
+                    mock_carriers=(
+                        obs.MockCarrierSpec(freq_mhz=2412.0, kind="ofdm_ism", snr_db=14.0, bandwidth_mhz=4.0),
+                    ),
+                )
+            )
+            cand_no = res_no["summary"]["captures"]["candidates"][0]
+            self.assertFalse(cand_no["escalation_triggered"])
+            self.assertEqual(cand_no["initial_bursts_requested"], 3)
+            self.assertEqual(cand_no["escalated_bursts_requested"], 0)
+            self.assertEqual(cand_no["bursts_captured"], 3)
+
+    def test_physical_cfo_decomposition_terrestrial_vs_leo_and_center_uncertainty(self) -> None:
+        # 1. Static terrestrial with known center -> valid RX XTAL attribution.
+        st = obs.decompose_physical_cfo(38_000.0, 2140.0, target_motion="static_terrestrial")
+        self.assertAlmostEqual(st["apparent_cfo_hz"], 38_000.0, places=3)
+        self.assertAlmostEqual(st["apparent_ppm"], 38_000.0 / 2140.0, places=5)
+        self.assertEqual(st["doppler_hz"], 0.0)
+        self.assertTrue(st["xtal_ppm_valid"])
+        self.assertFalse(st["confounded"])
+        self.assertEqual(st["attribution_status"], "valid_rx_xtal_estimate")
+        self.assertAlmostEqual(st["xtal_ppm_estimate"], 38_000.0 / 2140.0, places=5)
+
+        # 2. Moving / LEO target without known Doppler -> confounded (NOT pure RX XTAL error!).
+        leo_uncomp = obs.decompose_physical_cfo(38_000.0, 2140.0, target_motion="moving_or_leo")
+        self.assertAlmostEqual(leo_uncomp["apparent_ppm"], 38_000.0 / 2140.0, places=5)
+        self.assertIsNone(leo_uncomp["doppler_hz"])
+        self.assertIsNone(leo_uncomp["xtal_ppm_estimate"])
+        self.assertFalse(leo_uncomp["xtal_ppm_valid"])
+        self.assertTrue(leo_uncomp["confounded"])
+        self.assertIn("uncompensated_doppler", leo_uncomp["confounding_factors"])
+        self.assertEqual(leo_uncomp["attribution_status"], "confounded")
+
+        # 3. Moving / LEO target with known Doppler & known carrier center offset -> cleanly decomposed.
+        leo_comp = obs.decompose_physical_cfo(
+            38_000.0,
+            2140.0,
+            target_motion="moving_or_leo",
+            known_doppler_hz=-25_000.0,
+            carrier_center_offset_hz=3_000.0,
+        )
+        self.assertEqual(leo_comp["residual_xtal_cfo_hz"], 60_000.0)
+        self.assertAlmostEqual(leo_comp["xtal_ppm_estimate"], 60_000.0 / 2140.0, places=5)
+        self.assertTrue(leo_comp["xtal_ppm_valid"])
+        self.assertTrue(leo_comp["doppler_compensated"])
+
+        # 4. Large nominal carrier center uncertainty confounds XTAL attribution even if static.
+        unc = obs.decompose_physical_cfo(
+            38_000.0,
+            2140.0,
+            target_motion="static_terrestrial",
+            carrier_center_uncertainty_hz=50_000.0,
+        )
+        self.assertFalse(unc["xtal_ppm_valid"])
+        self.assertTrue(unc["confounded"])
+        self.assertIn("carrier_center_offset_uncertainty", unc["confounding_factors"])
+
+        # 5. End-to-end observatory pipeline run with target_motion="moving_or_leo" flags confounded in JSON/CSV/MD.
+        with tempfile.TemporaryDirectory(prefix="fg_obs_cfo_leo_") as tmp:
+            out_dir = Path(tmp) / "cfo_leo"
+            res = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2138,
+                    stop_mhz=2142,
+                    step_mhz=4,
+                    sweep_samples=2048,
+                    capture_samples=16380,
+                    bursts_per_candidate=2,
+                    escalate_on="none",
+                    max_candidates=1,
+                    decode_lte=True,
+                    decode_nr=False,
+                    target_motion="moving_or_leo",
+                    out_dir=out_dir,
+                    exact_out_dir=True,
+                    mock_carriers=(
+                        obs.MockCarrierSpec(freq_mhz=2140.0, kind="lte", pci=149, sfn=348, cfo_hz=38_000.0),
+                    ),
+                )
+            )
+            cand = res["summary"]["captures"]["candidates"][0]
+            cons = cand["lte"]["consensus"]
+            self.assertAlmostEqual(cons["apparent_cfo_hz"], 38_000.0, delta=600.0)
+            self.assertAlmostEqual(cons["apparent_ppm"], 38_000.0 / 2140.0, delta=0.4)
+            self.assertFalse(cons["xtal_ppm_valid"])
+            self.assertIsNone(cons["xtal_ppm"])
+            self.assertEqual(cons["cfo_attribution"]["target_motion"], "moving_or_leo")
+            self.assertEqual(cons["cfo_attribution"]["attribution_status"], "confounded")
+
+            with (out_dir / "decode_summary.csv").open("r", encoding="utf-8", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(rows[0]["cfo_target_motion"], "moving_or_leo")
+            self.assertEqual(rows[0]["cfo_attribution_status"], "confounded")
+            self.assertEqual(rows[0]["lte_xtal_ppm_valid"], "0")
+
+            report_md = (out_dir / "observatory_report.md").read_text(encoding="utf-8")
+            self.assertIn("confounded", report_md)
+            self.assertIn("moving_or_leo", report_md)
+
+    def test_multicycle_atomic_live_status_checkpoints_and_continuous_sigint(self) -> None:
+        # 1. Two-cycle observation verifies atomic live_status.json & observatory_summary.json checkpoints.
+        with tempfile.TemporaryDirectory(prefix="fg_obs_cyc2_") as tmp:
+            out_dir = Path(tmp) / "cyc2"
+            seen_checkpoints: list[dict] = []
+
+            def _on_ckpt(status_doc: dict) -> None:
+                # Every checkpoint on disk must be complete, valid JSON with zero leftover temp files.
+                disk_live = json.loads((out_dir / "live_status.json").read_text(encoding="utf-8"))
+                self.assertEqual(disk_live["checkpoint_seq"], status_doc["checkpoint_seq"])
+                if status_doc["phase"] in ("sweep_complete", "candidate_capture", "cycle_complete", "completed"):
+                    disk_sum = json.loads((out_dir / "observatory_summary.json").read_text(encoding="utf-8"))
+                    self.assertEqual(disk_sum["run_id"], disk_live["run_id"])
+                leftover_tmps = list(out_dir.glob("*.tmp.*"))
+                self.assertEqual(leftover_tmps, [])
+                seen_checkpoints.append(disk_live)
+
+            res = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2138,
+                    stop_mhz=2142,
+                    step_mhz=4,
+                    sweep_samples=1024,
+                    capture_samples=512,
+                    bursts_per_candidate=2,
+                    escalate_on="none",
+                    max_candidates=1,
+                    decode_lte=False,
+                    decode_nr=False,
+                    cycles=2,
+                    interval_s=0.01,
+                    out_dir=out_dir,
+                    exact_out_dir=True,
+                ),
+                checkpoint_callback=_on_ckpt,
+            )
+            summary = res["summary"]
+            self.assertEqual(summary["cycles_target"], 2)
+            self.assertEqual(summary["cycles_completed"], 2)
+            self.assertEqual(len(summary["cycles"]), 2)
+            self.assertEqual(summary["totals"]["bursts_captured"], 4)
+            self.assertEqual([b["cycle_index"] for b in summary["captures"]["bursts"]], [1, 1, 2, 2])
+
+            phases = [c["phase"] for c in seen_checkpoints]
+            self.assertGreaterEqual(phases.count("sweep_complete"), 2)
+            self.assertGreaterEqual(phases.count("candidate_capture"), 2)
+            self.assertGreaterEqual(phases.count("cycle_complete"), 2)
+            self.assertIn("interval_wait", phases)
+            self.assertEqual(phases[-1], "completed")
+            seqs = [c["checkpoint_seq"] for c in seen_checkpoints]
+            self.assertEqual(seqs, sorted(seqs))
+            self.assertEqual(len(set(seqs)), len(seqs))
+
+            final_live = json.loads((out_dir / "live_status.json").read_text(encoding="utf-8"))
+            self.assertEqual(final_live["status"], "completed")
+            self.assertEqual(final_live["cycles_completed"], 2)
+            self.assertEqual(final_live["device_state"]["rf_owner"], "IDLE")
+            self.assertEqual(final_live["device_state"]["baud"], 115200)
+
+        # 2. Continuous mode (--cycles 0) interrupted cleanly after cycle 1 with guaranteed IDLE/115200 teardown.
+        with tempfile.TemporaryDirectory(prefix="fg_obs_cont_") as tmp:
+            out_dir_cont = Path(tmp) / "cont"
+
+            def _interrupt_after_cycle1(status_doc: dict) -> None:
+                if status_doc["phase"] == "cycle_complete" and status_doc["cycles_completed"] >= 1:
+                    raise KeyboardInterrupt("stop continuous observatory after cycle 1")
+
+            res_cont = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2138,
+                    stop_mhz=2142,
+                    step_mhz=4,
+                    sweep_samples=1024,
+                    capture_samples=512,
+                    bursts_per_candidate=2,
+                    escalate_on="none",
+                    max_candidates=1,
+                    capture_baud=1_000_000,
+                    decode_lte=False,
+                    decode_nr=False,
+                    cycles=0,
+                    interval_s=0.01,
+                    out_dir=out_dir_cont,
+                    exact_out_dir=True,
+                ),
+                checkpoint_callback=_interrupt_after_cycle1,
+            )
+            s_cont = res_cont["summary"]
+            self.assertTrue(s_cont["interrupted"])
+            self.assertEqual(s_cont["cycles_target"], 0)
+            self.assertEqual(s_cont["cycles_completed"], 1)
+            self.assertEqual(s_cont["totals"]["bursts_captured"], 2)
+            self.assertEqual(s_cont["final_device_state"]["rf_owner"], "IDLE")
+            self.assertEqual(s_cont["final_device_state"]["armed"], 0)
+            self.assertEqual(s_cont["final_device_state"]["baud"], 115200)
+
+            live_cont = json.loads((out_dir_cont / "live_status.json").read_text(encoding="utf-8"))
+            self.assertEqual(live_cont["status"], "interrupted")
+            self.assertTrue(live_cont["continuous"])
+            self.assertTrue(live_cont["interrupted"])
+            self.assertEqual(live_cont["cycles_completed"], 1)
+            self.assertEqual(live_cont["device_state"]["rf_owner"], "IDLE")
+            self.assertEqual(live_cont["device_state"]["baud"], 115200)
+            self.assertTrue((out_dir_cont / "observatory_report.md").is_file())
 
 
 if __name__ == "__main__":
