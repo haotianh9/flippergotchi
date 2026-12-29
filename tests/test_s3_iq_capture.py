@@ -75,6 +75,59 @@ class TestS3IqCaptureParsersAndCodec(unittest.TestCase):
         self.assertEqual(ub["prev_baud"], 115200)
         self.assertEqual(ub["revert_s"], 30)
 
+        # WP1 extended header metadata + abort/summary/ustatus/ustop parsers
+        hdr_ext = cap.parse_usdr_cap_hdr(
+            "USDR_CAP_HDR burst_idx=2 burst_total=100 seq=9 ts_us=2000000 freq_mhz=2140 "
+            "rate_msps=16 samples=16380 bytes=32760 gain_mode=auto gain_code=-1 "
+            "iq_fmt=iq8_qneg clipped=0 pll_in_window=1 crc32=deadbeef "
+            "capture_us=1024 gap_us=15000 heap_int_min=124756"
+        )
+        self.assertEqual(hdr_ext["burst_idx"], 2)
+        self.assertEqual(hdr_ext["burst_total"], 100)
+        self.assertEqual(hdr_ext["heap_int_min"], 124756)
+
+        ab = cap.parse_usdr_cap_abort(
+            "USDR_CAP_ABORT burst_idx=3 burst_total=10 seq=12 bursts_completed=3 "
+            "bytes_sent=512 bytes_expected=32760 reason=operator_stop err=0 "
+            "rf_owner=IDLE rf_uncertain=0 heap_int_min=124000"
+        )
+        self.assertEqual(ab["burst_idx"], 3)
+        self.assertEqual(ab["bytes_sent"], 512)
+        self.assertEqual(ab["reason"], "operator_stop")
+        self.assertEqual(ab["rf_owner"], "IDLE")
+        self.assertFalse(ab["rf_uncertain"])
+
+        sm = cap.parse_usdr_cap_summary(
+            "USDR_CAP_SUMMARY ok=1 aborted=0 reason=ok bursts_completed=10 burst_total=10 "
+            "total_samples=163800 total_bytes=327600 capture_us_sum=10240 gap_us_sum=90000 "
+            "wall_us=100240 guard_ok=1 rf_owner=IDLE rf_uncertain=0 heap_int_min=124000"
+        )
+        self.assertTrue(sm["ok"])
+        self.assertFalse(sm["aborted"])
+        self.assertEqual(sm["rf_owner"], "IDLE")
+        self.assertEqual(sm["heap_int_min"], 124000)
+
+        dn = cap.parse_usdr_cap_summary(
+            "USDR_CAP_DONE ok=0 aborted=1 reason=operator_stop bursts_completed=3 burst_total=10 "
+            "total_samples=3072 total_bytes=6144 capture_us_sum=192 gap_us_sum=3000 "
+            "wall_us=3192 guard_ok=1 rf_owner=IDLE rf_uncertain=0 heap_int_min=124000"
+        )
+        self.assertEqual(dn["kind"], "USDR_CAP_DONE")
+        self.assertTrue(dn["aborted"])
+        self.assertEqual(dn["rf_owner"], "IDLE")
+
+        ust = cap.parse_ustatus_reply(
+            "USTATUS owner=IDLE lease_id=4 total_leases=4 fault_count=0 cleanup_count=4 "
+            "guard_ok=1 tx_armed=0 rf_uncertain=0 teardown_faults=0 uptime_ms=12345"
+        )
+        self.assertEqual(ust["rf_owner"], "IDLE")
+        self.assertFalse(ust["rf_uncertain"])
+        self.assertTrue(ust["guard_ok"])
+
+        ustop = cap.parse_ustop_reply("USTOP ok=1 rf_owner=IDLE tx_armed=0 reason=stop")
+        self.assertTrue(ustop["ok"])
+        self.assertEqual(ustop["rf_owner"], "IDLE")
+
     def test_iq8_qneg_pack_unpack_sign_and_tone_parity(self) -> None:
         # Matches fg_dsp_pack_iq8 and espsdr_probe.decode_cap16 Q-negation convention.
         pairs = [(25, -10), (-50, 20), (127, -127), (-128, 127), (0, 0)]
@@ -261,6 +314,196 @@ class TestS3IqCaptureSessionAndBaudRevert(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(cap.main(["--replay", str(prefix.with_suffix(".json"))]), 0)
 
+    def test_100_burst_mock_stress_zero_errors_exact_gap_and_eta_capture(self) -> None:
+        gap_us = 2500
+        samples = 512
+        rate_msps = 16
+        cap_us_each = samples // rate_msps  # 32 us
+        mock_ser = cap.MockS3IqSerial(
+            tone_mhz=1.5, inter_burst_gap_us=gap_us, heap_int_min=124756
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "stress_100"
+            res = cap.run_capture_session(
+                ser=mock_ser,
+                freq_mhz=2140,
+                samples=samples,
+                rate_msps=rate_msps,
+                gain="auto",
+                bursts=100,
+                capture_baud=1000000,
+                revert_s=45,
+                out_prefix=prefix,
+            )
+            self.assertEqual(res["bursts_requested"], 100)
+            self.assertEqual(res["bursts_captured"], 100)
+            self.assertEqual(res["chunks_executed"], 1)
+            self.assertEqual(res["total_samples"], 51200)
+            self.assertEqual(res["total_bytes"], 102400)
+            self.assertTrue(res["all_crc_ok"])
+            self.assertTrue(res["all_guard_ok"])
+            self.assertTrue(res["seq_contiguous"])
+            self.assertEqual(res["seq_gaps"], [])
+            self.assertEqual(res["failures"], [])
+            self.assertFalse(res["aborted"])
+            self.assertEqual(res["capture_mode"], "multi_burst_discontinuous")
+            self.assertEqual(res["observation_mode"], "multi_burst_discontinuous")
+
+            # Verify exact gap_us and eta_capture = (100 * 32) / (100 * 32 + 99 * 2500)
+            expected_cap_total = 100 * cap_us_each
+            expected_gap_total = 99 * gap_us
+            expected_wall = expected_cap_total + expected_gap_total
+            expected_eta = expected_cap_total / expected_wall
+            self.assertEqual(res["bursts"][0]["gap_us"], 0)
+            self.assertTrue(all(b["gap_us"] == gap_us for b in res["bursts"][1:]))
+            self.assertEqual([b["seq"] for b in res["bursts"]], list(range(100)))
+            self.assertEqual([b["burst_idx"] for b in res["bursts"]], list(range(100)))
+            self.assertEqual(res["timing"]["capture_us_total"], expected_cap_total)
+            self.assertEqual(res["timing"]["gap_us_total"], expected_gap_total)
+            self.assertEqual(res["timing"]["total_wall_us"], expected_wall)
+            self.assertAlmostEqual(res["eta_capture"], expected_eta, places=7)
+            self.assertEqual(res["timing"]["gap_us_min"], float(gap_us))
+            self.assertEqual(res["timing"]["gap_us_median"], float(gap_us))
+            self.assertEqual(res["timing"]["gap_us_p95"], float(gap_us))
+            self.assertEqual(res["timing"]["gap_us_max"], float(gap_us))
+
+            # Verify device IDLE state, heap_int_min, and 115200 baud revert
+            fds = res["final_device_state"]
+            self.assertEqual(fds["rf_owner"], "IDLE")
+            self.assertFalse(fds["rf_uncertain"])
+            self.assertTrue(fds["ustatus_verified"])
+            self.assertEqual(fds["heap_int_min"], 124756)
+            self.assertEqual(fds["baud"], 115200)
+            self.assertTrue(fds["baud_reverted_to_115200"])
+            self.assertEqual(mock_ser.baud_history, [115200, 1000000, 115200])
+            self.assertEqual(mock_ser.rf_owner, "IDLE")
+
+            # Verify saved JSON manifest + offline replay check
+            meta_path = prefix.with_suffix(".json")
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(meta["capture_mode"], "multi_burst_discontinuous")
+            self.assertEqual(meta["final_device_state"]["rf_owner"], "IDLE")
+            self.assertEqual(meta["failures"], [])
+            rep = cap.load_and_verify_iq8_capture(meta_path)
+            self.assertEqual(rep["bursts_verified"], 100)
+            self.assertTrue(rep["seq_contiguous"])
+            self.assertAlmostEqual(rep["eta_capture"], expected_eta, places=7)
+
+    def test_chunked_over_100_bursts_reconciles_inter_chunk_gaps(self) -> None:
+        mock_ser = cap.MockS3IqSerial(inter_burst_gap_us=3000)
+        res = cap.run_capture_session(
+            ser=mock_ser,
+            freq_mhz=2140,
+            samples=256,
+            rate_msps=16,
+            bursts=125,
+            chunk_bursts=50,
+            capture_baud=1000000,
+        )
+        self.assertEqual(res["bursts_captured"], 125)
+        self.assertEqual(res["chunks_executed"], 3)
+        self.assertTrue(res["all_crc_ok"])
+        self.assertTrue(res["seq_contiguous"])
+        self.assertEqual(res["bursts"][0]["gap_us"], 0)
+        # Inter-chunk boundary bursts (50, 100) recover exact 3000 us gap from monotonic ts_us.
+        self.assertEqual(res["bursts"][50]["gap_us"], 3000)
+        self.assertEqual(res["bursts"][100]["gap_us"], 3000)
+        self.assertEqual(mock_ser.baudrate, 115200)
+        self.assertEqual(mock_ser.rf_owner, "IDLE")
+
+    def test_mid_burst_cancel_timeout_and_disconnect_recovery(self) -> None:
+        # 1. Timeout / stalled burst: client sends STOP, releases rf_owner=IDLE, reverts UBAUD 115200.
+        ser_stall = cap.MockS3IqSerial(stall_after_burst=2, inter_burst_gap_us=2000)
+        with self.assertRaises(TimeoutError):
+            cap.run_capture_session(
+                ser=ser_stall, freq_mhz=2140, samples=512, bursts=5, capture_baud=1000000
+            )
+        self.assertIn("STOP", ser_stall.commands_received)
+        self.assertIn("USTATUS", ser_stall.commands_received)
+        self.assertIn("UBAUD 115200", ser_stall.commands_received)
+        self.assertEqual(ser_stall.rf_owner, "IDLE")
+        self.assertFalse(ser_stall.rf_uncertain)
+        self.assertEqual(ser_stall.baudrate, 115200)
+        self.assertEqual(ser_stall.device_baud, 115200)
+
+        # 2. Stalled burst with best_effort=True preserves verified bursts, failures[], and IDLE state.
+        ser_partial = cap.MockS3IqSerial(stall_after_burst=2, inter_burst_gap_us=2000)
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "partial_abort"
+            res = cap.run_capture_session(
+                ser=ser_partial,
+                freq_mhz=2140,
+                samples=512,
+                bursts=5,
+                capture_baud=1000000,
+                out_prefix=prefix,
+                best_effort=True,
+            )
+            self.assertEqual(res["bursts_captured"], 2)
+            self.assertTrue(res["aborted"])
+            self.assertGreaterEqual(len(res["failures"]), 1)
+            self.assertEqual(res["final_device_state"]["rf_owner"], "IDLE")
+            self.assertTrue(res["final_device_state"]["stop_sent"])
+            self.assertTrue(res["final_device_state"]["ustatus_verified"])
+            self.assertTrue(res["final_device_state"]["baud_reverted_to_115200"])
+            self.assertEqual(ser_partial.baudrate, 115200)
+            self.assertEqual(ser_partial.device_baud, 115200)
+            saved = json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8"))
+            self.assertEqual(len(saved["failures"]), len(res["failures"]))
+            self.assertEqual(saved["final_device_state"]["rf_owner"], "IDLE")
+
+        # 3. Mid-payload operator cancel (embedded USDR_CAP_ABORT after 256 bytes of burst 1).
+        ser_mid = cap.MockS3IqSerial(abort_after_burst=1, abort_mid_payload_bytes=256)
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "mid_payload_abort"
+            with self.assertRaises(cap.IqCaptureError) as ctx:
+                cap.run_capture_session(
+                    ser=ser_mid,
+                    freq_mhz=2140,
+                    samples=512,
+                    bursts=4,
+                    capture_baud=1000000,
+                    out_prefix=prefix,
+                    save_on_error=True,
+                )
+            self.assertGreaterEqual(len(ctx.exception.failures), 1)
+            self.assertEqual(ctx.exception.failures[0]["error_type"], "device_abort_mid_payload")
+            self.assertEqual(ctx.exception.final_device_state["rf_owner"], "IDLE")
+            self.assertEqual(ser_mid.rf_owner, "IDLE")
+            self.assertEqual(ser_mid.baudrate, 115200)
+            self.assertEqual(ser_mid.device_baud, 115200)
+            self.assertTrue(prefix.with_suffix(".json").is_file())
+            saved_err = json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8"))
+            self.assertEqual(saved_err["bursts_captured"], 1)
+            self.assertGreaterEqual(len(saved_err["failures"]), 1)
+            self.assertEqual(saved_err["final_device_state"]["rf_owner"], "IDLE")
+
+        # 4. Host disconnect mid-batch restores host baudrate to 115200 without masking OSError.
+        ser_disc = cap.MockS3IqSerial(disconnect_on_burst=2)
+        with self.assertRaises(OSError):
+            cap.run_capture_session(
+                ser=ser_disc, freq_mhz=2140, samples=512, bursts=5, capture_baud=1000000
+            )
+        self.assertEqual(ser_disc.baudrate, 115200)
+
+        # 5. Sequence gap detection triggers failure + STOP + USTATUS + 115200 revert.
+        ser_seq = cap.MockS3IqSerial(inject_seq_gap_at_burst=2)
+        with self.assertRaises(cap.IqCaptureError) as ctx_seq:
+            cap.run_capture_session(
+                ser=ser_seq, freq_mhz=2140, samples=512, bursts=4, capture_baud=1000000
+            )
+        self.assertEqual(ctx_seq.exception.failures[0]["error_type"], "seq_discontinuity")
+        self.assertEqual(ser_seq.rf_owner, "IDLE")
+        self.assertEqual(ser_seq.baudrate, 115200)
+        self.assertEqual(ser_seq.device_baud, 115200)
+
+        # 6. Legacy firmware compatibility (no USDR_CAP_SUMMARY emitted).
+        ser_leg = cap.MockS3IqSerial(emit_summary=False)
+        res_leg = cap.run_capture_session(ser=ser_leg, freq_mhz=2140, samples=512, bursts=2)
+        self.assertEqual(res_leg["bursts_captured"], 2)
+        self.assertTrue(res_leg["all_crc_ok"])
+        self.assertEqual(res_leg["final_device_state"]["rf_owner"], "IDLE")
+
 
 class TestS3FirmwareStaticContracts(unittest.TestCase):
     """Static source checks verifying zero-large-malloc, non-RF USTRESS, and UBAUD safety."""
@@ -341,6 +584,60 @@ class TestS3FirmwareStaticContracts(unittest.TestCase):
         self.assertIn("IQ_TRANSPORT_UART0", iq_h)
         self.assertIn("IQ_TRANSPORT_USB_SERIAL_JTAG", iq_h)
         self.assertIn("CONFIG_ESP_CONSOLE_SECONDARY_NONE=y", sdk_def)
+
+    def test_wp1_usdr_cap_lease_release_abort_and_100_burst_contracts(self) -> None:
+        app_c = (ROOT / "firmware" / "esp32_firmware" / "unified" / "main" / "app_main.c").read_text(encoding="utf-8")
+        iq_h = (ROOT / "firmware" / "esp32_firmware" / "unified" / "main" / "iq_transport.h").read_text(encoding="utf-8")
+        iq_c = (ROOT / "firmware" / "esp32_firmware" / "unified" / "main" / "iq_transport.c").read_text(encoding="utf-8")
+
+        # 1..100 bursts bounded, 256-sample (512 B) stack streaming, USTAT alias
+        self.assertIn("#define USDR_CAP_CHUNK_SAMPLES 256U", app_c)
+        self.assertIn("#define USDR_CAP_MAX_BURSTS    100U", app_c)
+        self.assertIn('strcmp(line, "USTAT") == 0', app_c)
+
+        # Extract usdr_cap_burst_cb + cmd_usdr_cap slice
+        m_cap = re.search(r"static void usdr_cap_burst_cb\(.*?static void cmd_usdr\(", app_c, re.S)
+        self.assertIsNotNone(m_cap)
+        cap_src = m_cap.group(0)
+
+        # Zero malloc/calloc and never marks rf_uncertain on operator cancel
+        self.assertNotIn("malloc(", cap_src)
+        self.assertNotIn("calloc(", cap_src)
+        self.assertNotIn("fg_fault_mark_rf_uncertain(", cap_src)
+
+        # Abort polling both inside burst streaming AND between bursts + clean lease release
+        self.assertGreaterEqual(cap_src.count("uart_poll_stop("), 3)
+        self.assertIn("iq_transport_write_abortable(", cap_src)
+        self.assertIn("sdr_rx_session_close(", cap_src)
+        self.assertIn("radio_hal_release(RADIO_OWNER_SDR_RX", cap_src)
+        self.assertIn("fg_fault_set_idle();", cap_src)
+
+        # Required per-burst metadata and summary/abort lines
+        for field in (
+            "burst_idx=",
+            "burst_total=",
+            "seq=",
+            "ts_us=",
+            "capture_us=",
+            "gap_us=",
+            "samples=",
+            "bytes=",
+            "crc32=",
+            "pll_in_window=",
+            "clipped=",
+            "heap_int_min=",
+        ):
+            self.assertIn(field, cap_src)
+        self.assertIn("USDR_CAP_ABORT ", cap_src)
+        self.assertIn("USDR_CAP_DONE ok=0 aborted=1", cap_src)
+        self.assertIn("USDR_CAP_SUMMARY ", cap_src)
+        self.assertIn("rf_owner=%s", cap_src)
+
+        # iq_transport abortable streaming & zero-write infinite-loop guard
+        self.assertIn("iq_transport_write_abortable(", iq_h)
+        self.assertIn("iq_transport_write_abortable(", iq_c)
+        self.assertIn("if (written <= 0)", iq_c)
+        self.assertIn("abort_cb(abort_ctx)", iq_c)
 
 
 if __name__ == "__main__":

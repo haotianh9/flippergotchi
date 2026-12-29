@@ -10,7 +10,7 @@
  *   UWIFI channel=<1-14> ms=<100-30000>
  *   USDR freq=<1842-2700> samples=<256-16380> [rate=<80|40|16>] [gain=<auto|0-82>]
  *   USDR_CAP freq=<1842-2700> samples=<256-16380> [rate=<16|40|80>] [gain=<auto|0-82>]
- *            [bursts=<1-32>] [tx=<uart0|usb_jtag>]
+ *            [bursts=<1-100>] [tx=<uart0|usb_jtag>]
  *   UCYCLE count=<1-50> [channel=6] [ms=1000] [freq=2437] [samples=4096]
  *          [rate=80] [gain=auto] [order=wifi_first|sdr_first]
  *   ULEASE_TEST
@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "driver/uart.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -68,7 +69,7 @@
 #define UBAUD_REVERT_MIN_S     5U
 #define UBAUD_REVERT_MAX_S     300U
 #define USDR_CAP_CHUNK_SAMPLES 256U /* 512 B stack chunk; zero large malloc */
-#define USDR_CAP_MAX_BURSTS    32U
+#define USDR_CAP_MAX_BURSTS    100U
 #define USTRESS_CHUNK_BYTES    256U /* 256 B stack chunk; zero heap alloc */
 #define LINE_MAX_LEN           256U
 #define POLL_LINE_LEN          32U
@@ -82,7 +83,6 @@ static uint32_t s_console_baud = CONSOLE_BAUD;
 static uint32_t s_baud_revert_s;
 static int64_t s_baud_deadline_us;
 static uint32_t s_usdr_cap_seq;
-static int64_t s_usdr_cap_last_end_us;
 
 static void console_baud_touch_activity(void)
 {
@@ -116,6 +116,11 @@ static bool uart_poll_stop(void *ctx)
     fg_wdt_feed();
     uint8_t ch = 0;
     while (uart_read_bytes(CONSOLE_UART, &ch, 1, 0) > 0) {
+        if (ch == 0x03U) {
+            s_poll_pos = 0U;
+            s_poll_discard = false;
+            return true;
+        }
         if (ch == '\r') {
             continue;
         }
@@ -124,11 +129,18 @@ static bool uart_poll_stop(void *ctx)
             s_poll_line[s_poll_pos] = '\0';
             s_poll_pos = 0U;
             s_poll_discard = false;
-            if (!disc &&
-                (strcmp(s_poll_line, "stopscan") == 0 ||
-                 strcmp(s_poll_line, "csi -stop") == 0 ||
-                 strcmp(s_poll_line, "fgradio stop") == 0 ||
-                 strcmp(s_poll_line, "STOP") == 0)) {
+            if (disc) {
+                continue;
+            }
+            char *p = s_poll_line;
+            while (*p == ' ' || *p == '\t') p++;
+            size_t n = strlen(p);
+            while (n > 0U && (p[n - 1U] == ' ' || p[n - 1U] == '\t')) p[--n] = '\0';
+            if (strcmp(p, "stopscan") == 0 ||
+                strcmp(p, "csi -stop") == 0 ||
+                strcmp(p, "fgradio stop") == 0 ||
+                strcmp(p, "STOP") == 0 ||
+                strcmp(p, "stop") == 0) {
                 return true;
             }
             continue;
@@ -739,102 +751,170 @@ static bool fc_stress_run_bridge(uint32_t rate_bps, uint32_t payload_len,
 }
 
 typedef struct {
+    uint32_t burst_idx;
+    uint32_t burst_total;
     uint32_t seq;
     uint32_t freq_mhz;
     uint32_t rate_msps;
     bool gain_manual;
     int32_t gain_code;
     bool pll_in_window;
+    int64_t *last_cap_end_us;
     int64_t ts_us;
     int64_t capture_us;
     int64_t gap_us;
     uint32_t samples;
     uint32_t crc32;
     uint32_t clipped;
+    uint32_t heap_int_min;
+    uint32_t bytes_sent;
     float clipping_pct;
     double power_mean;
     bool emitted;
     bool guard_ok;
+    bool aborted;
+    const char *abort_reason;
+    esp_err_t tx_err;
     iq_transport_id_t transport;
 } usdr_cap_ctx_t;
 
 /* Two-pass zero-large-malloc IQ8 stream callback directly from Bank 0.
  * Pass 1: fg_dsp_iq_stats + running IEEE CRC32 in 256-sample (512 B) chunks.
  * Pass 2: USDR_CAP_HDR + chunked IQ8 (I, -Q) binary payload + USDR_CAP_END
- *         emitted BEFORE sdr_rx_session_close() re-seeds Bank 0 canary. */
+ *         emitted BEFORE sdr_rx_session_close() re-seeds Bank 0 canary.
+ * Polls uart_poll_stop() during BOTH passes and every TX chunk so mid-burst
+ * operator cancel or write error cleanly aborts without wedging the radio. */
 static void usdr_cap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap_us, void *ctx)
 {
     usdr_cap_ctx_t *uc = (usdr_cap_ctx_t *)ctx;
     int8_t chunk[USDR_CAP_CHUNK_SAMPLES * 2U];
-    char line_buf[320];
+    char line_buf[384];
 
     int64_t now_us = esp_timer_get_time();
     int64_t cap_start_us = now_us - cap_us;
     int64_t gap_us = 0;
-    if (s_usdr_cap_last_end_us > 0 && cap_start_us > s_usdr_cap_last_end_us) {
-        gap_us = cap_start_us - s_usdr_cap_last_end_us;
-    }
-    s_usdr_cap_last_end_us = now_us;
-
-    /* Pass 1: stats + running IQ8 CRC32 directly from Bank 0 (0 B heap alloc). */
-    fg_dsp_iq_stats_t st;
-    fg_dsp_iq_stats(words, count, &st);
-    uint32_t iq8_crc = 0U;
-    for (uint32_t off = 0U; off < count; off += USDR_CAP_CHUNK_SAMPLES) {
-        uint32_t n = (count - off > USDR_CAP_CHUNK_SAMPLES)
-                         ? USDR_CAP_CHUNK_SAMPLES
-                         : (count - off);
-        iq8_crc = fg_dsp_pack_iq8_chunk(words + off, n, chunk, iq8_crc);
+    if (uc->last_cap_end_us != NULL) {
+        if (uc->burst_idx > 0U && *(uc->last_cap_end_us) > 0 &&
+            cap_start_us > *(uc->last_cap_end_us)) {
+            gap_us = cap_start_us - *(uc->last_cap_end_us);
+        }
+        *(uc->last_cap_end_us) = now_us;
     }
 
     uc->ts_us = now_us;
     uc->capture_us = cap_us;
     uc->gap_us = gap_us;
     uc->samples = count;
+    uc->bytes_sent = 0U;
+    uc->aborted = false;
+    uc->abort_reason = NULL;
+    uc->tx_err = ESP_OK;
+    uc->heap_int_min = (uint32_t)heap_caps_get_minimum_free_size(
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+
+    /* Pass 1: stats + running IQ8 CRC32 directly from Bank 0 (0 B heap alloc). */
+    fg_dsp_iq_stats_t st;
+    fg_dsp_iq_stats(words, count, &st);
+    uint32_t iq8_crc = 0U;
+    for (uint32_t off = 0U; off < count; off += USDR_CAP_CHUNK_SAMPLES) {
+        if (uart_poll_stop(NULL)) {
+            uc->aborted = true;
+            uc->abort_reason = "operator_stop";
+            return;
+        }
+        uint32_t n = (count - off > USDR_CAP_CHUNK_SAMPLES)
+                         ? USDR_CAP_CHUNK_SAMPLES
+                         : (count - off);
+        iq8_crc = fg_dsp_pack_iq8_chunk(words + off, n, chunk, iq8_crc);
+        fg_wdt_feed();
+    }
+
     uc->crc32 = iq8_crc;
     uc->clipped = st.clipped;
     uc->clipping_pct = st.clipping_pct;
     uc->power_mean = st.power_mean;
+    uc->heap_int_min = (uint32_t)heap_caps_get_minimum_free_size(
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     fg_wdt_feed();
 
     /* Pass 2: emit USDR_CAP_HDR, chunked IQ8 (I, -Q) bytes, and USDR_CAP_END. */
     uint32_t total_bytes = count * 2U;
     int hlen = snprintf(
         line_buf, sizeof(line_buf),
-        "USDR_CAP_HDR seq=%" PRIu32 " ts_us=%" PRId64 " freq_mhz=%" PRIu32
+        "USDR_CAP_HDR burst_idx=%" PRIu32 " burst_total=%" PRIu32
+        " seq=%" PRIu32 " ts_us=%" PRId64 " freq_mhz=%" PRIu32
         " rate_msps=%" PRIu32 " samples=%" PRIu32 " bytes=%" PRIu32
         " gain_mode=%s gain_code=%" PRId32 " iq_fmt=iq8_qneg"
         " clipped=%" PRIu32 " pll_in_window=%d crc32=%08" PRIx32
-        " capture_us=%" PRId64 " gap_us=%" PRId64 "\n",
+        " capture_us=%" PRId64 " gap_us=%" PRId64
+        " heap_int_min=%" PRIu32 "\n",
+        uc->burst_idx, uc->burst_total,
         uc->seq, uc->ts_us, uc->freq_mhz, uc->rate_msps, count, total_bytes,
         uc->gain_manual ? "manual" : "auto", uc->gain_code,
-        st.clipped, uc->pll_in_window ? 1 : 0, iq8_crc, cap_us, gap_us);
+        st.clipped, uc->pll_in_window ? 1 : 0, iq8_crc, cap_us, gap_us,
+        uc->heap_int_min);
     if (hlen > 0) {
         size_t n = ((size_t)hlen < sizeof(line_buf)) ? (size_t)hlen : (sizeof(line_buf) - 1U);
-        (void)iq_transport_write_id(uc->transport, line_buf, n);
+        bool hdr_aborted = false;
+        esp_err_t herr = iq_transport_write_abortable(
+            uc->transport, line_buf, n, uart_poll_stop, NULL, &hdr_aborted);
+        if (hdr_aborted) {
+            uc->aborted = true;
+            uc->abort_reason = "operator_stop";
+            return;
+        }
+        if (herr != ESP_OK) {
+            uc->aborted = true;
+            uc->abort_reason = "tx_write_err";
+            uc->tx_err = herr;
+            return;
+        }
     }
 
-    esp_err_t tx_err = ESP_OK;
     for (uint32_t off = 0U; off < count; off += USDR_CAP_CHUNK_SAMPLES) {
+        if (uart_poll_stop(NULL)) {
+            uc->aborted = true;
+            uc->abort_reason = "operator_stop";
+            const char nl = '\n';
+            (void)iq_transport_write_id(uc->transport, &nl, 1U);
+            (void)iq_transport_flush_id(uc->transport, 200U);
+            return;
+        }
         uint32_t n = (count - off > USDR_CAP_CHUNK_SAMPLES)
                          ? USDR_CAP_CHUNK_SAMPLES
                          : (count - off);
         (void)fg_dsp_pack_iq8_chunk(words + off, n, chunk, 0U);
-        esp_err_t werr = iq_transport_write_id(uc->transport, chunk, (size_t)n * 2U);
-        if (werr != ESP_OK && tx_err == ESP_OK) {
-            tx_err = werr;
+        bool chunk_aborted = false;
+        esp_err_t werr = iq_transport_write_abortable(
+            uc->transport, chunk, (size_t)n * 2U, uart_poll_stop, NULL, &chunk_aborted);
+        if (chunk_aborted) {
+            uc->aborted = true;
+            uc->abort_reason = "operator_stop";
+            const char nl = '\n';
+            (void)iq_transport_write_id(uc->transport, &nl, 1U);
+            (void)iq_transport_flush_id(uc->transport, 200U);
+            return;
         }
+        if (werr != ESP_OK) {
+            uc->aborted = true;
+            uc->abort_reason = "tx_write_err";
+            uc->tx_err = werr;
+            return;
+        }
+        uc->bytes_sent += n * 2U;
         fg_wdt_feed();
         console_baud_touch_activity();
     }
 
     radio_guard_status_t g = radio_hal_check_guard(false);
-    uc->guard_ok = g.all_ok && (tx_err == ESP_OK);
+    uc->guard_ok = g.all_ok;
     int elen = snprintf(
         line_buf, sizeof(line_buf),
-        "USDR_CAP_END ok=%d seq=%" PRIu32 " samples=%" PRIu32 " bytes=%" PRIu32
+        "USDR_CAP_END ok=%d burst_idx=%" PRIu32 " burst_total=%" PRIu32
+        " seq=%" PRIu32 " samples=%" PRIu32 " bytes=%" PRIu32
         " crc32=%08" PRIx32 " guard_ok=%d transport=%s\n",
-        uc->guard_ok ? 1 : 0, uc->seq, count, total_bytes, iq8_crc,
+        uc->guard_ok ? 1 : 0, uc->burst_idx, uc->burst_total,
+        uc->seq, count, total_bytes, iq8_crc,
         g.all_ok ? 1 : 0, iq_transport_name(uc->transport));
     if (elen > 0) {
         size_t n = ((size_t)elen < sizeof(line_buf)) ? (size_t)elen : (sizeof(line_buf) - 1U);
@@ -886,21 +966,37 @@ static void cmd_usdr_cap(char *args)
     }
 
     fg_wdt_feed();
+    s_poll_pos = 0U;
+    s_poll_discard = false;
+
     if (fg_fault_is_rf_uncertain()) {
-        radio_guard_status_t g = radio_hal_check_guard(true);
+        radio_hal_mem_t m;
+        radio_hal_get_mem(&m);
         replyf("USDR_CAP_END ok=0 seq=%" PRIu32 " samples=0 bytes=0 crc32=00000000"
                " guard_ok=%d step=rf_uncertain err=%d\n",
-               s_usdr_cap_seq, g.all_ok ? 1 : 0, (int)ESP_ERR_INVALID_STATE);
+               s_usdr_cap_seq, m.guard.all_ok ? 1 : 0, (int)ESP_ERR_INVALID_STATE);
+        replyf("USDR_CAP_SUMMARY ok=0 aborted=0 reason=rf_uncertain"
+               " bursts_completed=0 burst_total=%" PRIu32
+               " total_samples=0 total_bytes=0 capture_us_sum=0 gap_us_sum=0 wall_us=0"
+               " guard_ok=%d rf_owner=%s rf_uncertain=1 heap_int_min=%" PRIu32 "\n",
+               bursts, m.guard.all_ok ? 1 : 0, current_rf_owner_name(), m.heap_int_min);
         return;
     }
 
     sdr_rx_session_t sess;
     esp_err_t err = sdr_rx_session_open(&sess, freq, rate, gain);
     if (err != ESP_OK) {
-        radio_guard_status_t g = radio_hal_check_guard(true);
+        radio_hal_mem_t m;
+        radio_hal_get_mem(&m);
         replyf("USDR_CAP_END ok=0 seq=%" PRIu32 " samples=0 bytes=0 crc32=00000000"
                " guard_ok=%d step=hal_acquire err=%d\n",
-               s_usdr_cap_seq, g.all_ok ? 1 : 0, (int)err);
+               s_usdr_cap_seq, m.guard.all_ok ? 1 : 0, (int)err);
+        replyf("USDR_CAP_SUMMARY ok=0 aborted=0 reason=hal_acquire"
+               " bursts_completed=0 burst_total=%" PRIu32
+               " total_samples=0 total_bytes=0 capture_us_sum=0 gap_us_sum=0 wall_us=0"
+               " guard_ok=%d rf_owner=%s rf_uncertain=%d heap_int_min=%" PRIu32 "\n",
+               bursts, m.guard.all_ok ? 1 : 0, current_rf_owner_name(),
+               fg_fault_is_rf_uncertain() ? 1 : 0, m.heap_int_min);
         return;
     }
 
@@ -908,7 +1004,24 @@ static void cmd_usdr_cap(char *args)
                        (uint8_t)RADIO_OWNER_SDR_RX, fg_tx_gate_is_armed());
 
     bool all_ok = true;
+    bool rf_fault = false;
+    bool aborted = false;
     const char *step = "ok";
+    const char *abort_reason = "operator_stop";
+    esp_err_t abort_err = ESP_OK;
+    uint32_t abort_burst_idx = 0U;
+    uint32_t abort_seq = s_usdr_cap_seq;
+    uint32_t abort_bytes_sent = 0U;
+    uint32_t abort_bytes_expected = samples * 2U;
+
+    uint32_t bursts_completed = 0U;
+    uint32_t total_samples = 0U;
+    uint32_t total_bytes = 0U;
+    int64_t capture_us_sum = 0;
+    int64_t gap_us_sum = 0;
+    int64_t first_cap_start_us = 0;
+    int64_t last_cap_end_us = 0;
+
     usdr_cap_ctx_t last_uc;
     memset(&last_uc, 0, sizeof(last_uc));
     bool have_last = false;
@@ -916,26 +1029,48 @@ static void cmd_usdr_cap(char *args)
     for (uint32_t b = 0U; b < bursts; b++) {
         fg_wdt_feed();
         console_baud_touch_activity();
-        if (b > 0U && uart_poll_stop(NULL)) {
+        if (uart_poll_stop(NULL)) {
+            aborted = true;
+            abort_reason = "operator_stop";
+            abort_err = ESP_OK;
+            abort_burst_idx = b;
+            abort_seq = s_usdr_cap_seq;
+            abort_bytes_sent = 0U;
+            abort_bytes_expected = samples * 2U;
             step = "cancelled";
             break;
         }
         usdr_cap_ctx_t uc;
         memset(&uc, 0, sizeof(uc));
+        uc.burst_idx = b;
+        uc.burst_total = bursts;
         uc.seq = s_usdr_cap_seq++;
         uc.freq_mhz = sess.freq_mhz;
         uc.rate_msps = sess.rate_msps;
         uc.gain_manual = sess.gain_manual;
         uc.gain_code = sess.gain_code;
         uc.pll_in_window = sess.pll_in_window;
+        uc.last_cap_end_us = &last_cap_end_us;
         uc.transport = transport;
 
         int64_t cap_us = 0;
         uint32_t sentinel_hits = 0U;
         err = sdr_rx_session_capture(&sess, samples, usdr_cap_burst_cb, &uc,
                                      &cap_us, &sentinel_hits);
+        if (uc.aborted) {
+            aborted = true;
+            abort_reason = (uc.abort_reason != NULL) ? uc.abort_reason : "operator_stop";
+            abort_err = uc.tx_err;
+            abort_burst_idx = b;
+            abort_seq = uc.seq;
+            abort_bytes_sent = uc.bytes_sent;
+            abort_bytes_expected = samples * 2U;
+            step = abort_reason;
+            break;
+        }
         if (err != ESP_OK || !uc.emitted) {
             all_ok = false;
+            rf_fault = true;
             if (err == ESP_ERR_TIMEOUT) {
                 step = "dump_timeout";
             } else if (err == ESP_ERR_INVALID_RESPONSE) {
@@ -944,23 +1079,86 @@ static void cmd_usdr_cap(char *args)
                 step = "capture_err";
             }
             radio_guard_status_t g = radio_hal_check_guard(false);
-            replyf("USDR_CAP_END ok=0 seq=%" PRIu32 " samples=0 bytes=0 crc32=00000000"
+            replyf("USDR_CAP_END ok=0 burst_idx=%" PRIu32 " burst_total=%" PRIu32
+                   " seq=%" PRIu32 " samples=0 bytes=0 crc32=00000000"
                    " guard_ok=%d step=%s err=%d\n",
-                   uc.seq, g.all_ok ? 1 : 0, step, (int)err);
+                   b, bursts, uc.seq, g.all_ok ? 1 : 0, step, (int)err);
             break;
         }
         if (!uc.guard_ok) {
             all_ok = false;
+            rf_fault = true;
             step = "guard_fail";
         }
+        if (bursts_completed == 0U) {
+            first_cap_start_us = uc.ts_us - uc.capture_us;
+        }
+        bursts_completed++;
+        total_samples += uc.samples;
+        total_bytes += uc.samples * 2U;
+        capture_us_sum += uc.capture_us;
+        gap_us_sum += uc.gap_us;
         last_uc = uc;
         have_last = true;
     }
 
+    /* Always release SDR session and restore rf_owner=IDLE; operator cancel NEVER
+     * marks rf_uncertain=1 or increments RF hardware faults. */
     radio_guard_status_t close_guard = {0};
-    (void)sdr_rx_session_close(&sess, all_ok, all_ok ? "usdr_cap" : step, &close_guard);
+    bool lease_ok = !rf_fault && all_ok;
+    esp_err_t close_err = sdr_rx_session_close(
+        &sess, lease_ok, aborted ? abort_reason : (all_ok ? "usdr_cap" : step), &close_guard);
+    radio_hal_status_t hal_st;
+    radio_hal_get_status(&hal_st);
+    if (close_err != ESP_OK || hal_st.owner == RADIO_OWNER_SDR_RX) {
+        (void)radio_hal_release(RADIO_OWNER_SDR_RX, false, "usdr_cap_fallback");
+        radio_hal_get_status(&hal_st);
+    }
     fg_fault_set_idle();
     fg_wdt_feed();
+
+    radio_hal_mem_t mem_end;
+    radio_hal_get_mem(&mem_end);
+    int64_t wall_us = (bursts_completed > 0U && last_cap_end_us >= first_cap_start_us)
+                          ? (last_cap_end_us - first_cap_start_us)
+                          : 0;
+    const char *owner_name = radio_hal_owner_name(hal_st.owner);
+    bool rf_unc = fg_fault_is_rf_uncertain();
+    bool guard_ok = close_guard.all_ok && mem_end.guard.all_ok;
+    bool summary_ok = all_ok && !aborted && guard_ok && (hal_st.owner == RADIO_OWNER_IDLE);
+
+    if (aborted) {
+        replyf("USDR_CAP_ABORT burst_idx=%" PRIu32 " burst_total=%" PRIu32
+               " seq=%" PRIu32 " bursts_completed=%" PRIu32
+               " bytes_sent=%" PRIu32 " bytes_expected=%" PRIu32
+               " reason=%s err=%d rf_owner=%s rf_uncertain=%d"
+               " heap_int_min=%" PRIu32 "\n",
+               abort_burst_idx, bursts, abort_seq, bursts_completed,
+               abort_bytes_sent, abort_bytes_expected,
+               abort_reason, (int)abort_err, owner_name, rf_unc ? 1 : 0,
+               mem_end.heap_int_min);
+        replyf("USDR_CAP_DONE ok=0 aborted=1 reason=%s"
+               " bursts_completed=%" PRIu32 " burst_total=%" PRIu32
+               " total_samples=%" PRIu32 " total_bytes=%" PRIu32
+               " capture_us_sum=%" PRId64 " gap_us_sum=%" PRId64
+               " wall_us=%" PRId64 " guard_ok=%d rf_owner=%s"
+               " rf_uncertain=%d heap_int_min=%" PRIu32 "\n",
+               abort_reason, bursts_completed, bursts,
+               total_samples, total_bytes, capture_us_sum, gap_us_sum, wall_us,
+               guard_ok ? 1 : 0, owner_name, rf_unc ? 1 : 0, mem_end.heap_int_min);
+    }
+
+    replyf("USDR_CAP_SUMMARY ok=%d aborted=%d reason=%s"
+           " bursts_completed=%" PRIu32 " burst_total=%" PRIu32
+           " total_samples=%" PRIu32 " total_bytes=%" PRIu32
+           " capture_us_sum=%" PRId64 " gap_us_sum=%" PRId64
+           " wall_us=%" PRId64 " guard_ok=%d rf_owner=%s"
+           " rf_uncertain=%d heap_int_min=%" PRIu32 "\n",
+           summary_ok ? 1 : 0, aborted ? 1 : 0,
+           aborted ? abort_reason : step,
+           bursts_completed, bursts, total_samples, total_bytes,
+           capture_us_sum, gap_us_sum, wall_us,
+           guard_ok ? 1 : 0, owner_name, rf_unc ? 1 : 0, mem_end.heap_int_min);
 
     if (have_last) {
         obs_v1_t obs;
@@ -981,7 +1179,7 @@ static void cmd_usdr_cap(char *args)
                                ? ((int64_t)last_uc.samples / (int64_t)last_uc.rate_msps)
                                : 0;
         snprintf(obs.calibration, sizeof(obs.calibration), "%s", "uncalibrated");
-        obs.valid = all_ok && close_guard.all_ok;
+        obs.valid = summary_ok;
         obs.crc32 = last_uc.crc32;
         (void)obs_record(&obs, NULL);
     }
@@ -3361,7 +3559,7 @@ static bool handle_line(char *line)
 
     if (strcmp(line, "UINFO") == 0) {
         cmd_uinfo();
-    } else if (strcmp(line, "USTATUS") == 0) {
+    } else if (strcmp(line, "USTATUS") == 0 || strcmp(line, "USTAT") == 0) {
         cmd_ustatus();
     } else if (strcmp(line, "UMEM") == 0) {
         cmd_umem();

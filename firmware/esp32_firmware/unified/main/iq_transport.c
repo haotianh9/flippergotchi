@@ -29,7 +29,7 @@ static esp_err_t uart0_iq_write(const void *data, size_t len, void *ctx)
     while (rem > 0U) {
         size_t chunk = (rem > 512U) ? 512U : rem;
         int written = uart_write_bytes((uart_port_t)port, p, chunk);
-        if (written < 0) {
+        if (written <= 0) {
             return ESP_FAIL;
         }
         p += (size_t)written;
@@ -208,6 +208,40 @@ esp_err_t iq_transport_write_id(iq_transport_id_t id, const void *data, size_t l
         return ESP_ERR_NOT_SUPPORTED;
     }
     return s_transports[id].write(data, len, s_transports[id].ctx);
+}
+
+esp_err_t iq_transport_write_abortable(iq_transport_id_t id, const void *data, size_t len,
+                                       iq_abort_fn_t abort_cb, void *abort_ctx,
+                                       bool *aborted_out)
+{
+    if (aborted_out != NULL) {
+        *aborted_out = false;
+    }
+    if ((uint32_t)id >= (uint32_t)IQ_TRANSPORT_COUNT || !iq_transport_is_available(id)) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (data == NULL && len > 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const uint8_t *p = (const uint8_t *)data;
+    size_t rem = len;
+    while (rem > 0U) {
+        fg_wdt_feed();
+        if (abort_cb != NULL && abort_cb(abort_ctx)) {
+            if (aborted_out != NULL) {
+                *aborted_out = true;
+            }
+            return ESP_ERR_INVALID_STATE;
+        }
+        size_t chunk = (rem > 256U) ? 256U : rem;
+        esp_err_t err = s_transports[id].write(p, chunk, s_transports[id].ctx);
+        if (err != ESP_OK) {
+            return err;
+        }
+        p += chunk;
+        rem -= chunk;
+    }
+    return ESP_OK;
 }
 
 esp_err_t iq_transport_flush_id(iq_transport_id_t id, uint32_t timeout_ms)

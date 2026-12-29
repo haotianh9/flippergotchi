@@ -21,6 +21,7 @@ extern "C" {
 #endif
 
 typedef esp_err_t (*iq_tx_fn_t)(const void *data, size_t len, void *ctx);
+typedef bool (*iq_abort_fn_t)(void *ctx);
 
 typedef enum {
     IQ_TRANSPORT_UART0 = 0,
@@ -46,6 +47,9 @@ const char *iq_transport_name(iq_transport_id_t id);
 bool iq_transport_parse(const char *name, iq_transport_id_t *out);
 
 esp_err_t iq_transport_write_id(iq_transport_id_t id, const void *data, size_t len);
+esp_err_t iq_transport_write_abortable(iq_transport_id_t id, const void *data, size_t len,
+                                       iq_abort_fn_t abort_cb, void *abort_ctx,
+                                       bool *aborted_out);
 esp_err_t iq_transport_flush_id(iq_transport_id_t id, uint32_t timeout_ms);
 esp_err_t iq_transport_write(const void *data, size_t len);
 esp_err_t iq_transport_flush(uint32_t timeout_ms);
