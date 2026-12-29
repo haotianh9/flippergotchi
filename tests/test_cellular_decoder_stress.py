@@ -195,21 +195,23 @@ class TestMultiAntennaSfbcPbch(unittest.TestCase):
                 leg = sdr.detect_lte_wide_cfo(b["samples"], max_cfo_hz=60_000.0)
                 self.assertFalse(leg["mib_decoded"])
 
-        # Deterministic 2-TX SFBC Alamouti test where Port 1 is 6 dB stronger than Port 0:
-        # legacy 1-TX equalizer sees -6 dB SINR and fails, whereas 2-TX SFBC MRC decodes cleanly.
+        # Deterministic 2-TX SFBC Alamouti test where Port 1 is ~13.5 dB stronger than Port 0:
+        # legacy 1-TX equalizer sees ~-13.5 dB PBCH SINR (below rate-1/12 TBCC threshold for
+        # both NumPy and stdlib CFO grids) and fails, whereas 2-TX SFBC MRC decodes cleanly.
         base = stress.synthesize_lte_multiport_ofdm_192(
             217, num_tx_ports=2, subframe=0, dl_bw_mhz=10.0, sfn=419,
             total_len=stress.LTE_BURST_SAMPLES_192 + 8, sss_offset=300, seed=210,
         )
         p0_16 = sdr.fir_resample_rational(base["port_samples_192"][0], 25, 3)[: stress.BURST_SAMPLES_16M]
         p1_16 = sdr.fir_resample_rational(base["port_samples_192"][1], 25, 3)[: stress.BURST_SAMPLES_16M]
-        h0, h1 = complex(0.45, -0.2), complex(-0.85, 0.75)  # |H1| > 2 * |H0|
+        h0, h1 = complex(0.25, -0.10), complex(-0.95, 0.85)  # |H1| > 4.7 * |H0| (~13.5 dB)
         rx_2tx = [h0 * a + h1 * b for a, b in zip(p0_16, p1_16)]
         imp_2tx = stress.inject_rf_impairments_iq8(
             rx_2tx, sig_power_ref=base["sig_power"], snr_db=12.0, cfo_hz=28_000.0, seed=211
         )
         leg_2tx = sdr.detect_lte_wide_cfo(imp_2tx["samples"], max_cfo_hz=60_000.0)
         hard_2tx = stress.detect_lte_stress_hardened(imp_2tx["samples"], max_cfo_hz=60_000.0)
+        self.assertTrue(leg_2tx["detected"])
         self.assertFalse(leg_2tx["mib_decoded"])
         self.assertTrue(hard_2tx["detected"])
         self.assertEqual(hard_2tx["pci"], 217)
