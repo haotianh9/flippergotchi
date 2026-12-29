@@ -2172,6 +2172,9 @@ def trimmed_median(values: Sequence[float], *, trim_fraction: float = 0.15) -> f
     return float(statistics.median(core))
 
 
+VALID_TARGET_MOTIONS: tuple[str, ...] = ("static_terrestrial", "moving_or_leo")
+
+
 def combine_multiburst_observations(
     burst_results: Sequence[dict[str, Any]],
     *,
@@ -2179,34 +2182,79 @@ def combine_multiburst_observations(
     rat: str = "lte",
     min_pci_votes: int = 2,
     trim_fraction: float = 0.15,
+    known_doppler_hz: float | None = 0.0,
+    carrier_center_uncertainty_hz: float = 0.0,
+    target_motion: str = "static_terrestrial",
+    doppler_uncertainty_hz: float = 0.0,
+    doppler_compensated: bool | None = None,
 ) -> dict[str, Any]:
     """Aggregate ``K`` independent discontinuous burst decodes without crossing burst boundaries.
 
     Performs:
     - **PCI majority vote** across all bursts with valid PSS+SSS detection.
-    - **Trimmed-median CFO & ESP32-S3 XTAL ppm estimation**
-      (``ppm = cfo_hz / carrier_freq_mhz``) over bursts matching consensus PCI.
+    - **Trimmed-median apparent CFO & physical CFO decomposition** separating
+      apparent frequency offset ``apparent_cfo_hz`` (receiver XTAL + carrier
+      center offset + Doppler) from compensated residual XTAL offset
+      ``residual_xtal_cfo_hz = apparent_cfo_hz - known_doppler_hz``, propagated
+      uncertainty ``xtal_ppm_uncertainty``, and validity flag
+      ``xtal_ppm_estimate_valid``.
     - **Consensus MIB validation** over static cell parameters across all
       MIB-decoded bursts matching consensus PCI.
     """
     if carrier_freq_mhz <= 0.0:
         raise ValueError("carrier_freq_mhz must be positive")
+    if target_motion not in VALID_TARGET_MOTIONS:
+        raise ValueError(
+            f"target_motion must be one of {VALID_TARGET_MOTIONS}, got {target_motion!r}"
+        )
+    if carrier_center_uncertainty_hz < 0.0:
+        raise ValueError("carrier_center_uncertainty_hz must be non-negative")
+    if doppler_uncertainty_hz < 0.0:
+        raise ValueError("doppler_uncertainty_hz must be non-negative")
+
+    doppler_is_none = known_doppler_hz is None
+    eff_known_doppler_hz = 0.0 if doppler_is_none else float(known_doppler_hz)
+    carrier_unc_hz = float(carrier_center_uncertainty_hz)
+    doppler_unc_hz = float(doppler_uncertainty_hz)
+
+    if doppler_compensated is not None:
+        is_doppler_compensated = bool(doppler_compensated)
+    elif target_motion == "static_terrestrial":
+        is_doppler_compensated = True
+    else:
+        is_doppler_compensated = (not doppler_is_none) and (abs(eff_known_doppler_hz) > 0.0)
+
     total_bursts = len(burst_results)
     detected = [r for r in burst_results if r.get("detected") and r.get("pci") is not None]
     if not detected:
         return {
             "schema": "fg-multiburst-consensus-v1",
             "rat": rat.lower(),
+            "carrier_freq_mhz": float(carrier_freq_mhz),
             "total_bursts": total_bursts,
             "detected_bursts": 0,
             "consensus_locked": False,
             "consensus_pci": None,
+            "top_pci_candidate": None,
             "pci_votes": 0,
             "pci_vote_share": 0.0,
             "cfo_trimmed_median_hz": None,
             "cfo_mad_hz": None,
+            "apparent_cfo_hz": None,
+            "apparent_ppm": None,
+            "known_doppler_hz": round(eff_known_doppler_hz, 2),
+            "carrier_center_uncertainty_hz": round(carrier_unc_hz, 2),
+            "target_motion": target_motion,
+            "residual_xtal_cfo_hz": None,
             "xtal_ppm": None,
             "xtal_ppm_mad": None,
+            "xtal_ppm_estimate": None,
+            "xtal_ppm_uncertainty": None,
+            "xtal_ppm_estimate_valid": False,
+            "cfo_attribution_note": (
+                "No bursts detected; apparent CFO (receiver XTAL + carrier center offset + Doppler) "
+                "cannot be estimated or attributed to receiver XTAL (xtal_ppm_estimate_valid=False)."
+            ),
             "mib_decode_count": 0,
             "consensus_mib_valid": False,
             "mib_agreement_rate": 0.0,
@@ -2232,8 +2280,72 @@ def combine_multiburst_observations(
         if cfo_vals
         else 0.0
     )
-    xtal_ppm = cfo_tm / carrier_freq_mhz
+
+    apparent_cfo_hz = cfo_tm
+    apparent_ppm = apparent_cfo_hz / carrier_freq_mhz
+    residual_xtal_cfo_hz = apparent_cfo_hz - eff_known_doppler_hz
+    xtal_ppm_est = residual_xtal_cfo_hz / carrier_freq_mhz
     xtal_ppm_mad = cfo_mad / carrier_freq_mhz
+
+    total_unc_hz = math.hypot(cfo_mad, carrier_unc_hz, doppler_unc_hz)
+    xtal_ppm_unc = total_unc_hz / carrier_freq_mhz
+
+    carrier_unc_ppm = carrier_unc_hz / carrier_freq_mhz
+    doppler_unc_ppm = doppler_unc_hz / carrier_freq_mhz
+    carrier_unc_dominates = (carrier_unc_ppm >= 5.0) or (
+        carrier_unc_ppm > 1.0 and carrier_unc_ppm >= 0.5 * abs(xtal_ppm_est)
+    )
+    doppler_unc_dominates = (doppler_unc_ppm >= 5.0) or (
+        doppler_unc_ppm > 1.0 and doppler_unc_ppm >= 0.5 * abs(xtal_ppm_est)
+    )
+    uncompensated_motion = (target_motion != "static_terrestrial") and (not is_doppler_compensated)
+    xtal_ppm_valid = bool(
+        locked
+        and (not uncompensated_motion)
+        and (not carrier_unc_dominates)
+        and (not doppler_unc_dominates)
+    )
+
+    base_decomp = (
+        f"Apparent CFO ({apparent_cfo_hz:+.2f} Hz, {apparent_ppm:+.5f} ppm at "
+        f"{carrier_freq_mhz:.3f} MHz) is the sum of receiver XTAL offset + carrier center offset + Doppler."
+    )
+    invalid_reasons: list[str] = []
+    if not locked:
+        invalid_reasons.append("consensus PCI is not locked")
+    if uncompensated_motion:
+        invalid_reasons.append(
+            f"target_motion='{target_motion}' has uncompensated Doppler (known_doppler_hz={eff_known_doppler_hz:+.2f} Hz)"
+        )
+    if carrier_unc_dominates:
+        invalid_reasons.append(
+            f"carrier_center_uncertainty_hz=±{carrier_unc_hz:.1f} Hz (±{carrier_unc_ppm:.3f} ppm) dominates XTAL attribution"
+        )
+    if doppler_unc_dominates:
+        invalid_reasons.append(
+            f"doppler_uncertainty_hz=±{doppler_unc_hz:.1f} Hz (±{doppler_unc_ppm:.3f} ppm) dominates XTAL attribution"
+        )
+
+    if xtal_ppm_valid:
+        if target_motion == "static_terrestrial" and abs(eff_known_doppler_hz) == 0.0:
+            cfo_note = (
+                f"{base_decomp} Static terrestrial target with known_doppler_hz={eff_known_doppler_hz:+.2f} Hz "
+                f"and carrier_center_uncertainty_hz=±{carrier_unc_hz:.1f} Hz yields residual XTAL CFO "
+                f"{residual_xtal_cfo_hz:+.2f} Hz ({xtal_ppm_est:+.5f} ± {xtal_ppm_unc:.5f} ppm; xtal_ppm_estimate_valid=True)."
+            )
+        else:
+            cfo_note = (
+                f"{base_decomp} Subtracting known_doppler_hz={eff_known_doppler_hz:+.2f} Hz for "
+                f"target_motion='{target_motion}' (carrier_center_uncertainty_hz=±{carrier_unc_hz:.1f} Hz) "
+                f"yields residual XTAL CFO {residual_xtal_cfo_hz:+.2f} Hz "
+                f"({xtal_ppm_est:+.5f} ± {xtal_ppm_unc:.5f} ppm; xtal_ppm_estimate_valid=True)."
+            )
+    else:
+        cfo_note = (
+            f"{base_decomp} Residual CFO after subtracting known_doppler_hz={eff_known_doppler_hz:+.2f} Hz is "
+            f"{residual_xtal_cfo_hz:+.2f} Hz ({xtal_ppm_est:+.5f} ± {xtal_ppm_unc:.5f} ppm), "
+            f"but xtal_ppm_estimate_valid=False because {'; '.join(invalid_reasons)}."
+        )
 
     mib_obs = [r for r in matched if r.get("mib_decoded") and isinstance(r.get("mib"), dict)]
     consensus_mib: dict[str, Any] | None = None
@@ -2297,8 +2409,18 @@ def combine_multiburst_observations(
         "pci_vote_share": round(vote_share, 4),
         "cfo_trimmed_median_hz": round(cfo_tm, 2),
         "cfo_mad_hz": round(cfo_mad, 2),
-        "xtal_ppm": round(xtal_ppm, 5),
+        "apparent_cfo_hz": round(apparent_cfo_hz, 2),
+        "apparent_ppm": round(apparent_ppm, 5),
+        "known_doppler_hz": round(eff_known_doppler_hz, 2),
+        "carrier_center_uncertainty_hz": round(carrier_unc_hz, 2),
+        "target_motion": target_motion,
+        "residual_xtal_cfo_hz": round(residual_xtal_cfo_hz, 2),
+        "xtal_ppm": round(xtal_ppm_est, 5),
         "xtal_ppm_mad": round(xtal_ppm_mad, 5),
+        "xtal_ppm_estimate": round(xtal_ppm_est, 5),
+        "xtal_ppm_uncertainty": round(xtal_ppm_unc, 5),
+        "xtal_ppm_estimate_valid": xtal_ppm_valid,
+        "cfo_attribution_note": cfo_note,
         "mib_decode_count": len(mib_obs),
         "consensus_mib_valid": mib_valid,
         "mib_agreement_rate": round(mib_agree_rate, 4),

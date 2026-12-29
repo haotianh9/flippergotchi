@@ -326,6 +326,96 @@ class TestMultiburstConsensusAndControls(unittest.TestCase):
         self.assertFalse(empty_comb["consensus_locked"])
         self.assertIsNone(empty_comb["consensus_pci"])
         self.assertIsNone(empty_comb["xtal_ppm"])
+        self.assertIsNone(empty_comb["apparent_cfo_hz"])
+        self.assertIsNone(empty_comb["apparent_ppm"])
+        self.assertIsNone(empty_comb["residual_xtal_cfo_hz"])
+        self.assertIsNone(empty_comb["xtal_ppm_estimate"])
+        self.assertFalse(empty_comb["xtal_ppm_estimate_valid"])
+        self.assertIn("XTAL", empty_comb["cfo_attribution_note"])
+
+    def test_physical_cfo_decomposition_terrestrial_vs_leo_and_carrier_uncertainty(self) -> None:
+        fc_mhz = 2140.0
+        true_xtal_ppm = 18.5
+        xtal_cfo_hz = true_xtal_ppm * fc_mhz  # 39,590.0 Hz
+        leo_doppler_hz = 32_000.0
+        apparent_leo_hz = xtal_cfo_hz + leo_doppler_hz  # 71,590.0 Hz
+
+        terr_obs = [
+            {"detected": True, "pci": 150, "cfo_hz": xtal_cfo_hz + delta, "mib_decoded": False, "mib": None}
+            for delta in (-12.0, -4.0, 0.0, 5.0, 10.0)
+        ]
+        leo_obs = [
+            {"detected": True, "pci": 150, "cfo_hz": apparent_leo_hz + delta, "mib_decoded": False, "mib": None}
+            for delta in (-12.0, -4.0, 0.0, 5.0, 10.0)
+        ]
+
+        # 1. Static terrestrial target with exact EARFCN center (3GPP BS ±0.05 ppm = 107 Hz): valid XTAL attribution.
+        terr = stress.combine_multiburst_observations(
+            terr_obs,
+            carrier_freq_mhz=fc_mhz,
+            carrier_center_uncertainty_hz=107.0,
+            target_motion="static_terrestrial",
+        )
+        self.assertTrue(terr["consensus_locked"])
+        self.assertEqual(terr["target_motion"], "static_terrestrial")
+        self.assertAlmostEqual(terr["apparent_cfo_hz"], xtal_cfo_hz, delta=5.0)
+        self.assertAlmostEqual(terr["apparent_ppm"], true_xtal_ppm, delta=0.01)
+        self.assertAlmostEqual(terr["residual_xtal_cfo_hz"], xtal_cfo_hz, delta=5.0)
+        self.assertAlmostEqual(terr["xtal_ppm_estimate"], true_xtal_ppm, delta=0.01)
+        self.assertAlmostEqual(terr["xtal_ppm"], terr["xtal_ppm_estimate"], places=5)
+        self.assertGreater(terr["xtal_ppm_uncertainty"], 0.049)
+        self.assertLess(terr["xtal_ppm_uncertainty"], 0.06)
+        self.assertTrue(terr["xtal_ppm_estimate_valid"])
+        self.assertIn("receiver XTAL", terr["cfo_attribution_note"])
+        self.assertIn("Doppler", terr["cfo_attribution_note"])
+
+        # 2. Moving / LEO target with uncompensated Doppler (default known_doppler_hz=0.0): MUST be invalid.
+        leo_uncomp = stress.combine_multiburst_observations(
+            leo_obs,
+            carrier_freq_mhz=fc_mhz,
+            target_motion="moving_or_leo",
+        )
+        self.assertTrue(leo_uncomp["consensus_locked"])
+        self.assertEqual(leo_uncomp["target_motion"], "moving_or_leo")
+        self.assertAlmostEqual(leo_uncomp["apparent_cfo_hz"], apparent_leo_hz, delta=5.0)
+        self.assertAlmostEqual(leo_uncomp["apparent_ppm"], apparent_leo_hz / fc_mhz, delta=0.01)
+        self.assertAlmostEqual(leo_uncomp["residual_xtal_cfo_hz"], apparent_leo_hz, delta=5.0)
+        self.assertFalse(leo_uncomp["xtal_ppm_estimate_valid"])
+        self.assertIn("uncompensated Doppler", leo_uncomp["cfo_attribution_note"])
+
+        # 3. Moving / LEO target WITH known ephemeris Doppler subtraction: recovers exact 18.5 ppm XTAL!
+        leo_comp = stress.combine_multiburst_observations(
+            leo_obs,
+            carrier_freq_mhz=fc_mhz,
+            known_doppler_hz=leo_doppler_hz,
+            target_motion="moving_or_leo",
+        )
+        self.assertAlmostEqual(leo_comp["apparent_cfo_hz"], apparent_leo_hz, delta=5.0)
+        self.assertAlmostEqual(leo_comp["apparent_ppm"], apparent_leo_hz / fc_mhz, delta=0.01)
+        self.assertEqual(leo_comp["known_doppler_hz"], leo_doppler_hz)
+        self.assertAlmostEqual(leo_comp["residual_xtal_cfo_hz"], xtal_cfo_hz, delta=5.0)
+        self.assertAlmostEqual(leo_comp["xtal_ppm_estimate"], true_xtal_ppm, delta=0.01)
+        self.assertTrue(leo_comp["xtal_ppm_estimate_valid"])
+        self.assertIn("Subtracting known_doppler_hz", leo_comp["cfo_attribution_note"])
+
+        # 4. Dominating carrier center uncertainty (e.g. ±50 kHz unverified channel center): MUST be invalid.
+        terr_unc = stress.combine_multiburst_observations(
+            terr_obs,
+            carrier_freq_mhz=fc_mhz,
+            carrier_center_uncertainty_hz=50_000.0,
+            target_motion="static_terrestrial",
+        )
+        self.assertFalse(terr_unc["xtal_ppm_estimate_valid"])
+        self.assertGreater(terr_unc["xtal_ppm_uncertainty"], 23.0)
+        self.assertIn("carrier_center_uncertainty_hz", terr_unc["cfo_attribution_note"])
+
+        # 5. Invalid target_motion or negative uncertainty raises ValueError.
+        with self.assertRaises(ValueError):
+            stress.combine_multiburst_observations(terr_obs, carrier_freq_mhz=fc_mhz, target_motion="hypersonic")
+        with self.assertRaises(ValueError):
+            stress.combine_multiburst_observations(
+                terr_obs, carrier_freq_mhz=fc_mhz, carrier_center_uncertainty_hz=-1.0
+            )
 
     def test_negative_control_classes_and_selftest(self) -> None:
         for cls_name, seed in (("awgn", 401), ("cw_harmonic_spur", 402), ("dc_plus_spur", 403)):

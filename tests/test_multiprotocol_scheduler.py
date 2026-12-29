@@ -260,7 +260,155 @@ class TestPoliciesBudgetsAndWalkAdapter(unittest.TestCase):
             self.assertIn("NOT live RF field evidence", md_text)
             self.assertIn("FixedScan", md_text)
             self.assertIn("UCB", md_text)
+            self.assertIn("ucb_fair", md_text)
+            self.assertIn("uniform_matched_overhead", md_text)
+            self.assertIn("Root-Cause Audit", md_text)
             self.assertIn("invalid_data", md_text)
+
+    def test_fairness_metrics_overhead_breakdown_and_ucb_fair_tradeoff(self) -> None:
+        # Exact Jain fairness index math.
+        self.assertAlmostEqual(mp.jain_fairness_index([1.0, 1.0, 1.0, 1.0, 1.0]), 1.0, places=9)
+        self.assertAlmostEqual(mp.jain_fairness_index([1.0, 0.0, 0.0, 0.0, 0.0]), 0.2, places=9)
+        self.assertEqual(mp.jain_fairness_index([]), 0.0)
+
+        # Alias UCB-Constrained resolves identically to ucb_fair.
+        tr_stat = mp.EnvironmentTrace("stationary", seed=77, duration_s=90.0)
+        r_alias = mp.run_policy_replay("UCB-Constrained", tr_stat)
+        r_fair = mp.run_policy_replay("ucb_fair", tr_stat)
+        self.assertEqual(r_alias["policy"], "ucb_fair")
+        self.assertEqual(r_alias, r_fair)
+
+        # Overhead fractions sum to 1.0 and per-modality coverage ratios sum to valid coverage.
+        for pol in mp.POLICIES:
+            r = mp.run_policy_replay(pol, tr_stat)
+            self.assertAlmostEqual(r["setup_frac"] + r["obs_frac"] + r["restore_frac"], 1.0, places=4)
+            cov_sum = sum(r["per_modality_coverage_ratio"].values())
+            self.assertAlmostEqual(cov_sum * 100.0, r["valid_capture_coverage_pct"], delta=0.05)
+            self.assertGreater(r["jain_fairness_index"], 0.0)
+            self.assertLessEqual(r["jain_fairness_index"], 1.0)
+            self.assertEqual(r["resource_model_provenance"]["subghz"], "modeled")
+            self.assertEqual(r["resource_model_provenance"]["sdr_iq"], "measured")
+
+        # Paired stationary comparison: ucb_fair beats FixedScan on info/s while slashing UCB misses and lifting Jain.
+        b_stat = mp.run_multiseed_benchmark(
+            seeds=6, budget_s=120.0, regimes=("stationary",), base_seed=3001, bootstrap_resamples=200
+        )["regimes"]["stationary"]
+        self.assertGreater(b_stat["paired_comparisons"]["ucb_fair_minus_FixedScan_info_per_s"]["mean"], 0.05)
+        self.assertLess(b_stat["paired_comparisons"]["ucb_fair_minus_UCB_miss_rate_pct"]["mean"], -2.0)
+        self.assertGreater(b_stat["paired_comparisons"]["ucb_fair_minus_UCB_jain_fairness"]["mean"], 0.05)
+
+    def test_uniform_control_vs_uniform_matched_overhead_negative_control(self) -> None:
+        bench = mp.run_multiseed_benchmark(
+            seeds=20,
+            budget_s=120.0,
+            regimes=("uniform_control", "uniform_matched_overhead"),
+            base_seed=20261229 + 3000,
+            bootstrap_resamples=400,
+        )
+        uc = bench["regimes"]["uniform_control"]
+        umo = bench["regimes"]["uniform_matched_overhead"]
+
+        # In heterogeneous uniform_control, UCB batches dwells -> much lower setup_frac than FixedScan,
+        # while ucb_fair eliminates UCB's ~5.5% deadline misses and raises Jain fairness.
+        self.assertLess(uc["policies"]["UCB"]["setup_frac"]["mean"], uc["policies"]["FixedScan"]["setup_frac"]["mean"] * 0.5)
+        self.assertGreater(uc["policies"]["UCB"]["deadline_miss_rate_pct"]["mean"], 2.0)
+        self.assertLess(uc["policies"]["ucb_fair"]["deadline_miss_rate_pct"]["mean"], 1.0)
+        self.assertGreater(uc["policies"]["ucb_fair"]["jain_fairness_index"]["mean"], uc["policies"]["UCB"]["jain_fairness_index"]["mean"])
+
+        # In uniform_matched_overhead, setup/obs/restore fractions match identically across all policies,
+        # info/s 95% CIs vs FixedScan cross 0.0, and ucb_fair achieves 0.0% deadline misses.
+        ref_su = umo["policies"]["FixedScan"]["setup_frac"]["mean"]
+        ref_ob = umo["policies"]["FixedScan"]["obs_frac"]["mean"]
+        ref_re = umo["policies"]["FixedScan"]["restore_frac"]["mean"]
+        for pol in mp.POLICIES:
+            self.assertAlmostEqual(umo["policies"][pol]["setup_frac"]["mean"], ref_su, places=4)
+            self.assertAlmostEqual(umo["policies"][pol]["obs_frac"]["mean"], ref_ob, places=4)
+            self.assertAlmostEqual(umo["policies"][pol]["restore_frac"]["mean"], ref_re, places=4)
+
+        diff_ucb = umo["paired_comparisons"]["UCB_minus_FixedScan_info_per_s"]
+        diff_fair = umo["paired_comparisons"]["ucb_fair_minus_FixedScan_info_per_s"]
+        self.assertLessEqual(diff_ucb["ci95"][0], 0.0)
+        self.assertGreaterEqual(diff_ucb["ci95"][1], 0.0)
+        self.assertLess(abs(diff_ucb["mean"]), 0.02)
+        self.assertLessEqual(diff_fair["ci95"][0], 0.0)
+        self.assertGreaterEqual(diff_fair["ci95"][1], 0.0)
+        self.assertLess(abs(diff_fair["mean"]), 0.02)
+        self.assertEqual(umo["policies"]["ucb_fair"]["deadline_miss_rate_pct"]["mean"], 0.0)
+
+    def test_calibration_json_loader_provenance_and_cli_integration(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fg_wp6_cal_") as tmp:
+            cal_path = Path(tmp) / "measured_cal.json"
+            cal_payload = {
+                "schema": "fg-hw-calibration-v1",
+                "source": "Synthetic test calibration fixture",
+                "uart_effective_Bps": {"115200": 10500.0, "1000000": 85000.0},
+                "modalities": {
+                    "wifi": {
+                        "provenance": "measured",
+                        "setup_ms": 12.0,
+                        "channel_settle_ms": 250.0,
+                        "restore_ms": 4.0,
+                        "source": "Measured test fixture Wi-Fi",
+                    },
+                    "sdr_iq": {
+                        "provenance": "measured",
+                        "setup_ms": 5.0,
+                        "restore_ms": 0.5,
+                        "source": "Measured test fixture S3 IQ",
+                    },
+                    "subghz": {
+                        "provenance": "measured",
+                        "setup_ms": 3.2,
+                        "restore_ms": 1.4,
+                        "power_active_w": 0.11,
+                        "source": "Measured test fixture CC1101",
+                    },
+                },
+            }
+            cal_path.write_text(json.dumps(cal_payload, indent=2), encoding="utf-8")
+
+            model = mp.HardwareResourceModel.from_calibration_json(cal_path)
+            self.assertEqual(model.modality_provenance("wifi"), "measured")
+            self.assertEqual(model.modality_provenance("sdr_iq"), "measured")
+            self.assertEqual(model.modality_provenance("subghz"), "measured")
+            self.assertAlmostEqual(model.effective_uart_bytes_per_s(1_000_000), 85_000.0, places=3)
+            self.assertAlmostEqual(model.effective_uart_bytes_per_s(115200), 10_500.0, places=3)
+
+            c_iq = model.estimate_cost(mp.ObsTask("iq1", "sdr_iq", 2140.0, 16.0, 0.001, samples=16380, uart_baud=1_000_000))
+            self.assertAlmostEqual(c_iq.t_setup_s, 0.005, places=6)
+            self.assertAlmostEqual(c_iq.t_restore_s, 0.0005 + 32900.0 / 85000.0, places=5)
+
+            c_sub = model.estimate_cost(mp.ObsTask("sg1", "subghz", 433.92, 0.25, 0.35))
+            self.assertAlmostEqual(c_sub.t_setup_s, 0.0032, places=6)
+            self.assertAlmostEqual(c_sub.t_restore_s, 0.0014, places=6)
+
+            # Verify --calibration-json works end-to-end in CLI and updates report provenance.
+            jout = Path(tmp) / "cal_bench.json"
+            mout = Path(tmp) / "cal_report.md"
+            rc = replay_cli.main([
+                "--seeds", "2",
+                "--budget-s", "45",
+                "--regimes", "stationary,uniform_matched_overhead",
+                "--calibration-json", str(cal_path),
+                "--json-out", str(jout),
+                "--md-out", str(mout),
+            ])
+            self.assertEqual(rc, 0)
+            loaded = json.loads(jout.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["benchmark"]["resource_model_provenance"]["subghz"]["provenance"], "measured")
+            self.assertIn("Measured test fixture CC1101", mout.read_text(encoding="utf-8"))
+
+            # Validation rejects invalid provenance, unknown modality, negative timing, missing file.
+            bad_prov = Path(tmp) / "bad_prov.json"
+            bad_prov.write_text(json.dumps({"modalities": {"wifi": {"provenance": "guessed"}}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                mp.HardwareResourceModel.from_calibration_json(bad_prov)
+            with self.assertRaises(ValueError):
+                mp.HardwareResourceModel.from_calibration_dict({"modalities": {"lora": {"provenance": "modeled"}}})
+            with self.assertRaises(ValueError):
+                mp.HardwareResourceModel.from_calibration_dict({"modalities": {"wifi": {"provenance": "measured", "setup_ms": -1.0}}})
+            with self.assertRaises(FileNotFoundError):
+                mp.HardwareResourceModel.from_calibration_json(Path(tmp) / "does_not_exist.json")
 
 
 if __name__ == "__main__":

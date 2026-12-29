@@ -45,13 +45,19 @@ from pathlib import Path
 from typing import Any
 
 MODALITIES: tuple[str, ...] = ("wifi", "ble", "sdr_iq", "cellular", "subghz")
-POLICIES: tuple[str, ...] = ("FixedScan", "RoundRobin", "EDF", "UCB")
+POLICIES: tuple[str, ...] = ("FixedScan", "RoundRobin", "EDF", "UCB", "ucb_fair")
+POLICY_ALIASES: dict[str, str] = {
+    "UCB-Constrained": "ucb_fair",
+    "ucb-constrained": "ucb_fair",
+}
 REGIMES: tuple[str, ...] = (
     "stationary",
     "nonstationary_bursty",
     "bandwidth_constrained",
     "uniform_control",
+    "uniform_matched_overhead",
 )
+VALID_PROVENANCE: tuple[str, ...] = ("measured", "modeled")
 
 
 class ObsState(str, Enum):
@@ -88,28 +94,37 @@ MODALITY_VALUE_WEIGHTS: dict[str, float] = {
 RESOURCE_MODEL_PROVENANCE: dict[str, dict[str, Any]] = {
     "wifi": {
         "rf_chain": "esp32s3",
+        "provenance": "measured",
         "calibration_status": "measured_s3_hardware",
         "setup_base_s": 0.008432,
         "channel_settle_s": 0.300,
         "restore_base_s": 0.003096,
+        "same_slot_setup_s": 0.002000,
+        "same_slot_restore_s": 0.001000,
         "power_active_w": 0.55,
         "power_overhead_w": 0.35,
         "source": "experiments/sdr_integration/r2_unified_2026-12-25.md; firmware/flipper_app/services/app_config.h",
     },
     "ble": {
         "rf_chain": "esp32s3",
+        "provenance": "measured",
         "calibration_status": "measured_s3_hardware",
         "setup_base_s": 0.040835,
         "restore_base_s": 0.010000,
+        "same_slot_setup_s": 0.008000,
+        "same_slot_restore_s": 0.004000,
         "power_active_w": 0.48,
         "power_overhead_w": 0.35,
         "source": "experiments/sdr_integration/r8_2_s3_hw_validation_2026-12-25.md",
     },
     "sdr_iq": {
         "rf_chain": "esp32s3",
+        "provenance": "measured",
         "calibration_status": "measured_s3_hardware",
         "setup_base_s": 0.003850,
         "restore_base_s": 0.000310,
+        "same_slot_setup_s": 0.001200,
+        "same_slot_restore_s": 0.000310,
         "default_samples": 16380,
         "uart_115200_effective_Bps": 10780.0,
         "uart_1mbaud_effective_Bps": 92000.0,
@@ -119,18 +134,24 @@ RESOURCE_MODEL_PROVENANCE: dict[str, dict[str, Any]] = {
     },
     "cellular": {
         "rf_chain": "esp32s3",
+        "provenance": "measured",
         "calibration_status": "measured_s3_hardware",
         "setup_base_s": 0.003850,
         "restore_base_s": 0.000310,
+        "same_slot_setup_s": 0.001500,
+        "same_slot_restore_s": 0.000310,
         "power_active_w": 0.65,
         "power_overhead_w": 0.42,
         "source": "experiments/sdr_integration/r8_2_s3_hw_validation_2026-12-25.md (ULTE_SCAN 423.988 ms, UNR_SCAN 127.589 ms)",
     },
     "subghz": {
         "rf_chain": "flipper_cc1101",
+        "provenance": "modeled",
         "calibration_status": "modeled_pending_hw_calibration",
         "setup_base_s": 0.002500,
         "restore_base_s": 0.001000,
+        "same_slot_setup_s": 0.001000,
+        "same_slot_restore_s": 0.001000,
         "power_active_w": 0.09,
         "power_overhead_w": 0.07,
         "source": "CC1101 datasheet wake/PLL settle + idle/sleep estimate; pending Flipper CC1101 reference measurement",
@@ -224,15 +245,272 @@ class ResourceBudget:
             raise ValueError("max_bytes_out must be > 0")
 
 
-class HardwareResourceModel:
-    """Calibrated resource cost model for Flipper Zero + ESP32-S3 unified runtime."""
+def _extract_seconds(entry: dict[str, Any], s_keys: tuple[str, ...], ms_keys: tuple[str, ...]) -> float | None:
+    for k in s_keys:
+        if k in entry and entry[k] is not None:
+            val = float(entry[k])
+            if val < 0.0:
+                raise ValueError(f"{k} must be >= 0, got {val}")
+            return val
+    for k in ms_keys:
+        if k in entry and entry[k] is not None:
+            val = float(entry[k])
+            if val < 0.0:
+                raise ValueError(f"{k} must be >= 0, got {val}")
+            return val / 1000.0
+    return None
 
-    @staticmethod
-    def effective_uart_bytes_per_s(baud: int) -> float:
-        if baud == 115200:
-            return 10_780.0
-        if baud == 1_000_000:
-            return 92_000.0
+
+class HardwareResourceModel:
+    """Calibrated resource cost model for Flipper Zero + ESP32-S3 unified runtime.
+
+    Supports both built-in M26/``develop`` hardware measurements and external
+    measured calibration JSON files loaded via :meth:`from_calibration_json`,
+    tracking explicit ``provenance: "measured" | "modeled"`` per modality.
+    """
+
+    def __init__(
+        self,
+        *,
+        modality_params: dict[str, dict[str, Any]] | None = None,
+        uart_effective_bps: dict[int, float] | None = None,
+        calibration_source: str | None = None,
+        symmetric_override: dict[str, float] | None = None,
+    ) -> None:
+        self._modality_params: dict[str, dict[str, Any]] = {
+            mod: dict(RESOURCE_MODEL_PROVENANCE[mod]) for mod in MODALITIES
+        }
+        if modality_params:
+            for mod, overrides in modality_params.items():
+                if mod not in MODALITIES:
+                    raise ValueError(f"unsupported modality {mod!r}; expected one of {MODALITIES}")
+                merged = dict(self._modality_params[mod])
+                merged.update(overrides)
+                prov_tag = str(merged.get("provenance", ""))
+                if prov_tag not in VALID_PROVENANCE:
+                    raise ValueError(
+                        f"modality {mod!r} provenance must be one of {VALID_PROVENANCE}, got {prov_tag!r}"
+                    )
+                self._modality_params[mod] = merged
+
+        sdr_p = self._modality_params["sdr_iq"]
+        self._uart_effective_bps: dict[int, float] = {
+            115200: float(sdr_p.get("uart_115200_effective_Bps", 10_780.0)),
+            1_000_000: float(sdr_p.get("uart_1mbaud_effective_Bps", 92_000.0)),
+        }
+        if uart_effective_bps:
+            for baud_k, bps_v in uart_effective_bps.items():
+                b_int = int(baud_k)
+                r_flt = float(bps_v)
+                if b_int <= 0 or r_flt <= 0.0:
+                    raise ValueError(f"invalid uart_effective_bps entry ({baud_k!r}: {bps_v!r})")
+                self._uart_effective_bps[b_int] = r_flt
+        self._modality_params["sdr_iq"]["uart_115200_effective_Bps"] = self._uart_effective_bps[115200]
+        self._modality_params["sdr_iq"]["uart_1mbaud_effective_Bps"] = self._uart_effective_bps[1_000_000]
+
+        self.calibration_source = calibration_source
+        self._symmetric_override = dict(symmetric_override) if symmetric_override is not None else None
+
+    @classmethod
+    def matched_symmetric(
+        cls,
+        *,
+        setup_s: float = 0.020,
+        restore_s: float = 0.010,
+        bytes_out: int = 512,
+        power_active_w: float = 0.50,
+        power_overhead_w: float = 0.35,
+    ) -> HardwareResourceModel:
+        """Build a strictly symmetric matched-overhead model for negative controls.
+
+        Every modality pays identical setup, restore, byte, and power costs
+        with zero differential switching-overhead or same-slot fastpath advantage.
+        """
+        if setup_s < 0.0 or restore_s < 0.0 or bytes_out < 0 or power_active_w <= 0.0 or power_overhead_w <= 0.0:
+            raise ValueError("matched_symmetric requires non-negative timings/bytes and positive power")
+        mod_params: dict[str, dict[str, Any]] = {}
+        for mod in MODALITIES:
+            mod_params[mod] = {
+                "provenance": "modeled",
+                "calibration_status": "synthetic_matched_negative_control",
+                "setup_base_s": setup_s,
+                "restore_base_s": restore_s,
+                "same_slot_setup_s": setup_s,
+                "same_slot_restore_s": restore_s,
+                "power_active_w": power_active_w,
+                "power_overhead_w": power_overhead_w,
+                "source": "Synthetic matched-overhead symmetric negative control",
+            }
+            if mod == "wifi":
+                mod_params[mod]["channel_settle_s"] = 0.0
+        return cls(
+            modality_params=mod_params,
+            calibration_source="synthetic_matched_negative_control",
+            symmetric_override={
+                "setup_s": float(setup_s),
+                "restore_s": float(restore_s),
+                "bytes_out": float(bytes_out),
+                "power_active_w": float(power_active_w),
+                "power_overhead_w": float(power_overhead_w),
+            },
+        )
+
+    @classmethod
+    def from_calibration_dict(
+        cls,
+        data: dict[str, Any],
+        *,
+        source_label: str | None = None,
+    ) -> HardwareResourceModel:
+        """Build a ``HardwareResourceModel`` from a validated calibration JSON dict."""
+        if not isinstance(data, dict):
+            raise ValueError("calibration payload must be a JSON object")
+
+        top_source = str(data.get("source") or data.get("calibration_source") or source_label or "calibration_json")
+        uart_rates: dict[int, float] = {}
+        raw_uart = data.get("uart_effective_Bps") or data.get("uart_effective_bps")
+        if raw_uart is not None:
+            if not isinstance(raw_uart, dict):
+                raise ValueError("uart_effective_Bps must be a JSON object mapping baud -> bytes/s")
+            for k, v in raw_uart.items():
+                b_int = int(k)
+                r_flt = float(v)
+                if b_int <= 0 or r_flt <= 0.0:
+                    raise ValueError(f"uart_effective_Bps[{k!r}] must have positive baud and rate")
+                uart_rates[b_int] = r_flt
+
+        if "modalities" in data:
+            raw_mods = data["modalities"]
+            if not isinstance(raw_mods, dict):
+                raise ValueError("'modalities' must be a JSON object")
+        else:
+            raw_mods = {k: v for k, v in data.items() if k in MODALITIES}
+
+        mod_overrides: dict[str, dict[str, Any]] = {}
+        for mod, entry in raw_mods.items():
+            if mod not in MODALITIES:
+                raise ValueError(f"unknown modality in calibration JSON: {mod!r}; expected one of {MODALITIES}")
+            if not isinstance(entry, dict):
+                raise ValueError(f"calibration entry for {mod!r} must be a JSON object")
+
+            prov_raw = entry.get("provenance")
+            if prov_raw is None:
+                cs = str(entry.get("calibration_status") or "").lower()
+                if cs.startswith("measured"):
+                    prov_tag = "measured"
+                elif cs.startswith("modeled"):
+                    prov_tag = "modeled"
+                else:
+                    raise ValueError(
+                        f"modality {mod!r} must specify explicit provenance ('measured' or 'modeled')"
+                    )
+            else:
+                prov_tag = str(prov_raw).strip().lower()
+                if prov_tag not in VALID_PROVENANCE:
+                    raise ValueError(
+                        f"modality {mod!r} provenance must be one of {VALID_PROVENANCE}, got {prov_raw!r}"
+                    )
+
+            upd: dict[str, Any] = {
+                "provenance": prov_tag,
+                "calibration_status": str(
+                    entry.get("calibration_status")
+                    or ("measured_calibration_json" if prov_tag == "measured" else "modeled_calibration_json")
+                ),
+                "source": str(entry.get("source") or top_source),
+            }
+            if "rf_chain" in entry and entry["rf_chain"]:
+                upd["rf_chain"] = str(entry["rf_chain"])
+
+            setup_s = _extract_seconds(entry, ("setup_base_s", "t_setup_s", "setup_s"), ("setup_base_ms", "t_setup_ms", "setup_ms"))
+            if setup_s is not None:
+                upd["setup_base_s"] = setup_s
+            restore_s = _extract_seconds(entry, ("restore_base_s", "t_restore_s", "restore_s"), ("restore_base_ms", "t_restore_ms", "restore_ms"))
+            if restore_s is not None:
+                upd["restore_base_s"] = restore_s
+            settle_s = _extract_seconds(entry, ("channel_settle_s",), ("channel_settle_ms",))
+            if settle_s is not None:
+                upd["channel_settle_s"] = settle_s
+            same_setup_s = _extract_seconds(entry, ("same_slot_setup_s",), ("same_slot_setup_ms",))
+            if same_setup_s is not None:
+                upd["same_slot_setup_s"] = same_setup_s
+            same_restore_s = _extract_seconds(entry, ("same_slot_restore_s",), ("same_slot_restore_ms",))
+            if same_restore_s is not None:
+                upd["same_slot_restore_s"] = same_restore_s
+
+            for p_key in ("power_active_w", "power_overhead_w"):
+                if p_key in entry and entry[p_key] is not None:
+                    pval = float(entry[p_key])
+                    if pval <= 0.0:
+                        raise ValueError(f"{mod}.{p_key} must be > 0, got {pval}")
+                    upd[p_key] = pval
+
+            if "default_samples" in entry and entry["default_samples"] is not None:
+                ds = int(entry["default_samples"])
+                if ds <= 0:
+                    raise ValueError(f"{mod}.default_samples must be > 0, got {ds}")
+                upd["default_samples"] = ds
+
+            # Support direct effective B/s or measured transfer duration for 115200 / 1 Mbaud.
+            default_burst_bytes = int(entry.get("bytes_per_burst") or (int(upd.get("default_samples", 16380)) * 2 + 140))
+            for baud_int, bps_key, t_s_key, t_ms_key in (
+                (115200, "uart_115200_effective_Bps", "transfer_115200_s", "transfer_115200_ms"),
+                (1_000_000, "uart_1mbaud_effective_Bps", "transfer_1mbaud_s", "transfer_1mbaud_ms"),
+            ):
+                if bps_key in entry and entry[bps_key] is not None:
+                    rate = float(entry[bps_key])
+                    if rate <= 0.0:
+                        raise ValueError(f"{mod}.{bps_key} must be > 0, got {rate}")
+                    upd[bps_key] = rate
+                    uart_rates[baud_int] = rate
+                else:
+                    tx_s = _extract_seconds(entry, (t_s_key,), (t_ms_key,))
+                    if tx_s is not None:
+                        if tx_s <= 0.0:
+                            raise ValueError(f"{mod}.{t_s_key} must be > 0, got {tx_s}")
+                        rate = float(default_burst_bytes) / tx_s
+                        upd[bps_key] = round(rate, 2)
+                        uart_rates[baud_int] = round(rate, 2)
+
+            mod_overrides[mod] = upd
+
+        return cls(
+            modality_params=mod_overrides,
+            uart_effective_bps=uart_rates or None,
+            calibration_source=top_source,
+        )
+
+    @classmethod
+    def from_calibration_json(cls, path: str | Path) -> HardwareResourceModel:
+        """Load measured/modeled hardware timings & UART rates from a JSON file."""
+        p = Path(path)
+        if not p.is_file():
+            raise FileNotFoundError(f"calibration JSON not found: {p}")
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return cls.from_calibration_dict(data, source_label=p.as_posix())
+
+    def provenance_table(self) -> dict[str, dict[str, Any]]:
+        """Return per-modality parameter and ``measured``/``modeled`` provenance table."""
+        return {mod: dict(self._modality_params[mod]) for mod in MODALITIES}
+
+    def modality_provenance(self, modality: str) -> str:
+        """Return ``'measured'`` or ``'modeled'`` for ``modality``."""
+        if modality not in self._modality_params:
+            raise ValueError(f"unsupported modality {modality!r}")
+        return str(self._modality_params[modality]["provenance"])
+
+    def to_calibration_dict(self) -> dict[str, Any]:
+        """Serialize the active calibrated model and provenance metadata."""
+        return {
+            "schema": "fg-hw-calibration-v1",
+            "source": self.calibration_source or "built_in_s3_m26_develop_defaults",
+            "uart_effective_Bps": {str(k): v for k, v in sorted(self._uart_effective_bps.items())},
+            "modalities": self.provenance_table(),
+        }
+
+    def effective_uart_bytes_per_s(self, baud: int) -> float:
+        if baud in self._uart_effective_bps:
+            return self._uart_effective_bps[baud]
         # 8N1 = 10 bits/byte with ~6.5% protocol framing & host pacing overhead.
         return max(100.0, baud * 0.0935)
 
@@ -245,6 +523,23 @@ class HardwareResourceModel:
         uart_baud_override: int | None = None,
     ) -> ResourceCost:
         """Compute (t_setup_s, t_obs_s, t_restore_s, bytes_out, energy_j) for ``task``."""
+        t_obs = float(task.duration_s)
+        if self._symmetric_override is not None:
+            t_setup = self._symmetric_override["setup_s"]
+            t_restore = self._symmetric_override["restore_s"]
+            bytes_out = int(self._symmetric_override["bytes_out"])
+            energy_j = (
+                self._symmetric_override["power_active_w"] * t_obs
+                + self._symmetric_override["power_overhead_w"] * (t_setup + t_restore)
+            )
+            return ResourceCost(
+                t_setup_s=t_setup,
+                t_obs_s=t_obs,
+                t_restore_s=t_restore,
+                bytes_out=bytes_out,
+                energy_j=energy_j,
+            )
+
         baud = uart_baud_override if uart_baud_override is not None else task.uart_baud
         uart_bps = self.effective_uart_bytes_per_s(baud)
         same_slot = (
@@ -259,50 +554,51 @@ class HardwareResourceModel:
             and prev_task.modality == task.modality
         )
 
-        prov = RESOURCE_MODEL_PROVENANCE[task.modality]
-        t_obs = float(task.duration_s)
+        prov = self._modality_params[task.modality]
 
         if task.modality == "wifi":
             if same_slot:
-                t_setup = 0.0020
-                t_restore = 0.0010
+                t_setup = float(prov.get("same_slot_setup_s", 0.0020))
+                t_restore = float(prov.get("same_slot_restore_s", 0.0010))
             elif same_modality:
-                # Switching Wi-Fi channel requires 300 ms settle (app_config.h).
-                t_setup = float(prov["channel_settle_s"])
+                # Switching Wi-Fi channel requires channel settle (app_config.h).
+                t_setup = float(prov.get("channel_settle_s", 0.300))
                 t_restore = float(prov["restore_base_s"])
             else:
-                t_setup = float(prov["setup_base_s"]) + float(prov["channel_settle_s"])
+                t_setup = float(prov["setup_base_s"]) + float(prov.get("channel_settle_s", 0.300))
                 t_restore = float(prov["restore_base_s"])
             bytes_out = int(round(128 + 320.0 * t_obs))
             t_restore += min(0.05, bytes_out / uart_bps * 0.15)
         elif task.modality == "ble":
             if same_slot:
-                t_setup = 0.0080
-                t_restore = 0.0040
+                t_setup = float(prov.get("same_slot_setup_s", 0.0080))
+                t_restore = float(prov.get("same_slot_restore_s", 0.0040))
             else:
                 t_setup = float(prov["setup_base_s"])
                 t_restore = float(prov["restore_base_s"])
             bytes_out = int(round(96 + 180.0 * t_obs))
             t_restore += min(0.04, bytes_out / uart_bps * 0.10)
         elif task.modality == "sdr_iq":
-            samples = task.samples if task.samples > 0 else int(prov["default_samples"])
+            samples = task.samples if task.samples > 0 else int(prov.get("default_samples", 16380))
             bytes_out = samples * 2 + 140  # IQ8 payload + USDR_CAP_HDR/END framing
-            t_setup = 0.0012 if same_slot else float(prov["setup_base_s"])
+            t_setup = float(prov.get("same_slot_setup_s", 0.0012)) if same_slot else float(prov["setup_base_s"])
             transfer_s = bytes_out / uart_bps
-            t_restore = float(prov["restore_base_s"]) + transfer_s
+            base_rest = float(prov.get("same_slot_restore_s", prov["restore_base_s"])) if same_slot else float(prov["restore_base_s"])
+            t_restore = base_rest + transfer_s
         elif task.modality == "cellular":
-            t_setup = 0.0015 if same_slot else float(prov["setup_base_s"])
+            t_setup = float(prov.get("same_slot_setup_s", 0.0015)) if same_slot else float(prov["setup_base_s"])
             if task.samples > 0:
                 bytes_out = task.samples * 2 + 180
                 transfer_s = bytes_out / uart_bps
             else:
                 bytes_out = 240  # Compact CELL_SUM telemetry summary
                 transfer_s = bytes_out / uart_bps
-            t_restore = float(prov["restore_base_s"]) + transfer_s
+            base_rest = float(prov.get("same_slot_restore_s", prov["restore_base_s"])) if same_slot else float(prov["restore_base_s"])
+            t_restore = base_rest + transfer_s
         elif task.modality == "subghz":
             # Local Flipper CC1101 path: zero ESP32 UART bottleneck.
-            t_setup = 0.0010 if same_slot else float(prov["setup_base_s"])
-            t_restore = float(prov["restore_base_s"])
+            t_setup = float(prov.get("same_slot_setup_s", 0.0010)) if same_slot else float(prov["setup_base_s"])
+            t_restore = float(prov.get("same_slot_restore_s", prov["restore_base_s"])) if same_slot else float(prov["restore_base_s"])
             approx_bins = max(1, int(round(t_obs / 0.011)))
             bytes_out = 160 + approx_bins * 48
         else:
@@ -318,6 +614,19 @@ class HardwareResourceModel:
             bytes_out=bytes_out,
             energy_j=energy_j,
         )
+
+
+def jain_fairness_index(values: list[float] | tuple[float, ...]) -> float:
+    """Compute Jain's fairness index J(x) = (sum x_i)^2 / (N * sum x_i^2) in [0, 1]."""
+    n = len(values)
+    if n == 0:
+        return 0.0
+    xs = [max(0.0, float(v)) for v in values]
+    s1 = sum(xs)
+    s2 = sum(v * v for v in xs)
+    if s1 <= 0.0 or s2 <= 0.0:
+        return 0.0
+    return min(1.0, max(0.0, (s1 * s1) / (float(n) * s2)))
 
 
 def _binary_entropy_bits(p: float) -> float:
@@ -379,11 +688,12 @@ class TaskBelief:
         epistemic_scale: float = 4.5,
         half_life_s: float = 45.0,
         include_ucb: bool = True,
+        modality_weight: float | None = None,
     ) -> float:
         """Compute E[Delta I(a)] combining normalized discovery, epistemic gain, and UCB."""
         eff_a, eff_b = self.apply_staleness_decay(now_s, half_life_s=half_life_s)
         epistemic_gain = epistemic_scale * expected_beta_entropy_reduction(eff_a, eff_b)
-        weight = MODALITY_VALUE_WEIGHTS[self.modality]
+        weight = MODALITY_VALUE_WEIGHTS[self.modality] if modality_weight is None else float(modality_weight)
 
         if self.valid_visits == 0:
             base_disc = 0.50 * weight
@@ -563,6 +873,16 @@ class EnvironmentTrace:
         self.bucket_s = bucket_s
         self.tasks, self.profiles, self.budget = self._build_scenario(regime, seed, duration_s)
         self._profile_by_id = {p.task_id: p for p in self.profiles}
+        self.modality_weights: dict[str, float] = (
+            {m: 1.0 for m in MODALITIES}
+            if regime == "uniform_matched_overhead"
+            else dict(MODALITY_VALUE_WEIGHTS)
+        )
+        self.default_resource_model: HardwareResourceModel | None = (
+            HardwareResourceModel.matched_symmetric()
+            if regime == "uniform_matched_overhead"
+            else None
+        )
         # Pre-generate deterministic fault injection windows for non-stationary/BW regimes.
         self._fault_windows = self._build_fault_windows(regime, seed, duration_s)
 
@@ -591,8 +911,9 @@ class EnvironmentTrace:
         rng = random.Random(seed * 4099 + 101)
         uart_baud = 115200 if regime == "bandwidth_constrained" else 1_000_000
 
-        if regime == "uniform_control":
-            # Negative control: identical cost/dwell/activity across all 5 modalities.
+        if regime in ("uniform_control", "uniform_matched_overhead"):
+            # uniform_control: identical dwell/RF activity under REAL heterogeneous S3/CC1101 switching costs & modality weights.
+            # uniform_matched_overhead: identical dwell/RF activity AND matched symmetric overhead & unit weights (true zero-gain negative control).
             tasks = [
                 ObsTask("wifi_ch6", "wifi", 2437.0, 20.0, 0.50, deadline_s=10.0, uart_baud=1_000_000),
                 ObsTask("ble_adv", "ble", 2402.0, 2.0, 0.50, deadline_s=10.0, uart_baud=1_000_000),
@@ -797,7 +1118,7 @@ class EnvironmentTrace:
 
         rem_frac = max(0.10, math.exp(-float(seen_entities) / max(float(prof.novelty_pool), 1.0)))
         novel = max(1, int(round(events * 0.35 * rem_frac)))
-        weight = MODALITY_VALUE_WEIGHTS[task.modality]
+        weight = self.modality_weights[task.modality]
         # Normalized discovery score in (0, ~1.5 * weight].
         norm_disc = weight * (0.30 + 0.70 * rem_frac) * min(1.0, math.log1p(events) / math.log1p(10.0))
         return ObservationOutcome(
@@ -1046,6 +1367,7 @@ def run_policy_replay(
     budget_override: ResourceBudget | None = None,
     explore_c: float = 0.55,
     half_life_s: float = 45.0,
+    fairness_floor: float = 0.65,
 ) -> dict[str, Any]:
     """Execute one scheduling policy deterministically over ``trace``.
 
@@ -1054,10 +1376,22 @@ def run_policy_replay(
     ledger, and strictly separates ``signal``, ``no_signal``, ``invalid_data``,
     and ``unsampled`` states.
     """
+    policy = POLICY_ALIASES.get(policy, policy)
     if policy not in POLICIES:
         raise ValueError(f"unknown policy {policy!r}; expected one of {POLICIES}")
 
-    model = resource_model or HardwareResourceModel()
+    if resource_model is not None:
+        model = resource_model
+    elif isinstance(trace, EnvironmentTrace) and trace.default_resource_model is not None:
+        model = trace.default_resource_model
+    else:
+        model = HardwareResourceModel()
+
+    modality_weights = (
+        trace.modality_weights
+        if isinstance(trace, EnvironmentTrace)
+        else MODALITY_VALUE_WEIGHTS
+    )
     budget = budget_override or trace.budget
     if isinstance(trace, WalkSurveyTraceAdapter):
         trace.reset()
@@ -1067,6 +1401,20 @@ def run_policy_replay(
     rejected_non_rx = [t.task_id for t in trace.tasks if not t.rx_only]
     if not admitted_tasks:
         raise ValueError("no rx_only=True tasks admitted for autonomous observation")
+
+    trace_modalities = [m for m in MODALITIES if any(t.modality == m for t in admitted_tasks)]
+    mod_task_counts = {
+        m: sum(1 for t in admitted_tasks if t.modality == m) for m in trace_modalities
+    }
+    worst_case_switch_time_s = {
+        t.task_id: model.estimate_cost(
+            t,
+            prev_task=None,
+            allow_same_slot_fastpath=False,
+            uart_baud_override=budget.uart_baud_override,
+        ).total_time_s
+        for t in admitted_tasks
+    }
 
     beliefs: dict[str, TaskBelief] = {
         t.task_id: TaskBelief(task_id=t.task_id, modality=t.modality) for t in admitted_tasks
@@ -1083,9 +1431,13 @@ def run_policy_replay(
     stop_reason = "budget_time_exhausted"
 
     total_realized_di = 0.0
+    total_setup_s = 0.0
     total_obs_s = 0.0
+    total_restore_s = 0.0
     valid_obs_s = 0.0
     total_overhead_s = 0.0
+    task_switches = 0
+    modality_switches = 0
     deadline_checks = 0
     deadline_misses = 0
     fault_reason_counts: dict[str, int] = {}
@@ -1133,7 +1485,8 @@ def run_policy_replay(
                 total_valid_visits=total_valid_visits,
                 explore_c=explore_c,
                 half_life_s=half_life_s,
-                include_ucb=(policy == "UCB"),
+                include_ucb=(policy in ("UCB", "ucb_fair")),
+                modality_weight=modality_weights[task.modality],
             )
             pred_di_map[task.task_id] = pred_di
             j_scores[task.task_id] = pred_di / max(cost.total_time_s, 1e-9)
@@ -1203,6 +1556,136 @@ def run_policy_replay(
                     )
                     rationale = "edf_work_conserving_staleness"
             candidate_scores = edf_scores
+        elif policy == "ucb_fair":
+            # Deadline- & coverage-constrained UCB (UCB-Constrained):
+            # 1) Cold-start probe unsampled tasks in earliest-deadline order.
+            # 2) Exact EDF slack-stealing admissibility filter across all non-backoff
+            #    deadline tasks so no opportunistic UCB dwell induces a deadline miss.
+            # 3) Per-modality coverage fairness floor so no modality is starved.
+            def _in_fault_backoff(task_obj: ObsTask) -> bool:
+                b_obj = beliefs[task_obj.task_id]
+                if b_obj.fault_streak <= 0 or b_obj.last_attempt_end_s is None:
+                    return False
+                dl_v = task_obj.deadline_s if task_obj.deadline_s is not None else 60.0
+                retry_wait = min(dl_v, 2.0 * float(b_obj.fault_streak))
+                return (now_s - b_obj.last_attempt_end_s) < retry_wait
+
+            unsampled_feas = [
+                (t, c)
+                for t, c in feasible
+                if beliefs[t.task_id].last_state == ObsState.UNSAMPLED
+            ]
+            if unsampled_feas:
+                chosen_task, chosen_cost = min(
+                    unsampled_feas,
+                    key=lambda tc: (
+                        tc[0].deadline_s if tc[0].deadline_s is not None else 1e6,
+                        -j_scores[tc[0].task_id],
+                        tc[0].task_id,
+                    ),
+                )
+                rationale = "ucb_fair_initial_probe"
+            else:
+                # Check whether nominal deadlines exceed remaining byte budget rate.
+                byte_overload_scale = 1.0
+                heavy_byte_thresh = 0.0
+                if budget.max_bytes_out is not None:
+                    rem_time = max(budget.max_time_s - now_s, 1.0)
+                    rem_bytes = max(float(budget.max_bytes_out - used_bytes), 0.0)
+                    avail_bps = rem_bytes / rem_time
+                    total_nom_bps = sum(
+                        float(c.bytes_out) / float(t.deadline_s)
+                        for t, c in feasible
+                        if t.deadline_s is not None
+                    )
+                    if avail_bps > 0.0 and total_nom_bps > 0.85 * avail_bps:
+                        byte_overload_scale = total_nom_bps / max(0.80 * avail_bps, 1.0)
+                        heavy_byte_thresh = 0.02 * float(budget.max_bytes_out)
+
+                dl_obligations: list[tuple[ObsTask, ResourceCost, float, float]] = []
+                for t, c in feasible:
+                    if t.deadline_s is None or _in_fault_backoff(t):
+                        continue
+                    b = beliefs[t.task_id]
+                    ref_t = b.last_valid_end_s if b.last_valid_end_s is not None else 0.0
+                    c_sw = worst_case_switch_time_s[t.task_id]
+                    eff_period = float(t.deadline_s)
+                    if byte_overload_scale > 1.0 and float(c.bytes_out) >= heavy_byte_thresh:
+                        eff_period = float(t.deadline_s) * byte_overload_scale
+                    # Reserve a one-retry fault cushion when healthy so a transient INVALID_DATA
+                    # fault still leaves time for backoff + retry before the true deadline.
+                    retry_cushion = (
+                        min(0.28 * eff_period, 2.1 + c_sw)
+                        if b.fault_streak == 0 and byte_overload_scale <= 1.0
+                        else 0.0
+                    )
+                    eff_abs_dl = ref_t + max(c_sw, eff_period - retry_cushion)
+                    dl_obligations.append((t, c, eff_abs_dl, c_sw))
+                dl_obligations.sort(key=lambda item: (item[2], item[0].task_id))
+
+                if dl_obligations:
+                    def _is_deadline_safe(cand_t: ObsTask, cand_c: ResourceCost) -> bool:
+                        rem_cum = cand_c.total_time_s
+                        for t_dl, _c_dl, abs_dl, c_sw in dl_obligations:
+                            if t_dl.task_id == cand_t.task_id:
+                                continue
+                            rem_cum += c_sw
+                            if now_s + rem_cum > abs_dl - 1e-6:
+                                return False
+                        return True
+
+                    safe_pool = [(t, c) for t, c in feasible if _is_deadline_safe(t, c)]
+                else:
+                    safe_pool = list(feasible)
+
+                if not safe_pool:
+                    # Slack already tight/negative: dispatch earliest-deadline task to recover.
+                    chosen_task, chosen_cost = dl_obligations[0][0], dl_obligations[0][1]
+                    slack_now = dl_obligations[0][2] - (now_s + chosen_cost.total_time_s)
+                    rationale = f"ucb_fair_edf_slack_guard({slack_now:.2f}s)"
+                elif len(safe_pool) == 1:
+                    chosen_task, chosen_cost = safe_pool[0]
+                    rationale = "ucb_fair_edf_only_safe_candidate"
+                else:
+                    # Per-modality coverage fairness floor over admissible deadline-safe pool.
+                    fair_pool = safe_pool
+                    fair_triggered = False
+                    if len(trace_modalities) > 1 and total_valid_visits >= len(admitted_tasks):
+                        mod_rates = {
+                            m: (
+                                sum(
+                                    beliefs[t.task_id].valid_visits
+                                    for t in admitted_tasks
+                                    if t.modality == m
+                                )
+                                / float(mod_task_counts[m])
+                            )
+                            for m in trace_modalities
+                        }
+                        mean_rate = statistics.fmean(mod_rates.values())
+                        if mean_rate > 0.0:
+                            lagging_mods = {
+                                m
+                                for m, r_val in mod_rates.items()
+                                if r_val < fairness_floor * mean_rate
+                            }
+                            lag_candidates = [
+                                (t, c)
+                                for t, c in safe_pool
+                                if t.modality in lagging_mods and not _in_fault_backoff(t)
+                            ]
+                            if lag_candidates:
+                                fair_pool = lag_candidates
+                                fair_triggered = True
+
+                    chosen_task, chosen_cost = max(
+                        fair_pool, key=lambda tc: (j_scores[tc[0].task_id], tc[0].task_id)
+                    )
+                    if fair_triggered:
+                        rationale = f"ucb_fair_coverage_floor({chosen_task.modality})"
+                    else:
+                        rationale = f"ucb_fair_max_J({j_scores[chosen_task.task_id]:.3f}/s)"
+            candidate_scores = dict(j_scores)
         else:  # UCB
             # Cold-start: probe every feasible unsampled task once (highest J(a) first)
             # so no modality starts permanently blind.
@@ -1260,6 +1743,12 @@ def run_policy_replay(
             total_valid_visits += 1
             valid_obs_s += chosen_cost.t_obs_s
 
+        if prev_task is not None:
+            if prev_task.task_id != chosen_task.task_id:
+                task_switches += 1
+            if prev_task.modality != chosen_task.modality:
+                modality_switches += 1
+
         ledger.append(
             DecisionRecord(
                 step=step,
@@ -1288,7 +1777,9 @@ def run_policy_replay(
         used_energy_j += chosen_cost.energy_j
         used_bytes += chosen_cost.bytes_out
         total_realized_di += realized_di
+        total_setup_s += chosen_cost.t_setup_s
         total_obs_s += chosen_cost.t_obs_s
+        total_restore_s += chosen_cost.t_restore_s
         total_overhead_s += chosen_cost.overhead_time_s
         prev_task = chosen_task
         step += 1
@@ -1308,24 +1799,61 @@ def run_policy_replay(
         tid for tid, b in beliefs.items() if b.last_state == ObsState.UNSAMPLED
     )
 
+    elapsed_s = max(now_s, 1e-9)
+    total_steps = max(len(ledger), 1)
+    setup_frac = total_setup_s / elapsed_s
+    obs_frac = total_obs_s / elapsed_s
+    restore_frac = total_restore_s / elapsed_s
+
     per_modality: dict[str, dict[str, Any]] = {}
-    for mod in MODALITIES:
+    for mod in trace_modalities:
         mod_recs = [r for r in ledger if r.chosen_modality == mod]
-        if not mod_recs:
-            continue
+        mod_valid_obs_s = sum(
+            r.cost.t_obs_s for r in mod_recs if r.obs_state != ObsState.INVALID_DATA.value
+        )
+        mod_valid_visits = sum(
+            1 for r in mod_recs if r.obs_state != ObsState.INVALID_DATA.value
+        )
+        t_cnt = mod_task_counts[mod]
         per_modality[mod] = {
             "steps": len(mod_recs),
+            "valid_visits": mod_valid_visits,
+            "task_count": t_cnt,
+            "visits_per_task": round(mod_valid_visits / float(max(t_cnt, 1)), 4),
             "wall_time_s": round(sum(r.cost.total_time_s for r in mod_recs), 4),
+            "setup_time_s": round(sum(r.cost.t_setup_s for r in mod_recs), 4),
             "obs_time_s": round(sum(r.cost.t_obs_s for r in mod_recs), 4),
+            "valid_obs_time_s": round(mod_valid_obs_s, 4),
+            "restore_time_s": round(sum(r.cost.t_restore_s for r in mod_recs), 4),
+            "coverage_ratio": round(mod_valid_obs_s / elapsed_s, 5),
+            "obs_share": round(mod_valid_obs_s / max(valid_obs_s, 1e-9), 5),
+            "step_share": round(len(mod_recs) / float(total_steps), 5),
             "bytes_out": sum(r.cost.bytes_out for r in mod_recs),
             "energy_j": round(sum(r.cost.energy_j for r in mod_recs), 4),
             "realized_delta_i": round(sum(r.realized_delta_i for r in mod_recs), 4),
             "signal": sum(1 for r in mod_recs if r.obs_state == ObsState.OBSERVED_SIGNAL.value),
             "no_signal": sum(1 for r in mod_recs if r.obs_state == ObsState.OBSERVED_NO_SIGNAL.value),
             "invalid_data": sum(1 for r in mod_recs if r.obs_state == ObsState.INVALID_DATA.value),
+            "provenance": model.modality_provenance(mod),
         }
 
-    elapsed_s = max(now_s, 1e-9)
+    per_modality_coverage_ratio = {
+        mod: per_modality[mod]["coverage_ratio"] for mod in trace_modalities
+    }
+    per_modality_step_share = {
+        mod: per_modality[mod]["step_share"] for mod in trace_modalities
+    }
+    jain_visits = jain_fairness_index(
+        [per_modality[m]["visits_per_task"] for m in trace_modalities]
+    )
+    jain_obs = jain_fairness_index(
+        [per_modality[m]["valid_obs_time_s"] for m in trace_modalities]
+    )
+    jain_wall = jain_fairness_index(
+        [per_modality[m]["wall_time_s"] for m in trace_modalities]
+    )
+    switch_rate = task_switches / float(max(len(ledger) - 1, 1))
+
     return {
         "policy": policy,
         "simulated": True,
@@ -1345,6 +1873,40 @@ def run_policy_replay(
         "valid_capture_coverage_pct": round(100.0 * valid_obs_s / elapsed_s, 3),
         "overhead_time_s": round(total_overhead_s, 4),
         "overhead_tax_pct": round(100.0 * total_overhead_s / elapsed_s, 3),
+        "setup_frac": round(setup_frac, 5),
+        "obs_frac": round(obs_frac, 5),
+        "restore_frac": round(restore_frac, 5),
+        "task_switches": task_switches,
+        "modality_switches": modality_switches,
+        "switch_rate": round(switch_rate, 5),
+        "overhead_breakdown": {
+            "setup_s": round(total_setup_s, 4),
+            "obs_s": round(total_obs_s, 4),
+            "restore_s": round(total_restore_s, 4),
+            "setup_frac": round(setup_frac, 5),
+            "obs_frac": round(obs_frac, 5),
+            "restore_frac": round(restore_frac, 5),
+            "task_switches": task_switches,
+            "modality_switches": modality_switches,
+            "switch_rate": round(switch_rate, 5),
+        },
+        "jain_fairness_index": round(jain_visits, 5),
+        "jain_fairness_obs_time": round(jain_obs, 5),
+        "jain_fairness_wall_time": round(jain_wall, 5),
+        "per_modality_coverage_ratio": per_modality_coverage_ratio,
+        "per_modality_step_share": per_modality_step_share,
+        "fairness": {
+            "jain_index": round(jain_visits, 5),
+            "jain_index_obs_time": round(jain_obs, 5),
+            "jain_index_wall_time": round(jain_wall, 5),
+            "min_modality_step_share": round(min(per_modality_step_share.values(), default=0.0), 5),
+            "min_modality_coverage_ratio": round(
+                min(per_modality_coverage_ratio.values(), default=0.0), 5
+            ),
+        },
+        "resource_model_provenance": {
+            mod: model.modality_provenance(mod) for mod in trace_modalities
+        },
         "energy_used_j": round(used_energy_j, 4),
         "bytes_out_total": used_bytes,
         "deadline_checks": deadline_checks,
@@ -1410,23 +1972,29 @@ def run_multiseed_benchmark(
     *,
     seeds: int = 15,
     budget_s: float = 120.0,
-    regimes: tuple[str, ...] = ("stationary", "nonstationary_bursty", "bandwidth_constrained"),
+    regimes: tuple[str, ...] = REGIMES,
     base_seed: int = 20261229,
     include_ledgers: bool = False,
     bootstrap_resamples: int = 1000,
+    resource_model: HardwareResourceModel | None = None,
+    calibration_json: str | None = None,
 ) -> dict[str, Any]:
-    """Run paired multi-seed offline replay across regimes and all 4 policies."""
+    """Run paired multi-seed offline replay across regimes and all policies."""
     if seeds < 1:
         raise ValueError("seeds must be >= 1")
 
+    active_model = resource_model or HardwareResourceModel()
     regime_reports: dict[str, Any] = {}
     for r_idx, regime in enumerate(regimes):
         per_policy_runs: dict[str, list[dict[str, Any]]] = {p: [] for p in POLICIES}
         for s_offset in range(seeds):
             trace_seed = base_seed + r_idx * 1000 + s_offset
             trace = EnvironmentTrace(regime, trace_seed, duration_s=budget_s)
+            # Keep uniform_matched_overhead strictly symmetric even when an external
+            # hardware calibration JSON is active for calibrated regimes.
+            rm_for_regime = None if regime == "uniform_matched_overhead" else active_model
             for pol in POLICIES:
-                run = run_policy_replay(pol, trace)
+                run = run_policy_replay(pol, trace, resource_model=rm_for_regime)
                 if not include_ledgers:
                     run = {k: v for k, v in run.items() if k != "ledger"}
                 per_policy_runs[pol].append(run)
@@ -1434,7 +2002,16 @@ def run_multiseed_benchmark(
         policy_summaries: dict[str, Any] = {}
         for p_idx, pol in enumerate(POLICIES):
             runs = per_policy_runs[pol]
-            seed_base = base_seed + r_idx * 100 + p_idx
+            seed_base = base_seed + r_idx * 100 + p_idx * 20
+            cov_mods = list(runs[0]["per_modality_coverage_ratio"].keys()) if runs else []
+            per_mod_cov_mean = {
+                m: round(statistics.fmean(r["per_modality_coverage_ratio"][m] for r in runs), 5)
+                for m in cov_mods
+            }
+            per_mod_step_mean = {
+                m: round(statistics.fmean(r["per_modality_step_share"][m] for r in runs), 5)
+                for m in cov_mods
+            }
             policy_summaries[pol] = {
                 "n": len(runs),
                 "info_gain_per_s": _summarize_metric(
@@ -1452,6 +2029,29 @@ def run_multiseed_benchmark(
                 "overhead_tax_pct": _summarize_metric(
                     [r["overhead_tax_pct"] for r in runs], seed_base + 5, resamples=bootstrap_resamples
                 ),
+                "setup_frac": _summarize_metric(
+                    [r["setup_frac"] for r in runs], seed_base + 10, resamples=bootstrap_resamples
+                ),
+                "obs_frac": _summarize_metric(
+                    [r["obs_frac"] for r in runs], seed_base + 11, resamples=bootstrap_resamples
+                ),
+                "restore_frac": _summarize_metric(
+                    [r["restore_frac"] for r in runs], seed_base + 12, resamples=bootstrap_resamples
+                ),
+                "task_switches": _summarize_metric(
+                    [float(r["task_switches"]) for r in runs], seed_base + 13, resamples=bootstrap_resamples
+                ),
+                "modality_switches": _summarize_metric(
+                    [float(r["modality_switches"]) for r in runs], seed_base + 14, resamples=bootstrap_resamples
+                ),
+                "jain_fairness_index": _summarize_metric(
+                    [r["jain_fairness_index"] for r in runs], seed_base + 15, resamples=bootstrap_resamples
+                ),
+                "jain_fairness_obs_time": _summarize_metric(
+                    [r["jain_fairness_obs_time"] for r in runs], seed_base + 16, resamples=bootstrap_resamples
+                ),
+                "per_modality_coverage_ratio_mean": per_mod_cov_mean,
+                "per_modality_step_share_mean": per_mod_step_mean,
                 "deadline_miss_rate_pct": _summarize_metric(
                     [r["deadline_miss_rate_pct"] for r in runs], seed_base + 6, resamples=bootstrap_resamples
                 ),
@@ -1481,6 +2081,14 @@ def run_multiseed_benchmark(
             ("UCB_minus_RoundRobin_info_per_s", "UCB", "RoundRobin", "info_gain_per_s"),
             ("UCB_minus_EDF_info_per_s", "UCB", "EDF", "info_gain_per_s"),
             ("UCB_minus_FixedScan_info_per_j", "UCB", "FixedScan", "info_gain_per_j"),
+            ("UCB_minus_FixedScan_miss_rate_pct", "UCB", "FixedScan", "deadline_miss_rate_pct"),
+            ("ucb_fair_minus_FixedScan_info_per_s", "ucb_fair", "FixedScan", "info_gain_per_s"),
+            ("ucb_fair_minus_RoundRobin_info_per_s", "ucb_fair", "RoundRobin", "info_gain_per_s"),
+            ("ucb_fair_minus_EDF_info_per_s", "ucb_fair", "EDF", "info_gain_per_s"),
+            ("ucb_fair_minus_UCB_info_per_s", "ucb_fair", "UCB", "info_gain_per_s"),
+            ("ucb_fair_minus_UCB_miss_rate_pct", "ucb_fair", "UCB", "deadline_miss_rate_pct"),
+            ("ucb_fair_minus_UCB_jain_fairness", "ucb_fair", "UCB", "jain_fairness_index"),
+            ("ucb_fair_minus_FixedScan_info_per_j", "ucb_fair", "FixedScan", "info_gain_per_j"),
             ("EDF_minus_FixedScan_miss_rate_pct", "EDF", "FixedScan", "deadline_miss_rate_pct"),
             ("EDF_minus_RoundRobin_miss_rate_pct", "EDF", "RoundRobin", "deadline_miss_rate_pct"),
         ):
@@ -1501,12 +2109,13 @@ def run_multiseed_benchmark(
         }
 
     return {
-        "schema": "fg-wp6-multiprotocol-replay-v1",
+        "schema": "fg-wp6-multiprotocol-replay-v2",
         "simulated": True,
         "note": (
             "Deterministic offline replay over synthetic multi-protocol traces with "
             "hardware-calibrated ESP32-S3 timings and modeled CC1101 Sub-GHz timings. "
-            "Validates software mechanics and resource modeling; NOT live RF field evidence."
+            "Validates software mechanics, fairness constraints, switching overhead, and "
+            "resource modeling; NOT live RF field evidence."
         ),
         "seeds_per_regime": seeds,
         "budget_s": budget_s,
@@ -1514,6 +2123,8 @@ def run_multiseed_benchmark(
         "modalities": list(MODALITIES),
         "policies": list(POLICIES),
         "modality_value_weights": MODALITY_VALUE_WEIGHTS,
-        "resource_model_provenance": RESOURCE_MODEL_PROVENANCE,
+        "calibration_source": active_model.calibration_source or "built_in_s3_m26_develop_defaults",
+        "calibration_json": calibration_json,
+        "resource_model_provenance": active_model.provenance_table(),
         "regimes": regime_reports,
     }
