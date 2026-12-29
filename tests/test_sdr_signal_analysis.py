@@ -299,6 +299,202 @@ class TestStage3Primitives(unittest.TestCase):
                 sdr.load_iq8_capture(meta_path, verify_crc=True)
 
 
+class TestWP1GapAwareMultiBurstModel(unittest.TestCase):
+    def test_discontinuous_opposite_phase_non_stitching_guard(self) -> None:
+        """Two bursts with opposite phase (0 vs pi) and large gap MUST NOT be stitched."""
+        fs = 16_000_000.0
+        tone_hz = 1_500_000.0
+        fc_hz = 2_140_000_000.0
+        n_per_burst = 512
+
+        with tempfile.TemporaryDirectory(prefix="fg_wp1_nonstitch_") as tmp:
+            out_prefix = Path(tmp) / "opp_phase"
+            mock_ser = s3_iq_capture.MockS3IqSerial(
+                tone_mhz=1.5,
+                amplitude=80.0,
+                inter_burst_gap_us=250_000,
+                phase_rad_list=[0.0, math.pi],
+            )
+            res = s3_iq_capture.run_capture_session(
+                ser=mock_ser,
+                freq_mhz=2140,
+                samples=n_per_burst,
+                rate_msps=16,
+                bursts=2,
+                out_prefix=out_prefix,
+            )
+            meta_path = Path(res["written_files"]["json"])
+            loaded = sdr.load_iq8_capture(meta_path, verify_crc=True)
+            self.assertEqual(loaded["burst_count"], 2)
+            self.assertTrue(loaded["is_discontinuous"])
+            self.assertEqual(loaded["observation_mode"], sdr.OBS_MODE_MULTI_BURST_DISCONTINUOUS)
+
+            # Demonstrate why naive stitching fails: 1024-pt FFT across opposite-phase bursts
+            # cancels the +1.5 MHz tone completely!
+            b0, b1 = loaded["bursts"][0].iq, loaded["bursts"][1].iq
+            stitched = sdr.compute_spectrum(
+                b0 + b1, fs, fft_size=1024, overlap=0.0, window="rect", center_freq_hz=fc_hz
+            )
+            tone_bin = min(
+                range(len(stitched["freqs_hz"])),
+                key=lambda k: abs(stitched["freqs_hz"][k] - (fc_hz + tone_hz)),
+            )
+            self.assertNotEqual(stitched["peak_bin"], tone_bin)
+
+            # replay_iq8_capture MUST analyze each burst independently and preserve the true peak!
+            rep = sdr.replay_iq8_capture(meta_path, fft_size=1024)
+            self.assertTrue(rep["is_discontinuous"])
+            self.assertFalse(rep["contiguous_analysis_allowed"])
+            self.assertEqual(rep["observation_mode"], sdr.OBS_MODE_MULTI_BURST_DISCONTINUOUS)
+            self.assertEqual(rep["spectrum_summary"]["method"], "noncoherent_cross_burst_average")
+            self.assertAlmostEqual(rep["spectrum_summary"]["peak_freq_hz"], fc_hz + tone_hz, delta=20_000.0)
+            self.assertGreater(rep["spectrum_summary"]["snr_db"], 30.0)
+            self.assertEqual(len(rep["per_burst"]), 2)
+            for pb in rep["per_burst"]:
+                self.assertAlmostEqual(pb["spectrum_summary"]["peak_freq_hz"], fc_hz + tone_hz, delta=20_000.0)
+
+            # Requesting contiguous analysis on discontinuous bursts MUST raise DiscontinuousBurstError.
+            with self.assertRaises(sdr.DiscontinuousBurstError):
+                sdr.replay_iq8_capture(meta_path, require_contiguous=True)
+            with self.assertRaises(sdr.DiscontinuousBurstError):
+                sdr.replay_iq8_capture(meta_path, observation_mode=sdr.OBS_MODE_SINGLE_CONTIGUOUS)
+            with self.assertRaises(sdr.DiscontinuousBurstError):
+                sdr.require_contiguous_samples(loaded)
+
+            # Single burst with non-zero gap_us also triggers the discontinuity guard.
+            single_gapped = Path(tmp) / "single_gapped"
+            sdr.save_iq8_capture(
+                single_gapped,
+                b0,
+                {"freq_mhz": 2140, "rate_msps": 16, "gap_us": 12_500},
+            )
+            with self.assertRaises(sdr.DiscontinuousBurstError):
+                sdr.replay_iq8_capture(single_gapped.with_suffix(".json"), require_contiguous=True)
+
+            # Single contiguous burst (len=1, gap_us=0) allows require_contiguous=True.
+            single_ok = Path(tmp) / "single_ok"
+            sdr.save_iq8_capture(single_ok, b0, {"freq_mhz": 2140, "rate_msps": 16, "gap_us": 0})
+            rep_s = sdr.replay_iq8_capture(single_ok.with_suffix(".json"), require_contiguous=True)
+            self.assertFalse(rep_s["is_discontinuous"])
+            self.assertTrue(rep_s["contiguous_analysis_allowed"])
+            self.assertEqual(rep_s["observation_mode"], sdr.OBS_MODE_SINGLE_CONTIGUOUS)
+            self.assertAlmostEqual(rep_s["timed_observation"]["eta_capture"], 1.0, places=6)
+
+    def test_four_observation_modes_cross_burst_lte_aggregation_and_timed_audit(self) -> None:
+        """Verify BurstRecord slicing, gap-aware waterfall, cross-burst LTE PCI/MIB/CFO, and duty cycle."""
+        fs = 16_000_000.0
+        b_lte1 = sdr.synthesize_lte_burst_16msps(
+            149, snr_db=12.0, cfo_hz=45_000.0, sfn=348, dl_bw_mhz=10.0, seed=101, quantize_iq8=True
+        )
+        b_noise = sdr.synthesize_lte_burst_16msps(
+            None, total_samples=16380, seed=102, quantize_iq8=True
+        )
+        b_lte2 = sdr.synthesize_lte_burst_16msps(
+            149, snr_db=12.0, cfo_hz=45_200.0, sfn=352, dl_bw_mhz=10.0, seed=103, quantize_iq8=True
+        )
+        raw_list = [b_lte1["iq8_bytes"], b_noise["iq8_bytes"], b_lte2["iq8_bytes"]]
+        gaps = [0, 50_000, 150_000]
+        cap_us = 1024
+        t_cur = 1_000_000
+        burst_meta = []
+        off = 0
+        for idx, (raw_b, g_us) in enumerate(zip(raw_list, gaps)):
+            t_cur += g_us + cap_us
+            burst_meta.append({
+                "burst_idx": idx,
+                "seq": 10 + idx,
+                "ts_us": t_cur,
+                "capture_us": cap_us,
+                "gap_us": g_us,
+                "samples": len(raw_b) // 2,
+                "bytes": len(raw_b),
+                "byte_offset": off,
+                "crc32": sdr.iq8_crc32_hex(raw_b),
+                "pll_in_window": True,
+                "clipped": 0,
+            })
+            off += len(raw_b)
+
+        with tempfile.TemporaryDirectory(prefix="fg_wp1_modes_") as tmp:
+            base = Path(tmp) / "lte_3burst"
+            _, meta_path = sdr.save_iq8_capture(
+                base,
+                b"".join(raw_list),
+                {"freq_mhz": 2140, "rate_msps": 16, "iq_fmt": "iq8_qneg"},
+                bursts=burst_meta,
+            )
+
+            rep = sdr.replay_iq8_capture(
+                meta_path,
+                fft_size=256,
+                run_lte=True,
+                max_cfo_hz=60_000.0,
+                observation_mode=sdr.OBS_MODE_CROSS_BURST_ACCUMULATION,
+            )
+            self.assertEqual(rep["observation_mode"], sdr.OBS_MODE_CROSS_BURST_ACCUMULATION)
+            self.assertEqual(rep["burst_count"], 3)
+
+            # Mode 4 timed observation: exact eta_capture & gap stats
+            timed = rep["timed_observation"]
+            self.assertEqual(timed["observation_mode"], sdr.OBS_MODE_SYNCHRONIZED_TIMED)
+            exp_cap = 3 * cap_us
+            exp_gap = 50_000 + 150_000
+            exp_wall = exp_cap + exp_gap
+            self.assertEqual(timed["capture_us_total"], exp_cap)
+            self.assertEqual(timed["gap_us_total"], exp_gap)
+            self.assertEqual(timed["total_wall_us"], exp_wall)
+            self.assertAlmostEqual(timed["eta_capture"], exp_cap / exp_wall, places=7)
+            self.assertEqual(timed["gap_stats_us"]["min_us"], 50_000.0)
+            self.assertEqual(timed["gap_stats_us"]["median_us"], 100_000.0)
+            self.assertEqual(timed["gap_stats_us"]["max_us"], 150_000.0)
+            self.assertTrue(timed["continuity_audit"]["seq_monotonic"])
+            self.assertTrue(timed["continuity_audit"]["ts_monotonic"])
+            self.assertTrue(timed["continuity_audit"]["timeline_valid"])
+
+            # Mode 3 gap-aware waterfall preserves exact t_start_s, duration_s, gap_us per row
+            wf = rep["cross_burst_accumulation"]["gap_aware_waterfall"]
+            self.assertEqual(wf["frame_count"], 3)
+            self.assertEqual(wf["gap_us"], [0, 50_000, 150_000])
+            self.assertAlmostEqual(wf["t_start_s"][0], 0.0, places=6)
+            self.assertAlmostEqual(wf["t_start_s"][1], (cap_us + 50_000) / 1e6, places=6)
+            self.assertAlmostEqual(wf["t_start_s"][2], (2 * cap_us + 200_000) / 1e6, places=6)
+            self.assertAlmostEqual(wf["duration_s"][0], cap_us / 1e6, places=6)
+
+            # Cross-burst LTE PCI/MIB/CFO aggregation (2/3 bursts detected PCI 149; burst 1 noise)
+            lte_agg = rep["cross_burst_accumulation"]["lte_aggregation"]
+            self.assertEqual(lte_agg["bursts_analyzed"], 3)
+            self.assertEqual(lte_agg["bursts_detected"], 2)
+            self.assertEqual(lte_agg["bursts_mib_decoded"], 2)
+            self.assertEqual(lte_agg["dominant_pci"], 149)
+            top = lte_agg["table"][0]
+            self.assertEqual(top["pci"], 149)
+            self.assertEqual(top["burst_indices"], [0, 2])
+            self.assertEqual(sorted(top["sfn_values"]), [348, 352])
+            self.assertAlmostEqual(top["cfo_hz_median"], 45_100.0, delta=600.0)
+            self.assertAlmostEqual(top["cfo_ppm_median"], 45_100.0 / 2140.0, delta=0.4)
+            self.assertTrue(rep["lte"]["detected"])
+            self.assertEqual(rep["lte"]["pci"], 149)
+            self.assertFalse(rep["per_burst"][1]["lte"]["detected"])
+
+            # Timeline audit catches sequence gaps and timestamp overlaps cleanly.
+            bad_bursts = [
+                sdr.BurstRecord(0, 1, 1_001_024, 1024, 0, 16, "00000000", [1j] * 16),
+                sdr.BurstRecord(1, 5, 1_001_500, 1024, 500, 16, "00000000", [1j] * 16),
+            ]
+            bad_timed = sdr.analyze_timed_observation(bad_bursts, fs)
+            self.assertFalse(bad_timed["continuity_audit"]["seq_monotonic"])
+            self.assertFalse(bad_timed["continuity_audit"]["ts_monotonic"])
+            self.assertEqual(bad_timed["continuity_audit"]["overlap_count"], 1)
+            self.assertFalse(bad_timed["continuity_audit"]["timeline_valid"])
+
+            # Per-burst CRC tampering fails closed in load_iq8_capture.
+            meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta_obj["bursts"][1]["crc32"] = "00000000"
+            meta_path.write_text(json.dumps(meta_obj, indent=2) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "CRC32 mismatch"):
+                sdr.load_iq8_capture(meta_path, verify_crc=True)
+
+
 class TestStage4FirAndWideCfo(unittest.TestCase):
     def test_fir_anti_aliasing_beats_boxcar_and_stdlib_matches_numpy(self) -> None:
         fs = 16_000_000.0

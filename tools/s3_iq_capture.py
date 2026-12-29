@@ -49,10 +49,16 @@ SAMPLES_MIN = 256
 SAMPLES_MAX = 16380
 GAIN_MAX = 82
 BURSTS_MIN = 1
-BURSTS_MAX = 32
+DEVICE_BURSTS_MAX = 100
+BURSTS_MAX = DEVICE_BURSTS_MAX
+BATCH_BURSTS_MAX = 10000
 REVERT_MIN_S = 5
 REVERT_MAX_S = 300
 REVERT_DEFAULT_S = 30
+CAPTURE_MODE_SINGLE = "single_contiguous"
+CAPTURE_MODE_MULTI = "multi_burst_discontinuous"
+OBS_MODE_SINGLE = "single_contiguous_window"
+OBS_MODE_MULTI = "multi_burst_discontinuous"
 
 REQUIRED_HDR_KEYS = (
     "seq",
@@ -73,6 +79,19 @@ REQUIRED_HDR_KEYS = (
 
 class IqCaptureError(RuntimeError):
     """Raised when USDR_CAP framing, transport, or integrity checks fail."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        failures: list[dict[str, Any]] | None = None,
+        final_device_state: dict[str, Any] | None = None,
+        partial_result: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.failures = list(failures) if failures is not None else []
+        self.final_device_state = dict(final_device_state) if final_device_state is not None else {}
+        self.partial_result = partial_result
 
 
 def crc32_hex(data: bytes) -> str:
@@ -123,7 +142,7 @@ def parse_usdr_cap_hdr(line: str) -> dict[str, Any]:
     if gain_mode not in ("auto", "manual"):
         raise ValueError(f"invalid gain_mode: {gain_mode!r}")
 
-    return {
+    out: dict[str, Any] = {
         "seq": int(kv["seq"], 10),
         "ts_us": int(kv["ts_us"], 10),
         "freq_mhz": int(kv["freq_mhz"], 10),
@@ -139,6 +158,13 @@ def parse_usdr_cap_hdr(line: str) -> dict[str, Any]:
         "capture_us": int(kv["capture_us"], 10),
         "gap_us": int(kv["gap_us"], 10),
     }
+    if "burst_idx" in kv:
+        out["burst_idx"] = int(kv["burst_idx"], 10)
+    if "burst_total" in kv:
+        out["burst_total"] = int(kv["burst_total"], 10)
+    if "heap_int_min" in kv:
+        out["heap_int_min"] = int(kv["heap_int_min"], 10)
+    return out
 
 
 def parse_usdr_cap_end(line: str) -> dict[str, Any]:
@@ -159,11 +185,118 @@ def parse_usdr_cap_end(line: str) -> dict[str, Any]:
         "guard_ok": int(kv.get("guard_ok", "1"), 10) == 1,
         "transport": kv.get("transport", "uart0"),
     }
+    if "burst_idx" in kv:
+        out["burst_idx"] = int(kv["burst_idx"], 10)
+    if "burst_total" in kv:
+        out["burst_total"] = int(kv["burst_total"], 10)
+    if "aborted" in kv:
+        out["aborted"] = int(kv["aborted"], 10) == 1
+    if "reason" in kv:
+        out["reason"] = kv["reason"]
     if "step" in kv:
         out["step"] = kv["step"]
     if "err" in kv:
         out["err"] = int(kv["err"], 10)
     return out
+
+
+def parse_usdr_cap_abort(line: str) -> dict[str, Any]:
+    """Parse a ``USDR_CAP_ABORT ...`` line emitted on mid-burst cancel or TX write error."""
+    parts = line.strip().split()
+    if not parts or parts[0] != "USDR_CAP_ABORT":
+        raise ValueError(f"not a USDR_CAP_ABORT line: {line!r}")
+    kv = _parse_kv_tokens(parts[1:])
+    out: dict[str, Any] = {
+        "reason": kv.get("reason", "unknown"),
+        "rf_owner": kv.get("rf_owner", "UNKNOWN"),
+    }
+    for int_key in (
+        "burst_idx",
+        "burst_total",
+        "seq",
+        "bursts_completed",
+        "bytes_sent",
+        "bytes_expected",
+        "err",
+        "heap_int_min",
+    ):
+        if int_key in kv:
+            out[int_key] = int(kv[int_key], 10)
+    if "rf_uncertain" in kv:
+        out["rf_uncertain"] = int(kv["rf_uncertain"], 10) == 1
+    return out
+
+
+def parse_usdr_cap_summary(line: str) -> dict[str, Any]:
+    """Parse a ``USDR_CAP_SUMMARY ...`` or ``USDR_CAP_DONE ...`` line."""
+    parts = line.strip().split()
+    if not parts or parts[0] not in ("USDR_CAP_SUMMARY", "USDR_CAP_DONE"):
+        raise ValueError(f"not a USDR_CAP_SUMMARY/DONE line: {line!r}")
+    kv = _parse_kv_tokens(parts[1:])
+    out: dict[str, Any] = {
+        "kind": parts[0],
+        "ok": int(kv.get("ok", "0"), 10) == 1,
+        "aborted": int(kv.get("aborted", "0"), 10) == 1,
+        "reason": kv.get("reason", "unknown"),
+        "rf_owner": kv.get("rf_owner", "UNKNOWN"),
+    }
+    for int_key in (
+        "bursts_completed",
+        "burst_total",
+        "total_samples",
+        "total_bytes",
+        "capture_us_sum",
+        "gap_us_sum",
+        "wall_us",
+        "heap_int_min",
+    ):
+        if int_key in kv:
+            out[int_key] = int(kv[int_key], 10)
+    if "guard_ok" in kv:
+        out["guard_ok"] = int(kv["guard_ok"], 10) == 1
+    if "rf_uncertain" in kv:
+        out["rf_uncertain"] = int(kv["rf_uncertain"], 10) == 1
+    return out
+
+
+def parse_ustatus_reply(line: str) -> dict[str, Any]:
+    """Parse a ``USTATUS owner=...`` reply line into normalized device state."""
+    parts = line.strip().split()
+    if not parts or parts[0] != "USTATUS":
+        raise ValueError(f"not a USTATUS line: {line!r}")
+    kv = _parse_kv_tokens(parts[1:])
+    rf_owner = kv.get("owner", kv.get("rf_owner", "UNKNOWN"))
+    out: dict[str, Any] = {"rf_owner": rf_owner}
+    for int_key in (
+        "lease_id",
+        "total_leases",
+        "fault_count",
+        "cleanup_count",
+        "teardown_faults",
+        "uptime_ms",
+    ):
+        if int_key in kv:
+            out[int_key] = int(kv[int_key], 10)
+    for bool_key in ("guard_ok", "tx_armed", "rf_uncertain"):
+        if bool_key in kv:
+            out[bool_key] = int(kv[bool_key], 10) == 1
+    if "stage" in kv:
+        out["stage"] = kv["stage"]
+    return out
+
+
+def parse_ustop_reply(line: str) -> dict[str, Any]:
+    """Parse a ``USTOP ok=1 rf_owner=...`` reply line."""
+    parts = line.strip().split()
+    if not parts or parts[0] != "USTOP":
+        raise ValueError(f"not a USTOP line: {line!r}")
+    kv = _parse_kv_tokens(parts[1:])
+    return {
+        "ok": int(kv.get("ok", "0"), 10) == 1,
+        "rf_owner": kv.get("rf_owner", kv.get("owner", "UNKNOWN")),
+        "tx_armed": int(kv.get("tx_armed", "0"), 10) == 1,
+        "reason": kv.get("reason", "stop"),
+    }
 
 
 def parse_ubaud_reply(line: str) -> dict[str, Any]:
@@ -319,7 +452,7 @@ def validate_iq8_burst(
             f"unpacked sample count {len(pairs)} != expected {expected_samples}"
         )
     stats = compute_iq_stats(pairs)
-    return {
+    rec: dict[str, Any] = {
         "seq": int(header["seq"]),
         "ts_us": int(header["ts_us"]),
         "freq_mhz": int(header["freq_mhz"]),
@@ -338,6 +471,107 @@ def validate_iq8_burst(
         "guard_ok": guard_ok,
         "transport": transport,
         "stats": stats,
+    }
+    if "burst_idx" in header:
+        rec["burst_idx"] = int(header["burst_idx"])
+    if "burst_total" in header:
+        rec["burst_total"] = int(header["burst_total"])
+    if "heap_int_min" in header:
+        rec["heap_int_min"] = int(header["heap_int_min"])
+    return rec
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = (pct / 100.0) * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def compute_capture_timing(
+    burst_records: list[dict[str, Any]],
+    *,
+    rate_msps: int = 16,
+) -> dict[str, Any]:
+    """Compute exact capture duty cycle ``eta_capture``, gap statistics, and seq continuity."""
+    n = len(burst_records)
+    if n == 0:
+        return {
+            "capture_us_total": 0,
+            "gap_us_total": 0,
+            "total_wall_us": 0,
+            "eta_capture": 0.0,
+            "duty_cycle_pct": 0.0,
+            "gap_us_min": 0.0,
+            "gap_us_median": 0.0,
+            "gap_us_p95": 0.0,
+            "gap_us_max": 0.0,
+            "seq_contiguous": True,
+            "seq_gaps": [],
+        }
+
+    eff_caps: list[int] = []
+    for b in burst_records:
+        c = int(b.get("capture_us", 0))
+        if c <= 0:
+            c = max(1, int(round(int(b["samples"]) / max(float(b.get("rate_msps", rate_msps)), 1e-6))))
+        eff_caps.append(c)
+
+    cap_total = sum(eff_caps)
+    inter_gaps = [int(b.get("gap_us", 0)) for b in burst_records[1:]]
+    gap_total = sum(inter_gaps) if n > 1 else max(0, int(burst_records[0].get("gap_us", 0)))
+    sum_wall = cap_total + gap_total
+
+    ts_present = all(int(b.get("ts_us", 0)) > 0 for b in burst_records)
+    if n == 1:
+        total_wall = max(cap_total, sum_wall)
+    elif ts_present:
+        t0_start = int(burst_records[0]["ts_us"]) - eff_caps[0]
+        t_last_end = int(burst_records[-1]["ts_us"])
+        ts_wall = t_last_end - t0_start
+        total_wall = max(ts_wall, cap_total) if ts_wall > 0 else max(sum_wall, cap_total)
+    else:
+        total_wall = max(sum_wall, cap_total)
+
+    eta = min(1.0, max(0.0, float(cap_total) / float(total_wall))) if total_wall > 0 else 0.0
+    if inter_gaps:
+        sg = sorted(float(g) for g in inter_gaps)
+        gap_min = sg[0]
+        gap_med = _percentile(sg, 50.0)
+        gap_p95 = _percentile(sg, 95.0)
+        gap_max = sg[-1]
+    else:
+        gap_min = gap_med = gap_p95 = gap_max = 0.0
+
+    seq_gaps: list[dict[str, int]] = []
+    for idx in range(1, n):
+        prev_seq = int(burst_records[idx - 1]["seq"])
+        cur_seq = int(burst_records[idx]["seq"])
+        if cur_seq != prev_seq + 1:
+            seq_gaps.append({
+                "burst_idx": int(burst_records[idx].get("burst_idx", idx)),
+                "prev_seq": prev_seq,
+                "seq": cur_seq,
+                "missing_count": cur_seq - prev_seq - 1,
+            })
+
+    return {
+        "capture_us_total": int(cap_total),
+        "gap_us_total": int(gap_total),
+        "total_wall_us": int(total_wall),
+        "eta_capture": round(eta, 8),
+        "duty_cycle_pct": round(eta * 100.0, 6),
+        "gap_us_min": gap_min,
+        "gap_us_median": gap_med,
+        "gap_us_p95": gap_p95,
+        "gap_us_max": gap_max,
+        "seq_contiguous": len(seq_gaps) == 0,
+        "seq_gaps": seq_gaps,
     }
 
 
@@ -412,7 +646,7 @@ def generate_synthetic_iq8(
 
 
 class MockS3IqSerial:
-    """In-memory mock S3 UART0 device implementing ``UINFO``, ``UBAUD``, and ``USDR_CAP``."""
+    """In-memory mock S3 UART0 device implementing ``UINFO``, ``USTATUS``/``USTAT``, ``STOP``, ``UBAUD``, and ``USDR_CAP``."""
 
     def __init__(
         self,
@@ -423,12 +657,21 @@ class MockS3IqSerial:
         clipped: int = 0,
         guard_ok: bool = True,
         corrupt_crc: bool = False,
+        corrupt_crc_at_burst: int | None = None,
         truncate_bytes: int = 0,
         fail_capture_step: str | None = None,
         raise_mid_capture: bool = False,
+        disconnect_on_burst: int | None = None,
         reject_fast_baud: bool = False,
         ignore_revert_reply: bool = False,
         inter_burst_gap_us: int = 1500,
+        abort_after_burst: int | None = None,
+        abort_mid_payload_bytes: int | None = None,
+        stall_after_burst: int | None = None,
+        inject_seq_gap_at_burst: int | None = None,
+        phase_rad_list: Iterable[float] | None = None,
+        emit_summary: bool = True,
+        heap_int_min: int = 124756,
     ) -> None:
         self.tone_mhz = float(tone_mhz)
         self.amplitude = float(amplitude)
@@ -436,16 +679,35 @@ class MockS3IqSerial:
         self.clipped = int(clipped)
         self.guard_ok = bool(guard_ok)
         self.corrupt_crc = bool(corrupt_crc)
+        self.corrupt_crc_at_burst = corrupt_crc_at_burst
         self.truncate_bytes = max(0, int(truncate_bytes))
         self.fail_capture_step = fail_capture_step
         self.raise_mid_capture = bool(raise_mid_capture)
+        self.disconnect_on_burst = disconnect_on_burst
         self.reject_fast_baud = bool(reject_fast_baud)
         self.ignore_revert_reply = bool(ignore_revert_reply)
         self.inter_burst_gap_us = max(0, int(inter_burst_gap_us))
+        self.abort_after_burst = abort_after_burst
+        self.abort_mid_payload_bytes = abort_mid_payload_bytes
+        self.stall_after_burst = stall_after_burst
+        self.inject_seq_gap_at_burst = inject_seq_gap_at_burst
+        self.phase_rad_list = list(phase_rad_list) if phase_rad_list is not None else None
+        self.emit_summary = bool(emit_summary)
+        self.heap_int_min = int(heap_int_min)
 
         self._host_baud = DEFAULT_INIT_BAUD
         self.device_baud = DEFAULT_INIT_BAUD
         self.device_revert_s = 0
+        self.rf_owner = "IDLE"
+        self.rf_uncertain = False
+        self.tx_armed = False
+        self.fault_count = 0
+        self.cleanup_count = 0
+        self.lease_id = 0
+        self.stop_count = 0
+        self.ustatus_count = 0
+        self.disconnected = False
+        self._stalled_ctx: dict[str, Any] | None = None
         self.baud_history: list[int] = [DEFAULT_INIT_BAUD]
         self.commands_received: list[str] = []
         self.closed = False
@@ -473,8 +735,8 @@ class MockS3IqSerial:
         self.closed = True
 
     def write(self, data: bytes) -> int:
-        if self.closed:
-            raise OSError("serial port closed")
+        if self.closed or self.disconnected:
+            raise OSError("serial port closed or disconnected")
         self._tx_line.extend(data)
         while b"\n" in self._tx_line:
             idx = self._tx_line.index(b"\n")
@@ -485,8 +747,8 @@ class MockS3IqSerial:
         return len(data)
 
     def read(self, size: int = 4096) -> bytes:
-        if self.closed:
-            raise OSError("serial port closed")
+        if self.closed or self.disconnected:
+            raise OSError("serial port closed or disconnected")
         if not self._rx_buf:
             return b""
         n = min(size, len(self._rx_buf))
@@ -506,6 +768,52 @@ class MockS3IqSerial:
         parts = line.split()
         cmd = parts[0]
         args = parts[1:]
+
+        if cmd in ("STOP", "stop"):
+            self.stop_count += 1
+            if self._stalled_ctx is not None:
+                st = self._stalled_ctx
+                self._stalled_ctx = None
+                self.rf_owner = "IDLE"
+                self.cleanup_count += 1
+                self._emit_str(
+                    f"USDR_CAP_ABORT burst_idx={st['burst_idx']} burst_total={st['burst_total']}"
+                    f" seq={st['seq']} bursts_completed={st['completed']}"
+                    f" bytes_sent=0 bytes_expected={st['bytes_expected']}"
+                    f" reason=operator_stop err=0 rf_owner=IDLE rf_uncertain=0"
+                    f" heap_int_min={self.heap_int_min}\n"
+                )
+                self._emit_str(
+                    f"USDR_CAP_DONE ok=0 aborted=1 reason=operator_stop"
+                    f" bursts_completed={st['completed']} burst_total={st['burst_total']}"
+                    f" total_samples={st['total_samples']} total_bytes={st['total_bytes']}"
+                    f" capture_us_sum={st['cap_sum']} gap_us_sum={st['gap_sum']}"
+                    f" wall_us={st['cap_sum'] + st['gap_sum']} guard_ok=1"
+                    f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
+                )
+                self._emit_str(
+                    f"USDR_CAP_SUMMARY ok=0 aborted=1 reason=operator_stop"
+                    f" bursts_completed={st['completed']} burst_total={st['burst_total']}"
+                    f" total_samples={st['total_samples']} total_bytes={st['total_bytes']}"
+                    f" capture_us_sum={st['cap_sum']} gap_us_sum={st['gap_sum']}"
+                    f" wall_us={st['cap_sum'] + st['gap_sum']} guard_ok=1"
+                    f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
+                )
+            self.rf_owner = "IDLE"
+            self.tx_armed = False
+            self._emit_str("USTOP ok=1 rf_owner=IDLE tx_armed=0 reason=stop\n")
+            return
+
+        if cmd in ("USTATUS", "USTAT"):
+            self.ustatus_count += 1
+            self._emit_str(
+                f"USTATUS owner={self.rf_owner} lease_id={self.lease_id}"
+                f" total_leases={self.lease_id} fault_count={self.fault_count}"
+                f" cleanup_count={self.cleanup_count} guard_ok={1 if self.guard_ok else 0}"
+                f" tx_armed={1 if self.tx_armed else 0} rf_uncertain={1 if self.rf_uncertain else 0}"
+                f" teardown_faults=0 uptime_ms={self._ts_us // 1000}\n"
+            )
+            return
 
         if cmd == "UINFO":
             self._emit_str(
@@ -574,7 +882,7 @@ class MockS3IqSerial:
                 or samples > SAMPLES_MAX
                 or rate not in ALLOWED_RATES_MSPS
                 or bursts < BURSTS_MIN
-                or bursts > BURSTS_MAX
+                or bursts > DEVICE_BURSTS_MAX
                 or (gain_mode == "manual" and (gain_code < 0 or gain_code > GAIN_MAX))
             ):
                 self._emit_str("UERR code=EINVAL msg=usdr_cap_range\n")
@@ -595,40 +903,179 @@ class MockS3IqSerial:
                     f"USDR_CAP_END ok=0 seq={self._seq} samples=0 bytes=0 crc32=00000000"
                     f" guard_ok=1 step={self.fail_capture_step} err=259\n"
                 )
+                if self.emit_summary:
+                    self._emit_str(
+                        f"USDR_CAP_SUMMARY ok=0 aborted=0 reason={self.fail_capture_step}"
+                        f" bursts_completed=0 burst_total={bursts} total_samples=0 total_bytes=0"
+                        f" capture_us_sum=0 gap_us_sum=0 wall_us=0 guard_ok=1"
+                        f" rf_owner={self.rf_owner} rf_uncertain={1 if self.fail_capture_step == 'rf_uncertain' else 0}"
+                        f" heap_int_min={self.heap_int_min}\n"
+                    )
                 return
 
+            self.lease_id += 1
+            self.rf_owner = "SDR_RX"
+            cap_sum = 0
+            gap_sum = 0
+            completed = 0
+            total_samples = 0
+            total_bytes = 0
+            aborted = False
+
             for b_idx in range(bursts):
+                if self.disconnect_on_burst is not None and self._seq == self.disconnect_on_burst:
+                    self.disconnected = True
+                    raise OSError("mock_usb_serial_disconnected")
+
+                if self.stall_after_burst is not None and b_idx == self.stall_after_burst:
+                    # Leave rf_owner=SDR_RX until host sends STOP to verify recovery path.
+                    self._stalled_ctx = {
+                        "burst_idx": b_idx,
+                        "burst_total": bursts,
+                        "seq": self._seq,
+                        "completed": completed,
+                        "total_samples": total_samples,
+                        "total_bytes": total_bytes,
+                        "cap_sum": cap_sum,
+                        "gap_sum": gap_sum,
+                        "bytes_expected": samples * 2,
+                    }
+                    return
+
+                if self.abort_after_burst is not None and b_idx == self.abort_after_burst and self.abort_mid_payload_bytes is None:
+                    aborted = True
+                    self.rf_owner = "IDLE"
+                    self.cleanup_count += 1
+                    self._emit_str(
+                        f"USDR_CAP_ABORT burst_idx={b_idx} burst_total={bursts} seq={self._seq}"
+                        f" bursts_completed={completed} bytes_sent=0 bytes_expected={samples * 2}"
+                        f" reason=operator_stop err=0 rf_owner=IDLE rf_uncertain=0"
+                        f" heap_int_min={self.heap_int_min}\n"
+                    )
+                    self._emit_str(
+                        f"USDR_CAP_DONE ok=0 aborted=1 reason=operator_stop"
+                        f" bursts_completed={completed} burst_total={bursts}"
+                        f" total_samples={total_samples} total_bytes={total_bytes}"
+                        f" capture_us_sum={cap_sum} gap_us_sum={gap_sum}"
+                        f" wall_us={cap_sum + gap_sum} guard_ok=1"
+                        f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
+                    )
+                    if self.emit_summary:
+                        self._emit_str(
+                            f"USDR_CAP_SUMMARY ok=0 aborted=1 reason=operator_stop"
+                            f" bursts_completed={completed} burst_total={bursts}"
+                            f" total_samples={total_samples} total_bytes={total_bytes}"
+                            f" capture_us_sum={cap_sum} gap_us_sum={gap_sum}"
+                            f" wall_us={cap_sum + gap_sum} guard_ok=1"
+                            f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
+                        )
+                    return
+
+                if self.inject_seq_gap_at_burst is not None and self._seq == self.inject_seq_gap_at_burst:
+                    self._seq += 2
+
                 seq = self._seq
                 self._seq += 1
                 cap_us = max(1, int(round(samples / float(rate))))
-                gap_us = 0 if seq == 0 else self.inter_burst_gap_us
-                self._ts_us += gap_us + cap_us
+                gap_us = 0 if b_idx == 0 else self.inter_burst_gap_us
+                # Advance monotonic ts_us by inter-burst gap across chunks too so host derives exact gap.
+                advance_gap = 0 if (seq == 0 and b_idx == 0) else self.inter_burst_gap_us
+                self._ts_us += advance_gap + cap_us
+                if self.phase_rad_list is not None:
+                    phase_rad = float(self.phase_rad_list[seq % len(self.phase_rad_list)])
+                else:
+                    phase_rad = 0.25 * b_idx
                 payload = generate_synthetic_iq8(
                     samples,
                     rate,
                     tone_mhz=self.tone_mhz,
                     amplitude=self.amplitude,
-                    phase_rad=0.25 * b_idx,
+                    phase_rad=phase_rad,
                 )
                 hdr_crc = crc32_hex(payload)
+
+                if (
+                    self.abort_mid_payload_bytes is not None
+                    and (self.abort_after_burst is None or b_idx == self.abort_after_burst)
+                ):
+                    sent = max(0, min(int(self.abort_mid_payload_bytes), len(payload)))
+                    self._emit_str(
+                        f"USDR_CAP_HDR burst_idx={b_idx} burst_total={bursts} seq={seq}"
+                        f" ts_us={self._ts_us} freq_mhz={freq} rate_msps={rate}"
+                        f" samples={samples} bytes={samples * 2} gain_mode={gain_mode}"
+                        f" gain_code={gain_code} iq_fmt=iq8_qneg clipped={self.clipped}"
+                        f" pll_in_window={1 if self.pll_in_window else 0}"
+                        f" crc32={hdr_crc} capture_us={cap_us} gap_us={gap_us}"
+                        f" heap_int_min={self.heap_int_min}\n"
+                    )
+                    self._rx_buf.extend(payload[:sent])
+                    self._emit_str("\n")
+                    self.rf_owner = "IDLE"
+                    self.cleanup_count += 1
+                    self._emit_str(
+                        f"USDR_CAP_ABORT burst_idx={b_idx} burst_total={bursts} seq={seq}"
+                        f" bursts_completed={completed} bytes_sent={sent}"
+                        f" bytes_expected={samples * 2} reason=operator_stop err=0"
+                        f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
+                    )
+                    self._emit_str(
+                        f"USDR_CAP_DONE ok=0 aborted=1 reason=operator_stop"
+                        f" bursts_completed={completed} burst_total={bursts}"
+                        f" total_samples={total_samples} total_bytes={total_bytes}"
+                        f" capture_us_sum={cap_sum} gap_us_sum={gap_sum}"
+                        f" wall_us={cap_sum + gap_sum} guard_ok=1"
+                        f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
+                    )
+                    if self.emit_summary:
+                        self._emit_str(
+                            f"USDR_CAP_SUMMARY ok=0 aborted=1 reason=operator_stop"
+                            f" bursts_completed={completed} burst_total={bursts}"
+                            f" total_samples={total_samples} total_bytes={total_bytes}"
+                            f" capture_us_sum={cap_sum} gap_us_sum={gap_sum}"
+                            f" wall_us={cap_sum + gap_sum} guard_ok=1"
+                            f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
+                        )
+                    return
+
                 wire_payload = bytearray(payload)
-                if self.corrupt_crc and wire_payload:
+                if (self.corrupt_crc or self.corrupt_crc_at_burst == seq) and wire_payload:
                     wire_payload[0] ^= 0xFF
                 if self.truncate_bytes > 0:
                     del wire_payload[-min(self.truncate_bytes, len(wire_payload)) :]
 
                 self._emit_str(
-                    f"USDR_CAP_HDR seq={seq} ts_us={self._ts_us} freq_mhz={freq}"
+                    f"USDR_CAP_HDR burst_idx={b_idx} burst_total={bursts} seq={seq}"
+                    f" ts_us={self._ts_us} freq_mhz={freq}"
                     f" rate_msps={rate} samples={samples} bytes={samples * 2}"
                     f" gain_mode={gain_mode} gain_code={gain_code} iq_fmt=iq8_qneg"
                     f" clipped={self.clipped} pll_in_window={1 if self.pll_in_window else 0}"
-                    f" crc32={hdr_crc} capture_us={cap_us} gap_us={gap_us}\n"
+                    f" crc32={hdr_crc} capture_us={cap_us} gap_us={gap_us}"
+                    f" heap_int_min={self.heap_int_min}\n"
                 )
                 self._rx_buf.extend(wire_payload)
                 self._emit_str(
-                    f"USDR_CAP_END ok={1 if self.guard_ok else 0} seq={seq}"
+                    f"USDR_CAP_END ok={1 if self.guard_ok else 0} burst_idx={b_idx}"
+                    f" burst_total={bursts} seq={seq}"
                     f" samples={samples} bytes={samples * 2} crc32={hdr_crc}"
                     f" guard_ok={1 if self.guard_ok else 0} transport=uart0\n"
+                )
+                completed += 1
+                total_samples += samples
+                total_bytes += samples * 2
+                cap_sum += cap_us
+                gap_sum += gap_us
+
+            self.rf_owner = "IDLE"
+            self.cleanup_count += 1
+            if self.emit_summary:
+                self._emit_str(
+                    f"USDR_CAP_SUMMARY ok={1 if (self.guard_ok and not aborted) else 0}"
+                    f" aborted={1 if aborted else 0} reason=ok"
+                    f" bursts_completed={completed} burst_total={bursts}"
+                    f" total_samples={total_samples} total_bytes={total_bytes}"
+                    f" capture_us_sum={cap_sum} gap_us_sum={gap_sum}"
+                    f" wall_us={cap_sum + gap_sum} guard_ok={1 if self.guard_ok else 0}"
+                    f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
                 )
             return
 
@@ -688,6 +1135,24 @@ class S3IqCaptureClient:
         self.current_baud = init_baud
         self.switched_baud = False
         self.baud_reverted = True
+        self.failures: list[dict[str, Any]] = []
+        self.device_summaries: list[dict[str, Any]] = []
+        self.recovery_triggered = False
+        self.stop_sent = False
+        self.aborted = False
+        self.last_ustatus: dict[str, Any] | None = None
+        self.final_device_state: dict[str, Any] = {
+            "rf_owner": "UNKNOWN",
+            "rf_uncertain": None,
+            "guard_ok": None,
+            "tx_armed": None,
+            "heap_int_min": None,
+            "baud": init_baud,
+            "baud_reverted_to_115200": True,
+            "ustatus_verified": False,
+            "recovery_triggered": False,
+            "stop_sent": False,
+        }
 
     def __enter__(self) -> S3IqCaptureClient:
         return self
@@ -819,6 +1284,228 @@ class S3IqCaptureClient:
             self.baud_reverted = True
         return device_acked
 
+    def _record_failure(
+        self,
+        *,
+        burst_idx: int | None,
+        seq: int | None,
+        stage: str,
+        error_type: str,
+        message: str,
+        detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        rec: dict[str, Any] = {
+            "timestamp_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "burst_idx": burst_idx,
+            "seq": seq,
+            "stage": stage,
+            "error_type": error_type,
+            "message": message,
+        }
+        if detail:
+            rec["detail"] = detail
+        self.failures.append(rec)
+        return rec
+
+    def _update_final_device_state(self, **updates: Any) -> None:
+        for k, v in updates.items():
+            if v is not None:
+                self.final_device_state[k] = v
+        self.final_device_state["baud"] = self.current_baud
+        self.final_device_state["baud_reverted_to_115200"] = self.baud_reverted
+        self.final_device_state["recovery_triggered"] = self.recovery_triggered
+        self.final_device_state["stop_sent"] = self.stop_sent
+
+    def query_ustatus(self, deadline_s: float | None = None) -> dict[str, Any] | None:
+        """Query ``USTATUS`` on S3 and parse normalized device state (``rf_owner``, ``rf_uncertain``)."""
+        timeout = (0.2 if self._is_mock else 1.5) if deadline_s is None else max(0.05, float(deadline_s))
+        try:
+            self.send_line("USTATUS")
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                try:
+                    line = self.read_line(deadline_s=max(0.05, end - time.monotonic()))
+                except TimeoutError:
+                    break
+                if not line:
+                    continue
+                if line.startswith("USTATUS "):
+                    st = parse_ustatus_reply(line)
+                    self.last_ustatus = st
+                    self._update_final_device_state(
+                        rf_owner=st.get("rf_owner"),
+                        rf_uncertain=st.get("rf_uncertain"),
+                        guard_ok=st.get("guard_ok"),
+                        tx_armed=st.get("tx_armed"),
+                        fault_count=st.get("fault_count"),
+                        cleanup_count=st.get("cleanup_count"),
+                        ustatus_verified=True,
+                    )
+                    return st
+                if line.startswith("USDR_CAP_SUMMARY ") or line.startswith("USDR_CAP_DONE "):
+                    summary = parse_usdr_cap_summary(line)
+                    self.device_summaries.append(summary)
+                    self._update_final_device_state(
+                        rf_owner=summary.get("rf_owner"),
+                        rf_uncertain=summary.get("rf_uncertain"),
+                        guard_ok=summary.get("guard_ok"),
+                        heap_int_min=summary.get("heap_int_min"),
+                    )
+        except Exception:
+            return None
+        return None
+
+    def _drain_pending_control_lines(self, max_wait_s: float) -> dict[str, Any]:
+        """Drain trailing abort/summary/stop lines without hanging on binary residue."""
+        drained: dict[str, Any] = {}
+        end = time.monotonic() + max_wait_s
+        while time.monotonic() < end:
+            try:
+                line = self.read_line(deadline_s=max(0.02, end - time.monotonic()))
+            except (TimeoutError, OSError):
+                break
+            if not line:
+                continue
+            if "USDR_CAP_ABORT " in line:
+                ab_text = line[line.index("USDR_CAP_ABORT ") :]
+                try:
+                    drained["abort"] = parse_usdr_cap_abort(ab_text)
+                    self._update_final_device_state(
+                        rf_owner=drained["abort"].get("rf_owner"),
+                        rf_uncertain=drained["abort"].get("rf_uncertain"),
+                        heap_int_min=drained["abort"].get("heap_int_min"),
+                    )
+                except ValueError:
+                    pass
+            elif line.startswith("USDR_CAP_DONE ") or line.startswith("USDR_CAP_SUMMARY "):
+                try:
+                    sm = parse_usdr_cap_summary(line)
+                    self.device_summaries.append(sm)
+                    drained[sm["kind"]] = sm
+                    self._update_final_device_state(
+                        rf_owner=sm.get("rf_owner"),
+                        rf_uncertain=sm.get("rf_uncertain"),
+                        guard_ok=sm.get("guard_ok"),
+                        heap_int_min=sm.get("heap_int_min"),
+                    )
+                except ValueError:
+                    pass
+            elif line.startswith("USTOP "):
+                try:
+                    st = parse_ustop_reply(line)
+                    drained["ustop"] = st
+                    self._update_final_device_state(
+                        rf_owner=st.get("rf_owner"),
+                        tx_armed=st.get("tx_armed"),
+                    )
+                except ValueError:
+                    pass
+        return drained
+
+    def recover_to_idle(self, reason: str = "error") -> dict[str, Any]:
+        """Cancel active capture cleanly: send ``STOP``, drain, and query ``USTATUS`` for ``IDLE``."""
+        self.recovery_triggered = True
+        self._update_final_device_state(recovery_reason=reason)
+        try:
+            self.send_line("STOP")
+            self.stop_sent = True
+        except Exception:
+            pass
+        self._drain_pending_control_lines(0.15 if self._is_mock else 0.6)
+        self._buf.clear()
+        try:
+            reset_fn = getattr(self.ser, "reset_input_buffer", None)
+            if callable(reset_fn):
+                reset_fn()
+        except Exception:
+            pass
+        self.query_ustatus()
+        self._update_final_device_state()
+        return dict(self.final_device_state)
+
+    def _extract_embedded_abort(self) -> dict[str, Any] | None:
+        """Inspect buffered bytes for an inline ``USDR_CAP_ABORT`` emitted mid-payload."""
+        marker = b"USDR_CAP_ABORT "
+        idx = self._buf.find(marker)
+        if idx < 0:
+            return None
+        tail = bytes(self._buf[idx:]).decode("ascii", errors="replace")
+        self._buf.clear()
+        abort_info: dict[str, Any] | None = None
+        for raw_line in tail.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("USDR_CAP_ABORT "):
+                abort_info = parse_usdr_cap_abort(line)
+                self._update_final_device_state(
+                    rf_owner=abort_info.get("rf_owner"),
+                    rf_uncertain=abort_info.get("rf_uncertain"),
+                    heap_int_min=abort_info.get("heap_int_min"),
+                )
+            elif line.startswith("USDR_CAP_DONE ") or line.startswith("USDR_CAP_SUMMARY "):
+                sm = parse_usdr_cap_summary(line)
+                self.device_summaries.append(sm)
+                self._update_final_device_state(
+                    rf_owner=sm.get("rf_owner"),
+                    rf_uncertain=sm.get("rf_uncertain"),
+                    guard_ok=sm.get("guard_ok"),
+                    heap_int_min=sm.get("heap_int_min"),
+                )
+        return abort_info
+
+    def _build_capture_result(
+        self,
+        *,
+        freq_mhz: int,
+        samples: int,
+        rate_msps: int,
+        bursts_requested: int,
+        chunks_executed: int,
+        burst_records: list[dict[str, Any]],
+        raw_chunks: list[bytes],
+    ) -> dict[str, Any]:
+        combined_payload = b"".join(raw_chunks)
+        timing = compute_capture_timing(burst_records, rate_msps=rate_msps)
+        is_multi = (
+            len(burst_records) > 1
+            or bursts_requested > 1
+            or any(int(b.get("gap_us", 0)) > 0 for b in burst_records)
+        )
+        capture_mode = CAPTURE_MODE_MULTI if is_multi else CAPTURE_MODE_SINGLE
+        obs_mode = OBS_MODE_MULTI if is_multi else OBS_MODE_SINGLE
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "captured_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "port": "mock" if self._is_mock else self.port,
+            "init_baud": self.init_baud,
+            "capture_baud": self.capture_baud,
+            "capture_mode": capture_mode,
+            "observation_mode": obs_mode,
+            "iq_fmt": "iq8_qneg",
+            "freq_mhz": freq_mhz,
+            "rate_msps": rate_msps,
+            "samples_per_burst": samples,
+            "bursts_requested": bursts_requested,
+            "bursts_captured": len(burst_records),
+            "chunks_executed": chunks_executed,
+            "total_samples": sum(int(b["samples"]) for b in burst_records),
+            "total_bytes": len(combined_payload),
+            "overall_crc32": crc32_hex(combined_payload),
+            "all_crc_ok": all(bool(b["crc_ok"]) for b in burst_records),
+            "all_guard_ok": all(bool(b["guard_ok"]) for b in burst_records),
+            "seq_contiguous": timing["seq_contiguous"],
+            "seq_gaps": timing["seq_gaps"],
+            "eta_capture": timing["eta_capture"],
+            "timing": timing,
+            "aborted": self.aborted,
+            "failures": list(self.failures),
+            "device_summaries": list(self.device_summaries),
+            "final_device_state": dict(self.final_device_state),
+            "bursts": burst_records,
+            "payload": combined_payload,
+        }
+
     def capture(
         self,
         *,
@@ -827,18 +1514,26 @@ class S3IqCaptureClient:
         rate_msps: int = 16,
         gain: str | int = "auto",
         bursts: int = 1,
+        chunk_bursts: int = DEVICE_BURSTS_MAX,
         tx: str | None = None,
         deadline_s: float = 30.0,
+        best_effort: bool = False,
+        verify_ustatus: bool = True,
+        log_stream: Any = None,
     ) -> dict[str, Any]:
-        """Execute ``USDR_CAP`` and validate every burst's framing, count, and CRC32."""
+        """Execute ``USDR_CAP`` (1..100+ bursts, chunked automatically) with integrity & recovery."""
         if freq_mhz < FREQ_MIN_MHZ or freq_mhz > FREQ_MAX_MHZ:
             raise ValueError(f"freq_mhz {freq_mhz} out of range [{FREQ_MIN_MHZ}, {FREQ_MAX_MHZ}]")
         if samples < SAMPLES_MIN or samples > SAMPLES_MAX:
             raise ValueError(f"samples {samples} out of range [{SAMPLES_MIN}, {SAMPLES_MAX}]")
         if rate_msps not in ALLOWED_RATES_MSPS:
             raise ValueError(f"rate_msps {rate_msps} must be in {ALLOWED_RATES_MSPS}")
-        if bursts < BURSTS_MIN or bursts > BURSTS_MAX:
-            raise ValueError(f"bursts {bursts} out of range [{BURSTS_MIN}, {BURSTS_MAX}]")
+        if bursts < BURSTS_MIN or bursts > BATCH_BURSTS_MAX:
+            raise ValueError(f"bursts {bursts} out of range [{BURSTS_MIN}, {BATCH_BURSTS_MAX}]")
+        if chunk_bursts < BURSTS_MIN or chunk_bursts > DEVICE_BURSTS_MAX:
+            raise ValueError(
+                f"chunk_bursts {chunk_bursts} out of range [{BURSTS_MIN}, {DEVICE_BURSTS_MAX}]"
+            )
 
         if isinstance(gain, int):
             if gain < 0 or gain > GAIN_MAX:
@@ -854,75 +1549,265 @@ class S3IqCaptureClient:
                     raise ValueError(f"gain {gval} out of range [0, {GAIN_MAX}]")
                 gain_arg = str(gval)
 
-        cmd = f"USDR_CAP freq={freq_mhz} samples={samples} rate={rate_msps} gain={gain_arg}"
-        if bursts > 1:
-            cmd += f" bursts={bursts}"
-        if tx is not None:
-            cmd += f" tx={tx}"
-        self.send_line(cmd)
-
         burst_records: list[dict[str, Any]] = []
         raw_chunks: list[bytes] = []
         byte_offset = 0
+        chunks_executed = 0
         overall_end = time.monotonic() + deadline_s
+        remaining = bursts
+        stop_batch = False
 
-        for _ in range(bursts):
-            header: dict[str, Any] | None = None
-            while header is None:
-                rem = max(0.1, overall_end - time.monotonic())
-                line = self.read_line(deadline_s=rem)
-                if not line:
-                    continue
-                if line.startswith("UERR"):
-                    raise IqCaptureError(f"USDR_CAP command error: {line}")
-                if line.startswith("USDR_CAP_END "):
-                    err_end = parse_usdr_cap_end(line)
-                    raise IqCaptureError(
-                        f"USDR_CAP failed before payload (ok={err_end['ok']} step={err_end.get('step', '?')} err={err_end.get('err', '?')})"
+        try:
+            while remaining > 0 and not stop_batch:
+                this_chunk = min(remaining, chunk_bursts)
+                chunks_executed += 1
+                cmd = f"USDR_CAP freq={freq_mhz} samples={samples} rate={rate_msps} gain={gain_arg}"
+                if this_chunk > 1:
+                    cmd += f" bursts={this_chunk}"
+                if tx is not None:
+                    cmd += f" tx={tx}"
+                self.send_line(cmd)
+
+                for in_chunk_idx in range(this_chunk):
+                    global_idx = len(burst_records)
+                    header: dict[str, Any] | None = None
+                    while header is None:
+                        rem = max(0.05, overall_end - time.monotonic())
+                        line = self.read_line(deadline_s=rem)
+                        if not line:
+                            continue
+                        if line.startswith("UERR"):
+                            raise IqCaptureError(f"USDR_CAP command error: {line}")
+                        if line.startswith("USDR_CAP_ABORT "):
+                            ab = parse_usdr_cap_abort(line)
+                            self.aborted = True
+                            self._drain_pending_control_lines(0.1 if self._is_mock else 0.5)
+                            self._record_failure(
+                                burst_idx=global_idx,
+                                seq=ab.get("seq"),
+                                stage="abort",
+                                error_type="device_abort",
+                                message=f"USDR_CAP aborted by device (reason={ab.get('reason')})",
+                                detail=ab,
+                            )
+                            if best_effort:
+                                stop_batch = True
+                                break
+                            raise IqCaptureError(
+                                f"USDR_CAP aborted by device (reason={ab.get('reason')}, rf_owner={ab.get('rf_owner')})",
+                                failures=self.failures,
+                                final_device_state=self.final_device_state,
+                            )
+                        if line.startswith("USDR_CAP_DONE ") or line.startswith("USDR_CAP_SUMMARY "):
+                            sm = parse_usdr_cap_summary(line)
+                            self.device_summaries.append(sm)
+                            self._update_final_device_state(
+                                rf_owner=sm.get("rf_owner"),
+                                rf_uncertain=sm.get("rf_uncertain"),
+                                guard_ok=sm.get("guard_ok"),
+                                heap_int_min=sm.get("heap_int_min"),
+                            )
+                            if sm.get("aborted") or not sm.get("ok"):
+                                self.aborted = bool(sm.get("aborted"))
+                                self._record_failure(
+                                    burst_idx=global_idx,
+                                    seq=None,
+                                    stage="summary",
+                                    error_type="device_abort" if self.aborted else "device_error",
+                                    message=f"USDR_CAP terminated early (reason={sm.get('reason')})",
+                                    detail=sm,
+                                )
+                                if best_effort:
+                                    stop_batch = True
+                                    break
+                                raise IqCaptureError(
+                                    f"USDR_CAP terminated early (reason={sm.get('reason')})",
+                                    failures=self.failures,
+                                    final_device_state=self.final_device_state,
+                                )
+                            continue
+                        if line.startswith("USDR_CAP_END "):
+                            err_end = parse_usdr_cap_end(line)
+                            self._drain_pending_control_lines(0.05 if self._is_mock else 0.25)
+                            raise IqCaptureError(
+                                f"USDR_CAP failed before payload (ok={err_end['ok']} step={err_end.get('step', '?')} err={err_end.get('err', '?')})"
+                            )
+                        if line.startswith("USDR_CAP_HDR "):
+                            header = parse_usdr_cap_hdr(line)
+
+                    if stop_batch or header is None:
+                        break
+
+                    need_bytes = int(header["bytes"])
+                    rem = max(0.1, overall_end - time.monotonic())
+                    try:
+                        payload = self.read_exact(need_bytes, deadline_s=rem)
+                    except TimeoutError:
+                        embedded_abort = self._extract_embedded_abort()
+                        if embedded_abort is not None:
+                            self.aborted = True
+                            self._record_failure(
+                                burst_idx=global_idx,
+                                seq=header.get("seq"),
+                                stage="payload_stream",
+                                error_type="device_abort_mid_payload",
+                                message=(
+                                    f"USDR_CAP aborted mid-payload (reason={embedded_abort.get('reason')}, "
+                                    f"bytes_sent={embedded_abort.get('bytes_sent')}/{need_bytes})"
+                                ),
+                                detail=embedded_abort,
+                            )
+                            if best_effort:
+                                stop_batch = True
+                                break
+                            raise IqCaptureError(
+                                f"USDR_CAP aborted mid-payload (reason={embedded_abort.get('reason')})",
+                                failures=self.failures,
+                                final_device_state=self.final_device_state,
+                            )
+                        raise
+
+                    footer: dict[str, Any] | None = None
+                    while footer is None:
+                        rem = max(0.05, overall_end - time.monotonic())
+                        line = self.read_line(deadline_s=rem)
+                        if not line:
+                            continue
+                        if line.startswith("USDR_CAP_ABORT "):
+                            ab = parse_usdr_cap_abort(line)
+                            self.aborted = True
+                            self._drain_pending_control_lines(0.1 if self._is_mock else 0.5)
+                            self._record_failure(
+                                burst_idx=global_idx,
+                                seq=header.get("seq"),
+                                stage="footer",
+                                error_type="device_abort",
+                                message=f"USDR_CAP aborted before footer (reason={ab.get('reason')})",
+                                detail=ab,
+                            )
+                            if best_effort:
+                                stop_batch = True
+                                break
+                            raise IqCaptureError(
+                                f"USDR_CAP aborted before footer (reason={ab.get('reason')})",
+                                failures=self.failures,
+                                final_device_state=self.final_device_state,
+                            )
+                        if line.startswith("USDR_CAP_END "):
+                            footer = parse_usdr_cap_end(line)
+
+                    if stop_batch or footer is None:
+                        break
+
+                    rec = validate_iq8_burst(header, payload, footer)
+
+                    # Reconcile inter-chunk gap from S3 monotonic ts_us across repeated commands.
+                    if in_chunk_idx == 0 and burst_records:
+                        prev_b = burst_records[-1]
+                        if int(rec["gap_us"]) == 0 and int(rec["ts_us"]) > 0 and int(prev_b["ts_us"]) > 0:
+                            implied = (int(rec["ts_us"]) - int(rec["capture_us"])) - int(prev_b["ts_us"])
+                            if implied > 0:
+                                rec["gap_us"] = int(implied)
+
+                    # Enforce strict sequence continuity across bursts.
+                    if burst_records:
+                        prev_seq = int(burst_records[-1]["seq"])
+                        cur_seq = int(rec["seq"])
+                        if cur_seq != prev_seq + 1:
+                            msg = (
+                                f"sequence discontinuity at burst {global_idx}: "
+                                f"expected seq={prev_seq + 1}, got seq={cur_seq}"
+                            )
+                            self._record_failure(
+                                burst_idx=global_idx,
+                                seq=cur_seq,
+                                stage="seq_check",
+                                error_type="seq_discontinuity",
+                                message=msg,
+                                detail={"prev_seq": prev_seq, "seq": cur_seq},
+                            )
+                            if not best_effort:
+                                raise IqCaptureError(
+                                    msg,
+                                    failures=self.failures,
+                                    final_device_state=self.final_device_state,
+                                )
+
+                    rec["burst_idx"] = global_idx
+                    rec["burst_total"] = bursts
+                    rec["byte_offset"] = byte_offset
+                    byte_offset += len(payload)
+                    burst_records.append(rec)
+                    raw_chunks.append(payload)
+
+                    if "heap_int_min" in rec:
+                        self._update_final_device_state(heap_int_min=rec["heap_int_min"])
+
+                    if log_stream is not None:
+                        t_now = compute_capture_timing(burst_records, rate_msps=rate_msps)
+                        log_stream.write(
+                            f"[iq] burst={global_idx + 1}/{bursts} seq={rec['seq']} "
+                            f"crc32={rec['crc32']} gap_us={rec['gap_us']} "
+                            f"eta_capture={t_now['eta_capture']:.6f}\n"
+                        )
+
+                if not stop_batch:
+                    # Opportunistically consume trailing USDR_CAP_SUMMARY without blocking legacy S3.
+                    self._drain_pending_control_lines(0.02 if self._is_mock else 0.15)
+                remaining -= this_chunk
+
+        except KeyboardInterrupt:
+            self.aborted = True
+            self._record_failure(
+                burst_idx=len(burst_records),
+                seq=None,
+                stage="interrupt",
+                error_type="KeyboardInterrupt",
+                message="operator interrupted capture (KeyboardInterrupt)",
+            )
+            self.recover_to_idle(reason="keyboard_interrupt")
+            if not best_effort:
+                raise
+        except Exception as exc:
+            already_logged = bool(self.failures) and self.failures[-1].get("message") == str(exc)
+            if not already_logged:
+                self._record_failure(
+                    burst_idx=len(burst_records),
+                    seq=None,
+                    stage="capture",
+                    error_type=type(exc).__name__,
+                    message=str(exc),
+                )
+            self.recover_to_idle(reason=type(exc).__name__)
+            if best_effort:
+                self.aborted = True
+            else:
+                if isinstance(exc, IqCaptureError):
+                    exc.failures = list(self.failures)
+                    exc.final_device_state = dict(self.final_device_state)
+                    exc.partial_result = self._build_capture_result(
+                        freq_mhz=freq_mhz,
+                        samples=samples,
+                        rate_msps=rate_msps,
+                        bursts_requested=bursts,
+                        chunks_executed=chunks_executed,
+                        burst_records=burst_records,
+                        raw_chunks=raw_chunks,
                     )
-                if line.startswith("USDR_CAP_HDR "):
-                    header = parse_usdr_cap_hdr(line)
+                raise
 
-            need_bytes = int(header["bytes"])
-            rem = max(0.2, overall_end - time.monotonic())
-            payload = self.read_exact(need_bytes, deadline_s=rem)
-
-            footer: dict[str, Any] | None = None
-            while footer is None:
-                rem = max(0.1, overall_end - time.monotonic())
-                line = self.read_line(deadline_s=rem)
-                if not line:
-                    continue
-                if line.startswith("USDR_CAP_END "):
-                    footer = parse_usdr_cap_end(line)
-
-            rec = validate_iq8_burst(header, payload, footer)
-            rec["byte_offset"] = byte_offset
-            byte_offset += len(payload)
-            burst_records.append(rec)
-            raw_chunks.append(payload)
-
-        combined_payload = b"".join(raw_chunks)
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "captured_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "port": "mock" if self._is_mock else self.port,
-            "init_baud": self.init_baud,
-            "capture_baud": self.capture_baud,
-            "iq_fmt": "iq8_qneg",
-            "freq_mhz": freq_mhz,
-            "rate_msps": rate_msps,
-            "samples_per_burst": samples,
-            "bursts_requested": bursts,
-            "bursts_captured": len(burst_records),
-            "total_samples": sum(int(b["samples"]) for b in burst_records),
-            "total_bytes": len(combined_payload),
-            "overall_crc32": crc32_hex(combined_payload),
-            "all_crc_ok": all(bool(b["crc_ok"]) for b in burst_records),
-            "all_guard_ok": all(bool(b["guard_ok"]) for b in burst_records),
-            "bursts": burst_records,
-            "payload": combined_payload,
-        }
+        if verify_ustatus and not self.recovery_triggered:
+            self.query_ustatus()
+        self._update_final_device_state()
+        return self._build_capture_result(
+            freq_mhz=freq_mhz,
+            samples=samples,
+            rate_msps=rate_msps,
+            bursts_requested=bursts,
+            chunks_executed=chunks_executed,
+            burst_records=burst_records,
+            raw_chunks=raw_chunks,
+        )
 
 
 def write_iq8_artifacts(
@@ -942,7 +1827,7 @@ def write_iq8_artifacts(
     meta["iq_file"] = iq8_path.name
     written: dict[str, Path] = {"iq8": iq8_path, "json": meta_path}
 
-    if write_npz:
+    if write_npz and result.get("bursts"):
         npz_path = out_prefix.with_suffix(".npz")
         write_npz_archive(npz_path, payload, list(result["bursts"]))
         meta["npz_file"] = npz_path.name
@@ -974,18 +1859,27 @@ def load_and_verify_iq8_capture(meta_path: Path) -> dict[str, Any]:
         )
 
     verified_bursts: list[dict[str, Any]] = []
-    for b in meta.get("bursts", []):
+    for idx, b in enumerate(meta.get("bursts", [])):
         off = int(b["byte_offset"])
         nbytes = int(b["bytes"])
         chunk = raw[off : off + nbytes]
         v = validate_iq8_burst(b, chunk)
+        v["burst_idx"] = int(b.get("burst_idx", idx))
         v["byte_offset"] = off
         verified_bursts.append(v)
 
+    timing = compute_capture_timing(verified_bursts, rate_msps=int(meta["rate_msps"]))
+    is_multi = len(verified_bursts) > 1 or any(int(b.get("gap_us", 0)) > 0 for b in verified_bursts)
     return {
         "schema_version": meta.get("schema_version", SCHEMA_VERSION),
         "meta_path": str(meta_path),
         "iq_path": str(iq_path),
+        "capture_mode": meta.get(
+            "capture_mode", CAPTURE_MODE_MULTI if is_multi else CAPTURE_MODE_SINGLE
+        ),
+        "observation_mode": meta.get(
+            "observation_mode", OBS_MODE_MULTI if is_multi else OBS_MODE_SINGLE
+        ),
         "iq_fmt": meta.get("iq_fmt", "iq8_qneg"),
         "freq_mhz": int(meta["freq_mhz"]),
         "rate_msps": int(meta["rate_msps"]),
@@ -994,6 +1888,12 @@ def load_and_verify_iq8_capture(meta_path: Path) -> dict[str, Any]:
         "total_bytes": len(raw),
         "overall_crc32": actual_overall_crc,
         "all_crc_ok": True,
+        "seq_contiguous": timing["seq_contiguous"],
+        "seq_gaps": timing["seq_gaps"],
+        "eta_capture": timing["eta_capture"],
+        "timing": timing,
+        "failures": list(meta.get("failures", [])),
+        "final_device_state": dict(meta.get("final_device_state", {})),
         "bursts": verified_bursts,
         "payload": raw,
     }
@@ -1008,14 +1908,19 @@ def run_capture_session(
     rate_msps: int = 16,
     gain: str | int = "auto",
     bursts: int = 1,
+    chunk_bursts: int = DEVICE_BURSTS_MAX,
     capture_baud: int = DEFAULT_INIT_BAUD,
     revert_s: int = REVERT_DEFAULT_S,
     tx: str | None = None,
     out_prefix: Path | None = None,
     write_npz: bool = False,
     deadline_s: float = 30.0,
+    best_effort: bool = False,
+    save_on_error: bool = False,
+    verify_ustatus: bool = True,
+    log_bursts: bool = False,
 ) -> dict[str, Any]:
-    """Run an end-to-end capture session with guaranteed ``finally`` baud revert to 115200."""
+    """Run an end-to-end capture session with guaranteed IDLE recovery and ``finally`` baud revert."""
     client = S3IqCaptureClient(
         port=port,
         init_baud=DEFAULT_INIT_BAUD,
@@ -1023,6 +1928,8 @@ def run_capture_session(
         revert_s=revert_s,
         ser=ser,
     )
+    res: dict[str, Any] | None = None
+    captured_exc: BaseException | None = None
     try:
         if capture_baud != DEFAULT_INIT_BAUD:
             client.switch_to_capture_baud()
@@ -1032,16 +1939,48 @@ def run_capture_session(
             rate_msps=rate_msps,
             gain=gain,
             bursts=bursts,
+            chunk_bursts=chunk_bursts,
             tx=tx,
             deadline_s=deadline_s,
+            best_effort=best_effort,
+            verify_ustatus=verify_ustatus,
+            log_stream=sys.stderr if log_bursts else None,
         )
+    except BaseException as exc:
+        captured_exc = exc
+        raise
     finally:
         try:
             client.revert_baud()
+            if (
+                verify_ustatus
+                and not client.final_device_state.get("ustatus_verified")
+                and client.recovery_triggered
+            ):
+                # Fallback check at 115200 in case S3 idle-reverted before recovery ran.
+                client.query_ustatus()
+            client._update_final_device_state()
         finally:
+            if (
+                captured_exc is not None
+                and save_on_error
+                and out_prefix is not None
+                and isinstance(captured_exc, IqCaptureError)
+                and captured_exc.partial_result is not None
+            ):
+                partial = dict(captured_exc.partial_result)
+                partial["baud_reverted_to_115200"] = client.baud_reverted
+                partial["final_device_state"] = dict(client.final_device_state)
+                partial["failures"] = list(client.failures)
+                try:
+                    write_iq8_artifacts(partial, out_prefix, write_npz=False)
+                except Exception:
+                    pass
             client.close()
 
+    assert res is not None
     res["baud_reverted_to_115200"] = client.baud_reverted
+    res["final_device_state"] = dict(client.final_device_state)
     if out_prefix is not None:
         files = write_iq8_artifacts(res, out_prefix, write_npz=write_npz)
         res["written_files"] = {k: str(v) for k, v in files.items()}
@@ -1060,7 +1999,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--samples", type=int, default=SAMPLES_MAX, help="IQ samples per burst (256..16380, default: 16380)")
     ap.add_argument("--rate", type=int, choices=ALLOWED_RATES_MSPS, default=16, help="Sample rate in MS/s (16|40|80)")
     ap.add_argument("--gain", default="auto", help="AGC 'auto' or manual gain code 0..82 (default: auto)")
-    ap.add_argument("--bursts", type=int, default=1, help="Consecutive bursts under one SDR_RX lease (1..32)")
+    ap.add_argument(
+        "--bursts",
+        type=int,
+        default=1,
+        help="Total bursts to capture (1..100+ ; auto-chunked at --chunk-bursts up to 100 per S3 command)",
+    )
+    ap.add_argument(
+        "--chunk-bursts",
+        type=int,
+        default=DEVICE_BURSTS_MAX,
+        help=f"Max bursts per single S3 USDR_CAP command (1..{DEVICE_BURSTS_MAX}, default: {DEVICE_BURSTS_MAX})",
+    )
     ap.add_argument(
         "--baud",
         type=int,
@@ -1077,20 +2027,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--tx", choices=("uart0", "usb_jtag"), default=None, help="Optional IQ transport selector")
     ap.add_argument("--out-prefix", type=Path, default=None, help="Output file prefix for .iq8/.json/(optional .npz)")
     ap.add_argument("--npz", action="store_true", help="Also write NumPy-compatible .npz archive")
+    ap.add_argument("--allow-partial", action="store_true", help="Preserve verified bursts and failures[] on mid-batch abort")
+    ap.add_argument("--log-bursts", action="store_true", help="Log per-burst seq/CRC32/gap_us/eta_capture progress to stderr")
     ap.add_argument("--mock-tone-mhz", type=float, default=1.0, help="Synthetic complex tone frequency in --mock mode")
-    ap.add_argument("--deadline-s", type=float, default=30.0, help="Overall capture deadline in seconds")
+    ap.add_argument("--deadline-s", type=float, default=None, help="Overall capture deadline in seconds (auto-scaled if omitted)")
     return ap.parse_args(argv)
+
+
+def _auto_deadline_s(bursts: int, samples: int, baud: int) -> float:
+    est_per_burst = ((samples * 2 + 256) * 10.0) / float(max(baud, 1)) + 0.5
+    return max(30.0, bursts * est_per_burst * 2.5)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    eff_deadline = (
+        float(args.deadline_s)
+        if args.deadline_s is not None
+        else _auto_deadline_s(args.bursts, args.samples, args.baud)
+    )
 
     if args.dry_run:
         ok, info = check_pyserial_available()
+        chunks = (args.bursts + args.chunk_bursts - 1) // args.chunk_bursts
         print(
             f"[dry-run] S3 USDR_CAP capture plan: freq={args.freq} MHz samples={args.samples} "
             f"rate={args.rate} MS/s gain={args.gain} bursts={args.bursts} "
-            f"baud=115200->{args.baud}->115200 (revert_s={args.revert_s}) npz={args.npz}"
+            f"(chunks={chunks} x <= {args.chunk_bursts}) "
+            f"baud=115200->{args.baud}->115200 (revert_s={args.revert_s}) "
+            f"deadline_s={eff_deadline:.1f} npz={args.npz}"
         )
         print(f"[dry-run] pyserial available: {ok} ({info})")
         return 0
@@ -1110,12 +2075,15 @@ def main(argv: list[str] | None = None) -> int:
             rate_msps=args.rate,
             gain=args.gain,
             bursts=args.bursts,
+            chunk_bursts=args.chunk_bursts,
             capture_baud=args.baud,
             revert_s=args.revert_s,
             tx=args.tx,
             out_prefix=args.out_prefix,
             write_npz=args.npz,
-            deadline_s=args.deadline_s,
+            deadline_s=eff_deadline,
+            best_effort=args.allow_partial,
+            log_bursts=args.log_bursts,
         )
         summary = {k: v for k, v in res.items() if k != "payload"}
         print(json.dumps(summary, indent=2))
@@ -1137,12 +2105,15 @@ def main(argv: list[str] | None = None) -> int:
         rate_msps=args.rate,
         gain=args.gain,
         bursts=args.bursts,
+        chunk_bursts=args.chunk_bursts,
         capture_baud=args.baud,
         revert_s=args.revert_s,
         tx=args.tx,
         out_prefix=args.out_prefix,
         write_npz=args.npz,
-        deadline_s=args.deadline_s,
+        deadline_s=eff_deadline,
+        best_effort=args.allow_partial,
+        log_bursts=args.log_bursts,
     )
     summary = {k: v for k, v in res.items() if k != "payload"}
     print(json.dumps(summary, indent=2))

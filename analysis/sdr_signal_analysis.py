@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import cmath
+from dataclasses import dataclass
 import json
 import math
 import random
@@ -1161,8 +1162,687 @@ def analyze_noise_spur_clipping(
 
 
 # =====================================================================
-# Stage 3 Primitive 8: Capture Replay (.iq8 + JSON metadata sidecar)
+# Stage 3 Primitive 8: Gap-Aware Multi-Burst Model & Capture Replay
 # =====================================================================
+
+OBS_MODE_SINGLE_CONTIGUOUS: str = "single_contiguous_window"
+OBS_MODE_MULTI_BURST_DISCONTINUOUS: str = "multi_burst_discontinuous"
+OBS_MODE_CROSS_BURST_ACCUMULATION: str = "cross_burst_statistical_accumulation"
+OBS_MODE_SYNCHRONIZED_TIMED: str = "synchronized_timed_observation"
+
+OBSERVATION_MODES: tuple[str, ...] = (
+    OBS_MODE_SINGLE_CONTIGUOUS,
+    OBS_MODE_MULTI_BURST_DISCONTINUOUS,
+    OBS_MODE_CROSS_BURST_ACCUMULATION,
+    OBS_MODE_SYNCHRONIZED_TIMED,
+)
+
+
+class DiscontinuousBurstError(ValueError):
+    """Raised when contiguous-waveform analysis is requested on discontinuous bursts."""
+
+
+@dataclass
+class BurstRecord:
+    """Single contiguous IQ burst sliced strictly along hardware capture boundaries."""
+
+    burst_idx: int
+    seq: int
+    ts_us: int
+    capture_us: int
+    gap_us: int
+    samples: int
+    crc32: str
+    iq: list[complex]
+    pll_in_window: bool = True
+    clipped: int = 0
+    byte_offset: int = 0
+    bytes_len: int = 0
+    freq_mhz: float | None = None
+    rate_msps: float | None = None
+    gain_mode: str = "auto"
+    gain_code: int = -1
+    heap_int_min: int | None = None
+    crc32_ok: bool = True
+
+    def to_metadata_dict(self) -> dict[str, Any]:
+        """Return JSON-serializable burst metadata (excluding raw IQ sample list)."""
+        out: dict[str, Any] = {
+            "burst_idx": self.burst_idx,
+            "seq": self.seq,
+            "ts_us": self.ts_us,
+            "capture_us": self.capture_us,
+            "gap_us": self.gap_us,
+            "samples": self.samples,
+            "bytes": self.bytes_len or (self.samples * 2),
+            "byte_offset": self.byte_offset,
+            "crc32": self.crc32,
+            "crc32_ok": self.crc32_ok,
+            "pll_in_window": self.pll_in_window,
+            "clipped": self.clipped,
+            "gain_mode": self.gain_mode,
+            "gain_code": self.gain_code,
+        }
+        if self.freq_mhz is not None:
+            out["freq_mhz"] = self.freq_mhz
+        if self.rate_msps is not None:
+            out["rate_msps"] = self.rate_msps
+        if self.heap_int_min is not None:
+            out["heap_int_min"] = self.heap_int_min
+        return out
+
+
+def is_discontinuous_observation(
+    bursts: Sequence[BurstRecord],
+    *,
+    metadata: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when an observation contains multiple bursts or any non-zero inter-burst gap."""
+    if len(bursts) > 1:
+        return True
+    if any(int(b.gap_us) > 0 for b in bursts):
+        return True
+    if metadata is not None:
+        cm = str(metadata.get("capture_mode", "")).strip().lower()
+        om = str(metadata.get("observation_mode", "")).strip().lower()
+        if cm in ("multi_burst_discontinuous", OBS_MODE_MULTI_BURST_DISCONTINUOUS):
+            return True
+        if om == OBS_MODE_MULTI_BURST_DISCONTINUOUS:
+            return True
+    return False
+
+
+def assert_contiguous_observation(
+    bursts: Sequence[BurstRecord],
+    *,
+    metadata: dict[str, Any] | None = None,
+    allow_discontinuous: bool = False,
+) -> None:
+    """Fail closed if a caller requests contiguous-waveform analysis on discontinuous bursts."""
+    if allow_discontinuous:
+        return
+    if not bursts:
+        raise ValueError("observation contains no bursts")
+    if is_discontinuous_observation(bursts, metadata=metadata):
+        max_gap = max((int(b.gap_us) for b in bursts), default=0)
+        raise DiscontinuousBurstError(
+            f"contiguous analysis forbidden on discontinuous observation "
+            f"(bursts={len(bursts)}, max_gap_us={max_gap}); use per-burst analysis or "
+            f"{OBS_MODE_CROSS_BURST_ACCUMULATION} instead"
+        )
+
+
+def require_contiguous_samples(capture: dict[str, Any]) -> list[complex]:
+    """Return contiguous samples from a loaded capture, raising DiscontinuousBurstError otherwise."""
+    bursts = capture.get("bursts")
+    if bursts is not None:
+        assert_contiguous_observation(bursts, metadata=capture.get("metadata"))
+        return list(bursts[0].iq)
+    if capture.get("is_discontinuous"):
+        raise DiscontinuousBurstError(
+            "contiguous analysis forbidden on discontinuous observation"
+        )
+    return list(capture["samples"])
+
+
+def analyze_timed_observation(
+    bursts: Sequence[BurstRecord],
+    sample_rate_hz: float = DEFAULT_S3_RATE_HZ,
+) -> dict[str, Any]:
+    """Mode 4 (``synchronized_timed_observation``): duty cycle, gap stats, and timeline audit."""
+    if not bursts:
+        raise ValueError("bursts must be non-empty")
+    if sample_rate_hz <= 0.0:
+        raise ValueError("sample_rate_hz must be positive")
+
+    n = len(bursts)
+    eff_cap_us: list[int] = []
+    for b in bursts:
+        if b.capture_us > 0:
+            eff_cap_us.append(int(b.capture_us))
+        else:
+            eff_cap_us.append(max(1, int(round((b.samples * 1_000_000.0) / sample_rate_hz))))
+
+    ts_present = all(int(b.ts_us) > 0 for b in bursts)
+    timeline: list[dict[str, Any]] = []
+    t_starts_us: list[int] = []
+    t_ends_us: list[int] = []
+
+    if ts_present:
+        origin_us = int(bursts[0].ts_us) - eff_cap_us[0]
+        for idx, b in enumerate(bursts):
+            t_end = int(b.ts_us)
+            t_start = t_end - eff_cap_us[idx]
+            t_starts_us.append(t_start)
+            t_ends_us.append(t_end)
+            timeline.append({
+                "burst_idx": int(b.burst_idx),
+                "seq": int(b.seq),
+                "t_start_s": (t_start - origin_us) / 1_000_000.0,
+                "t_end_s": (t_end - origin_us) / 1_000_000.0,
+                "duration_s": eff_cap_us[idx] / 1_000_000.0,
+                "capture_us": eff_cap_us[idx],
+                "gap_us": int(b.gap_us),
+                "ts_us": int(b.ts_us),
+            })
+    else:
+        cursor_us = 0
+        for idx, b in enumerate(bursts):
+            if idx > 0 or int(b.gap_us) > 0:
+                cursor_us += max(0, int(b.gap_us))
+            t_start = cursor_us
+            t_end = t_start + eff_cap_us[idx]
+            cursor_us = t_end
+            t_starts_us.append(t_start)
+            t_ends_us.append(t_end)
+            timeline.append({
+                "burst_idx": int(b.burst_idx),
+                "seq": int(b.seq),
+                "t_start_s": t_start / 1_000_000.0,
+                "t_end_s": t_end / 1_000_000.0,
+                "duration_s": eff_cap_us[idx] / 1_000_000.0,
+                "capture_us": eff_cap_us[idx],
+                "gap_us": int(b.gap_us),
+                "ts_us": int(b.ts_us),
+            })
+
+    capture_us_total = sum(eff_cap_us)
+    inter_gaps = [int(b.gap_us) for b in bursts[1:]]
+    gap_us_total = sum(inter_gaps) if n > 1 else max(0, int(bursts[0].gap_us))
+    sum_wall_us = capture_us_total + gap_us_total
+
+    if n == 1:
+        total_wall_us = max(capture_us_total, sum_wall_us)
+    elif ts_present and t_ends_us[-1] > t_starts_us[0]:
+        ts_wall_us = t_ends_us[-1] - t_starts_us[0]
+        total_wall_us = max(ts_wall_us, capture_us_total)
+    else:
+        total_wall_us = max(sum_wall_us, capture_us_total)
+
+    eta_capture = (
+        min(1.0, max(0.0, float(capture_us_total) / float(total_wall_us)))
+        if total_wall_us > 0
+        else 0.0
+    )
+
+    if inter_gaps:
+        sg = sorted(float(g) for g in inter_gaps)
+        gap_stats_us: dict[str, Any] = {
+            "count": len(inter_gaps),
+            "min_us": sg[0],
+            "median_us": _median(sg),
+            "p95_us": _percentile(sg, 95.0),
+            "max_us": sg[-1],
+            "mean_us": sum(sg) / len(sg),
+            "total_us": float(sum(inter_gaps)),
+        }
+    else:
+        gap_stats_us = {
+            "count": 0,
+            "min_us": 0.0,
+            "median_us": 0.0,
+            "p95_us": 0.0,
+            "max_us": 0.0,
+            "mean_us": 0.0,
+            "total_us": float(gap_us_total),
+        }
+
+    seq_gaps: list[dict[str, int]] = []
+    overlap_count = 0
+    ts_monotonic = True
+    ts_gap_mismatch_count = 0
+    for idx in range(1, n):
+        prev_seq = int(bursts[idx - 1].seq)
+        cur_seq = int(bursts[idx].seq)
+        if cur_seq != prev_seq + 1:
+            seq_gaps.append({
+                "burst_idx": int(bursts[idx].burst_idx),
+                "prev_seq": prev_seq,
+                "seq": cur_seq,
+                "missing_count": cur_seq - prev_seq - 1,
+            })
+        if ts_present:
+            implied_gap = t_starts_us[idx] - t_ends_us[idx - 1]
+            if implied_gap < 0:
+                ts_monotonic = False
+                overlap_count += 1
+            reported_gap = int(bursts[idx].gap_us)
+            tol = max(50, int(round(0.05 * max(reported_gap, 1))))
+            if abs(implied_gap - reported_gap) > tol:
+                ts_gap_mismatch_count += 1
+
+    seq_monotonic = len(seq_gaps) == 0
+    is_contiguous = (n == 1) and (int(bursts[0].gap_us) == 0)
+    return {
+        "schema": "fg-sdr-timed-observation-v1",
+        "observation_mode": OBS_MODE_SYNCHRONIZED_TIMED,
+        "burst_count": n,
+        "sample_rate_hz": float(sample_rate_hz),
+        "capture_us_total": int(capture_us_total),
+        "gap_us_total": int(gap_us_total),
+        "total_wall_us": int(total_wall_us),
+        "eta_capture": round(eta_capture, 8),
+        "duty_cycle_pct": round(eta_capture * 100.0, 6),
+        "gap_stats_us": gap_stats_us,
+        "continuity_audit": {
+            "is_contiguous": is_contiguous,
+            "has_gaps": not is_contiguous,
+            "seq_monotonic": seq_monotonic,
+            "seq_gaps": seq_gaps,
+            "ts_present": ts_present,
+            "ts_monotonic": ts_monotonic,
+            "overlap_count": overlap_count,
+            "ts_gap_mismatch_count": ts_gap_mismatch_count,
+            "wall_vs_sum_delta_us": int(total_wall_us - sum_wall_us),
+            "timeline_valid": seq_monotonic and ts_monotonic and (overlap_count == 0),
+        },
+        "timeline": timeline,
+    }
+
+
+def compute_gap_aware_waterfall(
+    bursts: Sequence[BurstRecord],
+    sample_rate_hz: float,
+    *,
+    fft_size: int = 256,
+    window: str = "hann",
+    center_freq_hz: float = 0.0,
+    remove_dc: bool = True,
+    per_burst_spectra: Sequence[dict[str, Any]] | None = None,
+    timed_obs: dict[str, Any] | None = None,
+    use_numpy: bool | None = None,
+) -> dict[str, Any]:
+    """Compute a gap-aware waterfall with exact ``t_start_s``, ``duration_s``, and ``gap_us`` per row.
+
+    Every row is computed strictly from one individual burst without ever
+    concatenating or interpolating across inter-burst gaps.
+    """
+    if not bursts:
+        raise ValueError("bursts must be non-empty")
+    if per_burst_spectra is not None and len(per_burst_spectra) != len(bursts):
+        raise ValueError("per_burst_spectra length must match bursts length")
+
+    timed = timed_obs if timed_obs is not None else analyze_timed_observation(bursts, sample_rate_hz)
+    spectra = (
+        list(per_burst_spectra)
+        if per_burst_spectra is not None
+        else [
+            compute_spectrum(
+                b.iq,
+                sample_rate_hz,
+                fft_size=fft_size,
+                window=window,
+                center_freq_hz=center_freq_hz,
+                remove_dc=remove_dc,
+                use_numpy=use_numpy,
+            )
+            for b in bursts
+        ]
+    )
+
+    freqs_hz = list(spectra[0]["freqs_hz"])
+    rows: list[list[float]] = []
+    rows_meta: list[dict[str, Any]] = []
+    t_starts: list[float] = []
+    durations: list[float] = []
+    gaps_us: list[int] = []
+
+    for b, sp, tl in zip(bursts, spectra, timed["timeline"]):
+        rows.append(list(sp["psd_db"]))
+        t_s = float(tl["t_start_s"])
+        dur_s = float(tl["duration_s"])
+        g_us = int(tl["gap_us"])
+        t_starts.append(t_s)
+        durations.append(dur_s)
+        gaps_us.append(g_us)
+        rows_meta.append({
+            "burst_idx": int(b.burst_idx),
+            "seq": int(b.seq),
+            "t_start_s": t_s,
+            "duration_s": dur_s,
+            "gap_us": g_us,
+            "peak_freq_hz": float(sp["peak_freq_hz"]),
+            "peak_db": float(sp["peak_db"]),
+            "noise_floor_db": float(sp["noise_floor_db"]),
+        })
+
+    flat = [v for row in rows for v in row]
+    return {
+        "schema": "fg-sdr-gap-aware-waterfall-v1",
+        "observation_mode": OBS_MODE_CROSS_BURST_ACCUMULATION,
+        "sample_rate_hz": float(sample_rate_hz),
+        "center_freq_hz": float(center_freq_hz),
+        "fft_size": int(spectra[0]["fft_size"]),
+        "window": str(spectra[0]["window"]),
+        "frame_count": len(rows),
+        "freqs_hz": freqs_hz,
+        "times_s": t_starts,
+        "t_start_s": t_starts,
+        "duration_s": durations,
+        "gap_us": gaps_us,
+        "rows_meta": rows_meta,
+        "power_db": rows,
+        "min_db": min(flat),
+        "max_db": max(flat),
+        "median_db": _median(flat),
+    }
+
+
+def aggregate_cellular_observations(
+    per_burst_results: Sequence[dict[str, Any]],
+    *,
+    rat: str = "lte",
+    center_freq_hz: float = 0.0,
+) -> dict[str, Any]:
+    """Aggregate per-burst PCI/MIB/CFO decode results across discontinuous bursts."""
+    total = len(per_burst_results)
+    groups: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    bursts_detected = 0
+    bursts_mib_decoded = 0
+
+    for idx, res in enumerate(per_burst_results):
+        if res.get("detected") and res.get("pci") is not None:
+            bursts_detected += 1
+            if res.get("mib_decoded"):
+                bursts_mib_decoded += 1
+            pci_val = int(res["pci"])
+            groups.setdefault(pci_val, []).append((idx, res))
+
+    table: list[dict[str, Any]] = []
+    fc_mhz = center_freq_hz / 1_000_000.0 if center_freq_hz > 0.0 else 0.0
+    for pci_val, entries in groups.items():
+        cfos = [float(r.get("cfo_hz", 0.0)) for _, r in entries]
+        paprs = [float(r.get("pss_papr_db", 0.0)) for _, r in entries]
+        sss_scores = [float(r.get("sss_score", 0.0)) for _, r in entries]
+        cfo_med = _median(cfos)
+        cfo_mean = sum(cfos) / len(cfos)
+        cfo_var = max(0.0, (sum((c - cfo_mean) ** 2 for c in cfos) / len(cfos)))
+        cfo_std = math.sqrt(cfo_var)
+
+        mib_entries = [r["mib"] for _, r in entries if r.get("mib_decoded") and r.get("mib")]
+        consensus_mib: dict[str, Any] | None = None
+        sfn_values: list[int] = []
+        if mib_entries:
+            sfn_values = [int(m["sfn"]) for m in mib_entries if "sfn" in m]
+            counts: dict[str, tuple[int, dict[str, Any]]] = {}
+            for m in mib_entries:
+                key_obj = {k: v for k, v in m.items() if k != "sfn"}
+                key = json.dumps(key_obj, sort_keys=True)
+                prev_cnt, prev_m = counts.get(key, (0, m))
+                counts[key] = (prev_cnt + 1, prev_m)
+            consensus_mib = max(counts.values(), key=lambda kv: kv[0])[1]
+
+        table.append({
+            "pci": pci_val,
+            "hit_count": len(entries),
+            "burst_count": total,
+            "hit_rate": round(len(entries) / max(1, total), 6),
+            "burst_indices": [i for i, _ in entries],
+            "mib_decoded_count": len(mib_entries),
+            "mib_hit_rate": round(len(mib_entries) / max(1, total), 6),
+            "consensus_mib": consensus_mib,
+            "sfn_values": sfn_values,
+            "cfo_hz_median": round(cfo_med, 3),
+            "cfo_hz_mean": round(cfo_mean, 3),
+            "cfo_hz_min": round(min(cfos), 3),
+            "cfo_hz_max": round(max(cfos), 3),
+            "cfo_hz_std": round(cfo_std, 3),
+            "cfo_ppm_median": round(cfo_med / fc_mhz, 4) if fc_mhz > 0.0 else None,
+            "pss_papr_db_median": round(_median(paprs), 4),
+            "sss_score_median": round(_median(sss_scores), 6),
+        })
+
+    table.sort(
+        key=lambda row: (row["hit_count"], row["mib_decoded_count"], row["pss_papr_db_median"]),
+        reverse=True,
+    )
+    return {
+        "schema": "fg-sdr-cell-aggregation-v1",
+        "rat": rat,
+        "bursts_analyzed": total,
+        "bursts_detected": bursts_detected,
+        "bursts_mib_decoded": bursts_mib_decoded,
+        "unique_pcis": len(table),
+        "dominant_pci": table[0]["pci"] if table else None,
+        "table": table,
+    }
+
+
+def accumulate_cross_burst_statistics(
+    bursts: Sequence[BurstRecord],
+    sample_rate_hz: float,
+    *,
+    fft_size: int = 256,
+    window: str = "hann",
+    center_freq_hz: float = 0.0,
+    remove_dc: bool = True,
+    per_burst_spectra: Sequence[dict[str, Any]] | None = None,
+    per_burst_lte: Sequence[dict[str, Any]] | None = None,
+    per_burst_nr: Sequence[dict[str, Any]] | None = None,
+    timed_obs: dict[str, Any] | None = None,
+    use_numpy: bool | None = None,
+) -> dict[str, Any]:
+    """Mode 3 (``cross_burst_statistical_accumulation``): non-coherent PSD, waterfall, PCI/MIB/CFO."""
+    if not bursts:
+        raise ValueError("bursts must be non-empty")
+
+    spectra = (
+        list(per_burst_spectra)
+        if per_burst_spectra is not None
+        else [
+            compute_spectrum(
+                b.iq,
+                sample_rate_hz,
+                fft_size=fft_size,
+                window=window,
+                center_freq_hz=center_freq_hz,
+                remove_dc=remove_dc,
+                use_numpy=use_numpy,
+            )
+            for b in bursts
+        ]
+    )
+
+    n_bursts = len(spectra)
+    n_bins = len(spectra[0]["psd_linear"])
+    freqs_hz = list(spectra[0]["freqs_hz"])
+    total_segments = sum(int(sp["segments"]) for sp in spectra)
+
+    avg_lin = [0.0] * n_bins
+    max_db = [-1e9] * n_bins
+    min_db = [1e9] * n_bins
+    for sp in spectra:
+        lin = sp["psd_linear"]
+        dbs = sp["psd_db"]
+        for k in range(n_bins):
+            avg_lin[k] += float(lin[k])
+            if dbs[k] > max_db[k]:
+                max_db[k] = float(dbs[k])
+            if dbs[k] < min_db[k]:
+                min_db[k] = float(dbs[k])
+
+    avg_lin = [v / n_bursts for v in avg_lin]
+    avg_db = [10.0 * math.log10(v + 1e-18) for v in avg_lin]
+    std_db = []
+    for k in range(n_bins):
+        col = [float(sp["psd_db"][k]) for sp in spectra]
+        mean_k = sum(col) / n_bursts
+        var_k = max(0.0, sum((v - mean_k) ** 2 for v in col) / n_bursts)
+        std_db.append(math.sqrt(var_k))
+
+    peak_bin = max(range(n_bins), key=lambda k: avg_lin[k])
+    noise_floor_db = _median(avg_db)
+
+    noncoherent_psd = {
+        "schema": "fg-sdr-noncoherent-psd-v1",
+        "method": "noncoherent_cross_burst_average",
+        "burst_count": n_bursts,
+        "segments_total": total_segments,
+        "fft_size": int(spectra[0]["fft_size"]),
+        "window": str(spectra[0]["window"]),
+        "sample_rate_hz": float(sample_rate_hz),
+        "center_freq_hz": float(center_freq_hz),
+        "freqs_hz": freqs_hz,
+        "psd_linear": avg_lin,
+        "psd_db": avg_db,
+        "psd_max_hold_db": max_db,
+        "psd_min_hold_db": min_db,
+        "psd_std_db": std_db,
+        "peak_bin": peak_bin,
+        "peak_freq_hz": freqs_hz[peak_bin],
+        "peak_db": avg_db[peak_bin],
+        "noise_floor_db": noise_floor_db,
+        "snr_db": avg_db[peak_bin] - noise_floor_db,
+    }
+
+    waterfall = compute_gap_aware_waterfall(
+        bursts,
+        sample_rate_hz,
+        fft_size=fft_size,
+        window=window,
+        center_freq_hz=center_freq_hz,
+        remove_dc=remove_dc,
+        per_burst_spectra=spectra,
+        timed_obs=timed_obs,
+        use_numpy=use_numpy,
+    )
+    cfar = detect_signals_cfar(freqs_hz, avg_lin, num_averages=total_segments)
+
+    out: dict[str, Any] = {
+        "schema": "fg-sdr-cross-burst-accum-v1",
+        "observation_mode": OBS_MODE_CROSS_BURST_ACCUMULATION,
+        "burst_count": n_bursts,
+        "noncoherent_psd": noncoherent_psd,
+        "gap_aware_waterfall": waterfall,
+        "cfar_detections": cfar["detections"][:10],
+    }
+    if per_burst_lte is not None:
+        out["lte_aggregation"] = aggregate_cellular_observations(
+            per_burst_lte, rat="lte", center_freq_hz=center_freq_hz
+        )
+    if per_burst_nr is not None:
+        out["nr_aggregation"] = aggregate_cellular_observations(
+            per_burst_nr, rat="nr", center_freq_hz=center_freq_hz
+        )
+    return out
+
+
+def analyze_multiburst_discontinuous(
+    bursts: Sequence[BurstRecord],
+    sample_rate_hz: float,
+    *,
+    fft_size: int = 256,
+    window: str = "hann",
+    center_freq_hz: float = 0.0,
+    run_lte: bool = False,
+    run_nr: bool = False,
+    max_cfo_hz: float = 60_000.0,
+    use_numpy: bool | None = None,
+) -> dict[str, Any]:
+    """Mode 2 (``multi_burst_discontinuous``): strictly per-burst analysis with zero stitching."""
+    if not bursts:
+        raise ValueError("bursts must be non-empty")
+
+    timed_obs = analyze_timed_observation(bursts, sample_rate_hz)
+    per_burst_spectra: list[dict[str, Any]] = []
+    per_burst_lte: list[dict[str, Any]] = []
+    per_burst_nr: list[dict[str, Any]] = []
+    per_burst_entries: list[dict[str, Any]] = []
+
+    for b in bursts:
+        sp = compute_spectrum(
+            b.iq,
+            sample_rate_hz,
+            fft_size=fft_size,
+            window=window,
+            center_freq_hz=center_freq_hz,
+            use_numpy=use_numpy,
+        )
+        iq_stats = analyze_iq_explorer(b.iq, sample_rate_hz)
+        health = analyze_noise_spur_clipping(
+            b.iq,
+            sample_rate_hz,
+            fft_size=fft_size,
+            center_freq_hz=center_freq_hz,
+            use_numpy=use_numpy,
+        )
+        cfar = detect_signals_cfar(sp["freqs_hz"], sp["psd_linear"], num_averages=sp["segments"])
+        per_burst_spectra.append(sp)
+
+        entry: dict[str, Any] = {
+            "burst_idx": int(b.burst_idx),
+            "seq": int(b.seq),
+            "ts_us": int(b.ts_us),
+            "capture_us": int(b.capture_us),
+            "gap_us": int(b.gap_us),
+            "samples": int(b.samples),
+            "crc32": b.crc32,
+            "pll_in_window": bool(b.pll_in_window),
+            "clipped": int(b.clipped),
+            "spectrum_summary": {
+                "peak_freq_hz": sp["peak_freq_hz"],
+                "peak_db": sp["peak_db"],
+                "noise_floor_db": sp["noise_floor_db"],
+                "snr_db": sp["snr_db"],
+                "segments": sp["segments"],
+            },
+            "iq_explorer": {
+                k: iq_stats[k]
+                for k in (
+                    "dc_offset_mag",
+                    "rms_mag",
+                    "papr_db",
+                    "iq_gain_imbalance_db",
+                    "iq_quadrature_error_deg",
+                    "image_rejection_est_db",
+                )
+            },
+            "noise_spur_clipping": {
+                "clipping_pct": health["clipping_pct"],
+                "headroom_db": health["headroom_db"],
+                "dc_spur_prominence_db": health["dc_spur_prominence_db"],
+                "spectral_flatness": health["spectral_flatness"],
+                "spur_count": health["spur_count"],
+                "clipped_samples": health["clipped_samples"],
+            },
+            "cfar_detections": cfar["detections"][:10],
+        }
+        if run_lte:
+            lte_r = detect_lte_wide_cfo(
+                b.iq, sample_rate_hz=sample_rate_hz, max_cfo_hz=max_cfo_hz, use_numpy=use_numpy
+            )
+            per_burst_lte.append(lte_r)
+            entry["lte"] = lte_r
+        if run_nr:
+            nr_r = detect_nr_wide_cfo(
+                b.iq, sample_rate_hz=sample_rate_hz, max_cfo_hz=max_cfo_hz, use_numpy=use_numpy
+            )
+            per_burst_nr.append(nr_r)
+            entry["nr"] = nr_r
+        per_burst_entries.append(entry)
+
+    accum = accumulate_cross_burst_statistics(
+        bursts,
+        sample_rate_hz,
+        fft_size=fft_size,
+        window=window,
+        center_freq_hz=center_freq_hz,
+        per_burst_spectra=per_burst_spectra,
+        per_burst_lte=per_burst_lte if run_lte else None,
+        per_burst_nr=per_burst_nr if run_nr else None,
+        timed_obs=timed_obs,
+        use_numpy=use_numpy,
+    )
+    return {
+        "schema": "fg-sdr-multiburst-discontinuous-v1",
+        "observation_mode": OBS_MODE_MULTI_BURST_DISCONTINUOUS,
+        "burst_count": len(bursts),
+        "sample_rate_hz": float(sample_rate_hz),
+        "center_freq_hz": float(center_freq_hz),
+        "per_burst": per_burst_entries,
+        "cross_burst_accumulation": accum,
+        "timed_observation": timed_obs,
+    }
 
 
 def save_iq8_capture(
@@ -1172,6 +1852,7 @@ def save_iq8_capture(
     *,
     negate_q: bool = True,
     scale: float = 1.0,
+    bursts: Sequence[dict[str, Any]] | None = None,
 ) -> tuple[Path, Path]:
     """Write a verified ``.iq8`` capture file and matching ``.json`` metadata sidecar."""
     base = Path(base_path)
@@ -1198,6 +1879,21 @@ def save_iq8_capture(
     meta["payload_bytes"] = len(payload)
     meta["crc32"] = crc
     meta["iq_file"] = iq_path.name
+    if bursts is not None:
+        meta["bursts"] = list(bursts)
+        meta["bursts_captured"] = len(meta["bursts"])
+        meta["total_samples"] = n_samples
+        meta["total_bytes"] = len(payload)
+        meta["overall_crc32"] = crc
+        discont = len(meta["bursts"]) > 1 or any(int(b.get("gap_us", 0)) > 0 for b in meta["bursts"])
+        meta.setdefault(
+            "capture_mode",
+            "multi_burst_discontinuous" if discont else "single_contiguous",
+        )
+        meta.setdefault(
+            "observation_mode",
+            OBS_MODE_MULTI_BURST_DISCONTINUOUS if discont else OBS_MODE_SINGLE_CONTIGUOUS,
+        )
 
     iq_path.parent.mkdir(parents=True, exist_ok=True)
     iq_path.write_bytes(payload)
@@ -1206,7 +1902,7 @@ def save_iq8_capture(
 
 
 def load_iq8_capture(path: str | Path, *, verify_crc: bool = True) -> dict[str, Any]:
-    """Load and CRC-verify a FlipperGotchi ``.iq8`` + ``.json`` capture pair."""
+    """Load, CRC-verify, and per-burst slice a FlipperGotchi ``.iq8`` + ``.json`` capture pair."""
     p = Path(path)
     if p.suffix == ".json":
         meta_path = p
@@ -1248,16 +1944,146 @@ def load_iq8_capture(path: str | Path, *, verify_crc: bool = True) -> dict[str, 
         meta.get("center_freq_hz")
         or (float(meta["freq_mhz"]) * 1e6 if "freq_mhz" in meta else 0.0)
     )
+
+    bursts: list[BurstRecord] = []
+    meta_bursts = meta.get("bursts")
+    if isinstance(meta_bursts, list) and len(meta_bursts) > 0:
+        cursor_bytes = 0
+        for idx, b in enumerate(meta_bursts):
+            b_samples = int(b.get("samples", 0))
+            b_bytes = int(b.get("bytes", b_samples * 2))
+            if b_samples <= 0 or b_bytes != b_samples * 2:
+                raise ValueError(
+                    f"burst {idx} invalid samples/bytes ({b_samples}/{b_bytes})"
+                )
+            off = int(b["byte_offset"]) if "byte_offset" in b else cursor_bytes
+            end = off + b_bytes
+            if off < 0 or end > len(payload):
+                raise ValueError(
+                    f"burst {idx} byte range [{off}:{end}] exceeds payload size {len(payload)}"
+                )
+            chunk = payload[off:end]
+            chunk_crc = iq8_crc32_hex(chunk)
+            exp_b_crc = str(b.get("crc32", "")).lower()
+            b_crc_ok = (not exp_b_crc) or (chunk_crc == exp_b_crc)
+            if verify_crc and exp_b_crc and not b_crc_ok:
+                raise ValueError(
+                    f"burst {idx} (seq={b.get('seq', idx)}) CRC32 mismatch: "
+                    f"expected {exp_b_crc}, got {chunk_crc}"
+                )
+            s_off = off // 2
+            b_iq = samples[s_off : s_off + b_samples]
+            cap_us = int(
+                b.get("capture_us", max(1, int(round((b_samples * 1_000_000.0) / rate_hz))))
+            )
+            bursts.append(
+                BurstRecord(
+                    burst_idx=int(b.get("burst_idx", idx)),
+                    seq=int(b.get("seq", idx)),
+                    ts_us=int(b.get("ts_us", 0)),
+                    capture_us=cap_us,
+                    gap_us=int(b.get("gap_us", 0)),
+                    samples=b_samples,
+                    crc32=chunk_crc,
+                    iq=b_iq,
+                    pll_in_window=bool(b.get("pll_in_window", True)),
+                    clipped=int(b.get("clipped", 0)),
+                    byte_offset=off,
+                    bytes_len=b_bytes,
+                    freq_mhz=float(b["freq_mhz"]) if "freq_mhz" in b else (center_hz / 1e6 if center_hz else None),
+                    rate_msps=float(b["rate_msps"]) if "rate_msps" in b else (rate_hz / 1e6),
+                    gain_mode=str(b.get("gain_mode", meta.get("gain_mode", "auto"))),
+                    gain_code=int(b.get("gain_code", meta.get("gain_code", -1))),
+                    heap_int_min=int(b["heap_int_min"]) if b.get("heap_int_min") is not None else None,
+                    crc32_ok=b_crc_ok,
+                )
+            )
+            cursor_bytes = end
+        if sum(b.samples for b in bursts) != len(samples):
+            raise ValueError(
+                f"sum of burst samples ({sum(b.samples for b in bursts)}) != total samples ({len(samples)})"
+            )
+    else:
+        default_cap_us = max(1, int(round((len(samples) * 1_000_000.0) / rate_hz))) if samples else 0
+        bursts.append(
+            BurstRecord(
+                burst_idx=0,
+                seq=int(meta.get("seq", 0)),
+                ts_us=int(meta.get("ts_us", 0)),
+                capture_us=int(meta.get("capture_us", default_cap_us)),
+                gap_us=int(meta.get("gap_us", 0)),
+                samples=len(samples),
+                crc32=actual_crc,
+                iq=list(samples),
+                pll_in_window=bool(meta.get("pll_in_window", True)),
+                clipped=int(meta.get("clipped", 0)),
+                byte_offset=0,
+                bytes_len=len(payload),
+                freq_mhz=(center_hz / 1e6) if center_hz else None,
+                rate_msps=rate_hz / 1e6,
+                gain_mode=str(meta.get("gain_mode", "auto")),
+                gain_code=int(meta.get("gain_code", -1)),
+                heap_int_min=int(meta["heap_int_min"]) if meta.get("heap_int_min") is not None else None,
+                crc32_ok=crc_ok,
+            )
+        )
+
+    discontinuous = is_discontinuous_observation(bursts, metadata=meta)
+    obs_mode = OBS_MODE_MULTI_BURST_DISCONTINUOUS if discontinuous else OBS_MODE_SINGLE_CONTIGUOUS
     return {
         "iq_path": str(iq_path),
         "meta_path": str(meta_path) if meta_path.is_file() else None,
         "metadata": meta,
         "samples": samples,
+        "bursts": bursts,
+        "burst_count": len(bursts),
+        "is_discontinuous": discontinuous,
+        "observation_mode": obs_mode,
         "sample_rate_hz": rate_hz,
         "center_freq_hz": center_hz,
         "crc32": actual_crc,
         "crc32_ok": crc_ok,
         "iq_fmt": iq_fmt,
+    }
+
+
+def _aggregate_cellular_replay_summary(
+    agg: dict[str, Any],
+    per_burst_cell: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build backwards-compatible top-level ``lte``/``nr`` summary from per-burst decodes."""
+    table = agg["table"]
+    if not table:
+        first = per_burst_cell[0] if per_burst_cell else {}
+        return {
+            "detected": False,
+            "pss_detected": any(bool(r.get("pss_detected")) for r in per_burst_cell),
+            "sss_detected": any(bool(r.get("sss_detected")) for r in per_burst_cell),
+            "mib_decoded": False,
+            "pci": None,
+            "cfo_hz": float(first.get("cfo_hz", 0.0)),
+            "mib": None,
+            "bursts_analyzed": agg["bursts_analyzed"],
+            "bursts_detected": 0,
+            "bursts_mib_decoded": 0,
+            "aggregation": agg,
+            "per_burst": list(per_burst_cell),
+        }
+    top = table[0]
+    return {
+        "detected": True,
+        "pss_detected": True,
+        "sss_detected": True,
+        "mib_decoded": top["mib_decoded_count"] > 0,
+        "pci": top["pci"],
+        "cfo_hz": top["cfo_hz_median"],
+        "cfo_ppm": top["cfo_ppm_median"],
+        "mib": top["consensus_mib"],
+        "bursts_analyzed": agg["bursts_analyzed"],
+        "bursts_detected": agg["bursts_detected"],
+        "bursts_mib_decoded": agg["bursts_mib_decoded"],
+        "aggregation": agg,
+        "per_burst": list(per_burst_cell),
     }
 
 
@@ -1268,36 +2094,56 @@ def replay_iq8_capture(
     run_lte: bool = False,
     run_nr: bool = False,
     max_cfo_hz: float = 60_000.0,
+    observation_mode: str | None = None,
+    require_contiguous: bool = False,
     use_numpy: bool | None = None,
 ) -> dict[str, Any]:
-    """Replay a saved ``.iq8`` capture through Stage 3 analyzers and optional Stage 4 decoders."""
+    """Replay a saved ``.iq8`` capture with strict per-burst discontinuity enforcement.
+
+    Single-burst contiguous captures (``len(bursts) == 1`` and ``gap_us == 0``)
+    run exact single-window Stage 3/4 analysis. Multi-burst or gapped captures
+    (``len(bursts) > 1`` or ``gap_us > 0``) NEVER concatenate bursts into a
+    single continuous FFT, time-domain waveform, or PSS/SSS search; instead each
+    burst is analyzed independently and combined via non-coherent cross-burst
+    statistical accumulation. Requesting ``require_contiguous=True`` or
+    ``observation_mode="single_contiguous_window"`` on discontinuous data raises
+    ``DiscontinuousBurstError``.
+    """
+    if observation_mode is not None and observation_mode not in OBSERVATION_MODES:
+        raise ValueError(
+            f"unsupported observation_mode {observation_mode!r}; expected one of {OBSERVATION_MODES}"
+        )
+
     cap = load_iq8_capture(path, verify_crc=True)
-    samples = cap["samples"]
+    bursts: list[BurstRecord] = cap["bursts"]
     fs = cap["sample_rate_hz"]
     fc = cap["center_freq_hz"]
+    discontinuous = bool(cap["is_discontinuous"])
 
-    spec = compute_spectrum(samples, fs, fft_size=fft_size, center_freq_hz=fc, use_numpy=use_numpy)
-    iq_stats = analyze_iq_explorer(samples, fs)
-    health = analyze_noise_spur_clipping(samples, fs, fft_size=fft_size, center_freq_hz=fc, use_numpy=use_numpy)
-    cfar = detect_signals_cfar(spec["freqs_hz"], spec["psd_linear"], num_averages=spec["segments"])
+    if require_contiguous or observation_mode == OBS_MODE_SINGLE_CONTIGUOUS:
+        assert_contiguous_observation(bursts, metadata=cap["metadata"])
 
-    out: dict[str, Any] = {
-        "schema": "fg-sdr-replay-v1",
-        "crc32": cap["crc32"],
-        "crc32_ok": cap["crc32_ok"],
-        "samples": len(samples),
-        "sample_rate_hz": fs,
-        "center_freq_hz": fc,
-        "metadata": cap["metadata"],
-        "spectrum_summary": {
-            "peak_freq_hz": spec["peak_freq_hz"],
-            "peak_db": spec["peak_db"],
-            "noise_floor_db": spec["noise_floor_db"],
-            "snr_db": spec["snr_db"],
-            "segments": spec["segments"],
-        },
-        "iq_explorer": {
-            k: iq_stats[k]
+    if discontinuous:
+        mb = analyze_multiburst_discontinuous(
+            bursts,
+            fs,
+            fft_size=fft_size,
+            center_freq_hz=fc,
+            run_lte=run_lte,
+            run_nr=run_nr,
+            max_cfo_hz=max_cfo_hz,
+            use_numpy=use_numpy,
+        )
+        accum = mb["cross_burst_accumulation"]
+        nc_psd = accum["noncoherent_psd"]
+        per_burst = mb["per_burst"]
+
+        # Aggregate per-burst IQ & health summaries without crossing burst boundaries.
+        n_b = len(per_burst)
+        total_samples = sum(int(b.samples) for b in bursts)
+        total_clipped = sum(int(p["noise_spur_clipping"]["clipped_samples"]) for p in per_burst)
+        iq_agg = {
+            k: sum(float(p["iq_explorer"][k]) for p in per_burst) / n_b
             for k in (
                 "dc_offset_mag",
                 "rms_mag",
@@ -1306,23 +2152,155 @@ def replay_iq8_capture(
                 "iq_quadrature_error_deg",
                 "image_rejection_est_db",
             )
-        },
-        "noise_spur_clipping": {
-            "clipping_pct": health["clipping_pct"],
-            "headroom_db": health["headroom_db"],
-            "dc_spur_prominence_db": health["dc_spur_prominence_db"],
-            "spectral_flatness": health["spectral_flatness"],
-            "spur_count": health["spur_count"],
-        },
+        }
+        health_agg = {
+            "clipping_pct": (100.0 * total_clipped) / max(1, total_samples),
+            "headroom_db": min(float(p["noise_spur_clipping"]["headroom_db"]) for p in per_burst),
+            "dc_spur_prominence_db": _median(
+                [float(p["noise_spur_clipping"]["dc_spur_prominence_db"]) for p in per_burst]
+            ),
+            "spectral_flatness": _median(
+                [float(p["noise_spur_clipping"]["spectral_flatness"]) for p in per_burst]
+            ),
+            "spur_count": max(int(p["noise_spur_clipping"]["spur_count"]) for p in per_burst),
+        }
+
+        eff_mode = observation_mode or OBS_MODE_MULTI_BURST_DISCONTINUOUS
+        out: dict[str, Any] = {
+            "schema": "fg-sdr-replay-v1",
+            "observation_mode": eff_mode,
+            "is_discontinuous": True,
+            "contiguous_analysis_allowed": False,
+            "discontinuity_warning": (
+                f"Discontinuous observation ({len(bursts)} burst(s), "
+                f"max_gap_us={max((b.gap_us for b in bursts), default=0)}): "
+                "bursts analyzed strictly per-burst and combined via non-coherent accumulation; "
+                "contiguous cross-burst stitching disabled."
+            ),
+            "burst_count": len(bursts),
+            "crc32": cap["crc32"],
+            "crc32_ok": cap["crc32_ok"],
+            "samples": total_samples,
+            "sample_rate_hz": fs,
+            "center_freq_hz": fc,
+            "metadata": cap["metadata"],
+            "spectrum_summary": {
+                "method": "noncoherent_cross_burst_average",
+                "peak_freq_hz": nc_psd["peak_freq_hz"],
+                "peak_db": nc_psd["peak_db"],
+                "noise_floor_db": nc_psd["noise_floor_db"],
+                "snr_db": nc_psd["snr_db"],
+                "segments": nc_psd["segments_total"],
+            },
+            "iq_explorer": iq_agg,
+            "noise_spur_clipping": health_agg,
+            "cfar_detections": accum["cfar_detections"],
+            "per_burst": per_burst,
+            "cross_burst_accumulation": accum,
+            "timed_observation": mb["timed_observation"],
+        }
+        if run_lte:
+            out["lte"] = _aggregate_cellular_replay_summary(
+                accum["lte_aggregation"], [p["lte"] for p in per_burst]
+            )
+        if run_nr:
+            out["nr"] = _aggregate_cellular_replay_summary(
+                accum["nr_aggregation"], [p["nr"] for p in per_burst]
+            )
+        return out
+
+    # Single contiguous burst path (100% backwards-compatible).
+    b0 = bursts[0]
+    samples = b0.iq
+    timed_obs = analyze_timed_observation(bursts, fs)
+    spec = compute_spectrum(samples, fs, fft_size=fft_size, center_freq_hz=fc, use_numpy=use_numpy)
+    iq_stats = analyze_iq_explorer(samples, fs)
+    health = analyze_noise_spur_clipping(samples, fs, fft_size=fft_size, center_freq_hz=fc, use_numpy=use_numpy)
+    cfar = detect_signals_cfar(spec["freqs_hz"], spec["psd_linear"], num_averages=spec["segments"])
+
+    spec_summary = {
+        "peak_freq_hz": spec["peak_freq_hz"],
+        "peak_db": spec["peak_db"],
+        "noise_floor_db": spec["noise_floor_db"],
+        "snr_db": spec["snr_db"],
+        "segments": spec["segments"],
+    }
+    iq_summary = {
+        k: iq_stats[k]
+        for k in (
+            "dc_offset_mag",
+            "rms_mag",
+            "papr_db",
+            "iq_gain_imbalance_db",
+            "iq_quadrature_error_deg",
+            "image_rejection_est_db",
+        )
+    }
+    health_summary = {
+        "clipping_pct": health["clipping_pct"],
+        "headroom_db": health["headroom_db"],
+        "dc_spur_prominence_db": health["dc_spur_prominence_db"],
+        "spectral_flatness": health["spectral_flatness"],
+        "spur_count": health["spur_count"],
+    }
+    per_burst_entry: dict[str, Any] = {
+        "burst_idx": int(b0.burst_idx),
+        "seq": int(b0.seq),
+        "ts_us": int(b0.ts_us),
+        "capture_us": int(b0.capture_us),
+        "gap_us": int(b0.gap_us),
+        "samples": int(b0.samples),
+        "crc32": b0.crc32,
+        "pll_in_window": bool(b0.pll_in_window),
+        "clipped": int(b0.clipped),
+        "spectrum_summary": spec_summary,
+        "iq_explorer": iq_summary,
+        "noise_spur_clipping": health_summary,
         "cfar_detections": cfar["detections"][:10],
     }
+
+    out = {
+        "schema": "fg-sdr-replay-v1",
+        "observation_mode": observation_mode or OBS_MODE_SINGLE_CONTIGUOUS,
+        "is_discontinuous": False,
+        "contiguous_analysis_allowed": True,
+        "burst_count": 1,
+        "crc32": cap["crc32"],
+        "crc32_ok": cap["crc32_ok"],
+        "samples": len(samples),
+        "sample_rate_hz": fs,
+        "center_freq_hz": fc,
+        "metadata": cap["metadata"],
+        "spectrum_summary": spec_summary,
+        "iq_explorer": iq_summary,
+        "noise_spur_clipping": health_summary,
+        "cfar_detections": cfar["detections"][:10],
+        "per_burst": [per_burst_entry],
+        "timed_observation": timed_obs,
+    }
     if run_lte:
-        out["lte"] = detect_lte_wide_cfo(
+        lte_res = detect_lte_wide_cfo(
             samples, sample_rate_hz=fs, max_cfo_hz=max_cfo_hz, use_numpy=use_numpy
         )
+        out["lte"] = lte_res
+        per_burst_entry["lte"] = lte_res
     if run_nr:
-        out["nr"] = detect_nr_wide_cfo(
+        nr_res = detect_nr_wide_cfo(
             samples, sample_rate_hz=fs, max_cfo_hz=max_cfo_hz, use_numpy=use_numpy
+        )
+        out["nr"] = nr_res
+        per_burst_entry["nr"] = nr_res
+    if observation_mode == OBS_MODE_CROSS_BURST_ACCUMULATION:
+        out["cross_burst_accumulation"] = accumulate_cross_burst_statistics(
+            bursts,
+            fs,
+            fft_size=fft_size,
+            center_freq_hz=fc,
+            per_burst_spectra=[spec],
+            per_burst_lte=[out["lte"]] if run_lte else None,
+            per_burst_nr=[out["nr"]] if run_nr else None,
+            timed_obs=timed_obs,
+            use_numpy=use_numpy,
         )
     return out
 
