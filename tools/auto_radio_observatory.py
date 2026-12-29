@@ -97,16 +97,76 @@ def build_parser() -> argparse.ArgumentParser:
         "--bursts",
         "-k",
         type=int,
-        default=3,
-        help=f"Number of IQ snapshots (K) per selected candidate frequency ({s3cap.BURSTS_MIN}..{s3cap.BURSTS_MAX}, default: 3).",
+        default=obs.DEFAULT_BURSTS_PER_CANDIDATE,
+        help=(
+            f"Initial IQ snapshots (K) per selected candidate frequency "
+            f"({s3cap.BURSTS_MIN}..{s3cap.BATCH_BURSTS_MAX}, default: {obs.DEFAULT_BURSTS_PER_CANDIDATE})."
+        ),
+    )
+    ap.add_argument(
+        "--escalate-bursts",
+        type=int,
+        default=obs.DEFAULT_ESCALATE_BURSTS,
+        help=(
+            f"Target total bursts per candidate when adaptive escalation triggers "
+            f"(0..{s3cap.BATCH_BURSTS_MAX}, default: {obs.DEFAULT_ESCALATE_BURSTS})."
+        ),
+    )
+    ap.add_argument(
+        "--escalate-on",
+        choices=obs.ALLOWED_ESCALATE_ON,
+        default=obs.DEFAULT_ESCALATE_ON,
+        help="Adaptive burst escalation trigger on initial batch: pss, pci, snr, or none (default: pss).",
+    )
+    ap.add_argument(
+        "--escalate-snr-db",
+        type=float,
+        default=8.0,
+        help="SNR threshold in dB when --escalate-on snr is active (default: 8.0).",
     )
     ap.add_argument("--max-candidates", type=int, default=3, help="Maximum candidate carriers to capture (default: 3).")
     ap.add_argument("--gain", type=_parse_gain_arg, default="auto", help="AGC 'auto' or manual gain code 0..82.")
     ap.add_argument("--fft-size", type=int, default=256, help="Welch FFT size (power of two >= 64, default: 256).")
     ap.add_argument("--max-cfo-hz", type=float, default=60_000.0, help="Stage 4 wide-CFO search bound in Hz (default: 60000).")
-    ap.add_argument("--no-lte", action="store_true", help="Disable Stage 4 LTE PSS/SSS/MIB decoding.")
-    ap.add_argument("--no-nr", action="store_true", help="Disable Stage 4 5G NR PSS/SSS/MIB decoding.")
+    ap.add_argument("--no-lte", action="store_true", help="Disable WP3 hardened LTE PSS/SSS/MIB decoding.")
+    ap.add_argument("--no-nr", action="store_true", help="Disable WP3 hardened 5G NR PSS/SSS/MIB decoding.")
     ap.add_argument("--no-mib", action="store_true", help="Skip PBCH/MIB decoding after PCI sync.")
+    ap.add_argument(
+        "--target-motion",
+        choices=obs.ALLOWED_TARGET_MOTIONS,
+        default="static_terrestrial",
+        help="Physical CFO target motion assumption for XTAL attribution (default: static_terrestrial).",
+    )
+    ap.add_argument(
+        "--known-doppler-hz",
+        type=float,
+        default=None,
+        help="Known/compensated Doppler shift in Hz for physical CFO attribution (optional).",
+    )
+    ap.add_argument(
+        "--carrier-center-offset-hz",
+        type=float,
+        default=0.0,
+        help="Known nominal carrier center offset from integer tune frequency in Hz (default: 0.0).",
+    )
+    ap.add_argument(
+        "--carrier-center-uncertainty-hz",
+        type=float,
+        default=0.0,
+        help="Unverified nominal carrier center uncertainty in Hz (default: 0.0).",
+    )
+    ap.add_argument(
+        "--cycles",
+        type=int,
+        default=1,
+        help="Number of observation cycles to execute (default: 1; 0 = continuous until interrupted).",
+    )
+    ap.add_argument(
+        "--interval-s",
+        type=float,
+        default=0.0,
+        help="Wait interval in seconds between consecutive observation cycles (default: 0.0).",
+    )
     ap.add_argument(
         "--spur-harmonic-mhz",
         type=float,
@@ -150,7 +210,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=s3cap.REVERT_DEFAULT_S,
         help=f"S3 UBAUD idle revert timeout in seconds ({s3cap.REVERT_MIN_S}..{s3cap.REVERT_MAX_S}, default: 30).",
     )
-    ap.add_argument("--deadline-s", type=float, default=30.0, help="Per-capture serial deadline in seconds.")
+    ap.add_argument(
+        "--timeout",
+        "--deadline-s",
+        dest="deadline_s",
+        type=float,
+        default=None,
+        help="Per-capture serial timeout/deadline in seconds (auto-scaled via estimate_capture_timeout_s if omitted).",
+    )
 
     # Mock simulation options
     ap.add_argument("--mock-seed", type=int, default=2026, help="Deterministic seed for --source mock.")
@@ -223,6 +290,9 @@ def config_from_args(args: argparse.Namespace) -> obs.ObservatoryConfig:
         sweep_samples=args.sweep_samples,
         capture_samples=args.capture_samples,
         bursts_per_candidate=args.bursts,
+        escalate_bursts=args.escalate_bursts,
+        escalate_on=args.escalate_on,
+        escalate_snr_db=args.escalate_snr_db,
         max_candidates=args.max_candidates,
         gain=args.gain,
         fft_size=args.fft_size,
@@ -230,6 +300,12 @@ def config_from_args(args: argparse.Namespace) -> obs.ObservatoryConfig:
         decode_lte=not args.no_lte,
         decode_nr=not args.no_nr,
         decode_mib=not args.no_mib,
+        target_motion=args.target_motion,
+        known_doppler_hz=args.known_doppler_hz,
+        carrier_center_offset_hz=args.carrier_center_offset_hz,
+        carrier_center_uncertainty_hz=args.carrier_center_uncertainty_hz,
+        cycles=args.cycles,
+        interval_s=args.interval_s,
         spur_harmonic_base_mhz=args.spur_harmonic_mhz,
         extra_spur_mhz=tuple(float(v) for v in (args.spur_mhz or [])),
         out_dir=args.out_dir,
@@ -255,11 +331,14 @@ def _format_human_summary(result: dict[str, Any]) -> str:
     spurs = s["candidate_selection"]["filtered_spurs"]
     final_dev = s["final_device_state"]
     lines = [
-        f"[observatory] run_id={s['run_id']} source={s['source']} band={s['band_plan']['band']}",
+        f"[observatory] run_id={s['run_id']} source={s['source']} band={s['band_plan']['band']} "
+        f"cycles={s.get('cycles_completed', 1)}/{s.get('cycles_target', 1)}",
         f"[observatory] sweep={s['sweep']['points_captured']}/{s['sweep']['points_requested']} centers, "
         f"selected={len(cands)} candidates ({[c['tune_freq_mhz'] for c in cands]} MHz), "
         f"filtered_spurs={len(spurs)} ({[round(sp['freq_mhz'], 1) for sp in spurs]} MHz)",
         f"[observatory] bursts_captured={t['bursts_captured']} failures={t['failures_count']} "
+        f"escalated={t.get('candidates_escalated', 0)} "
+        f"notches={t.get('total_notches_applied', 0)} "
         f"eta_capture={t['eta_capture_overall']:.6f} "
         f"lte_pci/mib={t['lte_pci_detected']}/{t['lte_mib_decoded']} "
         f"nr_pci/mib={t['nr_pci_detected']}/{t['nr_mib_decoded']} "
@@ -287,6 +366,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             pyserial_ok, pyserial_info = s3cap.check_pyserial_available()
         else:
             pyserial_ok, pyserial_info = None, "not required for offline source"
+        eff_baud = (
+            cfg.capture_baud
+            if cfg.transport == "direct"
+            else s3cap.DEFAULT_INIT_BAUD
+        )
+        est_init_timeout_s = (
+            float(cfg.deadline_s)
+            if cfg.deadline_s is not None
+            else s3cap.estimate_capture_timeout_s(
+                cfg.bursts_per_candidate, cfg.capture_samples, eff_baud
+            )
+        )
+        est_esc_timeout_s = (
+            float(cfg.deadline_s)
+            if cfg.deadline_s is not None
+            else s3cap.estimate_capture_timeout_s(
+                max(cfg.bursts_per_candidate, cfg.escalate_bursts),
+                cfg.capture_samples,
+                eff_baud,
+            )
+        )
         dry = {
             "dry_run": True,
             "source": cfg.source,
@@ -295,6 +395,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             "sweep_samples": cfg.sweep_samples,
             "capture_samples": cfg.capture_samples,
             "bursts_per_candidate": cfg.bursts_per_candidate,
+            "escalate_bursts": cfg.escalate_bursts,
+            "escalate_on": cfg.escalate_on,
+            "cycles": cfg.cycles,
+            "interval_s": cfg.interval_s,
+            "target_motion": cfg.target_motion,
+            "estimated_timeout_s": round(est_init_timeout_s, 3),
+            "estimated_escalated_timeout_s": round(est_esc_timeout_s, 3),
             "max_candidates": cfg.max_candidates,
             "decode_lte": cfg.decode_lte,
             "decode_nr": cfg.decode_nr,
@@ -310,7 +417,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"[dry-run] source={cfg.source} band={plan['band']} "
                 f"centers={plan['sweep_centers_mhz']} MHz rate={cfg.rate_msps} MS/s "
                 f"sweep_samples={cfg.sweep_samples} capture_samples={cfg.capture_samples} "
-                f"bursts={cfg.bursts_per_candidate} pyserial={pyserial_ok}"
+                f"bursts={cfg.bursts_per_candidate} escalate={cfg.escalate_bursts}({cfg.escalate_on}) "
+                f"cycles={cfg.cycles} interval_s={cfg.interval_s} "
+                f"timeout_s={est_init_timeout_s:.1f} pyserial={pyserial_ok}"
             )
         return 0
 

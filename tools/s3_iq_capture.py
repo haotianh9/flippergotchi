@@ -94,6 +94,21 @@ class IqCaptureError(RuntimeError):
         self.partial_result = partial_result
 
 
+def estimate_capture_timeout_s(bursts: int, samples: int, baud: int) -> float:
+    """Compute a safe dynamic capture timeout in seconds from burst count, samples, and baud.
+
+    Each IQ8 sample is 2 wire bytes framed at 10 UART bits/byte (8N1):
+    ``wire_s = (bursts * samples * 2 * 10) / baud`` and
+    ``timeout_s = max(30.0, wire_s * 1.8 + 15.0 + bursts * 0.15)``.
+    """
+    n_bursts = max(1, int(bursts))
+    n_samples = max(1, int(samples))
+    eff_baud = max(1, int(baud))
+    wire_bytes = n_bursts * n_samples * 2
+    wire_s = (wire_bytes * 10.0) / float(eff_baud)
+    return max(30.0, wire_s * 1.8 + 15.0 + n_bursts * 0.15)
+
+
 def crc32_hex(data: bytes) -> str:
     """Return lowercase 8-character IEEE CRC32 hex digest (matches esp_rom_crc32_le)."""
     return f"{zlib.crc32(data) & 0xFFFFFFFF:08x}"
@@ -1141,6 +1156,7 @@ class S3IqCaptureClient:
         self.stop_sent = False
         self.aborted = False
         self.last_ustatus: dict[str, Any] | None = None
+        self.last_deadline_s: float | None = None
         self.final_device_state: dict[str, Any] = {
             "rf_owner": "UNKNOWN",
             "rf_uncertain": None,
@@ -1464,6 +1480,7 @@ class S3IqCaptureClient:
         chunks_executed: int,
         burst_records: list[dict[str, Any]],
         raw_chunks: list[bytes],
+        deadline_s: float | None = None,
     ) -> dict[str, Any]:
         combined_payload = b"".join(raw_chunks)
         timing = compute_capture_timing(burst_records, rate_msps=rate_msps)
@@ -1480,6 +1497,7 @@ class S3IqCaptureClient:
             "port": "mock" if self._is_mock else self.port,
             "init_baud": self.init_baud,
             "capture_baud": self.capture_baud,
+            "deadline_s": round(float(deadline_s), 3) if deadline_s is not None else None,
             "capture_mode": capture_mode,
             "observation_mode": obs_mode,
             "iq_fmt": "iq8_qneg",
@@ -1516,7 +1534,7 @@ class S3IqCaptureClient:
         bursts: int = 1,
         chunk_bursts: int = DEVICE_BURSTS_MAX,
         tx: str | None = None,
-        deadline_s: float = 30.0,
+        deadline_s: float | None = None,
         best_effort: bool = False,
         verify_ustatus: bool = True,
         log_stream: Any = None,
@@ -1534,6 +1552,16 @@ class S3IqCaptureClient:
             raise ValueError(
                 f"chunk_bursts {chunk_bursts} out of range [{BURSTS_MIN}, {DEVICE_BURSTS_MAX}]"
             )
+
+        eff_baud = self.current_baud if self.current_baud > 0 else self.capture_baud
+        eff_deadline_s = (
+            float(deadline_s)
+            if deadline_s is not None
+            else estimate_capture_timeout_s(bursts, samples, eff_baud)
+        )
+        if eff_deadline_s <= 0.0:
+            raise ValueError(f"deadline_s must be positive, got {eff_deadline_s}")
+        self.last_deadline_s = eff_deadline_s
 
         if isinstance(gain, int):
             if gain < 0 or gain > GAIN_MAX:
@@ -1553,7 +1581,7 @@ class S3IqCaptureClient:
         raw_chunks: list[bytes] = []
         byte_offset = 0
         chunks_executed = 0
-        overall_end = time.monotonic() + deadline_s
+        overall_end = time.monotonic() + eff_deadline_s
         remaining = bursts
         stop_batch = False
 
@@ -1793,6 +1821,7 @@ class S3IqCaptureClient:
                         chunks_executed=chunks_executed,
                         burst_records=burst_records,
                         raw_chunks=raw_chunks,
+                        deadline_s=eff_deadline_s,
                     )
                 raise
 
@@ -1807,6 +1836,7 @@ class S3IqCaptureClient:
             chunks_executed=chunks_executed,
             burst_records=burst_records,
             raw_chunks=raw_chunks,
+            deadline_s=eff_deadline_s,
         )
 
 
@@ -1914,13 +1944,18 @@ def run_capture_session(
     tx: str | None = None,
     out_prefix: Path | None = None,
     write_npz: bool = False,
-    deadline_s: float = 30.0,
+    deadline_s: float | None = None,
     best_effort: bool = False,
     save_on_error: bool = False,
     verify_ustatus: bool = True,
     log_bursts: bool = False,
 ) -> dict[str, Any]:
     """Run an end-to-end capture session with guaranteed IDLE recovery and ``finally`` baud revert."""
+    eff_deadline_s = (
+        float(deadline_s)
+        if deadline_s is not None
+        else estimate_capture_timeout_s(bursts, samples, capture_baud)
+    )
     client = S3IqCaptureClient(
         port=port,
         init_baud=DEFAULT_INIT_BAUD,
@@ -1941,7 +1976,7 @@ def run_capture_session(
             bursts=bursts,
             chunk_bursts=chunk_bursts,
             tx=tx,
-            deadline_s=deadline_s,
+            deadline_s=eff_deadline_s,
             best_effort=best_effort,
             verify_ustatus=verify_ustatus,
             log_stream=sys.stderr if log_bursts else None,
@@ -2030,13 +2065,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--allow-partial", action="store_true", help="Preserve verified bursts and failures[] on mid-batch abort")
     ap.add_argument("--log-bursts", action="store_true", help="Log per-burst seq/CRC32/gap_us/eta_capture progress to stderr")
     ap.add_argument("--mock-tone-mhz", type=float, default=1.0, help="Synthetic complex tone frequency in --mock mode")
-    ap.add_argument("--deadline-s", type=float, default=None, help="Overall capture deadline in seconds (auto-scaled if omitted)")
+    ap.add_argument(
+        "--timeout",
+        "--deadline-s",
+        dest="deadline_s",
+        type=float,
+        default=None,
+        help="Overall capture timeout/deadline in seconds (auto-scaled via estimate_capture_timeout_s if omitted)",
+    )
     return ap.parse_args(argv)
 
 
 def _auto_deadline_s(bursts: int, samples: int, baud: int) -> float:
-    est_per_burst = ((samples * 2 + 256) * 10.0) / float(max(baud, 1)) + 0.5
-    return max(30.0, bursts * est_per_burst * 2.5)
+    return estimate_capture_timeout_s(bursts, samples, baud)
 
 
 def main(argv: list[str] | None = None) -> int:
