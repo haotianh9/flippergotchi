@@ -25,6 +25,7 @@ for _dir in (ROOT / "analysis", ROOT / "tools"):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
+import cellular_decoder_stress as cell_stress  # noqa: E402
 import radio_observatory_ui as ui  # noqa: E402
 import s3_iq_capture  # noqa: E402
 import sdr_signal_analysis as sdr  # noqa: E402
@@ -173,6 +174,52 @@ class TestSkyEphemeris(unittest.TestCase):
             delta=0.05,
         )
 
+    def test_cleanroom_sgp4_physics_and_error_comparison(self) -> None:
+        # 1. Verify B* TLE exponential formatting round-trip and clean-room SGP4 physics.
+        phys = sky.verify_sgp4_physics()
+        self.assertTrue(phys["passed"], msg=json.dumps(phys, indent=2))
+        self.assertLess(phys["checks"]["twobody_reduction"]["max_pos_diff_km"], 1e-8)
+        self.assertLess(phys["checks"]["kinematic_drdt_consistency"]["max_vel_mismatch_m_s"], 1.0)
+        self.assertLess(phys["checks"]["j2_energy_and_hz_conservation"]["energy_rel_spread_24h"], 5e-5)
+        self.assertGreater(phys["checks"]["bstar_drag_along_track_72h"]["along_track_advance_km"], 1.0)
+
+        # 2. Verify validation catalog includes realistic non-zero B* drag values.
+        val_cat = sky.get_sgp4_validation_catalog()
+        self.assertEqual(len(val_cat), 4)
+        self.assertTrue(all(sat.bstar > 0.0 for sat in val_cat))
+
+        # 3. Quantify Kepler+J2 vs SGP4 error growth from 0h -> 24h -> 72h on NOAA-19 (137 MHz)
+        #    and verify Kozai-double-counting ablation drops 72h error dramatically.
+        noaa = val_cat[0]
+        c0 = sky.compare_propagators_for_satellite(
+            noaa, test_propagator="kepler_j2", ref_propagator="sgp4", tle_age_hours=0.0, window_hours=12.0
+        )
+        c24 = sky.compare_propagators_for_satellite(
+            noaa, test_propagator="kepler_j2", ref_propagator="sgp4", tle_age_hours=24.0, window_hours=12.0
+        )
+        c72 = sky.compare_propagators_for_satellite(
+            noaa, test_propagator="kepler_j2", ref_propagator="sgp4", tle_age_hours=72.0, window_hours=12.0
+        )
+        c72_nomdot = sky.compare_propagators_for_satellite(
+            noaa, test_propagator="kepler_j2_no_mdot", ref_propagator="sgp4", tle_age_hours=72.0, window_hours=12.0
+        )
+        self.assertGreaterEqual(c0["matched_pass_count"], 1)
+        self.assertGreaterEqual(c24["matched_pass_count"], 1)
+        self.assertGreaterEqual(c72["matched_pass_count"], 1)
+        self.assertLess(c0["tca_err_s"]["rms"], c24["tca_err_s"]["rms"])
+        self.assertLess(c24["tca_err_s"]["rms"], c72["tca_err_s"]["rms"])
+        self.assertGreater(c72["tca_err_s"]["rms"], 100.0)
+        # Removing Kozai n0 / m_dot_j2 double-counting cuts 72h TCA error by >20x.
+        self.assertLess(c72_nomdot["tca_err_s"]["rms"], 5.0)
+        for band_key in ("137mhz", "437mhz", "1997mhz"):
+            self.assertIn(band_key, c72["doppler_err_by_band_hz"])
+            self.assertGreater(c72["doppler_err_by_band_hz"][band_key]["rms"], 0.0)
+
+        # 4. Module selftest passes including SGP4 checks.
+        st = sky.run_selftest()
+        self.assertTrue(st["passed"], msg=json.dumps(st, indent=2))
+        self.assertTrue(st["sgp4_physics_passed"])
+
 
 class TestSecurityAndOfflineAssets(unittest.TestCase):
     """Localhost-only enforcement, path traversal rejection, and offline HTML checks."""
@@ -235,7 +282,7 @@ class TestSecurityAndOfflineAssets(unittest.TestCase):
         self.assertIsNone(re.search(r"https?://", css, re.I))
         self.assertIsNone(re.search(r"https?://", js, re.I))
 
-        # Verify all 6 required tabs and visualization elements exist.
+        # Verify all 6 required tabs, visualizations, and Sprint 3 controls exist.
         for elem_id in (
             "tab-spectrum",
             "tab-waterfall",
@@ -252,6 +299,15 @@ class TestSecurityAndOfflineAssets(unittest.TestCase):
             "svg-skyplot",
             "canvas-doppler",
             "btn-cell-decode",
+            "auto-refresh-select",
+            "live-acquisition-banner",
+            "cell-notch-spurs",
+            "cell-target-motion",
+            "cell-cfo-attribution-note",
+            "session-search-input",
+            "session-band-filter",
+            "session-decoded-only",
+            "sky-propagator",
         ):
             self.assertIn(f'id="{elem_id}"', html)
 
@@ -394,11 +450,13 @@ class TestLiveHttpServerAllSixTabs(unittest.TestCase):
         self.assertTrue(health["localhost_only"])
         self.assertTrue(health["offline_only"])
         self.assertEqual(health["dsp_backend"], "analysis/sdr_signal_analysis.py")
+        self.assertEqual(health["cellular_decoder_backend"], "analysis/cellular_decoder_stress.py")
 
         st_s, sess_doc = self._get_json("/api/sessions")
         self.assertEqual(st_s, 200)
         ids = {s["id"] for s in sess_doc["sessions"]}
         self.assertIn("demo-lte-band1-multiburst", ids)
+        self.assertIn("demo-lte-2tx-sfbc-spur", ids)
         self.assertIn("demo-nr-band7-single", ids)
         self.assertIn("demo-spur-indoor-nodecode", ids)
         self.assertIn("example-rc1-sample-session", ids)
@@ -482,6 +540,219 @@ class TestLiveHttpServerAllSixTabs(unittest.TestCase):
         self.assertEqual(neg["summary"]["decoded_bursts"], 0)
         self.assertTrue(all(b["verdict"] == "no_indoor_decode" for b in neg["bursts"]))
 
+        # 4. WP3 hardened 2-TX SFBC Alamouti + EVA + DC + narrowband spur decoded via UI API.
+        st_2tx, raw_2tx, _ = self._request(
+            "/api/session/demo-lte-2tx-sfbc-spur/cellular",
+            method="POST",
+            body={
+                "standard": "lte",
+                "max_cfo_hz": 60000,
+                "decimator": "fir",
+                "remove_dc": True,
+                "notch_spurs": True,
+                "target_motion": "static_terrestrial",
+            },
+        )
+        self.assertEqual(st_2tx, 200)
+        doc_2tx = json.loads(raw_2tx.decode("utf-8"))
+        self.assertEqual(doc_2tx["decoder_backend"], "analysis/cellular_decoder_stress.py")
+        self.assertEqual(doc_2tx["verdict"], "decoded")
+        self.assertEqual(doc_2tx["summary"]["decoded_bursts"], 3)
+        self.assertTrue(doc_2tx["summary"]["consensus_locked"])
+        self.assertEqual(doc_2tx["summary"]["consensus_pci"], 217)
+        self.assertTrue(doc_2tx["summary"]["consensus_mib_valid"])
+        self.assertIn(2, doc_2tx["summary"]["tx_ports_detected"])
+        self.assertGreaterEqual(doc_2tx["summary"]["total_notches_applied"], 3)
+        self.assertGreater(doc_2tx["summary"]["max_spur_suppression_db"], 15.0)
+        self.assertIn("RX_XTAL", doc_2tx["rx_xtal_vs_center_vs_doppler"])
+        self.assertTrue(doc_2tx["cfo_decomposition"]["xtal_attribution_valid"])
+        self.assertAlmostEqual(doc_2tx["summary"]["median_apparent_ppm"], 36_000.0 / 2140.0, delta=0.5)
+        for b in doc_2tx["bursts"]:
+            self.assertEqual(b["pci"], 217)
+            self.assertEqual(b["tx_ports"], 2)
+            self.assertGreaterEqual(b["notches_applied"], 1)
+            self.assertGreater(b["spur_suppression_db"], 10.0)
+            self.assertIsNotNone(b["apparent_cfo_hz"])
+            self.assertIsNotNone(b["apparent_ppm"])
+            self.assertIn("RX_XTAL", b["rx_xtal_vs_center_vs_doppler"])
+
+        # 5. Moving / LEO Doppler target_motion must flag CFO attribution as CONFOUNDED.
+        st_leo, raw_leo, _ = self._request(
+            "/api/session/demo-lte-2tx-sfbc-spur/cellular",
+            method="POST",
+            body={
+                "standard": "lte",
+                "max_cfo_hz": 60000,
+                "target_motion": "moving_or_leo",
+                "doppler_hz": 12000.0,
+            },
+        )
+        self.assertEqual(st_leo, 200)
+        doc_leo = json.loads(raw_leo.decode("utf-8"))
+        self.assertFalse(doc_leo["cfo_decomposition"]["xtal_attribution_valid"])
+        self.assertIn("CONFOUNDED", doc_leo["rx_xtal_vs_center_vs_doppler"])
+        self.assertIn("doppler_shift", doc_leo["cfo_decomposition"]["confounders"])
+        self.assertAlmostEqual(
+            doc_leo["cfo_decomposition"]["estimated_rx_xtal_hz"],
+            doc_leo["cfo_decomposition"]["apparent_cfo_hz"] - 12000.0,
+            delta=0.5,
+        )
+
+    def test_live_dynamic_rescan_status_and_session_search_filters(self) -> None:
+        # 1. Verify initial /api/live/status returns idle when no live_status.json exists yet.
+        st_l0, l0 = self._get_json("/api/live/status")
+        self.assertEqual(st_l0, 200)
+        self.assertFalse(l0["active"])
+        self.assertEqual(l0["run_count"], 0)
+
+        # 2. Dynamically create a new disk 2-TX SFBC + spur capture AND an observatory bundle
+        #    with live_status.json AFTER server start (no server restart!).
+        syn_2tx = cell_stress.synthesize_lte_multiport_burst_16msps(
+            389,
+            num_tx_ports=2,
+            channel_profile="eva",
+            snr_db=12.0,
+            cfo_hz=-29_000.0,
+            dl_bw_mhz=10.0,
+            sfn=772,
+            dc_offset_lsb=complex(32.0, -18.0),
+            spurs=((250_000.0, 20.0),),
+            quantize_iq8=True,
+            seed=931,
+        )
+        assert syn_2tx["iq8_bytes"] is not None
+        dyn_prefix = self._sessions_dir / "dynamic_2tx_sfbc_cap"
+        sdr.save_iq8_capture(
+            dyn_prefix,
+            syn_2tx["iq8_bytes"],
+            {"freq_mhz": 2140, "rate_msps": 16, "gain_mode": "auto", "gain_code": 41, "ts_us": 900_000, "gap_us": 0},
+        )
+
+        obs_dir = self._sessions_dir / "obs_20261229_150000Z_mock_eu_band1"
+        (obs_dir / "captures").mkdir(parents=True, exist_ok=True)
+        sdr.save_iq8_capture(
+            obs_dir / "captures" / "cand_01_2140mhz_b00_seq0001",
+            syn_2tx["iq8_bytes"],
+            {"freq_mhz": 2140, "rate_msps": 16, "gain_mode": "auto", "gain_code": 41, "ts_us": 1_000_000, "gap_us": 0},
+        )
+        (obs_dir / "live_status.json").write_text(
+            json.dumps({
+                "run_id": obs_dir.name,
+                "state": "capturing",
+                "phase": "capture",
+                "source": "mock",
+                "band": "EU LTE Band 1 / NR n1 DL",
+                "cycle": 2,
+                "cycles_total": 5,
+                "current_freq_mhz": 2140.0,
+                "bursts_captured": 1,
+                "lte_pci_detected": 1,
+                "lte_mib_decoded": 1,
+                "nr_pci_detected": 0,
+                "nr_mib_decoded": 0,
+                "failures_count": 0,
+                "updated_at_utc": "2026-12-29T15:00:10Z",
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (obs_dir / "observatory_summary.json").write_text(
+            json.dumps({
+                "schema_version": "fg-observatory-v1",
+                "run_id": obs_dir.name,
+                "source": "mock",
+                "band_plan": {"band": "eu_band1", "label": "EU LTE Band 1 / NR n1 DL"},
+                "totals": {
+                    "bursts_captured": 1,
+                    "lte_pci_detected": 1,
+                    "lte_mib_decoded": 1,
+                    "nr_pci_detected": 0,
+                    "nr_mib_decoded": 0,
+                    "failures_count": 0,
+                },
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        try:
+            # Server detects new files immediately via GET /api/sessions & /api/live/status!
+            st_live, live_doc = self._get_json("/api/live/status")
+            self.assertEqual(st_live, 200)
+            self.assertTrue(live_doc["active"])
+            self.assertEqual(live_doc["state"], "capturing")
+            self.assertEqual(live_doc["latest"]["run_id"], obs_dir.name)
+            self.assertEqual(live_doc["latest"]["cycle"], 2)
+            self.assertEqual(live_doc["latest"]["matched_session_id"], f"obs-{obs_dir.name}")
+
+            # Dynamic capture is immediately decodable via WP3 cellular API (2-TX SFBC + spur)!
+            st_dyn_c, dyn_c = self._get_json("/api/session/iq-dynamic_2tx_sfbc_cap/cellular?standard=lte")
+            self.assertEqual(st_dyn_c, 200)
+            self.assertEqual(dyn_c["verdict"], "decoded")
+            self.assertEqual(dyn_c["bursts"][0]["pci"], 389)
+            self.assertEqual(dyn_c["bursts"][0]["tx_ports"], 2)
+            self.assertGreaterEqual(dyn_c["bursts"][0]["notches_applied"], 1)
+
+            # Query filtering: q=, kind=, band=, decoded_only=
+            st_q1, q1 = self._get_json("/api/sessions?q=dynamic_2tx")
+            self.assertEqual(st_q1, 200)
+            self.assertEqual([s["id"] for s in q1["sessions"]], ["iq-dynamic_2tx_sfbc_cap"])
+
+            st_k1, k1 = self._get_json("/api/sessions?kind=observatory_run")
+            self.assertEqual(st_k1, 200)
+            self.assertEqual([s["id"] for s in k1["sessions"]], [f"obs-{obs_dir.name}"])
+
+            st_b7, b7 = self._get_json("/api/sessions?band=eu_band7")
+            self.assertEqual(st_b7, 200)
+            b7_ids = {s["id"] for s in b7["sessions"]}
+            self.assertIn("demo-nr-band7-single", b7_ids)
+            self.assertIn("iq-single_nr_cap", b7_ids)
+            self.assertNotIn("demo-lte-band1-multiburst", b7_ids)
+
+            st_dec, dec_doc = self._get_json("/api/sessions?decoded_only=1&band=eu_band1")
+            self.assertEqual(st_dec, 200)
+            dec_ids = {s["id"] for s in dec_doc["sessions"]}
+            self.assertIn("demo-lte-band1-multiburst", dec_ids)
+            self.assertIn("demo-lte-2tx-sfbc-spur", dec_ids)
+            self.assertIn(f"obs-{obs_dir.name}", dec_ids)
+            self.assertNotIn("demo-spur-indoor-nodecode", dec_ids)
+
+            # Update live_status.json to completed and append a 2nd burst -> cache auto-invalidates!
+            sdr.save_iq8_capture(
+                obs_dir / "captures" / "cand_01_2140mhz_b01_seq0002",
+                syn_2tx["iq8_bytes"],
+                {"freq_mhz": 2140, "rate_msps": 16, "gain_mode": "auto", "gain_code": 41, "ts_us": 1_050_000, "gap_us": 48_976},
+            )
+            (obs_dir / "live_status.json").write_text(
+                json.dumps({
+                    "run_id": obs_dir.name,
+                    "state": "completed",
+                    "source": "mock",
+                    "band": "EU LTE Band 1 / NR n1 DL",
+                    "cycle": 5,
+                    "cycles_total": 5,
+                    "bursts_captured": 2,
+                    "lte_pci_detected": 2,
+                    "lte_mib_decoded": 2,
+                    "updated_at_utc": "2026-12-29T15:01:00Z",
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            st_live2, live2 = self._get_json("/api/live/status")
+            self.assertEqual(st_live2, 200)
+            self.assertFalse(live2["active"])
+            self.assertEqual(live2["state"], "completed")
+
+            st_ov2, ov2 = self._get_json(f"/api/session/obs-{obs_dir.name}/overview")
+            self.assertEqual(st_ov2, 200)
+            self.assertEqual(ov2["burst_count"], 2)
+        finally:
+            # Clean up dynamic test artifacts so test order independence holds.
+            for p in (dyn_prefix.with_suffix(".iq8"), dyn_prefix.with_suffix(".json")):
+                if p.exists():
+                    p.unlink()
+            if obs_dir.exists():
+                import shutil
+                shutil.rmtree(obs_dir)
+
     def test_sky_passes_endpoint_and_custom_tle_post(self) -> None:
         st, doc = self._get_json(
             "/api/sky/passes?lat=43.2965&lon=5.3698&hours=12&freq_mhz=145.8&start_utc=2026-12-29T00:00:00Z"
@@ -511,6 +782,14 @@ class TestLiveHttpServerAllSixTabs(unittest.TestCase):
         pdoc = json.loads(raw_p.decode("utf-8"))
         self.assertEqual(pdoc["catalog"][0]["name"], "CUSTOM-SAT")
         self.assertGreaterEqual(pdoc["pass_count"], 1)
+
+        # Verify SGP4 clean-room propagator selectable over HTTP API.
+        st_sgp, sgp_doc = self._get_json(
+            "/api/sky/passes?lat=43.2965&lon=5.3698&hours=12&freq_mhz=137.1&start_utc=2026-12-29T00:00:00Z&propagator=sgp4"
+        )
+        self.assertEqual(st_sgp, 200)
+        self.assertEqual(sgp_doc["propagator"], "sgp4_wgs72_cleanroom")
+        self.assertGreaterEqual(sgp_doc["pass_count"], 5)
 
         # Invalid lat returns 400.
         st_bad, _ = self._get_json("/api/sky/passes?lat=120.0")

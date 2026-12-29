@@ -56,6 +56,7 @@ for _p in (str(ANALYSIS_DIR), str(TOOLS_DIR)):
 
 import analyze_flippergotchi as fg_analysis  # noqa: E402
 import analyze_walk_survey as walk_analysis  # noqa: E402
+import cellular_decoder_stress as cell_stress  # noqa: E402
 import sdr_signal_analysis as sdr  # noqa: E402
 import sky_ephemeris as sky  # noqa: E402
 import verify_walk_manifest as walk_manifest_verify  # noqa: E402
@@ -70,6 +71,24 @@ ALLOWED_WINDOWS = frozenset({"hann", "hamming", "blackman", "rect"})
 ALLOWED_FFT_SIZES = frozenset({64, 128, 256, 512, 1024, 2048})
 ALLOWED_DECIMATORS = frozenset({"fir", "boxcar"})
 ALLOWED_STANDARDS = frozenset({"both", "lte", "nr"})
+ALLOWED_TARGET_MOTIONS = frozenset({"static_terrestrial", "moving_or_leo"})
+ALLOWED_SKY_PROPAGATORS = frozenset({"kepler_j2", "sgp4", "sgp4_wgs84"})
+ACTIVE_LIVE_STATES = frozenset({
+    "running",
+    "active",
+    "starting",
+    "initializing",
+    "probing",
+    "sweeping",
+    "selecting",
+    "capturing",
+    "escalating",
+    "decoding",
+    "writing",
+    "waiting",
+    "sleeping",
+    "in_progress",
+})
 
 CONTENT_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -406,6 +425,169 @@ def _build_demo_spur_nodecode() -> dict[str, Any]:
             "band": "EU Band 1 Indoor Control (2140 MHz)",
         },
         "tags": ["demo", "spur", "dc-offset", "no-indoor-decode", "gaps"],
+    }
+
+
+def _build_demo_lte_2tx_sfbc_spur() -> dict[str, Any]:
+    """Build 3-burst 2-TX SFBC Alamouti + EVA multipath + DC + in-band spur demo."""
+    fs = sdr.DEFAULT_S3_RATE_HZ
+    fc = 2_140_000_000.0
+    n_samp = sdr.DEFAULT_S3_BURST_SAMPLES
+    cap_us = int(round((n_samp / fs) * 1_000_000.0))
+
+    bursts: list[dict[str, Any]] = []
+    ts_us = 4_000_000
+    for idx, (sfn_val, cfo_val, gap_us, seed_val) in enumerate((
+        (412, 36_000.0, 0, 810),
+        (416, 36_085.0, 16_000, 811),
+        (420, 35_940.0, 15_500, 812),
+    )):
+        if idx > 0:
+            ts_us += cap_us + gap_us
+        syn = cell_stress.synthesize_lte_multiport_burst_16msps(
+            217,
+            num_tx_ports=2,
+            channel_profile="eva",
+            snr_db=12.0,
+            cfo_hz=cfo_val,
+            dl_bw_mhz=10.0,
+            sfn=sfn_val,
+            dc_offset_lsb=complex(38.0, -24.0),
+            spurs=((280_000.0, 20.0), (3_000_000.0, 20.0)),
+            quantize_iq8=True,
+            seed=seed_val,
+        )
+        wire = syn["iq8_bytes"]
+        assert wire is not None
+        unpacked = syn["samples"]
+        clipped_cnt = sum(1 for z in unpacked if abs(z.real) >= 126.5 or abs(z.imag) >= 126.5)
+        bursts.append({
+            "seq": idx,
+            "ts_us": ts_us,
+            "capture_us": cap_us,
+            "gap_us": gap_us,
+            "samples": unpacked,
+            "sample_count": len(unpacked),
+            "sample_rate_hz": fs,
+            "center_freq_hz": fc,
+            "crc32": sdr.iq8_crc32_hex(wire),
+            "crc32_ok": True,
+            "pll_in_window": True,
+            "gain_mode": "auto",
+            "gain_code": 43,
+            "clipped": clipped_cnt,
+            "iq_fmt": "iq8_qneg",
+            "note": f"Synthetic 2-TX SFBC LTE PCI 217 SFN {sfn_val} + EVA + 45 LSB DC + +20 dB spurs",
+        })
+
+    return {
+        "id": "demo-lte-2tx-sfbc-spur",
+        "title": "Demo: EU Band 1 2-TX SFBC LTE + EVA + Spurs (WP3 Hardened)",
+        "kind": "demo_iq",
+        "source": "builtin:synthetic_demo",
+        "description": (
+            "Three discontinuous 16,380-sample IQ8 bursts at 2140 MHz / 16 MS/s with "
+            "2-TX SFBC Alamouti LTE PCI 217 (0xFFFF port mask), EVA multipath, ~45 LSB "
+            "static DC offset, and +20 dB in-band/clock spurs decoded by WP3 hardened DSP."
+        ),
+        "sample_rate_hz": fs,
+        "center_freq_hz": fc,
+        "has_iq": True,
+        "has_walk_telemetry": False,
+        "bursts": bursts,
+        "metadata": {
+            "schema": "fg-demo-session-v1",
+            "provenance": "synthetic-offline-demo",
+            "sdr_calibrated": False,
+            "band": "EU Band 1 (2140 MHz)",
+        },
+        "tags": ["demo", "lte", "2tx-sfbc", "eva", "spur", "multi-burst", "gaps", "wp3"],
+    }
+
+
+def build_cfo_decomposition(
+    apparent_cfo_hz: float | None,
+    carrier_freq_mhz: float,
+    *,
+    carrier_center_offset_hz: float = 0.0,
+    doppler_hz: float = 0.0,
+    target_motion: str = "static_terrestrial",
+) -> dict[str, Any]:
+    """Decompose measured CFO into RX XTAL, nominal carrier center offset, and Doppler."""
+    motion = target_motion.strip().lower()
+    if motion not in ALLOWED_TARGET_MOTIONS:
+        raise ValueError(
+            f"unsupported target_motion {target_motion!r}; expected one of {sorted(ALLOWED_TARGET_MOTIONS)}"
+        )
+    fc_mhz = float(carrier_freq_mhz) if carrier_freq_mhz is not None else 0.0
+    center_off = float(carrier_center_offset_hz)
+    dopp = float(doppler_hz)
+
+    if apparent_cfo_hz is None:
+        return {
+            "apparent_cfo_hz": None,
+            "apparent_ppm": None,
+            "carrier_freq_mhz": round(fc_mhz, 6),
+            "target_motion": motion,
+            "carrier_center_offset_hz": round(center_off, 2),
+            "doppler_hz": round(dopp, 2),
+            "estimated_rx_xtal_hz": None,
+            "estimated_rx_xtal_ppm": None,
+            "xtal_attribution_valid": False,
+            "confounders": ["no_carrier_lock"],
+            "rx_xtal_vs_center_vs_doppler": (
+                "No cellular carrier locked; physical CFO decomposition "
+                "(RX_XTAL + center_offset + Doppler) unavailable."
+            ),
+        }
+
+    app_hz = float(apparent_cfo_hz)
+    app_ppm = round(app_hz / fc_mhz, 4) if fc_mhz > 0.0 else None
+    resid_hz = app_hz - center_off - dopp
+    resid_ppm = round(resid_hz / fc_mhz, 4) if fc_mhz > 0.0 else None
+
+    confounders: list[str] = []
+    if fc_mhz <= 0.0:
+        confounders.append("unknown_carrier_freq")
+    if motion == "moving_or_leo" or abs(dopp) > 1.0:
+        confounders.append("doppler_shift")
+    if abs(center_off) > 1.0:
+        confounders.append("carrier_center_offset")
+
+    valid = len(confounders) == 0
+    if valid:
+        note = (
+            f"apparent_cfo={app_hz:+.1f} Hz ({app_ppm:+.3f} ppm @ {fc_mhz:.3f} MHz) = "
+            "RX_XTAL + center_offset(0 Hz assumed) + Doppler(0 Hz, static_terrestrial); "
+            "valid as candidate RX XTAL estimate only if tuned LO center matches exact "
+            "EARFCN/GSCN carrier center."
+        )
+    elif fc_mhz <= 0.0:
+        note = (
+            f"CONFOUNDED ({', '.join(confounders)}): apparent_cfo={app_hz:+.1f} Hz cannot be "
+            "converted to ppm without known carrier frequency; mixes RX_XTAL, center offset, and Doppler."
+        )
+    else:
+        note = (
+            f"CONFOUNDED ({', '.join(confounders)}): apparent_cfo={app_hz:+.1f} Hz "
+            f"({app_ppm:+.3f} ppm @ {fc_mhz:.3f} MHz) mixes RX_XTAL + "
+            f"center_offset({center_off:+.1f} Hz) + Doppler({dopp:+.1f} Hz, {motion}); "
+            f"residual_rx_xtal={resid_hz:+.1f} Hz ({resid_ppm:+.3f} ppm) — "
+            "do NOT label raw apparent_ppm as pure receiver crystal offset."
+        )
+
+    return {
+        "apparent_cfo_hz": round(app_hz, 2),
+        "apparent_ppm": app_ppm,
+        "carrier_freq_mhz": round(fc_mhz, 6),
+        "target_motion": motion,
+        "carrier_center_offset_hz": round(center_off, 2),
+        "doppler_hz": round(dopp, 2),
+        "estimated_rx_xtal_hz": round(resid_hz, 2),
+        "estimated_rx_xtal_ppm": resid_ppm,
+        "xtal_attribution_valid": valid,
+        "confounders": confounders,
+        "rx_xtal_vs_center_vs_doppler": note,
     }
 
 
@@ -827,13 +1009,257 @@ def _load_walk_or_telemetry_bundle(
     }
 
 
+def _safe_read_json(path: Path) -> dict[str, Any] | None:
+    """Read a JSON object file defensively (tolerates concurrent atomic updates)."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _infer_band_label(center_freq_hz: float | None, explicit_band: str | None = None) -> str:
+    """Return a normalized human-readable band label for search/filtering."""
+    if explicit_band and str(explicit_band).strip():
+        return str(explicit_band).strip()
+    if center_freq_hz is None or center_freq_hz <= 0.0:
+        return "unspecified"
+    f_mhz = center_freq_hz / 1_000_000.0
+    if 2110.0 <= f_mhz <= 2170.0:
+        return f"EU Band 1 ({f_mhz:.1f} MHz)"
+    if 2620.0 <= f_mhz <= 2690.0:
+        return f"EU Band 7 ({f_mhz:.1f} MHz)"
+    if 2400.0 <= f_mhz <= 2485.0:
+        return f"ISM 2.4 GHz ({f_mhz:.1f} MHz)"
+    if 1930.0 <= f_mhz <= 2010.0:
+        return f"LEO D2C / PCS ({f_mhz:.1f} MHz)"
+    return f"{f_mhz:.1f} MHz"
+
+
+def _stat_fingerprint(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (0, 0)
+
+
+def _normalize_live_status_record(
+    payload: dict[str, Any],
+    status_path: Path,
+    allowed_root: Path,
+    *,
+    matched_session_id: str | None = None,
+) -> dict[str, Any]:
+    """Normalize a ``live_status.json`` document from ``auto_radio_observatory.py``."""
+    try:
+        st = status_path.stat()
+        mtime_dt = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc)
+        mtime_utc = mtime_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        age_s = max(0.0, round(time.time() - st.st_mtime, 2))
+    except OSError:
+        mtime_utc = ""
+        age_s = 0.0
+
+    try:
+        rel_path = status_path.resolve().relative_to(allowed_root.resolve()).as_posix()
+    except ValueError:
+        rel_path = status_path.name
+
+    raw_state = str(
+        payload.get("state")
+        or payload.get("status")
+        or payload.get("phase")
+        or "unknown"
+    ).strip().lower()
+    active_flag = payload.get("active")
+    is_active = bool(active_flag) if isinstance(active_flag, bool) else (raw_state in ACTIVE_LIVE_STATES)
+
+    totals = payload.get("totals") if isinstance(payload.get("totals"), dict) else {}
+    band_plan = payload.get("band_plan") if isinstance(payload.get("band_plan"), dict) else {}
+    band_val = (
+        payload.get("band")
+        or payload.get("band_label")
+        or band_plan.get("label")
+        or band_plan.get("band")
+        or ""
+    )
+    bursts_cap = (
+        payload.get("bursts_captured")
+        if payload.get("bursts_captured") is not None
+        else totals.get("bursts_captured", 0)
+    )
+    lte_mib = payload.get("lte_mib_decoded", totals.get("lte_mib_decoded", 0))
+    nr_mib = payload.get("nr_mib_decoded", totals.get("nr_mib_decoded", 0))
+    lte_pci = payload.get("lte_pci_detected", totals.get("lte_pci_detected", 0))
+    nr_pci = payload.get("nr_pci_detected", totals.get("nr_pci_detected", 0))
+    decoded_bursts = payload.get("decoded_bursts")
+    if decoded_bursts is None:
+        decoded_bursts = int(lte_pci or 0) + int(nr_pci or 0)
+
+    return {
+        "run_id": str(payload.get("run_id") or status_path.parent.name),
+        "state": raw_state,
+        "phase": str(payload.get("phase") or payload.get("stage") or raw_state),
+        "active": is_active,
+        "source": str(payload.get("source") or "unknown"),
+        "band": str(band_val),
+        "cycle": payload.get("cycle", payload.get("current_cycle", 1)),
+        "cycles_total": payload.get("cycles_total", payload.get("target_cycles", payload.get("cycles"))),
+        "current_freq_mhz": payload.get("current_freq_mhz", payload.get("freq_mhz")),
+        "bursts_captured": int(bursts_cap or 0),
+        "decoded_bursts": int(decoded_bursts or 0),
+        "lte_pci_detected": int(lte_pci or 0),
+        "lte_mib_decoded": int(lte_mib or 0),
+        "nr_pci_detected": int(nr_pci or 0),
+        "nr_mib_decoded": int(nr_mib or 0),
+        "failures_count": int(payload.get("failures_count", totals.get("failures_count", 0)) or 0),
+        "rf_owner": payload.get("rf_owner"),
+        "baud": payload.get("baud"),
+        "message": str(payload.get("message") or ""),
+        "updated_at_utc": str(payload.get("updated_at_utc") or payload.get("timestamp_utc") or mtime_utc),
+        "mtime_utc": mtime_utc,
+        "age_s": age_s,
+        "rel_path": rel_path,
+        "matched_session_id": matched_session_id,
+        "payload": payload,
+    }
+
+
+def _load_observatory_run_bundle(
+    session_id: str,
+    bundle_dir: Path,
+    allowed_root: Path,
+) -> dict[str, Any]:
+    """Load an ``auto_radio_observatory.py`` run bundle with strictly isolated per-burst IQ8s."""
+    bdir = bundle_dir.resolve()
+    if not bdir.is_relative_to(allowed_root.resolve()):
+        raise PathTraversalError("observatory bundle path escapes allowed root")
+
+    summary_data = _safe_read_json(bdir / "observatory_summary.json") or {}
+    live_raw = _safe_read_json(bdir / "live_status.json")
+    live_norm = (
+        _normalize_live_status_record(live_raw, bdir / "live_status.json", allowed_root, matched_session_id=session_id)
+        if live_raw is not None
+        else None
+    )
+
+    # Load isolated IQ8 bursts from captures/ first (falling back to sweep/ when no captures yet).
+    bursts: list[dict[str, Any]] = []
+    for sub_name in ("captures", "sweep"):
+        sub_dir = bdir / sub_name
+        if not sub_dir.is_dir():
+            continue
+        sidecars = sorted(sub_dir.glob("*.json"), key=lambda p: p.name.lower())
+        for sc in sidecars:
+            meta = _safe_read_json(sc)
+            if not meta:
+                continue
+            iq_rel = meta.get("iq_file") or sc.with_suffix(".iq8").name
+            try:
+                iq_p = resolve_confined_path(sc.parent, str(iq_rel))
+            except PathTraversalError:
+                continue
+            if not iq_p.is_file():
+                continue
+            try:
+                loaded_single = _load_iq8_session_from_disk(session_id, sc, allowed_root)
+            except Exception:
+                continue
+            for b in loaded_single.get("bursts", []):
+                b_copy = dict(b)
+                b_copy["bundle_stage"] = sub_name
+                b_copy["source_file"] = sc.name
+                bursts.append(b_copy)
+        if bursts:
+            break
+
+    bursts.sort(key=lambda b: (int(b.get("ts_us", 0)), int(b.get("seq", 0))))
+    for idx, b in enumerate(bursts):
+        if idx == 0 and b.get("gap_us") is None:
+            b["gap_us"] = 0
+
+    band_plan = summary_data.get("band_plan") if isinstance(summary_data.get("band_plan"), dict) else {}
+    totals = summary_data.get("totals") if isinstance(summary_data.get("totals"), dict) else {}
+    source_name = str(summary_data.get("source") or (live_norm["source"] if live_norm else "observatory"))
+    band_label = str(
+        band_plan.get("label")
+        or band_plan.get("band")
+        or (live_norm["band"] if live_norm and live_norm["band"] else "")
+    )
+    fs0 = bursts[0]["sample_rate_hz"] if bursts else None
+    fc0 = bursts[0]["center_freq_hz"] if bursts else None
+    band_label = _infer_band_label(fc0, band_label or None)
+    run_id = str(summary_data.get("run_id") or (live_norm["run_id"] if live_norm else bdir.name))
+    live_state = live_norm["state"] if live_norm else ("completed" if summary_data else "unknown")
+    is_live = bool(live_norm and live_norm["active"])
+
+    lte_det = int(totals.get("lte_pci_detected", 0) or 0)
+    nr_det = int(totals.get("nr_pci_detected", 0) or 0)
+    lte_mib = int(totals.get("lte_mib_decoded", 0) or 0)
+    nr_mib = int(totals.get("nr_mib_decoded", 0) or 0)
+    decoded_total = lte_det + nr_det
+    if decoded_total == 0 and live_norm:
+        decoded_total = int(live_norm.get("decoded_bursts", 0) or 0)
+
+    try:
+        rel_display = bdir.relative_to(allowed_root.resolve()).as_posix()
+        if rel_display == ".":
+            rel_display = bdir.name
+    except ValueError:
+        rel_display = bdir.name
+
+    tags = ["observatory", source_name]
+    if band_plan.get("band"):
+        tags.append(str(band_plan["band"]))
+    if is_live:
+        tags.append("live")
+    if decoded_total > 0:
+        tags.append("decoded")
+    if len(bursts) > 1:
+        tags.append("multi-burst")
+    if any(int(b.get("gap_us", 0)) > 0 for b in bursts[1:]):
+        tags.append("gaps")
+
+    return {
+        "id": session_id,
+        "title": f"Observatory Run: {run_id} ({band_label}, {len(bursts)} burst{'s' if len(bursts) != 1 else ''})",
+        "kind": "observatory_run",
+        "source": rel_display,
+        "description": (
+            f"Automated Radio Observatory run ({source_name}, {band_label}, state={live_state}, "
+            f"{len(bursts)} captured burst(s), LTE PCI/MIB={lte_det}/{lte_mib}, NR PCI/MIB={nr_det}/{nr_mib})."
+        ),
+        "sample_rate_hz": fs0,
+        "center_freq_hz": fc0,
+        "has_iq": len(bursts) > 0,
+        "has_walk_telemetry": False,
+        "bursts": bursts,
+        "metadata": {
+            "schema": summary_data.get("schema_version") or "fg-observatory-v1",
+            "run_id": run_id,
+            "source_mode": source_name,
+            "band": band_label,
+            "band_key": band_plan.get("band", ""),
+            "live_state": live_state,
+            "is_live": is_live,
+            "totals": totals,
+            "decoded_bursts": decoded_total,
+        },
+        "observatory_summary": summary_data,
+        "live_status": live_norm,
+        "tags": tags,
+    }
+
+
 # =====================================================================
 # Observatory Session Catalog & Cached DSP Computation Store
 # =====================================================================
 
 
 class ObservatoryStore:
-    """Thread-safe session registry and DSP cache backed by ``sdr_signal_analysis``."""
+    """Thread-safe session registry and DSP cache backed by ``sdr_signal_analysis`` + WP3 ``cellular_decoder_stress``."""
 
     def __init__(
         self,
@@ -843,24 +1269,35 @@ class ObservatoryStore:
         include_demos: bool = True,
     ) -> None:
         self._lock = threading.RLock()
-        self.sessions_dirs: list[Path] = [Path(d).resolve() for d in sessions_dirs if Path(d).is_dir()]
+        # Keep resolved paths even if not yet created so live observatory runs can populate them later.
+        self.sessions_dirs: list[Path] = [Path(d).resolve() for d in sessions_dirs]
         self.include_example_session = bool(include_example_session)
         self.include_demos = bool(include_demos)
         self._entries: dict[str, dict[str, Any]] = {}
+        self._fingerprints: dict[str, Any] = {}
         self._loaded_cache: dict[str, dict[str, Any]] = {}
-        self._cellular_cache: dict[tuple[str, str, float, str, bool], dict[str, Any]] = {}
+        self._cellular_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self._decoded_status_cache: dict[str, tuple[bool, int, list[str]]] = {}
         self.refresh_catalog()
 
     def allowed_roots(self) -> list[Path]:
-        roots = list(self.sessions_dirs)
+        roots = [d for d in self.sessions_dirs if d.is_dir()]
         if self.include_example_session and EXAMPLE_SESSION_DIR.is_dir():
             roots.append(EXAMPLE_SESSION_DIR.resolve())
         return roots
 
+    def _evict_session_caches(self, sid: str) -> None:
+        self._loaded_cache.pop(sid, None)
+        self._decoded_status_cache.pop(sid, None)
+        stale_keys = [k for k in self._cellular_cache if k and k[0] == sid]
+        for k in stale_keys:
+            self._cellular_cache.pop(k, None)
+
     def refresh_catalog(self) -> None:
-        """Discover built-in demos, disk IQ8 captures, Walk bundles, and RC1 example."""
+        """Discover built-in demos, disk IQ8 captures, observatory bundles, Walk bundles, and RC1 example."""
         with self._lock:
             entries: dict[str, dict[str, Any]] = {}
+            new_fingerprints: dict[str, Any] = {}
 
             if self.include_demos:
                 demo_specs = (
@@ -875,8 +1312,28 @@ class ObservatoryStore:
                         True,
                         False,
                         True,
+                        "EU Band 1 (2140 MHz)",
+                        True,
+                        3,
                         ["demo", "lte", "multi-burst", "gaps", "spur"],
                         _build_demo_lte_multiburst,
+                    ),
+                    (
+                        "demo-lte-2tx-sfbc-spur",
+                        "Demo: EU Band 1 2-TX SFBC LTE + EVA + Spurs (WP3 Hardened)",
+                        "demo_iq",
+                        "builtin:synthetic_demo",
+                        3,
+                        sdr.DEFAULT_S3_RATE_HZ,
+                        2_140_000_000.0,
+                        True,
+                        False,
+                        True,
+                        "EU Band 1 (2140 MHz)",
+                        True,
+                        3,
+                        ["demo", "lte", "2tx-sfbc", "eva", "spur", "multi-burst", "gaps", "wp3"],
+                        _build_demo_lte_2tx_sfbc_spur,
                     ),
                     (
                         "demo-nr-band7-single",
@@ -889,6 +1346,9 @@ class ObservatoryStore:
                         True,
                         False,
                         False,
+                        "EU Band 7 (2655 MHz)",
+                        True,
+                        1,
                         ["demo", "5g-nr", "single-burst", "continuous"],
                         _build_demo_nr_single,
                     ),
@@ -903,11 +1363,17 @@ class ObservatoryStore:
                         True,
                         False,
                         True,
+                        "EU Band 1 Indoor Control (2140 MHz)",
+                        False,
+                        0,
                         ["demo", "spur", "dc-offset", "no-indoor-decode", "gaps"],
                         _build_demo_spur_nodecode,
                     ),
                 )
-                for (sid, title, kind, src, bcnt, fs, fc, has_iq, has_walk, has_gaps, tags, builder) in demo_specs:
+                for (
+                    sid, title, kind, src, bcnt, fs, fc, has_iq, has_walk, has_gaps,
+                    band, has_dec, dec_cnt, tags, builder,
+                ) in demo_specs:
                     entries[sid] = {
                         "id": sid,
                         "title": title,
@@ -916,12 +1382,18 @@ class ObservatoryStore:
                         "burst_count": bcnt,
                         "sample_rate_hz": fs,
                         "center_freq_hz": fc,
+                        "band": band,
                         "has_iq": has_iq,
                         "has_walk_telemetry": has_walk,
                         "has_gaps": has_gaps,
+                        "has_decoded_cells": has_dec,
+                        "decoded_bursts": dec_cnt,
+                        "is_live": False,
+                        "live_state": None,
                         "tags": tags,
                         "_loader": builder,
                     }
+                    new_fingerprints[sid] = ("builtin", sid)
 
             if self.include_example_session and EXAMPLE_SESSION_DIR.is_dir():
                 sid = "example-rc1-sample-session"
@@ -934,19 +1406,35 @@ class ObservatoryStore:
                     "burst_count": 0,
                     "sample_rate_hz": None,
                     "center_freq_hz": None,
+                    "band": "Wi-Fi 2.4 GHz Telemetry",
                     "has_iq": False,
                     "has_walk_telemetry": True,
                     "has_gaps": False,
+                    "has_decoded_cells": False,
+                    "decoded_bursts": 0,
+                    "is_live": False,
+                    "live_state": None,
                     "tags": ["example", "rc1", "telemetry", "csi"],
                     "_loader": lambda _sid=sid, _d=ex_root: _load_walk_or_telemetry_bundle(
                         _sid, _d, _d, is_rc1_example=True
                     ),
                 }
+                new_fingerprints[sid] = ("example", _stat_fingerprint(ex_root / "manifest.json"))
 
             for root in self.sessions_dirs:
-                self._scan_sessions_dir(root, entries)
+                if root.is_dir():
+                    self._scan_sessions_dir(root, entries, new_fingerprints)
+
+            # Evict cached session payloads & cellular decodes ONLY for removed or modified sessions.
+            removed_sids = set(self._fingerprints.keys()) - set(new_fingerprints.keys())
+            for sid in removed_sids:
+                self._evict_session_caches(sid)
+            for sid, fp in new_fingerprints.items():
+                if self._fingerprints.get(sid) != fp:
+                    self._evict_session_caches(sid)
 
             self._entries = entries
+            self._fingerprints = new_fingerprints
 
     def _unique_id(self, base: str, entries: dict[str, dict[str, Any]]) -> str:
         clean = _slugify(base)
@@ -956,6 +1444,19 @@ class ObservatoryStore:
         while f"{clean}-{suffix}" in entries:
             suffix += 1
         return f"{clean}-{suffix}"
+
+    def _is_observatory_run_dir(self, d: Path) -> bool:
+        if not d.is_dir():
+            return False
+        if (d / "observatory_summary.json").is_file():
+            return True
+        if (d / "live_status.json").is_file() and (
+            (d / "captures").is_dir()
+            or (d / "sweep").is_dir()
+            or (d / "run_config.json").is_file()
+        ):
+            return True
+        return False
 
     def _is_walk_or_telemetry_dir(self, d: Path) -> bool:
         if not d.is_dir():
@@ -977,7 +1478,12 @@ class ObservatoryStore:
             return True
         return False
 
-    def _scan_sessions_dir(self, root: Path, entries: dict[str, dict[str, Any]]) -> None:
+    def _scan_sessions_dir(
+        self,
+        root: Path,
+        entries: dict[str, dict[str, Any]],
+        fingerprints: dict[str, Any],
+    ) -> None:
         root_res = root.resolve()
         seen_iq_files: set[Path] = set()
 
@@ -988,10 +1494,122 @@ class ObservatoryStore:
             if not cur_res.is_relative_to(root_res):
                 return
 
+            if self._is_observatory_run_dir(cur_res):
+                rel = cur_res.relative_to(root_res).as_posix()
+                base_name = f"obs-{cur_res.name}" if rel == "." else f"obs-{rel.replace('/', '-')}"
+                sid = self._unique_id(base_name, entries)
+                sum_p = cur_res / "observatory_summary.json"
+                live_p = cur_res / "live_status.json"
+                sum_data = _safe_read_json(sum_p) or {}
+                live_data = _safe_read_json(live_p)
+                live_norm = (
+                    _normalize_live_status_record(live_data, live_p, root_res, matched_session_id=sid)
+                    if live_data is not None
+                    else None
+                )
+                cap_dir = cur_res / "captures"
+                sw_dir = cur_res / "sweep"
+                cap_jsons = sorted(cap_dir.glob("*.json")) if cap_dir.is_dir() else []
+                sw_jsons = sorted(sw_dir.glob("*.json")) if sw_dir.is_dir() else []
+                active_jsons = cap_jsons or sw_jsons
+                bcnt = len(active_jsons)
+                first_meta = _safe_read_json(active_jsons[0]) if active_jsons else None
+                fs = (
+                    float(
+                        first_meta.get("sample_rate_hz")
+                        or (float(first_meta["rate_msps"]) * 1e6 if "rate_msps" in first_meta else sdr.DEFAULT_S3_RATE_HZ)
+                    )
+                    if first_meta
+                    else None
+                )
+                fc = (
+                    float(
+                        first_meta.get("center_freq_hz")
+                        or (float(first_meta["freq_mhz"]) * 1e6 if "freq_mhz" in first_meta else 0.0)
+                    )
+                    if first_meta
+                    else None
+                )
+                band_plan = sum_data.get("band_plan") if isinstance(sum_data.get("band_plan"), dict) else {}
+                totals = sum_data.get("totals") if isinstance(sum_data.get("totals"), dict) else {}
+                band_lbl = _infer_band_label(
+                    fc,
+                    str(
+                        band_plan.get("label")
+                        or band_plan.get("band")
+                        or (live_norm["band"] if live_norm else "")
+                    )
+                    or None,
+                )
+                run_id = str(sum_data.get("run_id") or (live_norm["run_id"] if live_norm else cur_res.name))
+                is_live = bool(live_norm and live_norm["active"])
+                live_state = live_norm["state"] if live_norm else ("completed" if sum_data else "unknown")
+                dec_cnt = int(totals.get("lte_pci_detected", 0) or 0) + int(totals.get("nr_pci_detected", 0) or 0)
+                if dec_cnt == 0 and live_norm:
+                    dec_cnt = int(live_norm.get("decoded_bursts", 0) or 0)
+                has_dec: bool | None = (dec_cnt > 0) if (totals or live_norm) else None
+                source_mode = str(sum_data.get("source") or (live_norm["source"] if live_norm else "observatory"))
+                tags = ["observatory", source_mode]
+                if band_plan.get("band"):
+                    tags.append(str(band_plan["band"]))
+                if is_live:
+                    tags.append("live")
+                if dec_cnt > 0:
+                    tags.append("decoded")
+                if bcnt > 1:
+                    tags.append("multi-burst")
+                latest_mtime_ns = max(
+                    [_stat_fingerprint(sum_p)[0], _stat_fingerprint(live_p)[0]]
+                    + [_stat_fingerprint(p)[0] for p in active_jsons[-3:]],
+                    default=0,
+                )
+                updated_utc = (
+                    dt.datetime.fromtimestamp(latest_mtime_ns / 1e9, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if latest_mtime_ns > 0
+                    else ""
+                )
+                entries[sid] = {
+                    "id": sid,
+                    "title": f"Observatory Run: {run_id} ({band_lbl}, {bcnt} burst{'s' if bcnt != 1 else ''})",
+                    "kind": "observatory_run",
+                    "source": rel if rel != "." else cur_res.name,
+                    "run_id": run_id,
+                    "burst_count": bcnt,
+                    "sample_rate_hz": fs,
+                    "center_freq_hz": fc,
+                    "band": band_lbl,
+                    "has_iq": bcnt > 0,
+                    "has_walk_telemetry": False,
+                    "has_gaps": bcnt > 1,
+                    "has_decoded_cells": has_dec,
+                    "decoded_bursts": dec_cnt,
+                    "is_live": is_live,
+                    "live_state": live_state,
+                    "updated_at_utc": updated_utc,
+                    "tags": tags,
+                    "_loader": lambda _sid=sid, _d=cur_res, _r=root_res: _load_observatory_run_bundle(
+                        _sid, _d, _r
+                    ),
+                }
+                fingerprints[sid] = (
+                    "obs",
+                    _stat_fingerprint(sum_p),
+                    _stat_fingerprint(live_p),
+                    len(cap_jsons),
+                    len(sw_jsons),
+                    latest_mtime_ns,
+                )
+                return
+
             if self._is_walk_or_telemetry_dir(cur_res):
                 rel = cur_res.relative_to(root_res).as_posix()
                 base_name = f"walk-{cur_res.name}" if rel == "." else f"walk-{rel.replace('/', '-')}"
                 sid = self._unique_id(base_name, entries)
+                fp_parts = tuple(
+                    (fn, _stat_fingerprint(cur_res / fn))
+                    for fn in ("walk_manifest.json", "run_info.json", "manifest.json", "summary.json")
+                    if (cur_res / fn).is_file()
+                )
                 entries[sid] = {
                     "id": sid,
                     "title": f"Walk / Telemetry Bundle: {cur_res.name}",
@@ -1000,14 +1618,20 @@ class ObservatoryStore:
                     "burst_count": 0,
                     "sample_rate_hz": None,
                     "center_freq_hz": None,
+                    "band": "Wi-Fi 2.4 GHz Walk Survey",
                     "has_iq": False,
                     "has_walk_telemetry": True,
                     "has_gaps": False,
+                    "has_decoded_cells": False,
+                    "decoded_bursts": 0,
+                    "is_live": False,
+                    "live_state": None,
                     "tags": ["walk-survey", "telemetry"],
                     "_loader": lambda _sid=sid, _d=cur_res, _r=root_res: _load_walk_or_telemetry_bundle(
                         _sid, _d, _r
                     ),
                 }
+                fingerprints[sid] = ("walk", fp_parts)
 
             try:
                 children = sorted(cur_res.iterdir(), key=lambda p: p.name.lower())
@@ -1017,6 +1641,8 @@ class ObservatoryStore:
             # First pair .json sidecars with .iq8 payloads.
             for child in children:
                 if child.is_file() and child.suffix.lower() == ".json":
+                    if child.name in ("live_status.json", "observatory_summary.json", "walk_manifest.json", "run_info.json", "manifest.json", "summary.json"):
+                        continue
                     try:
                         c_res = child.resolve()
                         if not c_res.is_relative_to(root_res):
@@ -1054,6 +1680,27 @@ class ObservatoryStore:
                         meta.get("center_freq_hz")
                         or (float(meta["freq_mhz"]) * 1e6 if "freq_mhz" in meta else 0.0)
                     )
+                    band_lbl = _infer_band_label(fc, meta.get("band"))
+                    iq_fp = _stat_fingerprint(iq_cand)
+                    meta_fp = _stat_fingerprint(c_res)
+                    mtime_ns = max(iq_fp[0], meta_fp[0])
+                    updated_utc = (
+                        dt.datetime.fromtimestamp(mtime_ns / 1e9, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        if mtime_ns > 0
+                        else ""
+                    )
+                    dec_hint: bool | None = None
+                    dec_cnt = 0
+                    if "decoded_bursts" in meta:
+                        dec_cnt = int(meta.get("decoded_bursts") or 0)
+                        dec_hint = dec_cnt > 0
+                    elif meta.get("verdict") in ("decoded", "lte_mib_decoded", "nr_mib_decoded"):
+                        dec_hint = True
+                        dec_cnt = 1
+                    elif meta.get("verdict") in ("no_decode", "no_indoor_decode"):
+                        dec_hint = False
+                        dec_cnt = 0
+
                     entries[sid] = {
                         "id": sid,
                         "title": f"IQ8 Capture: {c_res.stem} ({bcnt} burst{'s' if bcnt != 1 else ''})",
@@ -1062,14 +1709,21 @@ class ObservatoryStore:
                         "burst_count": bcnt,
                         "sample_rate_hz": fs,
                         "center_freq_hz": fc,
+                        "band": band_lbl,
                         "has_iq": True,
                         "has_walk_telemetry": False,
                         "has_gaps": has_gaps,
+                        "has_decoded_cells": dec_hint,
+                        "decoded_bursts": dec_cnt,
+                        "is_live": False,
+                        "live_state": None,
+                        "updated_at_utc": updated_utc,
                         "tags": ["iq8", "multi-burst" if bcnt > 1 else "single-burst"] + (["gaps"] if has_gaps else []),
                         "_loader": lambda _sid=sid, _p=c_res, _r=root_res: _load_iq8_session_from_disk(
                             _sid, _p, _r
                         ),
                     }
+                    fingerprints[sid] = ("iq_json", iq_fp, meta_fp)
 
             # Then pick up any standalone .iq8 files without a sidecar.
             for child in children:
@@ -1079,6 +1733,12 @@ class ObservatoryStore:
                         continue
                     rel = c_res.relative_to(root_res).as_posix()
                     sid = self._unique_id(f"iq-{rel[:-4].replace('/', '-')}", entries)
+                    iq_fp = _stat_fingerprint(c_res)
+                    updated_utc = (
+                        dt.datetime.fromtimestamp(iq_fp[0] / 1e9, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        if iq_fp[0] > 0
+                        else ""
+                    )
                     entries[sid] = {
                         "id": sid,
                         "title": f"IQ8 Capture: {c_res.stem} (1 burst)",
@@ -1087,14 +1747,21 @@ class ObservatoryStore:
                         "burst_count": 1,
                         "sample_rate_hz": sdr.DEFAULT_S3_RATE_HZ,
                         "center_freq_hz": 0.0,
+                        "band": "unspecified",
                         "has_iq": True,
                         "has_walk_telemetry": False,
                         "has_gaps": False,
+                        "has_decoded_cells": None,
+                        "decoded_bursts": 0,
+                        "is_live": False,
+                        "live_state": None,
+                        "updated_at_utc": updated_utc,
                         "tags": ["iq8", "single-burst"],
                         "_loader": lambda _sid=sid, _p=c_res, _r=root_res: _load_iq8_session_from_disk(
                             _sid, _p, _r
                         ),
                     }
+                    fingerprints[sid] = ("iq_raw", iq_fp)
 
             for child in children:
                 if child.is_dir() and not child.name.startswith(".") and child.name != "flippergotchi":
@@ -1102,15 +1769,187 @@ class ObservatoryStore:
 
         _walk(root_res, 0)
 
-    def list_sessions(self) -> list[dict[str, Any]]:
+    def _enrich_session_listing(self, entry: dict[str, Any]) -> dict[str, Any]:
+        item = {k: v for k, v in entry.items() if not k.startswith("_")}
+        sid = item["id"]
+        cached_dec = self._decoded_status_cache.get(sid)
+        if cached_dec is not None:
+            item["has_decoded_cells"] = cached_dec[0]
+            item["decoded_bursts"] = cached_dec[1]
+            item["decoded_pcis"] = list(cached_dec[2])
+        else:
+            item.setdefault("decoded_pcis", [])
+        return item
+
+    def list_sessions(
+        self,
+        *,
+        auto_refresh: bool = True,
+        q: str = "",
+        kind: str = "",
+        band: str = "",
+        decoded_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        if auto_refresh:
+            self.refresh_catalog()
         with self._lock:
-            out: list[dict[str, Any]] = []
-            for entry in self._entries.values():
-                out.append({k: v for k, v in entry.items() if not k.startswith("_")})
-            return out
+            raw_items = [self._enrich_session_listing(e) for e in self._entries.values()]
+
+        filtered: list[dict[str, Any]] = []
+        q_clean = q.strip().lower()
+        kind_tokens = [k.strip().lower() for k in kind.split(",") if k.strip()] if kind else []
+        band_clean = band.strip().lower()
+
+        for item in raw_items:
+            if kind_tokens:
+                matched_kind = False
+                for kt in kind_tokens:
+                    if kt == "all":
+                        matched_kind = True
+                    elif kt == "walk":
+                        matched_kind = bool(item.get("has_walk_telemetry"))
+                    elif kt == "iq":
+                        matched_kind = bool(item.get("has_iq"))
+                    elif kt == "live":
+                        matched_kind = bool(item.get("is_live")) or item.get("kind") == "observatory_run"
+                    elif str(item.get("kind", "")).lower() == kt:
+                        matched_kind = True
+                if not matched_kind:
+                    continue
+
+            if band_clean and band_clean != "all":
+                band_norm = band_clean.replace("_", " ").replace("-", " ")
+                fc_hz = item.get("center_freq_hz")
+                fc_mhz = (float(fc_hz) / 1e6) if fc_hz else 0.0
+                hay_band = " ".join([
+                    str(item.get("band") or ""),
+                    str(item.get("title") or ""),
+                    " ".join(str(t) for t in item.get("tags") or ()),
+                    f"{fc_mhz:.2f} mhz" if fc_mhz > 0 else "",
+                ]).lower().replace("_", " ").replace("-", " ")
+                band_hit = band_norm in hay_band
+                if not band_hit and band_norm in ("eu band1", "band1", "band 1", "b1", "n1"):
+                    band_hit = (2110.0 <= fc_mhz <= 2170.0) or ("band 1" in hay_band) or ("band1" in hay_band)
+                elif not band_hit and band_norm in ("eu band7", "band7", "band 7", "b7", "n7"):
+                    band_hit = (2620.0 <= fc_mhz <= 2690.0) or ("band 7" in hay_band) or ("band7" in hay_band)
+                elif not band_hit and band_norm in ("ism 24", "ism", "2.4", "2400"):
+                    band_hit = (2400.0 <= fc_mhz <= 2485.0) or ("ism" in hay_band) or ("wi fi" in hay_band)
+                elif not band_hit and band_norm in ("d2c", "1997"):
+                    band_hit = (1930.0 <= fc_mhz <= 2010.0) or ("d2c" in hay_band) or ("1997" in hay_band)
+                if not band_hit:
+                    continue
+
+            if q_clean:
+                haystack = " ".join([
+                    str(item.get("id") or ""),
+                    str(item.get("title") or ""),
+                    str(item.get("source") or ""),
+                    str(item.get("kind") or ""),
+                    str(item.get("band") or ""),
+                    str(item.get("run_id") or ""),
+                    str(item.get("live_state") or ""),
+                    " ".join(str(t) for t in item.get("tags") or ()),
+                    " ".join(str(p) for p in item.get("decoded_pcis") or ()),
+                ]).lower()
+                if q_clean not in haystack:
+                    continue
+
+            if decoded_only:
+                has_dec = item.get("has_decoded_cells")
+                if has_dec is None and item.get("has_iq"):
+                    # Evaluate cellular decode on-demand (cached) for unknown disk captures.
+                    try:
+                        ce = self.get_cellular(item["id"])
+                        dec_n = int(ce.get("summary", {}).get("decoded_bursts", 0))
+                        has_dec = dec_n > 0
+                        item["has_decoded_cells"] = has_dec
+                        item["decoded_bursts"] = dec_n
+                        item["decoded_pcis"] = list(ce.get("summary", {}).get("unique_pcis", []))
+                    except Exception:
+                        has_dec = False
+                if not has_dec:
+                    continue
+
+            filtered.append(item)
+        return filtered
+
+    def get_live_status(self) -> dict[str, Any]:
+        """Scan ``--sessions-dir`` for ``live_status.json`` files and return live status."""
+        self.refresh_catalog()
+        with self._lock:
+            entries_snapshot = list(self._entries.values())
+
+        # Map relative bundle paths to session IDs for quick jump-to-session in the UI.
+        source_to_sid = {
+            str(e.get("source", "")): str(e["id"])
+            for e in entries_snapshot
+            if e.get("kind") == "observatory_run"
+        }
+
+        runs: list[dict[str, Any]] = []
+        seen_paths: set[Path] = set()
+
+        def _find_live_files(root: Path) -> None:
+            root_res = root.resolve()
+
+            def _walk(cur: Path, depth: int) -> None:
+                if depth > 3:
+                    return
+                cur_res = cur.resolve()
+                if not cur_res.is_relative_to(root_res):
+                    return
+                cand = cur_res / "live_status.json"
+                if cand.is_file():
+                    c_res = cand.resolve()
+                    if c_res.is_relative_to(root_res) and c_res not in seen_paths:
+                        seen_paths.add(c_res)
+                        payload = _safe_read_json(c_res)
+                        if payload is not None:
+                            rel_dir = cur_res.relative_to(root_res).as_posix()
+                            matched_sid = source_to_sid.get(rel_dir if rel_dir != "." else cur_res.name)
+                            runs.append(
+                                _normalize_live_status_record(
+                                    payload, c_res, root_res, matched_session_id=matched_sid
+                                )
+                            )
+                try:
+                    children = sorted(cur_res.iterdir(), key=lambda p: p.name.lower())
+                except OSError:
+                    return
+                for child in children:
+                    if child.is_dir() and not child.name.startswith(".") and child.name not in ("captures", "sweep", "flippergotchi"):
+                        _walk(child, depth + 1)
+
+            _walk(root_res, 0)
+
+        for root in self.sessions_dirs:
+            if root.is_dir():
+                _find_live_files(root)
+
+        # Sort newest / active first.
+        runs.sort(key=lambda r: (1 if r["active"] else 0, r["updated_at_utc"], r["mtime_utc"]), reverse=True)
+        latest = runs[0] if runs else None
+        any_active = any(r["active"] for r in runs)
+        overall_state = latest["state"] if latest else "idle"
+        return {
+            "schema": "fg-observatory-live-status-v1",
+            "server_time_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "active": any_active,
+            "state": overall_state,
+            "run_count": len(runs),
+            "session_count": len(entries_snapshot),
+            "latest": latest,
+            "runs": runs,
+        }
 
     def get_session(self, raw_session_id: str) -> dict[str, Any]:
         sid = validate_session_id(raw_session_id)
+        # Always verify disk freshness if sid is missing or backed by disk files.
+        with self._lock:
+            entry = self._entries.get(sid)
+            is_disk_backed = (entry is None) or (entry.get("source") != "builtin:synthetic_demo")
+        if is_disk_backed:
+            self.refresh_catalog()
         with self._lock:
             if sid in self._loaded_cache:
                 return self._loaded_cache[sid]
@@ -1180,6 +2019,17 @@ class ObservatoryStore:
         }
         if "walk_telemetry" in sess:
             out["walk_telemetry"] = sess["walk_telemetry"]
+        if "live_status" in sess and sess["live_status"] is not None:
+            out["live_status"] = sess["live_status"]
+        if "observatory_summary" in sess and sess["observatory_summary"]:
+            out["observatory_summary"] = {
+                "run_id": sess["observatory_summary"].get("run_id"),
+                "source": sess["observatory_summary"].get("source"),
+                "band_plan": sess["observatory_summary"].get("band_plan"),
+                "totals": sess["observatory_summary"].get("totals"),
+                "started_at_utc": sess["observatory_summary"].get("started_at_utc"),
+                "finished_at_utc": sess["observatory_summary"].get("finished_at_utc"),
+            }
         return out
 
     # -----------------------------------------------------------------
@@ -1648,7 +2498,7 @@ class ObservatoryStore:
         }
 
     # -----------------------------------------------------------------
-    # Tab 5: Cellular Broadcast Decode (per-burst LTE + 5G NR, honest no_indoor_decode)
+    # Tab 5: Cellular Broadcast Decode (WP3 hardened LTE + 5G NR + consensus + CFO decomposition)
     # -----------------------------------------------------------------
     def get_cellular(
         self,
@@ -1658,37 +2508,75 @@ class ObservatoryStore:
         max_cfo_hz: float = 60_000.0,
         decimator: str = "fir",
         remove_dc: bool = True,
+        notch_spurs: bool = True,
+        target_motion: str = "static_terrestrial",
+        carrier_center_offset_hz: float = 0.0,
+        doppler_hz: float = 0.0,
         force_rerun: bool = False,
     ) -> dict[str, Any]:
         sess = self.get_session(raw_session_id)
         std_clean = standard.lower()
         dec_clean = decimator.lower()
+        motion_clean = target_motion.strip().lower()
         if std_clean not in ALLOWED_STANDARDS:
             raise ValueError(f"unsupported standard {standard!r}; expected one of {sorted(ALLOWED_STANDARDS)}")
         if dec_clean not in ALLOWED_DECIMATORS:
             raise ValueError(f"unsupported decimator {decimator!r}; expected one of {sorted(ALLOWED_DECIMATORS)}")
+        if motion_clean not in ALLOWED_TARGET_MOTIONS:
+            raise ValueError(
+                f"unsupported target_motion {target_motion!r}; expected one of {sorted(ALLOWED_TARGET_MOTIONS)}"
+            )
         if not (0.0 <= max_cfo_hz <= 120_000.0):
             raise ValueError(f"max_cfo_hz out of range [0, 120000]: {max_cfo_hz}")
 
         if not sess["has_iq"] or not sess.get("bursts"):
             return {
-                "schema": "fg-observatory-cellular-v1",
+                "schema": "fg-observatory-cellular-v2",
+                "decoder_backend": "analysis/cellular_decoder_stress.py",
                 "session_id": sess["id"],
                 "iq_available": False,
                 "session_kind": sess["kind"],
                 "verdict": "not_applicable_telemetry_only",
                 "reason": "Telemetry / Walk Survey session has no raw IQ8 baseband bursts for LTE/NR decoding.",
                 "bursts": [],
+                "consensus": {"lte": None, "nr": None, "primary": None},
+                "cfo_decomposition": build_cfo_decomposition(
+                    None,
+                    0.0,
+                    carrier_center_offset_hz=carrier_center_offset_hz,
+                    doppler_hz=doppler_hz,
+                    target_motion=motion_clean,
+                ),
+                "rx_xtal_vs_center_vs_doppler": "No IQ bursts available.",
                 "summary": {
                     "burst_count": 0,
                     "decoded_bursts": 0,
                     "no_decode_bursts": 0,
                     "unique_pcis": [],
+                    "tx_ports_detected": [],
+                    "total_notches_applied": 0,
+                    "max_spur_suppression_db": 0.0,
+                    "median_apparent_cfo_hz": None,
+                    "median_apparent_ppm": None,
                     "median_xtal_ppm": None,
+                    "consensus_locked": False,
+                    "consensus_pci": None,
+                    "consensus_rat": None,
+                    "consensus_mib_valid": False,
                 },
             }
 
-        cache_key = (sess["id"], std_clean, round(float(max_cfo_hz), 1), dec_clean, bool(remove_dc))
+        cache_key = (
+            sess["id"],
+            std_clean,
+            round(float(max_cfo_hz), 1),
+            dec_clean,
+            bool(remove_dc),
+            bool(notch_spurs),
+            motion_clean,
+            round(float(carrier_center_offset_hz), 1),
+            round(float(doppler_hz), 1),
+        )
         if not force_rerun:
             with self._lock:
                 cached = self._cellular_cache.get(cache_key)
@@ -1697,8 +2585,18 @@ class ObservatoryStore:
 
         t_start = time.monotonic()
         rows: list[dict[str, Any]] = []
+        decoded_cfos_hz: list[float] = []
         decoded_ppms: list[float] = []
+        decoded_xtal_ppms: list[float] = []
         unique_pcis: list[str] = []
+        tx_ports_set: set[int] = set()
+        total_notches = 0
+        max_spur_supp_db = 0.0
+
+        lte_raw_obs: list[dict[str, Any]] = []
+        lte_obs_freqs_mhz: list[float] = []
+        nr_raw_obs: list[dict[str, Any]] = []
+        nr_obs_freqs_mhz: list[float] = []
 
         for b_idx, b in enumerate(sess["bursts"]):
             samps = b["samples"]
@@ -1706,28 +2604,67 @@ class ObservatoryStore:
             fc = float(b["center_freq_hz"])
             fc_mhz = fc / 1_000_000.0
 
-            sp = sdr.compute_spectrum(samps, fs, fft_size=min(256, 1 << (len(samps).bit_length() - 1)), remove_dc=True)
-            nsc = sdr.analyze_noise_spur_clipping(samps, fs, fft_size=min(256, 1 << (len(samps).bit_length() - 1)))
+            eff_spec_fft = min(256, 1 << (max(64, len(samps)).bit_length() - 1))
+            sp = sdr.compute_spectrum(samps, fs, fft_size=eff_spec_fft, remove_dc=True)
+            nsc = sdr.analyze_noise_spur_clipping(samps, fs, fft_size=eff_spec_fft)
+
+            # Shared pre-decimation DC removal + FFT narrowband spur notching (WP3 hardened).
+            if notch_spurs:
+                spur_prep = cell_stress.detect_and_notch_spurs(
+                    samps,
+                    sample_rate_hz=fs,
+                    remove_dc=remove_dc,
+                )
+                clean_samps = spur_prep["samples"]
+                burst_notches = int(spur_prep["notches_applied"])
+                burst_spur_supp_db = float(spur_prep["max_spur_suppression_db"])
+                burst_dc_removed = round(abs(spur_prep["dc_removed"]), 4)
+            else:
+                if remove_dc and samps:
+                    dc_mean = sum(samps) / len(samps)
+                    clean_samps = [z - dc_mean for z in samps]
+                    burst_dc_removed = round(abs(dc_mean), 4)
+                else:
+                    clean_samps = list(samps)
+                    burst_dc_removed = 0.0
+                burst_notches = 0
+                burst_spur_supp_db = 0.0
+
+            total_notches += burst_notches
+            if burst_spur_supp_db > max_spur_supp_db:
+                max_spur_supp_db = burst_spur_supp_db
 
             lte_res: dict[str, Any] | None = None
             nr_res: dict[str, Any] | None = None
 
             if std_clean in ("both", "lte"):
                 if abs(fs - sdr.DEFAULT_S3_RATE_HZ) < 1.0 or abs(fs - sdr.LTE_RATE_HZ) < 1.0:
-                    lte_raw = sdr.detect_lte_wide_cfo(
-                        samps,
+                    lte_raw = cell_stress.detect_lte_stress_hardened(
+                        clean_samps,
                         sample_rate_hz=fs,
                         max_cfo_hz=max_cfo_hz,
                         decimator=dec_clean,
+                        remove_dc=False,
+                        notch_spurs=False,
                         decode_mib=True,
-                        remove_dc=remove_dc,
                     )
-                    lte_ppm = (
-                        round(lte_raw["cfo_hz"] / fc_mhz, 3)
-                        if (fc_mhz > 0.0 and lte_raw["detected"])
-                        else None
+                    lte_raw["notches_applied"] = burst_notches
+                    lte_raw["max_spur_suppression_db"] = burst_spur_supp_db
+                    lte_raw["dc_removed_mag"] = burst_dc_removed
+                    lte_raw_obs.append(lte_raw)
+                    if fc_mhz > 0.0:
+                        lte_obs_freqs_mhz.append(fc_mhz)
+
+                    lte_cfo = float(lte_raw["cfo_hz"]) if lte_raw["detected"] else None
+                    lte_decomp = build_cfo_decomposition(
+                        lte_cfo,
+                        fc_mhz,
+                        carrier_center_offset_hz=carrier_center_offset_hz,
+                        doppler_hz=doppler_hz,
+                        target_motion=motion_clean,
                     )
                     mib = lte_raw.get("mib") or {}
+                    ports_val = lte_raw.get("num_tx_ports")
                     lte_res = {
                         "detected": bool(lte_raw["detected"]),
                         "pss_detected": bool(lte_raw["pss_detected"]),
@@ -1739,9 +2676,17 @@ class ObservatoryStore:
                         "subframe": lte_raw["subframe"],
                         "sfn": mib.get("sfn"),
                         "dl_bw_mhz": mib.get("dl_bw_mhz"),
-                        "num_tx_ports": lte_raw.get("num_tx_ports"),
+                        "num_tx_ports": ports_val,
+                        "tx_ports": ports_val,
+                        "pbch_equalizer": lte_raw.get("pbch_equalizer"),
+                        "notches_applied": burst_notches,
+                        "spur_suppression_db": round(burst_spur_supp_db, 2),
                         "cfo_hz": lte_raw["cfo_hz"],
-                        "xtal_ppm": lte_ppm,
+                        "apparent_cfo_hz": lte_decomp["apparent_cfo_hz"],
+                        "apparent_ppm": lte_decomp["apparent_ppm"],
+                        "xtal_ppm": lte_decomp["estimated_rx_xtal_ppm"],
+                        "cfo_decomposition": lte_decomp,
+                        "rx_xtal_vs_center_vs_doppler": lte_decomp["rx_xtal_vs_center_vs_doppler"],
                         "pss_papr_db": lte_raw["pss_papr_db"],
                         "pss_corr_mag": lte_raw["pss_corr_mag"],
                         "sss_score": lte_raw["sss_score"],
@@ -1760,7 +2705,14 @@ class ObservatoryStore:
                         "pci": None,
                         "sfn": None,
                         "dl_bw_mhz": None,
+                        "num_tx_ports": None,
+                        "tx_ports": None,
+                        "pbch_equalizer": None,
+                        "notches_applied": burst_notches,
+                        "spur_suppression_db": round(burst_spur_supp_db, 2),
                         "cfo_hz": 0.0,
+                        "apparent_cfo_hz": None,
+                        "apparent_ppm": None,
                         "xtal_ppm": None,
                         "pss_papr_db": 0.0,
                         "pss_corr_mag": 0.0,
@@ -1770,18 +2722,29 @@ class ObservatoryStore:
 
             if std_clean in ("both", "nr"):
                 if abs(fs - sdr.DEFAULT_S3_RATE_HZ) < 1.0 or abs(fs - sdr.NR_RATE_HZ) < 1.0:
-                    nr_raw = sdr.detect_nr_wide_cfo(
-                        samps,
+                    nr_raw = cell_stress.detect_nr_stress_hardened(
+                        clean_samps,
                         sample_rate_hz=fs,
                         max_cfo_hz=max_cfo_hz,
                         decimator=dec_clean,
+                        remove_dc=False,
+                        notch_spurs=False,
                         decode_mib=True,
-                        remove_dc=remove_dc,
                     )
-                    nr_ppm = (
-                        round(nr_raw["cfo_hz"] / fc_mhz, 3)
-                        if (fc_mhz > 0.0 and nr_raw["detected"])
-                        else None
+                    nr_raw["notches_applied"] = burst_notches
+                    nr_raw["max_spur_suppression_db"] = burst_spur_supp_db
+                    nr_raw["dc_removed_mag"] = burst_dc_removed
+                    nr_raw_obs.append(nr_raw)
+                    if fc_mhz > 0.0:
+                        nr_obs_freqs_mhz.append(fc_mhz)
+
+                    nr_cfo = float(nr_raw.get("cfo_hz_aligned", nr_raw["cfo_hz"])) if nr_raw["detected"] else None
+                    nr_decomp = build_cfo_decomposition(
+                        nr_cfo,
+                        fc_mhz,
+                        carrier_center_offset_hz=carrier_center_offset_hz,
+                        doppler_hz=doppler_hz,
+                        target_motion=motion_clean,
                     )
                     mib = nr_raw.get("mib") or {}
                     nr_res = {
@@ -1794,8 +2757,16 @@ class ObservatoryStore:
                         "nid2": nr_raw["nid2"],
                         "sfn": mib.get("sfn"),
                         "scs_common_khz": mib.get("scs_common_khz"),
-                        "cfo_hz": nr_raw["cfo_hz"],
-                        "xtal_ppm": nr_ppm,
+                        "tx_ports": None,
+                        "pbch_equalizer": nr_raw.get("pbch_equalizer"),
+                        "notches_applied": burst_notches,
+                        "spur_suppression_db": round(burst_spur_supp_db, 2),
+                        "cfo_hz": nr_raw.get("cfo_hz_aligned", nr_raw["cfo_hz"]),
+                        "apparent_cfo_hz": nr_decomp["apparent_cfo_hz"],
+                        "apparent_ppm": nr_decomp["apparent_ppm"],
+                        "xtal_ppm": nr_decomp["estimated_rx_xtal_ppm"],
+                        "cfo_decomposition": nr_decomp,
+                        "rx_xtal_vs_center_vs_doppler": nr_decomp["rx_xtal_vs_center_vs_doppler"],
                         "pss_papr_db": nr_raw["pss_papr_db"],
                         "pss_corr_mag": nr_raw["pss_corr_mag"],
                         "sss_score": nr_raw["sss_score"],
@@ -1814,7 +2785,13 @@ class ObservatoryStore:
                         "pci": None,
                         "sfn": None,
                         "scs_common_khz": None,
+                        "tx_ports": None,
+                        "pbch_equalizer": None,
+                        "notches_applied": burst_notches,
+                        "spur_suppression_db": round(burst_spur_supp_db, 2),
                         "cfo_hz": 0.0,
+                        "apparent_cfo_hz": None,
+                        "apparent_ppm": None,
                         "xtal_ppm": None,
                         "pss_papr_db": 0.0,
                         "pss_corr_mag": 0.0,
@@ -1839,25 +2816,46 @@ class ObservatoryStore:
                 pci = chosen["pci"]
                 sfn = chosen["sfn"]
                 bw_mhz = chosen.get("dl_bw_mhz") if chosen_std == "LTE" else None
+                tx_ports = chosen.get("tx_ports")
+                pbch_eq = chosen.get("pbch_equalizer")
                 cfo_hz = chosen["cfo_hz"]
-                xtal_ppm = chosen["xtal_ppm"]
+                apparent_cfo_hz = chosen.get("apparent_cfo_hz")
+                apparent_ppm = chosen.get("apparent_ppm")
+                xtal_ppm = chosen.get("xtal_ppm")
+                cfo_decomp = chosen["cfo_decomposition"]
                 pss_status = "OK"
                 sss_status = f"OK ({chosen['sss_score']:.2f})"
                 mib_status = "CRC OK" if chosen["mib_decoded"] else "NO MIB"
                 tag = f"{chosen_std} PCI {pci}"
                 if tag not in unique_pcis:
                     unique_pcis.append(tag)
+                if tx_ports is not None:
+                    tx_ports_set.add(int(tx_ports))
+                if apparent_cfo_hz is not None:
+                    decoded_cfos_hz.append(float(apparent_cfo_hz))
+                if apparent_ppm is not None:
+                    decoded_ppms.append(float(apparent_ppm))
                 if xtal_ppm is not None:
-                    decoded_ppms.append(xtal_ppm)
+                    decoded_xtal_ppms.append(float(xtal_ppm))
             else:
                 verdict = "no_indoor_decode"
                 pci = None
                 sfn = None
                 bw_mhz = None
-                # Report best raw candidate metrics honestly without claiming decode.
+                tx_ports = None
+                pbch_eq = None
                 ref = lte_res or nr_res or {}
                 cfo_hz = ref.get("cfo_hz")
+                apparent_cfo_hz = None
+                apparent_ppm = None
                 xtal_ppm = None
+                cfo_decomp = build_cfo_decomposition(
+                    None,
+                    fc_mhz,
+                    carrier_center_offset_hz=carrier_center_offset_hz,
+                    doppler_hz=doppler_hz,
+                    target_motion=motion_clean,
+                )
                 pss_status = "PASS" if ref.get("pss_detected") else "MISS"
                 sss_status = f"{ref.get('sss_score', 0.0):.2f}"
                 mib_status = "NONE"
@@ -1872,14 +2870,23 @@ class ObservatoryStore:
                 "center_freq_mhz": round(fc_mhz, 3),
                 "spectrum_snr_db": round(sp["snr_db"], 2),
                 "dc_offset_mag": round(nsc["dc_offset_mag"], 2),
+                "dc_removed_mag": burst_dc_removed,
                 "clipping_pct": round(nsc["clipping_pct"], 4),
+                "notches_applied": burst_notches,
+                "spur_suppression_db": round(burst_spur_supp_db, 2),
                 "standard": chosen_std,
                 "pci": pci,
                 "sfn": sfn,
                 "bw_mhz": bw_mhz,
+                "tx_ports": tx_ports,
+                "pbch_equalizer": pbch_eq,
                 "scs_common_khz": (nr_res.get("scs_common_khz") if chosen_std == "NR" and nr_res else None),
                 "cfo_hz": cfo_hz,
+                "apparent_cfo_hz": apparent_cfo_hz,
+                "apparent_ppm": apparent_ppm,
                 "xtal_ppm": xtal_ppm,
+                "cfo_decomposition": cfo_decomp,
+                "rx_xtal_vs_center_vs_doppler": cfo_decomp["rx_xtal_vs_center_vs_doppler"],
                 "pss_status": pss_status,
                 "sss_status": sss_status,
                 "mib_status": mib_status,
@@ -1888,13 +2895,61 @@ class ObservatoryStore:
                 "nr": nr_res,
             })
 
+        # Discontinuous multi-burst consensus combining (WP3 combine_multiburst_observations).
+        sess_fc_mhz = (float(sess["center_freq_hz"]) / 1e6) if sess.get("center_freq_hz") else 0.0
+        lte_fc_ref = float(statistics.median(lte_obs_freqs_mhz)) if lte_obs_freqs_mhz else (sess_fc_mhz if sess_fc_mhz > 0 else 1.0)
+        nr_fc_ref = float(statistics.median(nr_obs_freqs_mhz)) if nr_obs_freqs_mhz else (sess_fc_mhz if sess_fc_mhz > 0 else 1.0)
+
+        lte_consensus = (
+            cell_stress.combine_multiburst_observations(lte_raw_obs, carrier_freq_mhz=lte_fc_ref, rat="lte")
+            if lte_raw_obs
+            else None
+        )
+        nr_consensus = (
+            cell_stress.combine_multiburst_observations(nr_raw_obs, carrier_freq_mhz=nr_fc_ref, rat="nr")
+            if nr_raw_obs
+            else None
+        )
+        primary_consensus: dict[str, Any] | None = None
+        for cand_cons in (lte_consensus, nr_consensus):
+            if cand_cons is None:
+                continue
+            if primary_consensus is None:
+                primary_consensus = cand_cons
+            elif cand_cons.get("consensus_mib_valid") and not primary_consensus.get("consensus_mib_valid"):
+                primary_consensus = cand_cons
+            elif cand_cons.get("consensus_locked") and not primary_consensus.get("consensus_locked"):
+                primary_consensus = cand_cons
+            elif cand_cons.get("detected_bursts", 0) > primary_consensus.get("detected_bursts", 0):
+                primary_consensus = cand_cons
+
+        median_app_cfo = (
+            float(primary_consensus["cfo_trimmed_median_hz"])
+            if (primary_consensus and primary_consensus.get("cfo_trimmed_median_hz") is not None)
+            else (float(statistics.median(decoded_cfos_hz)) if decoded_cfos_hz else None)
+        )
+        summary_fc_mhz = (
+            float(primary_consensus["carrier_freq_mhz"])
+            if (primary_consensus and primary_consensus.get("carrier_freq_mhz") and sess_fc_mhz > 0)
+            else sess_fc_mhz
+        )
+        session_cfo_decomp = build_cfo_decomposition(
+            median_app_cfo,
+            summary_fc_mhz,
+            carrier_center_offset_hz=carrier_center_offset_hz,
+            doppler_hz=doppler_hz,
+            target_motion=motion_clean,
+        )
+
         decoded_count = sum(1 for r in rows if r["verdict"] != "no_indoor_decode")
         no_decode_count = len(rows) - decoded_count
         elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 2)
         overall_verdict = "decoded" if decoded_count > 0 else "no_indoor_decode"
+        cons_mib = (primary_consensus or {}).get("consensus_mib") or {}
 
         result = {
-            "schema": "fg-observatory-cellular-v1",
+            "schema": "fg-observatory-cellular-v2",
+            "decoder_backend": "analysis/cellular_decoder_stress.py",
             "session_id": sess["id"],
             "iq_available": True,
             "parameters": {
@@ -1902,26 +2957,55 @@ class ObservatoryStore:
                 "max_cfo_hz": float(max_cfo_hz),
                 "decimator": dec_clean,
                 "remove_dc": bool(remove_dc),
+                "notch_spurs": bool(notch_spurs),
+                "target_motion": motion_clean,
+                "carrier_center_offset_hz": float(carrier_center_offset_hz),
+                "doppler_hz": float(doppler_hz),
             },
             "verdict": overall_verdict,
             "elapsed_ms": elapsed_ms,
             "rerun_triggered": bool(force_rerun),
             "honesty_note": (
-                "Per-burst isolation enforced: each discontinuous burst is decoded independently "
-                "using analysis/sdr_signal_analysis.py (never concatenated across inter-burst gaps). "
-                "Bursts without verified PSS+SSS correlation are reported explicitly as no_indoor_decode."
+                "WP3 hardened per-burst isolation enforced via analysis/cellular_decoder_stress.py "
+                "(DC removal, width-guarded FFT narrowband spur notching, 1/2/4-port CRS+SFBC LTE PBCH, "
+                "DMRS-MRC 5G NR PBCH, and discontinuous multi-burst consensus — never concatenated across gaps). "
+                "Measured apparent CFO is decomposed into RX XTAL, nominal carrier center offset, and Doppler."
             ),
+            "consensus": {
+                "lte": lte_consensus,
+                "nr": nr_consensus,
+                "primary": primary_consensus,
+            },
+            "cfo_decomposition": session_cfo_decomp,
+            "rx_xtal_vs_center_vs_doppler": session_cfo_decomp["rx_xtal_vs_center_vs_doppler"],
             "summary": {
                 "burst_count": len(rows),
                 "decoded_bursts": decoded_count,
                 "no_decode_bursts": no_decode_count,
                 "unique_pcis": unique_pcis,
-                "median_xtal_ppm": round(float(statistics.median(decoded_ppms)), 3) if decoded_ppms else None,
+                "tx_ports_detected": sorted(tx_ports_set),
+                "total_notches_applied": total_notches,
+                "max_spur_suppression_db": round(max_spur_supp_db, 2),
+                "median_apparent_cfo_hz": session_cfo_decomp["apparent_cfo_hz"],
+                "median_apparent_ppm": session_cfo_decomp["apparent_ppm"],
+                "median_xtal_ppm": (
+                    round(float(statistics.median(decoded_xtal_ppms)), 3)
+                    if decoded_xtal_ppms
+                    else session_cfo_decomp["estimated_rx_xtal_ppm"]
+                ),
+                "xtal_attribution_valid": session_cfo_decomp["xtal_attribution_valid"],
+                "rx_xtal_vs_center_vs_doppler": session_cfo_decomp["rx_xtal_vs_center_vs_doppler"],
+                "consensus_locked": bool((primary_consensus or {}).get("consensus_locked", False)),
+                "consensus_pci": (primary_consensus or {}).get("consensus_pci"),
+                "consensus_rat": (primary_consensus or {}).get("rat"),
+                "consensus_mib_valid": bool((primary_consensus or {}).get("consensus_mib_valid", False)),
+                "consensus_tx_ports": cons_mib.get("num_tx_ports"),
             },
             "bursts": rows,
         }
         with self._lock:
             self._cellular_cache[cache_key] = result
+            self._decoded_status_cache[sess["id"]] = (decoded_count > 0, decoded_count, list(unique_pcis))
         return result
 
 
@@ -2052,6 +3136,7 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
         freq_mhz = _parse_float_param(query, "freq_mhz", None, lo=1.0, hi=100_000.0)
         sat_filter = (query.get("sat", [""])[0] or "").strip()
         start_utc_str = (query.get("start_utc", [""])[0] or "").strip()
+        prop_mode = (query.get("propagator", ["kepler_j2"])[0] or "kepler_j2").strip().lower()
 
         if body:
             if "lat" in body and body["lat"] is not None:
@@ -2068,6 +3153,13 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
                 freq_mhz = float(body["freq_mhz"])
             if "start_utc" in body and body["start_utc"]:
                 start_utc_str = str(body["start_utc"]).strip()
+            if "propagator" in body and body["propagator"]:
+                prop_mode = str(body["propagator"]).strip().lower()
+
+        if prop_mode not in ALLOWED_SKY_PROPAGATORS:
+            raise ValueError(
+                f"unsupported propagator {prop_mode!r}; expected one of {sorted(ALLOWED_SKY_PROPAGATORS)}"
+            )
 
         start_dt: dt.datetime | None = None
         if start_utc_str:
@@ -2106,6 +3198,7 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
             hours=hours,
             min_elevation_deg=min_el,
             freq_mhz_override=freq_mhz,
+            propagator=prop_mode,
         )
         self._send_json(HTTPStatus.OK, res)
 
@@ -2160,21 +3253,49 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
                         "offline_only": True,
                         "has_numpy": sdr.HAS_NUMPY,
                         "dsp_backend": "analysis/sdr_signal_analysis.py",
+                        "cellular_decoder_backend": "analysis/cellular_decoder_stress.py",
                         "ephemeris_backend": "analysis/sky_ephemeris.py",
-                        "session_count": len(store.list_sessions()),
+                        "session_count": len(store.list_sessions(auto_refresh=True)),
                     },
                 )
                 return
 
-            # Sessions catalog API.
+            # Live continuous acquisition status API.
+            if method == "GET" and raw_path == "/api/live/status":
+                self._send_json(HTTPStatus.OK, store.get_live_status())
+                return
+
+            # Sessions catalog & history search/filter API (dynamic rescan on request).
             if method == "GET" and raw_path == "/api/sessions":
-                if _parse_bool_param(query, "refresh", False):
-                    store.refresh_catalog()
+                q_val = (query.get("q", [""])[0] or "").strip()
+                kind_val = (query.get("kind", [""])[0] or "").strip()
+                band_val = (query.get("band", [""])[0] or "").strip()
+                decoded_only = _parse_bool_param(query, "decoded_only", False)
+                all_sessions = store.list_sessions(auto_refresh=True)
+                filtered = (
+                    store.list_sessions(
+                        auto_refresh=False,
+                        q=q_val,
+                        kind=kind_val,
+                        band=band_val,
+                        decoded_only=decoded_only,
+                    )
+                    if (q_val or kind_val or band_val or decoded_only)
+                    else all_sessions
+                )
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "schema": "fg-observatory-sessions-v1",
-                        "sessions": store.list_sessions(),
+                        "sessions": filtered,
+                        "total_count": len(all_sessions),
+                        "filtered_count": len(filtered),
+                        "filters": {
+                            "q": q_val,
+                            "kind": kind_val,
+                            "band": band_val,
+                            "decoded_only": decoded_only,
+                        },
                         "allowed_root_count": len(store.allowed_roots()),
                     },
                 )
@@ -2266,8 +3387,29 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
                         if "remove_dc" in body
                         else _parse_bool_param(query, "remove_dc", True)
                     )
+                    notch_sp = (
+                        bool(body["notch_spurs"])
+                        if "notch_spurs" in body
+                        else _parse_bool_param(query, "notch_spurs", True)
+                    )
+                    motion_v = str(
+                        body.get("target_motion")
+                        or (query.get("target_motion", ["static_terrestrial"])[0] or "static_terrestrial")
+                    ).strip()
+                    center_off_default = (
+                        float(body["carrier_center_offset_hz"])
+                        if "carrier_center_offset_hz" in body
+                        else 0.0
+                    )
+                    center_off = _parse_float_param(
+                        query, "carrier_center_offset_hz", center_off_default, lo=-5_000_000.0, hi=5_000_000.0
+                    )
+                    dopp_default = float(body["doppler_hz"]) if "doppler_hz" in body else 0.0
+                    dopp_hz = _parse_float_param(
+                        query, "doppler_hz", dopp_default, lo=-500_000.0, hi=500_000.0
+                    )
                     force = (method == "POST") or _parse_bool_param(query, "run", False)
-                    assert max_cfo is not None
+                    assert max_cfo is not None and center_off is not None and dopp_hz is not None
                     self._send_json(
                         HTTPStatus.OK,
                         store.get_cellular(
@@ -2276,6 +3418,10 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
                             max_cfo_hz=max_cfo,
                             decimator=dec_v,
                             remove_dc=rm_dc,
+                            notch_spurs=notch_sp,
+                            target_motion=motion_v,
+                            carrier_center_offset_hz=center_off,
+                            doppler_hz=dopp_hz,
                             force_rerun=force,
                         ),
                     )
@@ -2432,25 +3578,50 @@ def run_self_check(sessions_dirs: Sequence[Path] = ()) -> dict[str, Any]:
         burst_verdicts = [b["verdict"] for b in ce.get("bursts", [])]
         checks["cellular"] = {
             "status": st_ce,
+            "decoder_backend": ce.get("decoder_backend"),
             "decoded_bursts": ce.get("summary", {}).get("decoded_bursts"),
             "no_decode_bursts": ce.get("summary", {}).get("no_decode_bursts"),
             "unique_pcis": ce.get("summary", {}).get("unique_pcis"),
-            "median_xtal_ppm": ce.get("summary", {}).get("median_xtal_ppm"),
+            "total_notches_applied": ce.get("summary", {}).get("total_notches_applied"),
+            "consensus_locked": ce.get("summary", {}).get("consensus_locked"),
+            "median_apparent_ppm": ce.get("summary", {}).get("median_apparent_ppm"),
             "verdicts": burst_verdicts,
             "ok": (
                 st_ce == 200
+                and ce.get("decoder_backend") == "analysis/cellular_decoder_stress.py"
                 and ce.get("summary", {}).get("decoded_bursts", 0) >= 3
+                and ce.get("summary", {}).get("consensus_locked") is True
+                and bool(ce.get("rx_xtal_vs_center_vs_doppler"))
                 and "no_indoor_decode" in burst_verdicts
             ),
         }
 
-        st_sky, raw_sky = _get("/api/sky/passes?hours=12&min_el=5&freq_mhz=137.1")
+        st_live, raw_live = _get("/api/live/status")
+        live_doc = json.loads(raw_live.decode("utf-8"))
+        checks["live_status"] = {
+            "status": st_live,
+            "active": live_doc.get("active"),
+            "state": live_doc.get("state"),
+            "ok": st_live == 200 and live_doc.get("schema") == "fg-observatory-live-status-v1",
+        }
+
+        st_q, raw_q = _get("/api/sessions?q=2tx&decoded_only=1")
+        q_doc = json.loads(raw_q.decode("utf-8"))
+        q_ids = [s["id"] for s in q_doc.get("sessions", [])]
+        checks["sessions_search_filter"] = {
+            "status": st_q,
+            "matched_ids": q_ids,
+            "ok": st_q == 200 and "demo-lte-2tx-sfbc-spur" in q_ids and "demo-spur-indoor-nodecode" not in q_ids,
+        }
+
+        st_sky, raw_sky = _get("/api/sky/passes?hours=12&min_el=5&freq_mhz=137.1&propagator=sgp4")
         sky_doc = json.loads(raw_sky.decode("utf-8"))
         checks["sky"] = {
             "status": st_sky,
             "observer": sky_doc.get("observer"),
+            "propagator": sky_doc.get("propagator"),
             "pass_count": sky_doc.get("pass_count"),
-            "ok": st_sky == 200 and sky_doc.get("pass_count", 0) >= 1,
+            "ok": st_sky == 200 and sky_doc.get("pass_count", 0) >= 1 and sky_doc.get("propagator") == "sgp4_wgs72_cleanroom",
         }
 
         st_trav, _ = _get("/api/session/..%2F..%2FLICENSE/overview")
