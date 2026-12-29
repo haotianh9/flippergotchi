@@ -28,6 +28,9 @@
 #include <string.h>
 
 #include "driver/uart.h"
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+#include "driver/usb_serial_jtag.h"
+#endif
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -65,6 +68,10 @@
 #define CONSOLE_UART           UART_NUM_0
 #define CONSOLE_BAUD           115200U
 #define CONSOLE_BAUD_FAST      1000000U
+#define USB_JTAG_RX_BUF_BYTES  512U
+#define USB_JTAG_TX_BUF_BYTES  2048U
+#define USB_JTAG_IO_TIMEOUT_MS 80U
+#define USB_JTAG_FLUSH_MS      150U
 #define UBAUD_REVERT_DEFAULT_S 30U
 #define UBAUD_REVERT_MIN_S     5U
 #define UBAUD_REVERT_MAX_S     300U
@@ -74,11 +81,25 @@
 #define LINE_MAX_LEN           256U
 #define POLL_LINE_LEN          32U
 
+typedef struct {
+    char line[POLL_LINE_LEN];
+    size_t pos;
+    bool discard;
+} poll_line_state_t;
+
+typedef struct {
+    char buf[LINE_MAX_LEN];
+    size_t pos;
+    bool discard;
+} console_line_buf_t;
+
 static uint32_t s_boot_id;
 static uint32_t s_uart_overflows;
-static char s_poll_line[POLL_LINE_LEN];
-static size_t s_poll_pos;
-static bool s_poll_discard;
+static poll_line_state_t s_uart_poll;
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+static poll_line_state_t s_usb_poll;
+#endif
+static iq_transport_id_t g_active_console_id = IQ_TRANSPORT_UART0;
 static uint32_t s_console_baud = CONSOLE_BAUD;
 static uint32_t s_baud_revert_s;
 static int64_t s_baud_deadline_us;
@@ -91,16 +112,70 @@ static void console_baud_touch_activity(void)
     }
 }
 
+static void console_poll_reset(void)
+{
+    s_uart_poll.pos = 0U;
+    s_uart_poll.discard = false;
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+    s_usb_poll.pos = 0U;
+    s_usb_poll.discard = false;
+#endif
+}
+
+static bool console_write_bytes(iq_transport_id_t console_id, const void *data,
+                                size_t len, uint32_t wait_ms)
+{
+    if (len == 0U || data == NULL) {
+        return true;
+    }
+    fg_wdt_feed();
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+    if (console_id == IQ_TRANSPORT_USB_SERIAL_JTAG) {
+        if (!usb_serial_jtag_is_driver_installed() || !usb_serial_jtag_is_connected()) {
+            return false;
+        }
+        const uint8_t *p = (const uint8_t *)data;
+        size_t rem = len;
+        while (rem > 0U) {
+            fg_wdt_feed();
+            if (!usb_serial_jtag_is_connected()) {
+                return false;
+            }
+            size_t chunk = (rem > 512U) ? 512U : rem;
+            int w = usb_serial_jtag_write_bytes(p, chunk, pdMS_TO_TICKS(USB_JTAG_IO_TIMEOUT_MS));
+            if (w <= 0) {
+                return false;
+            }
+            p += (size_t)w;
+            rem -= (size_t)w;
+        }
+        if (wait_ms > 0U) {
+            uint32_t eff_wait = (wait_ms > USB_JTAG_FLUSH_MS) ? USB_JTAG_FLUSH_MS : wait_ms;
+            (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(eff_wait));
+        }
+        return true;
+    }
+#else
+    (void)console_id;
+#endif
+    console_baud_touch_activity();
+    int w = uart_write_bytes(CONSOLE_UART, data, len);
+    if (wait_ms > 0U) {
+        (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(wait_ms));
+    }
+    return (w > 0);
+}
+
 static void uart_write_all(const void *data, size_t len, void *ctx)
 {
     (void)ctx;
     if (len == 0U) {
         return;
     }
-    fg_wdt_feed();
-    console_baud_touch_activity();
-    (void)uart_write_bytes(CONSOLE_UART, data, len);
-    (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(500));
+    uint32_t wait_ms = (g_active_console_id == IQ_TRANSPORT_USB_SERIAL_JTAG)
+                           ? USB_JTAG_FLUSH_MS
+                           : 500U;
+    (void)console_write_bytes(g_active_console_id, data, len, wait_ms);
 }
 
 static void uart_write_str(const char *s, void *ctx)
@@ -110,52 +185,111 @@ static void uart_write_str(const char *s, void *ctx)
     }
 }
 
+static bool poll_feed_stop_byte(poll_line_state_t *ps, uint8_t ch)
+{
+    if (ch == 0x03U) {
+        ps->pos = 0U;
+        ps->discard = false;
+        return true;
+    }
+    if (ch == '\r') {
+        return false;
+    }
+    if (ch == '\n') {
+        bool disc = ps->discard;
+        ps->line[ps->pos] = '\0';
+        ps->pos = 0U;
+        ps->discard = false;
+        if (disc) {
+            return false;
+        }
+        char *p = ps->line;
+        while (*p == ' ' || *p == '\t') p++;
+        size_t n = strlen(p);
+        while (n > 0U && (p[n - 1U] == ' ' || p[n - 1U] == '\t')) p[--n] = '\0';
+        if (strcmp(p, "stopscan") == 0 ||
+            strcmp(p, "csi -stop") == 0 ||
+            strcmp(p, "fgradio stop") == 0 ||
+            strcmp(p, "STOP") == 0 ||
+            strcmp(p, "stop") == 0) {
+            return true;
+        }
+        return false;
+    }
+    if (ps->discard) {
+        return false;
+    }
+    if (ps->pos + 1U < sizeof(ps->line)) {
+        ps->line[ps->pos++] = (char)ch;
+    } else {
+        ps->pos = 0U;
+        ps->discard = true;
+        s_uart_overflows++;
+    }
+    return false;
+}
+
+static bool poll_feed_tx_cancel_byte(poll_line_state_t *ps, uint8_t ch, const char **reason_out)
+{
+    if (ch == '\r') {
+        return false;
+    }
+    if (ch == '\n') {
+        bool disc = ps->discard;
+        ps->line[ps->pos] = '\0';
+        ps->pos = 0U;
+        ps->discard = false;
+        if (disc) {
+            return false;
+        }
+        char *p = ps->line;
+        while (*p == ' ' || *p == '\t') p++;
+        size_t n = strlen(p);
+        while (n > 0U && (p[n - 1U] == ' ' || p[n - 1U] == '\t')) p[--n] = '\0';
+        if (strcmp(p, "UTX_DISARM") == 0 || strcmp(p, "fglab disarm") == 0) {
+            if (reason_out != NULL) *reason_out = "disarmed";
+            return true;
+        }
+        if (strcmp(p, "STOP") == 0 || strcmp(p, "stop") == 0 ||
+            strcmp(p, "stopscan") == 0 || strcmp(p, "csi -stop") == 0 ||
+            strcmp(p, "fgradio stop") == 0) {
+            if (reason_out != NULL) *reason_out = "cancelled";
+            return true;
+        }
+        return false;
+    }
+    if (ps->discard) {
+        return false;
+    }
+    if (ps->pos + 1U < sizeof(ps->line)) {
+        ps->line[ps->pos++] = (char)ch;
+    } else {
+        ps->pos = 0U;
+        ps->discard = true;
+        s_uart_overflows++;
+    }
+    return false;
+}
+
 static bool uart_poll_stop(void *ctx)
 {
     (void)ctx;
     fg_wdt_feed();
     uint8_t ch = 0;
     while (uart_read_bytes(CONSOLE_UART, &ch, 1, 0) > 0) {
-        if (ch == 0x03U) {
-            s_poll_pos = 0U;
-            s_poll_discard = false;
+        if (poll_feed_stop_byte(&s_uart_poll, ch)) {
             return true;
         }
-        if (ch == '\r') {
-            continue;
-        }
-        if (ch == '\n') {
-            bool disc = s_poll_discard;
-            s_poll_line[s_poll_pos] = '\0';
-            s_poll_pos = 0U;
-            s_poll_discard = false;
-            if (disc) {
-                continue;
-            }
-            char *p = s_poll_line;
-            while (*p == ' ' || *p == '\t') p++;
-            size_t n = strlen(p);
-            while (n > 0U && (p[n - 1U] == ' ' || p[n - 1U] == '\t')) p[--n] = '\0';
-            if (strcmp(p, "stopscan") == 0 ||
-                strcmp(p, "csi -stop") == 0 ||
-                strcmp(p, "fgradio stop") == 0 ||
-                strcmp(p, "STOP") == 0 ||
-                strcmp(p, "stop") == 0) {
+    }
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+    if (usb_serial_jtag_is_driver_installed() && usb_serial_jtag_is_connected()) {
+        while (usb_serial_jtag_read_bytes(&ch, 1, 0) > 0) {
+            if (poll_feed_stop_byte(&s_usb_poll, ch)) {
                 return true;
             }
-            continue;
-        }
-        if (s_poll_discard) {
-            continue;
-        }
-        if (s_poll_pos + 1U < sizeof(s_poll_line)) {
-            s_poll_line[s_poll_pos++] = (char)ch;
-        } else {
-            s_poll_pos = 0U;
-            s_poll_discard = true;
-            s_uart_overflows++;
         }
     }
+#endif
     return false;
 }
 
@@ -165,44 +299,19 @@ static bool uart_poll_tx_cancel(void *ctx, const char **reason_out)
     fg_wdt_feed();
     uint8_t ch = 0;
     while (uart_read_bytes(CONSOLE_UART, &ch, 1, 0) > 0) {
-        if (ch == '\r') {
-            continue;
-        }
-        if (ch == '\n') {
-            bool disc = s_poll_discard;
-            s_poll_line[s_poll_pos] = '\0';
-            s_poll_pos = 0U;
-            s_poll_discard = false;
-            if (disc) {
-                continue;
-            }
-            char *p = s_poll_line;
-            while (*p == ' ' || *p == '\t') p++;
-            size_t n = strlen(p);
-            while (n > 0U && (p[n - 1U] == ' ' || p[n - 1U] == '\t')) p[--n] = '\0';
-            if (strcmp(p, "UTX_DISARM") == 0 || strcmp(p, "fglab disarm") == 0) {
-                if (reason_out != NULL) *reason_out = "disarmed";
-                return true;
-            }
-            if (strcmp(p, "STOP") == 0 || strcmp(p, "stop") == 0 ||
-                strcmp(p, "stopscan") == 0 || strcmp(p, "csi -stop") == 0 ||
-                strcmp(p, "fgradio stop") == 0) {
-                if (reason_out != NULL) *reason_out = "cancelled";
-                return true;
-            }
-            continue;
-        }
-        if (s_poll_discard) {
-            continue;
-        }
-        if (s_poll_pos + 1U < sizeof(s_poll_line)) {
-            s_poll_line[s_poll_pos++] = (char)ch;
-        } else {
-            s_poll_pos = 0U;
-            s_poll_discard = true;
-            s_uart_overflows++;
+        if (poll_feed_tx_cancel_byte(&s_uart_poll, ch, reason_out)) {
+            return true;
         }
     }
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+    if (usb_serial_jtag_is_driver_installed() && usb_serial_jtag_is_connected()) {
+        while (usb_serial_jtag_read_bytes(&ch, 1, 0) > 0) {
+            if (poll_feed_tx_cancel_byte(&s_usb_poll, ch, reason_out)) {
+                return true;
+            }
+        }
+    }
+#endif
     return false;
 }
 
@@ -224,8 +333,10 @@ static void replyf(const char *fmt, ...)
         return;
     }
     size_t len = (size_t)n < sizeof(buf) ? (size_t)n : (sizeof(buf) - 1U);
-    (void)uart_write_bytes(CONSOLE_UART, buf, len);
-    (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(200));
+    uint32_t wait_ms = (g_active_console_id == IQ_TRANSPORT_USB_SERIAL_JTAG)
+                           ? USB_JTAG_IO_TIMEOUT_MS
+                           : 200U;
+    (void)console_write_bytes(g_active_console_id, buf, len, wait_ms);
 }
 
 static const char *reset_reason_str(esp_reset_reason_t r)
@@ -376,7 +487,7 @@ static void cmd_uinfo(void)
     replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d"
            " ble=%d gatt=%d wifi_ap=%d espnow=%d"
            " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
-           " gain_max=%d baud=%" PRIu32 " iq_tx=%s"
+           " gain_max=%d baud=%" PRIu32 " iq_tx=%s console=%s usb_jtag=%d"
            " boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64
            " stage=%s rf_uncertain=%d teardown_faults=%" PRIu32
            " prev_fault_svc=%s prev_fault_stage=%s prev_fault_uptime_ms=%" PRIu32
@@ -386,7 +497,9 @@ static void cmd_uinfo(void)
            sdr_tx ? 1 : 0, auto_tx ? 1 : 0,
            ble_en ? 1 : 0, gatt_en ? 1 : 0, lab_tx ? 1 : 0, lab_tx ? 1 : 0,
            (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
-           s_console_baud, iq_transport_name(iq_transport_active()),
+           s_console_baud, iq_transport_name(g_active_console_id),
+           iq_transport_name(g_active_console_id),
+           iq_transport_is_available(IQ_TRANSPORT_USB_SERIAL_JTAG) ? 1 : 0,
            reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000,
            diag.stage, diag.rf_uncertain ? 1 : 0, diag.teardown_faults,
            diag.prev_fault_svc, diag.prev_fault_stage,
@@ -445,7 +558,7 @@ static void cmd_ustatus(void)
            " tx_armed=%d tx_scope=%s uart_overflows=%" PRIu32
            " stage=%s rf_uncertain=%d teardown_faults=%" PRIu32
            " prev_fault_svc=%s prev_fault_stage=%s prev_fault_uptime_ms=%" PRIu32
-           " prev_fault_lease=%" PRIu32 "\n",
+           " prev_fault_lease=%" PRIu32 " console=%s iq_tx=%s usb_jtag=%d\n",
            radio_hal_owner_name(st.owner), st.lease_id, st.total_leases,
            st.wifi_leases, st.sdr_leases, st.ble_leases,
            st.overlap_rejects, total_faults, st.cleanup_count,
@@ -456,7 +569,10 @@ static void cmd_ustatus(void)
            tx.armed ? 1 : 0, fg_tx_gate_scope_name(tx.scope_mask), s_uart_overflows,
            diag.stage, diag.rf_uncertain ? 1 : 0, diag.teardown_faults,
            diag.prev_fault_svc, diag.prev_fault_stage,
-           diag.prev_fault_uptime_ms, diag.prev_fault_lease);
+           diag.prev_fault_uptime_ms, diag.prev_fault_lease,
+           iq_transport_name(g_active_console_id),
+           iq_transport_name(g_active_console_id),
+           iq_transport_is_available(IQ_TRANSPORT_USB_SERIAL_JTAG) ? 1 : 0);
 }
 
 static void cmd_umem(void)
@@ -514,7 +630,10 @@ static bool console_baud_check_revert(void)
     s_console_baud = CONSOLE_BAUD;
     s_baud_revert_s = 0U;
     s_baud_deadline_us = 0;
+    iq_transport_id_t prev_console = g_active_console_id;
+    g_active_console_id = IQ_TRANSPORT_UART0;
     replyf("UBAUD_REVERT baud=%" PRIu32 " reason=idle_timeout\n", s_console_baud);
+    g_active_console_id = prev_console;
     return true;
 }
 
@@ -529,9 +648,11 @@ static void cmd_ubaud(char *args)
             rem_s = (diff > 0) ? (uint32_t)((diff + 999999LL) / 1000000LL) : 0U;
         }
         replyf("UBAUD ok=1 baud=%" PRIu32 " default=%" PRIu32 " revert_s=%" PRIu32
-               " remaining_s=%" PRIu32 " iq_tx=%s\n",
+               " remaining_s=%" PRIu32 " console=%s iq_tx=%s usb_jtag=%d\n",
                s_console_baud, CONSOLE_BAUD, s_baud_revert_s, rem_s,
-               iq_transport_name(iq_transport_active()));
+               iq_transport_name(g_active_console_id),
+               iq_transport_name(g_active_console_id),
+               iq_transport_is_available(IQ_TRANSPORT_USB_SERIAL_JTAG) ? 1 : 0);
         return;
     }
 
@@ -589,9 +710,19 @@ static void cmd_ubaud(char *args)
         return;
     }
 
+    if (g_active_console_id == IQ_TRANSPORT_USB_SERIAL_JTAG) {
+        /* USB-Serial/JTAG runs at full USB FS speed regardless of virtual line coding;
+         * report cleanly without altering UART0 baud state (preserves Flipper link). */
+        replyf("UBAUD ok=1 baud=%" PRIu32 " uart0_baud=%" PRIu32 " prev_baud=%" PRIu32
+               " revert_s=0 console=usb_jtag iq_tx=usb_jtag note=usb_jtag_noop\n",
+               s_console_baud, s_console_baud, s_console_baud);
+        return;
+    }
+
     uint32_t prev_baud = s_console_baud;
     /* Emit confirmation at current baud before reconfiguring UART divider. */
-    replyf("UBAUD ok=1 baud=%" PRIu32 " prev_baud=%" PRIu32 " revert_s=%" PRIu32 "\n",
+    replyf("UBAUD ok=1 baud=%" PRIu32 " prev_baud=%" PRIu32 " revert_s=%" PRIu32
+           " console=uart0 iq_tx=uart0\n",
            target_baud, prev_baud, eff_revert_s);
     (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(500));
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -681,8 +812,11 @@ static bool run_uart_stress(uint32_t rate_bps, uint32_t payload_len, uint32_t du
                             seq, payload_len, csum);
         if (hlen > 0) {
             size_t n = ((size_t)hlen < sizeof(hdr)) ? (size_t)hlen : (sizeof(hdr) - 1U);
-            (void)uart_write_bytes(CONSOLE_UART, hdr, n);
+            if (!console_write_bytes(g_active_console_id, hdr, n, 0U)) {
+                break;
+            }
         }
+        bool write_ok = true;
         for (uint32_t off = 0U; off < payload_len; off += USTRESS_CHUNK_BYTES) {
             uint32_t n = (payload_len - off > USTRESS_CHUNK_BYTES)
                              ? USTRESS_CHUNK_BYTES
@@ -690,11 +824,19 @@ static bool run_uart_stress(uint32_t rate_bps, uint32_t payload_len, uint32_t du
             for (uint32_t j = 0U; j < n; j++) {
                 chunk[j] = (char)('a' + ((off + j + seq) % 26U));
             }
-            (void)uart_write_bytes(CONSOLE_UART, chunk, n);
+            if (!console_write_bytes(g_active_console_id, chunk, n, 0U)) {
+                write_ok = false;
+                break;
+            }
             fg_wdt_feed();
         }
+        if (!write_ok) {
+            break;
+        }
         const char nl = '\n';
-        (void)uart_write_bytes(CONSOLE_UART, &nl, 1U);
+        if (!console_write_bytes(g_active_console_id, &nl, 1U, 0U)) {
+            break;
+        }
 
         seq++;
         sent++;
@@ -702,7 +844,11 @@ static bool run_uart_stress(uint32_t rate_bps, uint32_t payload_len, uint32_t du
 
     int64_t elapsed_us = esp_timer_get_time() - start_us;
     replyf("FGSTRESS_END,%" PRIu32 ",%" PRId64 "\n", sent, elapsed_us);
-    (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(500));
+    if (g_active_console_id == IQ_TRANSPORT_UART0) {
+        (void)uart_wait_tx_done(CONSOLE_UART, pdMS_TO_TICKS(500));
+    } else {
+        (void)iq_transport_flush_id(IQ_TRANSPORT_USB_SERIAL_JTAG, USB_JTAG_FLUSH_MS);
+    }
     fg_wdt_feed();
 
     if (sent_out != NULL) {
@@ -865,7 +1011,10 @@ static void usdr_cap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap
         }
         if (herr != ESP_OK) {
             uc->aborted = true;
-            uc->abort_reason = "tx_write_err";
+            uc->abort_reason = (uc->transport == IQ_TRANSPORT_USB_SERIAL_JTAG &&
+                                herr == ESP_ERR_INVALID_STATE)
+                                   ? "usb_disconnect"
+                                   : "tx_write_err";
             uc->tx_err = herr;
             return;
         }
@@ -877,7 +1026,10 @@ static void usdr_cap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap
             uc->abort_reason = "operator_stop";
             const char nl = '\n';
             (void)iq_transport_write_id(uc->transport, &nl, 1U);
-            (void)iq_transport_flush_id(uc->transport, 200U);
+            (void)iq_transport_flush_id(uc->transport,
+                                        (uc->transport == IQ_TRANSPORT_USB_SERIAL_JTAG)
+                                            ? USB_JTAG_FLUSH_MS
+                                            : 200U);
             return;
         }
         uint32_t n = (count - off > USDR_CAP_CHUNK_SAMPLES)
@@ -892,18 +1044,40 @@ static void usdr_cap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap
             uc->abort_reason = "operator_stop";
             const char nl = '\n';
             (void)iq_transport_write_id(uc->transport, &nl, 1U);
-            (void)iq_transport_flush_id(uc->transport, 200U);
+            (void)iq_transport_flush_id(uc->transport,
+                                        (uc->transport == IQ_TRANSPORT_USB_SERIAL_JTAG)
+                                            ? USB_JTAG_FLUSH_MS
+                                            : 200U);
             return;
         }
         if (werr != ESP_OK) {
             uc->aborted = true;
-            uc->abort_reason = "tx_write_err";
+            uc->abort_reason = (uc->transport == IQ_TRANSPORT_USB_SERIAL_JTAG &&
+                                werr == ESP_ERR_INVALID_STATE)
+                                   ? "usb_disconnect"
+                                   : "tx_write_err";
             uc->tx_err = werr;
             return;
         }
         uc->bytes_sent += n * 2U;
         fg_wdt_feed();
-        console_baud_touch_activity();
+        if (uc->transport == IQ_TRANSPORT_UART0) {
+            console_baud_touch_activity();
+        }
+    }
+
+    /* Flush binary IQ8 payload cleanly before emitting USDR_CAP_END (detects
+     * USB host disconnect / stall before declaring burst complete). */
+    if (uc->transport == IQ_TRANSPORT_USB_SERIAL_JTAG) {
+        esp_err_t pre_ferr = iq_transport_flush_id(uc->transport, USB_JTAG_FLUSH_MS);
+        if (pre_ferr != ESP_OK) {
+            uc->aborted = true;
+            uc->abort_reason = (pre_ferr == ESP_ERR_INVALID_STATE)
+                                   ? "usb_disconnect"
+                                   : "tx_write_err";
+            uc->tx_err = pre_ferr;
+            return;
+        }
     }
 
     radio_guard_status_t g = radio_hal_check_guard(false);
@@ -918,9 +1092,36 @@ static void usdr_cap_burst_cb(const uint32_t *words, uint32_t count, int64_t cap
         g.all_ok ? 1 : 0, iq_transport_name(uc->transport));
     if (elen > 0) {
         size_t n = ((size_t)elen < sizeof(line_buf)) ? (size_t)elen : (sizeof(line_buf) - 1U);
-        (void)iq_transport_write_id(uc->transport, line_buf, n);
+        bool end_aborted = false;
+        esp_err_t eerr = iq_transport_write_abortable(
+            uc->transport, line_buf, n, uart_poll_stop, NULL, &end_aborted);
+        if (end_aborted) {
+            uc->aborted = true;
+            uc->abort_reason = "operator_stop";
+            return;
+        }
+        if (eerr != ESP_OK) {
+            uc->aborted = true;
+            uc->abort_reason = (uc->transport == IQ_TRANSPORT_USB_SERIAL_JTAG &&
+                                eerr == ESP_ERR_INVALID_STATE)
+                                   ? "usb_disconnect"
+                                   : "tx_write_err";
+            uc->tx_err = eerr;
+            return;
+        }
     }
-    (void)iq_transport_flush_id(uc->transport, 1000U);
+    uint32_t end_flush_ms = (uc->transport == IQ_TRANSPORT_USB_SERIAL_JTAG)
+                                ? USB_JTAG_FLUSH_MS
+                                : 1000U;
+    esp_err_t end_ferr = iq_transport_flush_id(uc->transport, end_flush_ms);
+    if (uc->transport == IQ_TRANSPORT_USB_SERIAL_JTAG && end_ferr != ESP_OK) {
+        uc->aborted = true;
+        uc->abort_reason = (end_ferr == ESP_ERR_INVALID_STATE)
+                               ? "usb_disconnect"
+                               : "tx_write_err";
+        uc->tx_err = end_ferr;
+        return;
+    }
     uc->emitted = true;
 }
 
@@ -953,7 +1154,7 @@ static void cmd_usdr_cap(char *args)
         return;
     }
 
-    iq_transport_id_t transport = iq_transport_active();
+    iq_transport_id_t transport = g_active_console_id;
     if (tx_str != NULL) {
         if (!iq_transport_parse(tx_str, &transport)) {
             replyf("UERR code=EINVAL msg=bad_iq_transport:%s\n", tx_str);
@@ -963,11 +1164,14 @@ static void cmd_usdr_cap(char *args)
             replyf("UERR code=ENOTSUP msg=iq_transport_unavailable:%s\n", tx_str);
             return;
         }
+    } else if (!iq_transport_is_available(transport)) {
+        replyf("UERR code=ENOTSUP msg=iq_transport_unavailable:%s\n",
+               iq_transport_name(transport));
+        return;
     }
 
     fg_wdt_feed();
-    s_poll_pos = 0U;
-    s_poll_discard = false;
+    console_poll_reset();
 
     if (fg_fault_is_rf_uncertain()) {
         radio_hal_mem_t m;
@@ -1153,12 +1357,13 @@ static void cmd_usdr_cap(char *args)
            " total_samples=%" PRIu32 " total_bytes=%" PRIu32
            " capture_us_sum=%" PRId64 " gap_us_sum=%" PRId64
            " wall_us=%" PRId64 " guard_ok=%d rf_owner=%s"
-           " rf_uncertain=%d heap_int_min=%" PRIu32 "\n",
+           " rf_uncertain=%d heap_int_min=%" PRIu32 " transport=%s\n",
            summary_ok ? 1 : 0, aborted ? 1 : 0,
            aborted ? abort_reason : step,
            bursts_completed, bursts, total_samples, total_bytes,
            capture_us_sum, gap_us_sum, wall_us,
-           guard_ok ? 1 : 0, owner_name, rf_unc ? 1 : 0, mem_end.heap_int_min);
+           guard_ok ? 1 : 0, owner_name, rf_unc ? 1 : 0, mem_end.heap_int_min,
+           iq_transport_name(transport));
 
     if (have_last) {
         obs_v1_t obs;
@@ -3718,6 +3923,41 @@ static bool fc_cell_selftest_bridge(fc_cell_selftest_result_t *out, void *ctx)
     return s1.ok && s2.ok && s3.ok && s4.ok && s5.ok;
 }
 
+static bool console_feed_byte(console_line_buf_t *lb, uint8_t ch, iq_transport_id_t console_id)
+{
+    if (ch == '\r') {
+        return false;
+    }
+    if (ch == '\n') {
+        bool disc = lb->discard;
+        lb->buf[lb->pos] = '\0';
+        lb->pos = 0U;
+        lb->discard = false;
+        if (disc) {
+            return false;
+        }
+        g_active_console_id = console_id;
+        if (handle_line(lb->buf) && console_id == IQ_TRANSPORT_UART0) {
+            console_baud_touch_activity();
+        }
+        fg_wdt_feed();
+        return true;
+    }
+    if (lb->discard) {
+        return false;
+    }
+    if (lb->pos + 1U < sizeof(lb->buf)) {
+        lb->buf[lb->pos++] = (char)ch;
+    } else {
+        lb->pos = 0U;
+        lb->discard = true;
+        s_uart_overflows++;
+        g_active_console_id = console_id;
+        replyf("UERR code=EOVERFLOW msg=line_too_long\n");
+    }
+    return false;
+}
+
 void app_main(void)
 {
     esp_log_level_set("*", ESP_LOG_NONE);
@@ -3745,6 +3985,7 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_driver_install(CONSOLE_UART, 1024, 1024, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(CONSOLE_UART, &ucfg));
     iq_transport_init_uart0((int)CONSOLE_UART);
+    (void)iq_transport_init_usb_jtag(USB_JTAG_RX_BUF_BYTES, USB_JTAG_TX_BUF_BYTES);
 
     s_boot_id = esp_random();
     fg_fault_diag_init(s_boot_id, esp_reset_reason());
@@ -3768,38 +4009,48 @@ void app_main(void)
     };
     flipper_compat_init(&fc_io);
 
+    /* Boot banner goes strictly to primary UART0; USB-JTAG stays silent until queried. */
+    g_active_console_id = IQ_TRANSPORT_UART0;
     cmd_uinfo();
 
-    char line[LINE_MAX_LEN];
-    size_t pos = 0;
+    console_line_buf_t uart_line;
+    memset(&uart_line, 0, sizeof(uart_line));
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+    console_line_buf_t usb_line;
+    memset(&usb_line, 0, sizeof(usb_line));
+#endif
     uint8_t ch = 0;
     for (;;) {
         fg_wdt_feed();
         if (console_baud_check_revert()) {
-            pos = 0;
+            uart_line.pos = 0U;
+            uart_line.discard = false;
         }
-        int r = uart_read_bytes(CONSOLE_UART, &ch, 1, pdMS_TO_TICKS(50));
-        if (r <= 0) {
-            continue;
-        }
-        if (ch == '\r') {
-            continue;
-        }
-        if (ch == '\n') {
-            line[pos] = '\0';
-            if (handle_line(line)) {
-                console_baud_touch_activity();
+
+        bool got_any = false;
+        while (uart_read_bytes(CONSOLE_UART, &ch, 1, 0) > 0) {
+            got_any = true;
+            if (console_feed_byte(&uart_line, ch, IQ_TRANSPORT_UART0)) {
+                break;
             }
-            fg_wdt_feed();
-            pos = 0;
-            continue;
         }
-        if (pos + 1U < sizeof(line)) {
-            line[pos++] = (char)ch;
+
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+        if (usb_serial_jtag_is_driver_installed() && usb_serial_jtag_is_connected()) {
+            while (usb_serial_jtag_read_bytes(&ch, 1, 0) > 0) {
+                got_any = true;
+                if (console_feed_byte(&usb_line, ch, IQ_TRANSPORT_USB_SERIAL_JTAG)) {
+                    break;
+                }
+            }
         } else {
-            pos = 0;
-            s_uart_overflows++;
-            replyf("UERR code=EOVERFLOW msg=line_too_long\n");
+            usb_line.pos = 0U;
+            usb_line.discard = false;
+        }
+#endif
+
+        if (!got_any) {
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
 }

@@ -52,22 +52,25 @@ class _FullMockUnifiedSerial(s3cap.MockS3IqSerial):
             self._emit_str(
                 f"UINFO fw=unified-rc1-2 profile=public_unified target=esp32s3 idf=v6.1.1"
                 f" rx_only=0 lab_tx=1 sdr_tx=0 auto_tx=0 sdr_max_samples=16380 rates=80,40,16"
-                f" gain_max=82 baud={self.device_baud} iq_tx=uart0 rf_uncertain=0 teardown_faults=0\n"
+                f" gain_max=82 baud={self.device_baud} iq_tx={self.console} console={self.console}"
+                f" usb_jtag={1 if self.usb_jtag_available else 0} rf_uncertain=0 teardown_faults=0\n"
             )
             return
         if cmd == "USTATUS":
             self.commands_received.append(line)
-            if self._host_baud != self.device_baud:
+            if self.console == s3cap.TRANSPORT_UART0 and self._host_baud != self.device_baud:
                 return
             self._emit_str(
                 f"USTATUS owner={self.rf_owner} lease_id=1 total_leases=2 sdr_leases=1"
                 f" fault_count=0 guard_ok=1 tx_armed={self.armed} tx_scope=none"
-                f" uart_overflows=0 rf_uncertain=0 teardown_faults=0 uptime_ms=10000\n"
+                f" uart_overflows=0 rf_uncertain=0 teardown_faults=0 uptime_ms=10000"
+                f" console={self.console} iq_tx={self.console}"
+                f" usb_jtag={1 if self.usb_jtag_available else 0}\n"
             )
             return
         if cmd == "UMEM":
             self.commands_received.append(line)
-            if self._host_baud != self.device_baud:
+            if self.console == s3cap.TRANSPORT_UART0 and self._host_baud != self.device_baud:
                 return
             self._emit_str(
                 f"UMEM heap_int_free=126768 heap_int_min={self.heap_int_min}"
@@ -76,7 +79,7 @@ class _FullMockUnifiedSerial(s3cap.MockS3IqSerial):
             return
         if cmd == "UTX_STATUS":
             self.commands_received.append(line)
-            if self._host_baud != self.device_baud:
+            if self.console == s3cap.TRANSPORT_UART0 and self._host_baud != self.device_baud:
                 return
             self._emit_str(
                 f"UTX_STATUS build_enabled=1 sdr_tx_enabled=0 gatt_enabled=1 armed={self.armed}"
@@ -1272,6 +1275,64 @@ class TestSprint3HardeningEscalationCfoAndMultiCycle(unittest.TestCase):
             self.assertEqual(live_cont["device_state"]["rf_owner"], "IDLE")
             self.assertEqual(live_cont["device_state"]["baud"], 115200)
             self.assertTrue((out_dir_cont / "observatory_report.md").is_file())
+
+    def test_live_backend_usb_jtag_passthrough_and_auto_detection(self) -> None:
+        # Both explicit transport="usb_jtag" and transport="direct" (auto-detected via UINFO)
+        # skip UBAUD, use usb_jtag timeout scaling, and return rf_owner=IDLE cleanly.
+        for cfg_transport in ("usb_jtag", "direct"):
+            usb_ser = _FullMockUnifiedSerial(console="usb_jtag", tone_mhz=1.5, amplitude=70.0)
+            with tempfile.TemporaryDirectory(prefix=f"fg_obs_usbjtag_{cfg_transport}_") as tmp:
+                cfg = obs.ObservatoryConfig(
+                    source="live",
+                    port="COM12",
+                    transport=cfg_transport,
+                    start_mhz=2140,
+                    stop_mhz=2140,
+                    step_mhz=8,
+                    sweep_samples=512,
+                    capture_samples=512,
+                    bursts_per_candidate=2,
+                    capture_baud=1_000_000,
+                    out_dir=Path(tmp) / "out",
+                    exact_out_dir=True,
+                    decode_lte=False,
+                    decode_nr=False,
+                )
+                res = obs.run_observatory_pipeline(cfg, live_ser=usb_ser)
+                summary = res["summary"]
+                self.assertTrue(summary["capability_check"]["passed"])
+                self.assertEqual(summary["final_device_state"]["rf_owner"], "IDLE")
+                self.assertEqual(summary["final_device_state"]["armed"], 0)
+                self.assertEqual(summary["final_device_state"]["resolved_transport"], "usb_jtag")
+                self.assertFalse(any(c.startswith("UBAUD") for c in usb_ser.commands_received))
+                self.assertEqual(usb_ser.baud_history, [115200])
+                self.assertEqual(usb_ser.device_baud, 115200)
+                bursts = summary["captures"]["bursts"]
+                self.assertGreaterEqual(len(bursts), 2)
+                self.assertTrue(all(b.get("transport") == "usb_jtag" for b in bursts))
+
+        # Verify dynamic timeout scaling on LiveObservatoryBackend with usb_jtag (100 bursts x 16,380 samples).
+        usb_ser_t = _FullMockUnifiedSerial(console="usb_jtag")
+        cfg_t = obs.ObservatoryConfig(
+            source="live",
+            port="COM12",
+            transport="direct",
+            capture_baud=1_000_000,
+            deadline_s=None,
+        )
+        backend_t = obs.LiveObservatoryBackend(cfg_t, ser=usb_ser_t)
+        seen_t: list[float | None] = []
+        backend_t.client.capture = lambda **kw: (seen_t.append(kw.get("deadline_s")) or {"payload": b"", "bursts": []})  # type: ignore[method-assign]
+        try:
+            backend_t.capture_batch(
+                freq_mhz=2140, samples=16380, rate_msps=16, gain="auto", bursts=100, stage="capture"
+            )
+        finally:
+            backend_t.finalize()
+        exp_usb_100 = s3cap.estimate_capture_timeout_s(100, 16380, 1_000_000, transport="usb_jtag")
+        self.assertEqual(len(seen_t), 1)
+        self.assertAlmostEqual(float(seen_t[0]), exp_usb_100, places=6)
+        self.assertFalse(any(c.startswith("UBAUD") for c in usb_ser_t.commands_received))
 
 
 if __name__ == "__main__":

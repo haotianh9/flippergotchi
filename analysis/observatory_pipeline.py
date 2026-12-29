@@ -410,8 +410,10 @@ def validate_config(cfg: ObservatoryConfig) -> dict[str, Any]:
         raise ValueError("fft_size must be a power of two >= 64")
     if cfg.capture_baud not in s3cap.ALLOWED_BAUDS:
         raise ValueError(f"capture_baud must be in {s3cap.ALLOWED_BAUDS}, got {cfg.capture_baud}")
-    if cfg.transport not in ("direct", "flipper-bridge"):
-        raise ValueError(f"transport must be 'direct' or 'flipper-bridge', got {cfg.transport!r}")
+    if cfg.transport not in ("direct", "flipper-bridge", "usb_jtag"):
+        raise ValueError(
+            f"transport must be 'direct', 'flipper-bridge', or 'usb_jtag', got {cfg.transport!r}"
+        )
     if cfg.transport == "flipper-bridge" and cfg.capture_baud != s3cap.DEFAULT_INIT_BAUD:
         raise ValueError("flipper-bridge transport must remain at 115200 baud")
     if isinstance(cfg.gain, int):
@@ -466,6 +468,8 @@ def parse_uinfo_line(line: str) -> dict[str, Any]:
         "gain_max": int(kv.get("gain_max", str(s3cap.GAIN_MAX)), 10),
         "baud": int(kv.get("baud", str(s3cap.DEFAULT_INIT_BAUD)), 10),
         "iq_tx": kv.get("iq_tx", "uart0"),
+        "console": kv.get("console", kv.get("iq_tx", "uart0")),
+        "usb_jtag": int(kv.get("usb_jtag", "0"), 10) == 1,
         "rf_uncertain": int(kv.get("rf_uncertain", "0"), 10) == 1,
         "teardown_faults": int(kv.get("teardown_faults", "0"), 10),
         "boot_id": kv.get("boot_id", ""),
@@ -492,6 +496,9 @@ def parse_ustatus_line(line: str) -> dict[str, Any]:
         "rf_uncertain": int(kv.get("rf_uncertain", "0"), 10) == 1,
         "teardown_faults": int(kv.get("teardown_faults", "0"), 10),
         "uptime_ms": int(kv.get("uptime_ms", "0"), 10),
+        "console": kv.get("console", ""),
+        "iq_tx": kv.get("iq_tx", ""),
+        "usb_jtag": int(kv.get("usb_jtag", "0"), 10) == 1,
     }
 
 
@@ -1891,7 +1898,7 @@ class ReplayObservatoryBackend(ObservatorySource):
 
 
 class LiveObservatoryBackend(ObservatorySource):
-    """Live ESP32-S3 UART0 / Flipper bridge backend with guaranteed safe teardown."""
+    """Live ESP32-S3 UART0 / Native USB-Serial/JTAG / Flipper bridge backend with safe teardown."""
 
     def __init__(self, cfg: ObservatoryConfig, *, ser: Any = None) -> None:
         self.cfg = cfg
@@ -1899,11 +1906,18 @@ class LiveObservatoryBackend(ObservatorySource):
             ok, info = s3cap.check_pyserial_available()
             if not ok:
                 raise ObservatoryError(f"live mode requires pyserial: {info}")
+        if cfg.transport == "usb_jtag":
+            client_transport = s3cap.TRANSPORT_USB_JTAG
+        elif cfg.transport == "flipper-bridge":
+            client_transport = s3cap.TRANSPORT_UART0
+        else:
+            client_transport = s3cap.TRANSPORT_AUTO
         self.client = s3cap.S3IqCaptureClient(
             port=cfg.port,
             init_baud=s3cap.DEFAULT_INIT_BAUD,
             capture_baud=cfg.capture_baud,
             revert_s=cfg.revert_s,
+            transport=client_transport,
             ser=ser,
         )
         self._closed = False
@@ -1950,7 +1964,12 @@ class LiveObservatoryBackend(ObservatorySource):
         if uinfo_line:
             state.update(parse_uinfo_line(uinfo_line))
         if ustatus_line:
-            state.update(parse_ustatus_line(ustatus_line))
+            ust = parse_ustatus_line(ustatus_line)
+            if not ust.get("console"):
+                ust.pop("console", None)
+            if not ust.get("iq_tx"):
+                ust.pop("iq_tx", None)
+            state.update(ust)
         if umem_line:
             state.update(parse_umem_line(umem_line))
         if utx_line:
@@ -1958,6 +1977,12 @@ class LiveObservatoryBackend(ObservatorySource):
             state["armed"] = tx_info["armed"]
             if state.get("rf_owner") == "UNKNOWN":
                 state["rf_owner"] = tx_info["rf_owner"]
+        detected_tx = s3cap.transport_from_device_reply(state)
+        if detected_tx == s3cap.TRANSPORT_USB_JTAG:
+            self.client.resolved_transport = s3cap.TRANSPORT_USB_JTAG
+        elif detected_tx == s3cap.TRANSPORT_UART0 and self.client.resolved_transport is None:
+            self.client.resolved_transport = s3cap.TRANSPORT_UART0
+        state["resolved_transport"] = self.client.resolved_transport or detected_tx or s3cap.TRANSPORT_UART0
         return state
 
     def capture_single_burst(
@@ -2002,20 +2027,28 @@ class LiveObservatoryBackend(ObservatorySource):
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         ok_bursts: list[dict[str, Any]] = []
         failures: list[dict[str, Any]] = []
+        is_usb_jtag = (
+            self.cfg.transport == "usb_jtag"
+            or self.client.detect_transport() == s3cap.TRANSPORT_USB_JTAG
+        )
         eff_baud = (
             self.cfg.capture_baud
-            if self.cfg.transport == "direct"
+            if (self.cfg.transport == "direct" and not is_usb_jtag)
             else s3cap.DEFAULT_INIT_BAUD
         )
+        eff_transport = s3cap.TRANSPORT_USB_JTAG if is_usb_jtag else s3cap.TRANSPORT_UART0
         eff_deadline = (
             float(self.cfg.deadline_s)
             if self.cfg.deadline_s is not None
-            else s3cap.estimate_capture_timeout_s(bursts, samples, eff_baud)
+            else s3cap.estimate_capture_timeout_s(
+                bursts, samples, eff_baud, transport=eff_transport
+            )
         )
         self.last_deadline_s = eff_deadline
         try:
             if (
-                self.cfg.transport == "direct"
+                not is_usb_jtag
+                and self.cfg.transport == "direct"
                 and self.cfg.capture_baud != s3cap.DEFAULT_INIT_BAUD
                 and self.client.current_baud != self.cfg.capture_baud
             ):
@@ -2734,6 +2767,7 @@ def analyze_single_burst(
         "pll_in_window": bool(burst["pll_in_window"]),
         "clipped": int(burst["clipped"]),
         "guard_ok": bool(burst.get("guard_ok", True)),
+        "transport": str(burst.get("transport", "")),
         "iq_file": burst.get("iq_file", ""),
         "meta_file": burst.get("meta_file", ""),
         "notches_applied": notches_applied,

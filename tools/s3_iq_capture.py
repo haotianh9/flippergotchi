@@ -42,6 +42,13 @@ SCHEMA_VERSION = "fg-s3-iq8-v1"
 DEFAULT_INIT_BAUD = 115200
 FAST_CAPTURE_BAUD = 1000000
 ALLOWED_BAUDS = (DEFAULT_INIT_BAUD, FAST_CAPTURE_BAUD)
+ESP32_S3_USB_JTAG_VID = 0x303A
+ESP32_S3_USB_JTAG_PID = 0x1001
+TRANSPORT_AUTO = "auto"
+TRANSPORT_UART0 = "uart0"
+TRANSPORT_USB_JTAG = "usb_jtag"
+ALLOWED_TRANSPORTS = (TRANSPORT_AUTO, TRANSPORT_UART0, TRANSPORT_USB_JTAG)
+USB_JTAG_ESTIMATED_BYTES_PER_S = 350_000.0
 ALLOWED_RATES_MSPS = (16, 40, 80)
 FREQ_MIN_MHZ = 1842
 FREQ_MAX_MHZ = 2700
@@ -94,17 +101,31 @@ class IqCaptureError(RuntimeError):
         self.partial_result = partial_result
 
 
-def estimate_capture_timeout_s(bursts: int, samples: int, baud: int) -> float:
-    """Compute a safe dynamic capture timeout in seconds from burst count, samples, and baud.
+def estimate_capture_timeout_s(
+    bursts: int,
+    samples: int,
+    baud: int = DEFAULT_INIT_BAUD,
+    *,
+    transport: str = TRANSPORT_UART0,
+) -> float:
+    """Compute a safe dynamic capture timeout in seconds from burst count, samples, baud, and transport.
 
-    Each IQ8 sample is 2 wire bytes framed at 10 UART bits/byte (8N1):
+    For ``uart0``, each IQ8 sample is 2 wire bytes framed at 10 UART bits/byte (8N1):
     ``wire_s = (bursts * samples * 2 * 10) / baud`` and
     ``timeout_s = max(30.0, wire_s * 1.8 + 15.0 + bursts * 0.15)``.
+
+    For ``usb_jtag`` (ESP32-S3 native USB-Serial/JTAG FS, ~400-600 KB/s typical;
+    conservatively budgeted at 350,000 B/s):
+    ``wire_s = (bursts * samples * 2) / 350_000.0`` and
+    ``timeout_s = max(30.0, wire_s * 1.8 + 15.0 + bursts * 0.10)``.
     """
     n_bursts = max(1, int(bursts))
     n_samples = max(1, int(samples))
-    eff_baud = max(1, int(baud))
     wire_bytes = n_bursts * n_samples * 2
+    if str(transport).strip().lower() == TRANSPORT_USB_JTAG:
+        wire_s = float(wire_bytes) / USB_JTAG_ESTIMATED_BYTES_PER_S
+        return max(30.0, wire_s * 1.8 + 15.0 + n_bursts * 0.10)
+    eff_baud = max(1, int(baud))
     wire_s = (wire_bytes * 10.0) / float(eff_baud)
     return max(30.0, wire_s * 1.8 + 15.0 + n_bursts * 0.15)
 
@@ -271,7 +292,37 @@ def parse_usdr_cap_summary(line: str) -> dict[str, Any]:
         out["guard_ok"] = int(kv["guard_ok"], 10) == 1
     if "rf_uncertain" in kv:
         out["rf_uncertain"] = int(kv["rf_uncertain"], 10) == 1
+    if "transport" in kv:
+        out["transport"] = kv["transport"]
     return out
+
+
+def parse_uinfo_reply(line: str) -> dict[str, Any]:
+    """Parse an ESP32-S3 ``UINFO ...`` reply line including active console / transport fields."""
+    parts = line.strip().split()
+    if not parts or parts[0] != "UINFO":
+        raise ValueError(f"not a UINFO line: {line!r}")
+    kv = _parse_kv_tokens(parts[1:])
+    out: dict[str, Any] = {}
+    for str_key in ("fw", "profile", "target", "idf", "iq_tx", "console", "transport"):
+        if str_key in kv:
+            out[str_key] = kv[str_key]
+    if "baud" in kv:
+        out["baud"] = int(kv["baud"], 10)
+    if "usb_jtag" in kv:
+        out["usb_jtag"] = int(kv["usb_jtag"], 10) == 1
+    return out
+
+
+def transport_from_device_reply(info: dict[str, Any]) -> str | None:
+    """Resolve ``uart0`` vs ``usb_jtag`` from parsed ``UINFO``/``USTATUS``/``UBAUD`` fields."""
+    for key in ("console", "transport", "iq_tx"):
+        val = str(info.get(key, "")).strip().lower()
+        if val == TRANSPORT_USB_JTAG:
+            return TRANSPORT_USB_JTAG
+        if val == TRANSPORT_UART0:
+            return TRANSPORT_UART0
+    return None
 
 
 def parse_ustatus_reply(line: str) -> dict[str, Any]:
@@ -292,11 +343,12 @@ def parse_ustatus_reply(line: str) -> dict[str, Any]:
     ):
         if int_key in kv:
             out[int_key] = int(kv[int_key], 10)
-    for bool_key in ("guard_ok", "tx_armed", "rf_uncertain"):
+    for bool_key in ("guard_ok", "tx_armed", "rf_uncertain", "usb_jtag"):
         if bool_key in kv:
             out[bool_key] = int(kv[bool_key], 10) == 1
-    if "stage" in kv:
-        out["stage"] = kv["stage"]
+    for str_key in ("stage", "console", "iq_tx", "transport"):
+        if str_key in kv:
+            out[str_key] = kv[str_key]
     return out
 
 
@@ -326,11 +378,14 @@ def parse_ubaud_reply(line: str) -> dict[str, Any]:
         "ok": int(kv["ok"], 10) == 1,
         "baud": int(kv["baud"], 10),
     }
-    for key in ("prev_baud", "default", "revert_s", "remaining_s"):
+    for key in ("prev_baud", "uart0_baud", "default", "revert_s", "remaining_s"):
         if key in kv:
             out[key] = int(kv[key], 10)
-    if "iq_tx" in kv:
-        out["iq_tx"] = kv["iq_tx"]
+    for key in ("iq_tx", "console", "transport", "note"):
+        if key in kv:
+            out[key] = kv[key]
+    if "usb_jtag" in kv:
+        out["usb_jtag"] = int(kv["usb_jtag"], 10) == 1
     return out
 
 
@@ -687,6 +742,8 @@ class MockS3IqSerial:
         phase_rad_list: Iterable[float] | None = None,
         emit_summary: bool = True,
         heap_int_min: int = 124756,
+        console: str = TRANSPORT_UART0,
+        usb_jtag_available: bool | None = None,
     ) -> None:
         self.tone_mhz = float(tone_mhz)
         self.amplitude = float(amplitude)
@@ -709,6 +766,12 @@ class MockS3IqSerial:
         self.phase_rad_list = list(phase_rad_list) if phase_rad_list is not None else None
         self.emit_summary = bool(emit_summary)
         self.heap_int_min = int(heap_int_min)
+        self.console = str(console).strip().lower()
+        self.usb_jtag_available = (
+            (self.console == TRANSPORT_USB_JTAG)
+            if usb_jtag_available is None
+            else bool(usb_jtag_available)
+        )
 
         self._host_baud = DEFAULT_INIT_BAUD
         self.device_baud = DEFAULT_INIT_BAUD
@@ -776,7 +839,7 @@ class MockS3IqSerial:
 
     def _handle_command(self, line: str) -> None:
         self.commands_received.append(line)
-        if self._host_baud != self.device_baud:
+        if self.console == TRANSPORT_UART0 and self._host_baud != self.device_baud:
             # Framing mismatch drops the line silently just like real UART hardware.
             return
 
@@ -826,14 +889,17 @@ class MockS3IqSerial:
                 f" total_leases={self.lease_id} fault_count={self.fault_count}"
                 f" cleanup_count={self.cleanup_count} guard_ok={1 if self.guard_ok else 0}"
                 f" tx_armed={1 if self.tx_armed else 0} rf_uncertain={1 if self.rf_uncertain else 0}"
-                f" teardown_faults=0 uptime_ms={self._ts_us // 1000}\n"
+                f" teardown_faults=0 uptime_ms={self._ts_us // 1000}"
+                f" console={self.console} iq_tx={self.console}"
+                f" usb_jtag={1 if self.usb_jtag_available else 0}\n"
             )
             return
 
         if cmd == "UINFO":
             self._emit_str(
                 f"UINFO fw=unified-rc1-2 profile=public_unified target=esp32s3 idf=v6.1.1"
-                f" baud={self.device_baud} iq_tx=uart0\n"
+                f" baud={self.device_baud} iq_tx={self.console} console={self.console}"
+                f" usb_jtag={1 if self.usb_jtag_available else 0}\n"
             )
             return
 
@@ -841,7 +907,9 @@ class MockS3IqSerial:
             if not args:
                 self._emit_str(
                     f"UBAUD ok=1 baud={self.device_baud} default=115200"
-                    f" revert_s={self.device_revert_s} remaining_s={self.device_revert_s} iq_tx=uart0\n"
+                    f" revert_s={self.device_revert_s} remaining_s={self.device_revert_s}"
+                    f" console={self.console} iq_tx={self.console}"
+                    f" usb_jtag={1 if self.usb_jtag_available else 0}\n"
                 )
                 return
             try:
@@ -861,12 +929,22 @@ class MockS3IqSerial:
                 if revert_s < REVERT_MIN_S or revert_s > REVERT_MAX_S:
                     self._emit_str("UERR code=EINVAL msg=ubaud_revert_range\n")
                     return
+            if self.console == TRANSPORT_USB_JTAG:
+                self._emit_str(
+                    f"UBAUD ok=1 baud={self.device_baud} uart0_baud={self.device_baud}"
+                    f" prev_baud={self.device_baud} revert_s=0 console=usb_jtag"
+                    f" iq_tx=usb_jtag note=usb_jtag_noop\n"
+                )
+                return
             prev = self.device_baud
             if target == DEFAULT_INIT_BAUD and self.ignore_revert_reply:
                 self.device_baud = DEFAULT_INIT_BAUD
                 self.device_revert_s = 0
                 return
-            self._emit_str(f"UBAUD ok=1 baud={target} prev_baud={prev} revert_s={revert_s}\n")
+            self._emit_str(
+                f"UBAUD ok=1 baud={target} prev_baud={prev} revert_s={revert_s}"
+                f" console=uart0 iq_tx=uart0\n"
+            )
             self.device_baud = target
             self.device_revert_s = revert_s
             return
@@ -885,7 +963,7 @@ class MockS3IqSerial:
                 else:
                     gain_mode = "manual"
                     gain_code = int(gain_raw, 10)
-                tx = kv.get("tx", "uart0")
+                tx = kv.get("tx", self.console)
             except ValueError:
                 self._emit_str("UERR code=EINVAL msg=bad_usdr_cap_arg\n")
                 return
@@ -903,10 +981,10 @@ class MockS3IqSerial:
                 self._emit_str("UERR code=EINVAL msg=usdr_cap_range\n")
                 return
 
-            if tx == "usb_jtag":
+            if tx == TRANSPORT_USB_JTAG and not self.usb_jtag_available:
                 self._emit_str("UERR code=ENOTSUP msg=iq_transport_unavailable:usb_jtag\n")
                 return
-            if tx != "uart0":
+            if tx not in (TRANSPORT_UART0, TRANSPORT_USB_JTAG):
                 self._emit_str(f"UERR code=EINVAL msg=bad_iq_transport:{tx}\n")
                 return
 
@@ -1072,7 +1150,7 @@ class MockS3IqSerial:
                     f"USDR_CAP_END ok={1 if self.guard_ok else 0} burst_idx={b_idx}"
                     f" burst_total={bursts} seq={seq}"
                     f" samples={samples} bytes={samples * 2} crc32={hdr_crc}"
-                    f" guard_ok={1 if self.guard_ok else 0} transport=uart0\n"
+                    f" guard_ok={1 if self.guard_ok else 0} transport={tx}\n"
                 )
                 completed += 1
                 total_samples += samples
@@ -1090,7 +1168,8 @@ class MockS3IqSerial:
                     f" total_samples={total_samples} total_bytes={total_bytes}"
                     f" capture_us_sum={cap_sum} gap_us_sum={gap_sum}"
                     f" wall_us={cap_sum + gap_sum} guard_ok={1 if self.guard_ok else 0}"
-                    f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}\n"
+                    f" rf_owner=IDLE rf_uncertain=0 heap_int_min={self.heap_int_min}"
+                    f" transport={tx}\n"
                 )
             return
 
@@ -1107,8 +1186,75 @@ def check_pyserial_available() -> tuple[bool, str]:
         return False, "pyserial not installed; install pyserial for live COM captures"
 
 
+def detect_port_transport_vid_pid(
+    port: str,
+    *,
+    list_ports_module: Any = None,
+) -> str | None:
+    """Detect ESP32-S3 Native USB-Serial/JTAG (``VID:PID=303A:1001``) from OS port descriptors."""
+    if not port:
+        return None
+    try:
+        lp = list_ports_module
+        if lp is None:
+            from serial.tools import list_ports as lp  # type: ignore[import-not-found]
+        target = str(port).strip().upper()
+        for info in lp.comports():
+            dev = str(getattr(info, "device", "") or "").strip().upper()
+            if dev != target:
+                continue
+            vid = getattr(info, "vid", None)
+            pid = getattr(info, "pid", None)
+            hwid = str(getattr(info, "hwid", "") or "").upper()
+            if (
+                (vid == ESP32_S3_USB_JTAG_VID and pid == ESP32_S3_USB_JTAG_PID)
+                or "VID:PID=303A:1001" in hwid
+                or ("VID_303A" in hwid and "PID_1001" in hwid)
+            ):
+                return TRANSPORT_USB_JTAG
+            return None
+    except Exception:
+        return None
+    return None
+
+
+def open_s3_serial(
+    port: str,
+    baudrate: int = DEFAULT_INIT_BAUD,
+    *,
+    timeout_s: float = 1.0,
+    serial_module: Any = None,
+) -> Any:
+    """Open an ESP32-S3 serial port safely without toggling DTR/RTS into chip reset.
+
+    Configures ``rtscts=False``, ``dsrdtr=False``, ``dtr=False``, and ``rts=False``
+    BEFORE calling ``open()`` so Windows ``SetCommState`` writes
+    ``DTR_CONTROL_DISABLE`` and ``RTS_CONTROL_DISABLE`` without resetting the
+    ESP32-S3 Native USB-Serial/JTAG (``303A:1001``) or CH343 auto-reset circuit.
+    """
+    if serial_module is None:
+        import serial as serial_module  # type: ignore[import-not-found]
+
+    ser = serial_module.Serial()
+    ser.port = port
+    ser.baudrate = int(baudrate)
+    ser.timeout = float(timeout_s)
+    ser.rtscts = False
+    ser.dsrdtr = False
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    set_buf = getattr(ser, "set_buffer_size", None)
+    if callable(set_buf):
+        try:
+            set_buf(rx_size=65536, tx_size=8192)
+        except Exception:
+            pass
+    return ser
+
+
 class S3IqCaptureClient:
-    """Line + binary UART0 capture client for ESP32-S3 unified ``USDR_CAP`` & ``UBAUD``."""
+    """Line + binary UART0 / Native USB-Serial/JTAG capture client for ESP32-S3 ``USDR_CAP``."""
 
     def __init__(
         self,
@@ -1117,9 +1263,12 @@ class S3IqCaptureClient:
         init_baud: int = DEFAULT_INIT_BAUD,
         capture_baud: int = DEFAULT_INIT_BAUD,
         revert_s: int = REVERT_DEFAULT_S,
+        transport: str = TRANSPORT_AUTO,
         timeout_s: float = 1.0,
         settle_s: float | None = None,
         ser: Any = None,
+        serial_module: Any = None,
+        list_ports_module: Any = None,
     ) -> None:
         if init_baud != DEFAULT_INIT_BAUD:
             raise ValueError(f"init_baud must be {DEFAULT_INIT_BAUD}, got {init_baud}")
@@ -1127,22 +1276,38 @@ class S3IqCaptureClient:
             raise ValueError(f"capture_baud must be one of {ALLOWED_BAUDS}, got {capture_baud}")
         if capture_baud == FAST_CAPTURE_BAUD and (revert_s < REVERT_MIN_S or revert_s > REVERT_MAX_S):
             raise ValueError(f"revert_s must be in [{REVERT_MIN_S}, {REVERT_MAX_S}], got {revert_s}")
+        norm_transport = str(transport).strip().lower()
+        if norm_transport not in ALLOWED_TRANSPORTS:
+            raise ValueError(f"transport must be one of {ALLOWED_TRANSPORTS}, got {transport!r}")
 
         self.port = port or "mock"
         self.init_baud = init_baud
         self.capture_baud = capture_baud
         self.revert_s = revert_s
+        self.transport = norm_transport
         self.timeout_s = timeout_s
         self._owns_ser = ser is None
         self._is_mock = ser is not None and isinstance(ser, MockS3IqSerial)
         self.settle_s = (0.0 if self._is_mock else 0.03) if settle_s is None else max(0.0, float(settle_s))
 
+        if norm_transport in (TRANSPORT_UART0, TRANSPORT_USB_JTAG):
+            self.resolved_transport: str | None = norm_transport
+        elif ser is None and port:
+            self.resolved_transport = detect_port_transport_vid_pid(
+                port, list_ports_module=list_ports_module
+            )
+        else:
+            self.resolved_transport = None
+
         if ser is None:
             if not port:
                 raise ValueError("port is required when ser is not supplied")
-            import serial  # type: ignore[import-not-found]
-
-            self.ser = serial.Serial(port, init_baud, timeout=timeout_s)
+            self.ser = open_s3_serial(
+                port,
+                init_baud,
+                timeout_s=timeout_s,
+                serial_module=serial_module,
+            )
         else:
             self.ser = ser
 
@@ -1156,6 +1321,7 @@ class S3IqCaptureClient:
         self.stop_sent = False
         self.aborted = False
         self.last_ustatus: dict[str, Any] | None = None
+        self.last_uinfo: dict[str, Any] | None = None
         self.last_deadline_s: float | None = None
         self.final_device_state: dict[str, Any] = {
             "rf_owner": "UNKNOWN",
@@ -1163,6 +1329,7 @@ class S3IqCaptureClient:
             "guard_ok": None,
             "tx_armed": None,
             "heap_int_min": None,
+            "transport": self.resolved_transport or norm_transport,
             "baud": init_baud,
             "baud_reverted_to_115200": True,
             "ustatus_verified": False,
@@ -1228,8 +1395,54 @@ class S3IqCaptureClient:
         if callable(flush_fn):
             flush_fn()
 
+    def detect_transport(self, deadline_s: float | None = None) -> str:
+        """Resolve active console transport (``uart0`` vs ``usb_jtag``) cleanly."""
+        if self.resolved_transport in (TRANSPORT_UART0, TRANSPORT_USB_JTAG):
+            self._update_final_device_state(transport=self.resolved_transport)
+            return self.resolved_transport
+
+        timeout = (0.2 if self._is_mock else 1.5) if deadline_s is None else max(0.05, float(deadline_s))
+        for cmd, prefix, parser in (
+            ("UINFO", "UINFO ", parse_uinfo_reply),
+            ("UBAUD", "UBAUD ", parse_ubaud_reply),
+            ("USTATUS", "USTATUS ", parse_ustatus_reply),
+        ):
+            try:
+                self.send_line(cmd)
+                end = time.monotonic() + timeout
+                while time.monotonic() < end:
+                    try:
+                        line = self.read_line(deadline_s=max(0.05, end - time.monotonic()))
+                    except TimeoutError:
+                        break
+                    if not line:
+                        continue
+                    if line.startswith(prefix):
+                        parsed = parser(line)
+                        if cmd == "UINFO":
+                            self.last_uinfo = parsed
+                        detected = transport_from_device_reply(parsed)
+                        if detected is not None:
+                            self.resolved_transport = detected
+                            self._update_final_device_state(transport=detected)
+                            return detected
+                        break
+                    if line.startswith("UERR"):
+                        break
+            except Exception:
+                break
+
+        self.resolved_transport = TRANSPORT_UART0
+        self._update_final_device_state(transport=TRANSPORT_UART0)
+        return TRANSPORT_UART0
+
     def switch_to_capture_baud(self) -> dict[str, Any] | None:
-        """Switch S3 and host UART0 to ``self.capture_baud`` (no-op if 115200)."""
+        """Switch S3 and host UART0 to ``self.capture_baud`` (no-op on 115200 or ``usb_jtag``)."""
+        if self.detect_transport() == TRANSPORT_USB_JTAG:
+            self.switched_baud = False
+            self.baud_reverted = True
+            self._update_final_device_state(transport=TRANSPORT_USB_JTAG)
+            return None
         if self.capture_baud == self.current_baud:
             return None
         self.send_line(f"UBAUD {self.capture_baud} {self.revert_s}")
@@ -1243,6 +1456,12 @@ class S3IqCaptureClient:
                 raise IqCaptureError(f"UBAUD switch rejected: {line}")
             if line.startswith("UBAUD "):
                 reply = parse_ubaud_reply(line)
+                if transport_from_device_reply(reply) == TRANSPORT_USB_JTAG:
+                    self.resolved_transport = TRANSPORT_USB_JTAG
+                    self.switched_baud = False
+                    self.baud_reverted = True
+                    self._update_final_device_state(transport=TRANSPORT_USB_JTAG)
+                    return None
                 if not reply["ok"] or reply["baud"] != self.capture_baud:
                     raise IqCaptureError(f"unexpected UBAUD reply: {line}")
                 break
@@ -1259,7 +1478,10 @@ class S3IqCaptureClient:
         return reply
 
     def revert_baud(self) -> bool:
-        """Guarantee revert of S3 and host UART0 back to 115200 baud (safe in ``finally``)."""
+        """Guarantee revert of S3 and host UART0 back to 115200 baud (safe no-op on ``usb_jtag``)."""
+        if self.resolved_transport == TRANSPORT_USB_JTAG:
+            self.baud_reverted = True
+            return True
         if self.current_baud == DEFAULT_INIT_BAUD and not self.switched_baud:
             self.baud_reverted = True
             return True
@@ -1348,6 +1570,9 @@ class S3IqCaptureClient:
                 if line.startswith("USTATUS "):
                     st = parse_ustatus_reply(line)
                     self.last_ustatus = st
+                    detected_tx = transport_from_device_reply(st)
+                    if detected_tx is not None and self.resolved_transport is None:
+                        self.resolved_transport = detected_tx
                     self._update_final_device_state(
                         rf_owner=st.get("rf_owner"),
                         rf_uncertain=st.get("rf_uncertain"),
@@ -1355,6 +1580,7 @@ class S3IqCaptureClient:
                         tx_armed=st.get("tx_armed"),
                         fault_count=st.get("fault_count"),
                         cleanup_count=st.get("cleanup_count"),
+                        transport=self.resolved_transport or detected_tx,
                         ustatus_verified=True,
                     )
                     return st
@@ -1495,6 +1721,7 @@ class S3IqCaptureClient:
             "schema_version": SCHEMA_VERSION,
             "captured_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "port": "mock" if self._is_mock else self.port,
+            "transport": self.resolved_transport or self.transport,
             "init_baud": self.init_baud,
             "capture_baud": self.capture_baud,
             "deadline_s": round(float(deadline_s), 3) if deadline_s is not None else None,
@@ -1554,10 +1781,13 @@ class S3IqCaptureClient:
             )
 
         eff_baud = self.current_baud if self.current_baud > 0 else self.capture_baud
+        eff_transport = self.resolved_transport or (
+            TRANSPORT_USB_JTAG if tx == TRANSPORT_USB_JTAG else TRANSPORT_UART0
+        )
         eff_deadline_s = (
             float(deadline_s)
             if deadline_s is not None
-            else estimate_capture_timeout_s(bursts, samples, eff_baud)
+            else estimate_capture_timeout_s(bursts, samples, eff_baud, transport=eff_transport)
         )
         if eff_deadline_s <= 0.0:
             raise ValueError(f"deadline_s must be positive, got {eff_deadline_s}")
@@ -1941,6 +2171,7 @@ def run_capture_session(
     chunk_bursts: int = DEVICE_BURSTS_MAX,
     capture_baud: int = DEFAULT_INIT_BAUD,
     revert_s: int = REVERT_DEFAULT_S,
+    transport: str = TRANSPORT_AUTO,
     tx: str | None = None,
     out_prefix: Path | None = None,
     write_npz: bool = False,
@@ -1951,22 +2182,26 @@ def run_capture_session(
     log_bursts: bool = False,
 ) -> dict[str, Any]:
     """Run an end-to-end capture session with guaranteed IDLE recovery and ``finally`` baud revert."""
-    eff_deadline_s = (
-        float(deadline_s)
-        if deadline_s is not None
-        else estimate_capture_timeout_s(bursts, samples, capture_baud)
-    )
     client = S3IqCaptureClient(
         port=port,
         init_baud=DEFAULT_INIT_BAUD,
         capture_baud=capture_baud,
         revert_s=revert_s,
+        transport=transport,
         ser=ser,
     )
     res: dict[str, Any] | None = None
     captured_exc: BaseException | None = None
     try:
-        if capture_baud != DEFAULT_INIT_BAUD:
+        eff_transport = client.detect_transport()
+        eff_deadline_s = (
+            float(deadline_s)
+            if deadline_s is not None
+            else estimate_capture_timeout_s(
+                bursts, samples, capture_baud, transport=eff_transport
+            )
+        )
+        if eff_transport != TRANSPORT_USB_JTAG and capture_baud != DEFAULT_INIT_BAUD:
             client.switch_to_capture_baud()
         res = client.capture(
             freq_mhz=freq_mhz,
@@ -2059,7 +2294,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=REVERT_DEFAULT_S,
         help=f"S3 UBAUD idle auto-revert timeout in seconds when --baud 1000000 ({REVERT_MIN_S}..{REVERT_MAX_S})",
     )
-    ap.add_argument("--tx", choices=("uart0", "usb_jtag"), default=None, help="Optional IQ transport selector")
+    ap.add_argument(
+        "--transport",
+        choices=ALLOWED_TRANSPORTS,
+        default=TRANSPORT_AUTO,
+        help="Console/IQ transport: auto (detect 303A:1001 or UINFO), uart0, or usb_jtag (skips UBAUD)",
+    )
+    ap.add_argument("--tx", choices=("uart0", "usb_jtag"), default=None, help="Optional explicit USDR_CAP tx= override")
     ap.add_argument("--out-prefix", type=Path, default=None, help="Output file prefix for .iq8/.json/(optional .npz)")
     ap.add_argument("--npz", action="store_true", help="Also write NumPy-compatible .npz archive")
     ap.add_argument("--allow-partial", action="store_true", help="Preserve verified bursts and failures[] on mid-batch abort")
@@ -2076,27 +2317,38 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
-def _auto_deadline_s(bursts: int, samples: int, baud: int) -> float:
-    return estimate_capture_timeout_s(bursts, samples, baud)
+def _auto_deadline_s(
+    bursts: int,
+    samples: int,
+    baud: int,
+    *,
+    transport: str = TRANSPORT_UART0,
+) -> float:
+    return estimate_capture_timeout_s(bursts, samples, baud, transport=transport)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    dry_transport = TRANSPORT_USB_JTAG if args.transport == TRANSPORT_USB_JTAG else TRANSPORT_UART0
     eff_deadline = (
         float(args.deadline_s)
         if args.deadline_s is not None
-        else _auto_deadline_s(args.bursts, args.samples, args.baud)
+        else _auto_deadline_s(args.bursts, args.samples, args.baud, transport=dry_transport)
     )
 
     if args.dry_run:
         ok, info = check_pyserial_available()
         chunks = (args.bursts + args.chunk_bursts - 1) // args.chunk_bursts
+        baud_plan = (
+            "native_usb_jtag (UBAUD skipped)"
+            if args.transport == TRANSPORT_USB_JTAG
+            else f"115200->{args.baud}->115200 (revert_s={args.revert_s})"
+        )
         print(
             f"[dry-run] S3 USDR_CAP capture plan: freq={args.freq} MHz samples={args.samples} "
             f"rate={args.rate} MS/s gain={args.gain} bursts={args.bursts} "
-            f"(chunks={chunks} x <= {args.chunk_bursts}) "
-            f"baud=115200->{args.baud}->115200 (revert_s={args.revert_s}) "
-            f"deadline_s={eff_deadline:.1f} npz={args.npz}"
+            f"(chunks={chunks} x <= {args.chunk_bursts}) transport={args.transport} "
+            f"baud={baud_plan} deadline_s={eff_deadline:.1f} npz={args.npz}"
         )
         print(f"[dry-run] pyserial available: {ok} ({info})")
         return 0
@@ -2108,7 +2360,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.mock:
-        mock_ser = MockS3IqSerial(tone_mhz=args.mock_tone_mhz)
+        mock_console = TRANSPORT_USB_JTAG if args.transport == TRANSPORT_USB_JTAG else TRANSPORT_UART0
+        mock_ser = MockS3IqSerial(tone_mhz=args.mock_tone_mhz, console=mock_console)
         res = run_capture_session(
             ser=mock_ser,
             freq_mhz=args.freq,
@@ -2119,10 +2372,11 @@ def main(argv: list[str] | None = None) -> int:
             chunk_bursts=args.chunk_bursts,
             capture_baud=args.baud,
             revert_s=args.revert_s,
+            transport=args.transport,
             tx=args.tx,
             out_prefix=args.out_prefix,
             write_npz=args.npz,
-            deadline_s=eff_deadline,
+            deadline_s=args.deadline_s,
             best_effort=args.allow_partial,
             log_bursts=args.log_bursts,
         )
@@ -2149,10 +2403,11 @@ def main(argv: list[str] | None = None) -> int:
         chunk_bursts=args.chunk_bursts,
         capture_baud=args.baud,
         revert_s=args.revert_s,
+        transport=args.transport,
         tx=args.tx,
         out_prefix=args.out_prefix,
         write_npz=args.npz,
-        deadline_s=eff_deadline,
+        deadline_s=args.deadline_s,
         best_effort=args.allow_partial,
         log_bursts=args.log_bursts,
     )

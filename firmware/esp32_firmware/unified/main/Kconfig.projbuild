@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+menu "FlipperGotchi IQ Transport"
+    config FG_IQ_USB_SERIAL_JTAG_ENABLE
+        bool "Enable ESP32-S3 native USB-Serial/JTAG dual console and IQ transport"
+        depends on SOC_USB_SERIAL_JTAG_SUPPORTED
+        default y
+        help
+            Installs driver/usb_serial_jtag alongside primary UART0 while keeping
+            CONFIG_ESP_CONSOLE_SECONDARY_NONE=y so ESP_LOG output never interleaves
+            with raw binary IQ8 frames. Enables simultaneous non-blocking command
+            polling on UART0 and USB-Serial/JTAG plus high-speed USDR_CAP streaming.
+endmenu

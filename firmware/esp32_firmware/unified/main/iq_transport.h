@@ -39,6 +39,7 @@ typedef struct {
 } iq_transport_ops_t;
 
 void iq_transport_init_uart0(int uart_num);
+esp_err_t iq_transport_init_usb_jtag(uint32_t rx_buf_bytes, uint32_t tx_buf_bytes);
 esp_err_t iq_transport_register(const iq_transport_ops_t *ops);
 esp_err_t iq_transport_select(iq_transport_id_t id);
 iq_transport_id_t iq_transport_active(void);

@@ -692,6 +692,215 @@ class TestS3FirmwareStaticContracts(unittest.TestCase):
         self.assertIn("if (written <= 0)", iq_c)
         self.assertIn("abort_cb(abort_ctx)", iq_c)
 
+    def test_usb_jtag_dual_console_and_iq_transport_static_contracts(self) -> None:
+        unified = ROOT / "firmware" / "esp32_firmware" / "unified"
+        app_c = (unified / "main" / "app_main.c").read_text(encoding="utf-8")
+        iq_h = (unified / "main" / "iq_transport.h").read_text(encoding="utf-8")
+        iq_c = (unified / "main" / "iq_transport.c").read_text(encoding="utf-8")
+        sdk_def = (unified / "sdkconfig.defaults").read_text(encoding="utf-8")
+        kcfg = (unified / "main" / "Kconfig.projbuild").read_text(encoding="utf-8")
+        cmake = (unified / "main" / "CMakeLists.txt").read_text(encoding="utf-8")
+
+        # 1. UART0 stays primary & boot-clean; ESP_LOG secondary USB-JTAG console stays OFF.
+        self.assertIn("CONFIG_ESP_CONSOLE_SECONDARY_NONE=y", sdk_def)
+        self.assertNotIn("CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y", sdk_def)
+        self.assertIn("CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE=y", sdk_def)
+        self.assertIn("config FG_IQ_USB_SERIAL_JTAG_ENABLE", kcfg)
+        self.assertIn("esp_driver_usb_serial_jtag", cmake)
+
+        # 2. Compact static/ring buffers (512 RX / 2048 TX) and zero malloc in iq_transport.c.
+        self.assertIn("#define USB_JTAG_RX_BUF_BYTES  512U", app_c)
+        self.assertIn("#define USB_JTAG_TX_BUF_BYTES  2048U", app_c)
+        self.assertIn("iq_transport_init_usb_jtag(", iq_h)
+        self.assertIn("iq_transport_init_usb_jtag(", app_c)
+        self.assertNotIn("malloc(", iq_c)
+        self.assertNotIn("calloc(", iq_c)
+
+        # 3. Dual console routing, independent buffers, and unplugged/disconnect safety.
+        self.assertIn("static iq_transport_id_t g_active_console_id", app_c)
+        self.assertIn("s_uart_poll", app_c)
+        self.assertIn("s_usb_poll", app_c)
+        self.assertIn("uart_line", app_c)
+        self.assertIn("usb_line", app_c)
+        self.assertIn("usb_serial_jtag_is_connected()", app_c)
+        self.assertIn("usb_serial_jtag_read_bytes(&ch, 1, 0)", app_c)
+        self.assertIn("note=usb_jtag_noop", app_c)
+        self.assertIn("console=%s", app_c)
+        self.assertIn("iq_transport_id_t transport = g_active_console_id;", app_c)
+
+        # 4. iq_transport.c bounded slices (<=512 B), disconnect checks, TWDT feed, and <=150 ms flush.
+        self.assertIn("#define USB_JTAG_WRITE_SLICE_BYTES 512U", iq_c)
+        self.assertIn("#define USB_JTAG_WRITE_TIMEOUT_MS  80U", iq_c)
+        self.assertIn("#define USB_JTAG_FLUSH_MAX_MS      150U", iq_c)
+        self.assertIn("usb_serial_jtag_is_connected()", iq_c)
+        self.assertIn("usb_serial_jtag_is_driver_installed()", iq_c)
+        self.assertIn("usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(eff_ms))", iq_c)
+        self.assertIn("if (!iq_transport_is_available(id))", iq_c)
+        self.assertIn("fg_wdt_feed()", iq_c)
+
+
+class TestS3NativeUsbJtagHostTooling(unittest.TestCase):
+    """Unit tests for ESP32-S3 Native USB-Serial/JTAG (303A:1001) host support."""
+
+    def test_open_s3_serial_sets_dtr_and_rts_false_before_open(self) -> None:
+        events: list[tuple[str, Any]] = []
+
+        class _FakeSerial:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                # Must never pass port into constructor (avoids implicit open with DTR=True/RTS=True).
+                if args or kwargs:
+                    raise AssertionError(f"Serial() must be created closed without args: {args} {kwargs}")
+                self.is_open = False
+                self._attrs: dict[str, Any] = {}
+                events.append(("init", None))
+
+            def __setattr__(self, name: str, value: Any) -> None:
+                if name in ("port", "baudrate", "timeout", "rtscts", "dsrdtr", "dtr", "rts"):
+                    events.append((f"set:{name}", value))
+                super().__setattr__(name, value)
+
+            def open(self) -> None:
+                events.append(("open", getattr(self, "port", None)))
+                self.is_open = True
+
+            def set_buffer_size(self, rx_size: int = 4096, tx_size: int | None = None) -> None:
+                events.append(("set_buffer_size", (rx_size, tx_size)))
+
+            def close(self) -> None:
+                self.is_open = False
+
+        class _FakeSerialModule:
+            Serial = _FakeSerial
+
+        class _FakePortInfo:
+            def __init__(self, device: str, vid: int, pid: int, hwid: str) -> None:
+                self.device = device
+                self.vid = vid
+                self.pid = pid
+                self.hwid = hwid
+
+        class _FakeListPorts:
+            @staticmethod
+            def comports() -> list[_FakePortInfo]:
+                return [
+                    _FakePortInfo("COM9", 0x1A86, 0x55D3, "USB VID:PID=1A86:55D3"),
+                    _FakePortInfo("COM12", 0x303A, 0x1001, "USB VID:PID=303A:1001 SER=AA:BB"),
+                ]
+
+        # 1. Verify open_s3_serial sets rtscts/dsrdtr/dtr/rts=False BEFORE open().
+        ser = cap.open_s3_serial("COM12", 115200, timeout_s=0.5, serial_module=_FakeSerialModule)
+        self.assertTrue(ser.is_open)
+        open_idx = next(i for i, ev in enumerate(events) if ev[0] == "open")
+        before_open = dict(ev for ev in events[:open_idx] if ev[0].startswith("set:"))
+        self.assertEqual(before_open["set:port"], "COM12")
+        self.assertEqual(before_open["set:baudrate"], 115200)
+        self.assertIs(before_open["set:rtscts"], False)
+        self.assertIs(before_open["set:dsrdtr"], False)
+        self.assertIs(before_open["set:dtr"], False)
+        self.assertIs(before_open["set:rts"], False)
+        self.assertIn(("set_buffer_size", (65536, 8192)), events[open_idx + 1 :])
+
+        # 2. Verify VID:PID 303A:1001 auto-detection via list_ports (COM12 -> usb_jtag, COM9 -> None).
+        self.assertEqual(
+            cap.detect_port_transport_vid_pid("COM12", list_ports_module=_FakeListPorts),
+            cap.TRANSPORT_USB_JTAG,
+        )
+        self.assertEqual(
+            cap.detect_port_transport_vid_pid("com12", list_ports_module=_FakeListPorts),
+            cap.TRANSPORT_USB_JTAG,
+        )
+        self.assertIsNone(cap.detect_port_transport_vid_pid("COM9", list_ports_module=_FakeListPorts))
+
+        # 3. S3IqCaptureClient with port=COM12 auto-detects usb_jtag and uses safe open.
+        events.clear()
+        client = cap.S3IqCaptureClient(
+            port="COM12",
+            capture_baud=1_000_000,
+            transport="auto",
+            serial_module=_FakeSerialModule,
+            list_ports_module=_FakeListPorts,
+        )
+        try:
+            self.assertEqual(client.resolved_transport, cap.TRANSPORT_USB_JTAG)
+            self.assertEqual(client.detect_transport(), cap.TRANSPORT_USB_JTAG)
+            # switch_to_capture_baud & revert_baud are complete no-ops on usb_jtag.
+            self.assertIsNone(client.switch_to_capture_baud())
+            self.assertFalse(client.switched_baud)
+            self.assertTrue(client.revert_baud())
+        finally:
+            client.close()
+
+    def test_usb_jtag_auto_detect_skips_ubaud_and_scales_timeout(self) -> None:
+        # 1. Timeout scaling for usb_jtag vs UART0 1 Mbaud / 115200 baud.
+        t_usb_1 = cap.estimate_capture_timeout_s(1, 16380, 115200, transport="usb_jtag")
+        t_usb_100 = cap.estimate_capture_timeout_s(100, 16380, 115200, transport="usb_jtag")
+        t_uart_1m = cap.estimate_capture_timeout_s(100, 16380, 1_000_000, transport="uart0")
+        t_uart_115 = cap.estimate_capture_timeout_s(100, 16380, 115200, transport="uart0")
+        self.assertEqual(t_usb_1, 30.0)
+        exp_usb_100 = max(30.0, ((100 * 16380 * 2) / cap.USB_JTAG_ESTIMATED_BYTES_PER_S) * 1.8 + 15.0 + 100 * 0.10)
+        self.assertAlmostEqual(t_usb_100, exp_usb_100, places=6)
+        self.assertLess(t_usb_100, t_uart_1m)
+        self.assertLess(t_uart_1m, t_uart_115)
+
+        # 2. Auto-detect via UINFO (console=usb_jtag) skips UBAUD even when capture_baud=1000000.
+        mock_usb = cap.MockS3IqSerial(console="usb_jtag", tone_mhz=1.5)
+        res = cap.run_capture_session(
+            ser=mock_usb,
+            freq_mhz=2140,
+            samples=4096,
+            rate_msps=16,
+            bursts=4,
+            capture_baud=1_000_000,
+            transport="auto",
+        )
+        self.assertEqual(res["transport"], "usb_jtag")
+        self.assertEqual(res["bursts_captured"], 4)
+        self.assertTrue(res["all_crc_ok"])
+        self.assertEqual(res["bursts"][0]["transport"], "usb_jtag")
+        self.assertEqual(res["final_device_state"]["transport"], "usb_jtag")
+        self.assertEqual(res["final_device_state"]["rf_owner"], "IDLE")
+        # UBAUD must NEVER be sent on usb_jtag, and host/device baud stays untouched at 115200!
+        self.assertFalse(any(cmd.startswith("UBAUD") for cmd in mock_usb.commands_received))
+        self.assertEqual(mock_usb.baud_history, [115200])
+        self.assertEqual(mock_usb.device_baud, 115200)
+        self.assertAlmostEqual(
+            res["deadline_s"],
+            round(cap.estimate_capture_timeout_s(4, 4096, 1_000_000, transport="usb_jtag"), 3),
+            places=3,
+        )
+
+        # 3. Direct UBAUD call on usb_jtag reports cleanly without mutating UART0 baud state.
+        mock_usb2 = cap.MockS3IqSerial(console="usb_jtag")
+        mock_usb2.write(b"UBAUD 1000000 30\n")
+        ub_line = mock_usb2.read(4096).decode("ascii").strip()
+        parsed_ub = cap.parse_ubaud_reply(ub_line)
+        self.assertTrue(parsed_ub["ok"])
+        self.assertEqual(parsed_ub["baud"], 115200)
+        self.assertEqual(parsed_ub["console"], "usb_jtag")
+        self.assertEqual(parsed_ub["note"], "usb_jtag_noop")
+        self.assertEqual(mock_usb2.device_baud, 115200)
+
+        # 4. Device reply parser resolves console/transport/iq_tx priority cleanly.
+        self.assertEqual(
+            cap.transport_from_device_reply(
+                cap.parse_uinfo_reply("UINFO fw=unified-rc1-2 baud=115200 iq_tx=usb_jtag console=usb_jtag usb_jtag=1")
+            ),
+            "usb_jtag",
+        )
+        self.assertEqual(
+            cap.transport_from_device_reply(
+                cap.parse_ustatus_reply("USTATUS owner=IDLE guard_ok=1 console=usb_jtag iq_tx=usb_jtag usb_jtag=1")
+            ),
+            "usb_jtag",
+        )
+
+        # 5. CLI --transport usb_jtag works in --dry-run and --mock modes.
+        self.assertEqual(cap.main(["--dry-run", "--transport", "usb_jtag", "--bursts", "100"]), 0)
+        self.assertEqual(
+            cap.main(["--mock", "--transport", "usb_jtag", "--samples", "512", "--bursts", "2", "--baud", "1000000"]),
+            0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
