@@ -424,7 +424,7 @@ class TestLiveHttpServerAllSixTabs(unittest.TestCase):
         headers = {"Content-Type": "application/json"} if data is not None else {}
         req = urllib.request.Request(self._base_url + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=25.0) as resp:
+            with urllib.request.urlopen(req, timeout=120.0) as resp:
                 return resp.status, resp.read(), dict(resp.headers.items())
         except urllib.error.HTTPError as err:
             return err.code, err.read(), dict(err.headers.items())

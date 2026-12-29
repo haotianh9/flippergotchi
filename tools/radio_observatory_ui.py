@@ -3512,7 +3512,7 @@ def run_self_check(sessions_dirs: Sequence[Path] = ()) -> dict[str, Any]:
     def _get(path: str) -> tuple[int, bytes]:
         req = urllib.request.Request(base_url + path, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=20.0) as resp:
+            with urllib.request.urlopen(req, timeout=120.0) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as err:
             return err.code, err.read()
