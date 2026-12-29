@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: LicenseRef-MITNC-1.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlipperGotchi Local Radio Observatory</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">FG</div>
+      <div>
+        <h1>FlipperGotchi Radio Observatory</h1>
+        <p class="subtitle">Offline Localhost SDR, Cellular, Satellite &amp; Walk Survey Replay</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <label class="field-inline" for="global-session-select">
+        <span>Active Session</span>
+        <select id="global-session-select" aria-label="Active Session"></select>
+      </label>
+      <button id="btn-refresh-all" class="btn btn-secondary" type="button">Refresh</button>
+    </div>
+    <div class="badge-strip" id="health-badges">
+      <span class="badge badge-ok" id="badge-localhost">LOCALHOST</span>
+      <span class="badge badge-info" id="badge-offline">100% OFFLINE</span>
+      <span class="badge badge-muted" id="badge-dsp">DSP: sdr_signal_analysis</span>
+    </div>
+  </header>
+
+  <nav class="tabbar" role="tablist" aria-label="Observatory Views">
+    <button class="tab-btn active" role="tab" aria-selected="true" data-tab="spectrum" id="tab-btn-spectrum">Spectrum</button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="waterfall" id="tab-btn-waterfall">Waterfall</button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="iq" id="tab-btn-iq">IQ Explorer</button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="cellular" id="tab-btn-cellular">Cellular</button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="sky" id="tab-btn-sky">Sky</button>
+    <button class="tab-btn" role="tab" aria-selected="false" data-tab="sessions" id="tab-btn-sessions">Sessions</button>
+  </nav>
+
+  <main class="workspace">
+    <div id="global-status" class="status-banner hidden" role="status"></div>
+
+    <!-- ==================== TAB 1: SPECTRUM ==================== -->
+    <section id="tab-spectrum" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-spectrum">
+      <div class="panel-header">
+        <div>
+          <h2>Calibrated Relative Spectrum &amp; CA-CFAR Detector</h2>
+          <p class="muted" id="spec-cal-note">Relative uncalibrated PSD (sdr_calibrated=0).</p>
+        </div>
+        <div class="control-row">
+          <label class="field">
+            <span>Burst</span>
+            <select id="spec-burst"><option value="all">All (gap-aware avg)</option></select>
+          </label>
+          <label class="field">
+            <span>FFT Size</span>
+            <select id="spec-fft">
+              <option value="256">256</option>
+              <option value="512" selected>512</option>
+              <option value="1024">1024</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Window</span>
+            <select id="spec-window">
+              <option value="hann" selected>Hann</option>
+              <option value="hamming">Hamming</option>
+              <option value="blackman">Blackman</option>
+              <option value="rect">Rect</option>
+            </select>
+          </label>
+          <label class="field-check">
+            <input type="checkbox" id="spec-remove-dc" checked>
+            <span>Remove DC</span>
+          </label>
+          <button id="btn-spec-update" class="btn btn-primary" type="button">Update</button>
+        </div>
+      </div>
+
+      <div id="spec-non-iq-notice" class="notice-card hidden"></div>
+
+      <div id="spec-iq-content">
+        <div class="kpi-grid" id="spec-kpis"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Power Spectral Density (PSD), Noise Floor &amp; CFAR Threshold</h3>
+            <span class="readout" id="spec-cursor-readout">Hover plot for frequency / power readout</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-spectrum" height="320"></canvas>
+          </div>
+          <div class="legend-row">
+            <span><i class="swatch sw-psd"></i>PSD (dB)</span>
+            <span><i class="swatch sw-noise"></i>Median Noise Floor</span>
+            <span><i class="swatch sw-cfar"></i>CA-CFAR Threshold</span>
+            <span><i class="swatch sw-det"></i>CFAR Candidate</span>
+            <span><i class="swatch sw-spur"></i>Narrowband Spur</span>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="card">
+            <h3>CA-CFAR Signal Candidates</h3>
+            <div class="table-wrap">
+              <table id="table-cfar">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Freq (MHz)</th>
+                    <th>Offset (kHz)</th>
+                    <th>Peak (dB)</th>
+                    <th>Thresh (dB)</th>
+                    <th>SNR (dB)</th>
+                    <th>BW (kHz)</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Narrowband Spur Indicator Table</h3>
+            <div class="table-wrap">
+              <table id="table-spurs">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Freq (MHz)</th>
+                    <th>Offset (kHz)</th>
+                    <th>Power (dB)</th>
+                    <th>Local Floor (dB)</th>
+                    <th>Prominence (dB)</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: WATERFALL ==================== -->
+    <section id="tab-waterfall" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-waterfall">
+      <div class="panel-header">
+        <div>
+          <h2>Gap-Aware Time-Frequency Waterfall</h2>
+          <p class="muted">Explicitly separates continuous capture windows from inter-burst gaps (ts_us / gap_us).</p>
+        </div>
+        <div class="control-row">
+          <label class="field">
+            <span>FFT Size</span>
+            <select id="wf-fft">
+              <option value="128">128</option>
+              <option value="256" selected>256</option>
+              <option value="512">512</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Colormap</span>
+            <select id="wf-cmap">
+              <option value="viridis" selected>Viridis</option>
+              <option value="plasma">Plasma</option>
+              <option value="inferno">Inferno</option>
+              <option value="gray">Grayscale</option>
+            </select>
+          </label>
+          <label class="field-check">
+            <input type="checkbox" id="wf-remove-dc" checked>
+            <span>Remove DC</span>
+          </label>
+          <button id="btn-wf-update" class="btn btn-primary" type="button">Update</button>
+        </div>
+      </div>
+
+      <div id="wf-non-iq-notice" class="notice-card hidden"></div>
+
+      <div id="wf-iq-content">
+        <div class="continuity-banner" id="wf-continuity-banner"></div>
+        <div class="kpi-grid" id="wf-kpis"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Time-Frequency Spectrogram (Hatched Bands = Inter-Burst Discontinuities)</h3>
+            <span class="readout" id="wf-range-readout"></span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-waterfall" height="380"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Per-Burst Capture Windows &amp; Gap Schedule</h3>
+          <div class="table-wrap">
+            <table id="table-wf-bursts">
+              <thead>
+                <tr>
+                  <th>Burst</th>
+                  <th>Seq</th>
+                  <th>ts_us</th>
+                  <th>Capture (us)</th>
+                  <th>Gap Before (us)</th>
+                  <th>Samples</th>
+                  <th>STFT Frames</th>
+                  <th>CRC32</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: IQ EXPLORER ==================== -->
+    <section id="tab-iq" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-iq">
+      <div class="panel-header">
+        <div>
+          <h2>IQ Explorer &amp; Front-End Impairments</h2>
+          <p class="muted">Time-domain I/Q trace, constellation scatter, amplitude/phase distributions, DC offset, clipping &amp; I/Q imbalance.</p>
+        </div>
+        <div class="control-row">
+          <label class="field">
+            <span>Burst</span>
+            <select id="iq-burst"><option value="0">Burst 0</option></select>
+          </label>
+          <button id="btn-iq-update" class="btn btn-primary" type="button">Load Burst</button>
+        </div>
+      </div>
+
+      <div id="iq-non-iq-notice" class="notice-card hidden"></div>
+
+      <div id="iq-content">
+        <div class="kpi-grid" id="iq-kpis"></div>
+
+        <div class="split-grid">
+          <div class="card">
+            <h3>Time-Domain I/Q Trace</h3>
+            <div class="canvas-wrap"><canvas id="canvas-iq-time" height="240"></canvas></div>
+            <div class="legend-row">
+              <span><i class="swatch sw-i"></i>In-Phase (I)</span>
+              <span><i class="swatch sw-q"></i>Quadrature (Q)</span>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Constellation Scatter (I vs Q)</h3>
+            <div class="canvas-wrap"><canvas id="canvas-iq-const" height="240"></canvas></div>
+          </div>
+          <div class="card">
+            <h3>Amplitude Distribution |z|</h3>
+            <div class="canvas-wrap"><canvas id="canvas-iq-amp" height="220"></canvas></div>
+          </div>
+          <div class="card">
+            <h3>Phase Distribution (deg)</h3>
+            <div class="canvas-wrap"><canvas id="canvas-iq-phase" height="220"></canvas></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: CELLULAR ==================== -->
+    <section id="tab-cellular" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-cellular">
+      <div class="panel-header">
+        <div>
+          <h2>Cellular Broadcast Decoder (LTE &amp; 5G NR)</h2>
+          <p class="muted">Per-burst isolated PSS/SSS/PBCH MIB decoding via analysis/sdr_signal_analysis.py (honest no_indoor_decode reporting).</p>
+        </div>
+        <div class="control-row">
+          <label class="field">
+            <span>Standard</span>
+            <select id="cell-standard">
+              <option value="both" selected>LTE + 5G NR</option>
+              <option value="lte">LTE only</option>
+              <option value="nr">5G NR only</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Max CFO</span>
+            <select id="cell-cfo">
+              <option value="60000" selected>+/- 60 kHz</option>
+              <option value="30000">+/- 30 kHz</option>
+              <option value="15000">+/- 15 kHz</option>
+              <option value="0">0 Hz (narrow)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Decimator</span>
+            <select id="cell-decimator">
+              <option value="fir" selected>Kaiser Polyphase FIR</option>
+              <option value="boxcar">Legacy Boxcar</option>
+            </select>
+          </label>
+          <label class="field-check">
+            <input type="checkbox" id="cell-remove-dc" checked>
+            <span>Remove DC</span>
+          </label>
+          <button id="btn-cell-decode" class="btn btn-accent" type="button">Run On-Demand Decode</button>
+        </div>
+      </div>
+
+      <div id="cell-non-iq-notice" class="notice-card hidden"></div>
+
+      <div id="cell-content">
+        <div class="continuity-banner" id="cell-verdict-banner"></div>
+        <div class="kpi-grid" id="cell-kpis"></div>
+
+        <div class="card">
+          <h3>Per-Burst Broadcast Decode Table</h3>
+          <div class="table-wrap">
+            <table id="table-cellular">
+              <thead>
+                <tr>
+                  <th>Burst</th>
+                  <th>ts_us</th>
+                  <th>gap_us</th>
+                  <th>Freq (MHz)</th>
+                  <th>Std</th>
+                  <th>PCI</th>
+                  <th>SFN</th>
+                  <th>BW / SCS</th>
+                  <th>CFO (Hz)</th>
+                  <th>XTAL ppm</th>
+                  <th>SNR (dB)</th>
+                  <th>PSS</th>
+                  <th>SSS</th>
+                  <th>MIB</th>
+                  <th>Verdict</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p class="muted small-note" id="cell-honesty-note"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: SKY ==================== -->
+    <section id="tab-sky" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-sky">
+      <div class="panel-header">
+        <div>
+          <h2>Satellite Orbital Pass &amp; Doppler Predictor</h2>
+          <p class="muted">Clean-room Keplerian + J2 propagator (analysis/sky_ephemeris.py) &middot; Default observer: Marseille.</p>
+        </div>
+        <div class="control-row">
+          <label class="field">
+            <span>Obs Lat (N)</span>
+            <input id="sky-lat" type="number" step="0.0001" min="-90" max="90" value="43.2965">
+          </label>
+          <label class="field">
+            <span>Obs Lon (E)</span>
+            <input id="sky-lon" type="number" step="0.0001" min="-180" max="180" value="5.3698">
+          </label>
+          <label class="field">
+            <span>Alt (m)</span>
+            <input id="sky-alt" type="number" step="1" min="-500" max="10000" value="12">
+          </label>
+          <label class="field">
+            <span>Hours</span>
+            <select id="sky-hours">
+              <option value="6">6 h</option>
+              <option value="12" selected>12 h</option>
+              <option value="24">24 h</option>
+              <option value="48">48 h</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Min El (deg)</span>
+            <input id="sky-min-el" type="number" step="1" min="0" max="85" value="5">
+          </label>
+          <label class="field">
+            <span>Freq Override (MHz)</span>
+            <input id="sky-freq" type="number" step="0.001" min="1" max="100000" placeholder="Nominal">
+          </label>
+          <button id="btn-sky-predict" class="btn btn-primary" type="button">Predict Passes</button>
+        </div>
+      </div>
+
+      <details class="card custom-tle-box">
+        <summary>Optional Custom TLE Input (2-line or 3-line NORAD TLE)</summary>
+        <div class="custom-tle-inner">
+          <textarea id="sky-custom-tle" rows="4" placeholder="Paste custom 2-line or 3-line TLE here (leave empty to use built-in offline NOAA/Amateur/LEO catalog)"></textarea>
+          <div class="control-row">
+            <button id="btn-sky-custom-tle" class="btn btn-secondary" type="button">Predict Custom TLE</button>
+            <button id="btn-sky-clear-tle" class="btn btn-secondary" type="button">Use Built-in Catalog</button>
+          </div>
+        </div>
+      </details>
+
+      <div class="kpi-grid" id="sky-kpis"></div>
+
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>Polar Azimuth / Elevation Skyplot</h3>
+            <span class="readout" id="sky-selected-label">Select a pass below</span>
+          </div>
+          <div class="svg-wrap" id="sky-polar-wrap">
+            <svg id="svg-skyplot" viewBox="0 0 360 360" role="img" aria-label="Polar Azimuth Elevation Skyplot"></svg>
+          </div>
+          <div class="legend-row">
+            <span><i class="swatch sw-aos"></i>AOS (Rise)</span>
+            <span><i class="swatch sw-tca"></i>TCA (Max El)</span>
+            <span><i class="swatch sw-los"></i>LOS (Set)</span>
+            <span><i class="swatch sw-psd"></i>Pass Arc</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Doppler Shift Curve &Delta;f(t) = -(v_los / c) f_0</h3>
+            <span class="readout" id="sky-doppler-readout">Approaching (+Hz) / Receding (-Hz)</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-doppler" height="320"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Predicted Visible Passes (Click a row to plot trajectory &amp; Doppler)</h3>
+        <div class="table-wrap">
+          <table id="table-sky-passes">
+            <thead>
+              <tr>
+                <th>Satellite</th>
+                <th>Band / Freq (MHz)</th>
+                <th>AOS (UTC / Az)</th>
+                <th>TCA (UTC / Az)</th>
+                <th>LOS (UTC / Az)</th>
+                <th>Dur (s)</th>
+                <th>Max El (deg)</th>
+                <th>Doppler Span (kHz)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 6: SESSIONS ==================== -->
+    <section id="tab-sessions" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-sessions">
+      <div class="panel-header">
+        <div>
+          <h2>Session Catalog &amp; Walk Survey Replay</h2>
+          <p class="muted">Switch between built-in synthetic demos, disk .iq8 + .json captures, Walk Survey bundles, and examples/rc1_sample_session.</p>
+        </div>
+        <div class="control-row">
+          <div class="filter-group" id="session-filters">
+            <button class="btn btn-secondary active" data-filter="all" type="button">All</button>
+            <button class="btn btn-secondary" data-filter="demo_iq" type="button">Demo IQ</button>
+            <button class="btn btn-secondary" data-filter="iq_capture" type="button">IQ8 Captures</button>
+            <button class="btn btn-secondary" data-filter="walk" type="button">Walk / Telemetry</button>
+          </div>
+          <button id="btn-sessions-rescan" class="btn btn-primary" type="button">Rescan Disk</button>
+        </div>
+      </div>
+
+      <div class="sessions-layout">
+        <div class="card">
+          <h3>Available Sessions</h3>
+          <div id="sessions-list" class="session-list"></div>
+        </div>
+
+        <div class="card" id="session-inspector">
+          <div class="card-head">
+            <h3 id="insp-title">Session Overview</h3>
+            <div class="control-row" id="insp-jump-btns"></div>
+          </div>
+          <p class="muted" id="insp-desc"></p>
+          <div class="kpi-grid" id="insp-kpis"></div>
+
+          <div id="insp-walk-section" class="hidden">
+            <div class="split-grid">
+              <div>
+                <h4>MARK Timeline</h4>
+                <div class="table-wrap">
+                  <table id="table-walk-marks">
+                    <thead>
+                      <tr>
+                        <th>Tick</th>
+                        <th>Elapsed (ms)</th>
+                        <th>Segment</th>
+                        <th>Source</th>
+                        <th>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <h4>Wi-Fi Channels &amp; CSI Summary</h4>
+                <div class="table-wrap">
+                  <table id="table-walk-channels">
+                    <thead>
+                      <tr>
+                        <th>Ch</th>
+                        <th>Score</th>
+                        <th>Unique APs</th>
+                        <th>Beacons</th>
+                        <th>RSSI Mean</th>
+                        <th>Dwell (s)</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div class="walk-curve-box" id="walk-curve-box">
+              <h4>Cumulative Unique BSSID Discovery Curve</h4>
+              <div class="canvas-wrap"><canvas id="canvas-walk-discovery" height="190"></canvas></div>
+            </div>
+          </div>
+
+          <div id="insp-iq-section" class="hidden">
+            <h4>Burst Provenance &amp; Integrity</h4>
+            <div class="table-wrap">
+              <table id="table-insp-bursts">
+                <thead>
+                  <tr>
+                    <th>Burst</th>
+                    <th>ts_us</th>
+                    <th>Capture (us)</th>
+                    <th>Gap (us)</th>
+                    <th>Samples</th>
+                    <th>CRC32</th>
+                    <th>PLL</th>
+                    <th>Clipped</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
