@@ -21,12 +21,22 @@
         <span>Active Session</span>
         <select id="global-session-select" aria-label="Active Session"></select>
       </label>
+      <label class="field-inline" for="auto-refresh-select">
+        <span>Auto-Refresh</span>
+        <select id="auto-refresh-select" aria-label="Auto-Refresh Interval">
+          <option value="0" selected>Off</option>
+          <option value="2000">2s</option>
+          <option value="5000">5s</option>
+          <option value="15000">15s</option>
+        </select>
+      </label>
       <button id="btn-refresh-all" class="btn btn-secondary" type="button">Refresh</button>
     </div>
     <div class="badge-strip" id="health-badges">
       <span class="badge badge-ok" id="badge-localhost">LOCALHOST</span>
       <span class="badge badge-info" id="badge-offline">100% OFFLINE</span>
-      <span class="badge badge-muted" id="badge-dsp">DSP: sdr_signal_analysis</span>
+      <span class="badge badge-muted" id="badge-live">LIVE: IDLE</span>
+      <span class="badge badge-muted" id="badge-dsp">DSP: sdr + WP3 cellular</span>
     </div>
   </header>
 
@@ -40,6 +50,16 @@
   </nav>
 
   <main class="workspace">
+    <div id="live-acquisition-banner" class="live-banner hidden" role="status">
+      <div class="live-banner-main">
+        <span class="live-dot" id="live-banner-dot" aria-hidden="true"></span>
+        <strong id="live-banner-title">Live Observatory Acquisition</strong>
+        <span id="live-banner-detail" class="readout"></span>
+      </div>
+      <div class="live-banner-actions">
+        <button id="btn-live-open" class="btn btn-secondary hidden" type="button">Inspect Live Run</button>
+      </div>
+    </div>
     <div id="global-status" class="status-banner hidden" role="status"></div>
 
     <!-- ==================== TAB 1: SPECTRUM ==================== -->
@@ -265,8 +285,8 @@
     <section id="tab-cellular" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-cellular">
       <div class="panel-header">
         <div>
-          <h2>Cellular Broadcast Decoder (LTE &amp; 5G NR)</h2>
-          <p class="muted">Per-burst isolated PSS/SSS/PBCH MIB decoding via analysis/sdr_signal_analysis.py (honest no_indoor_decode reporting).</p>
+          <h2>WP3 Hardened Cellular Broadcast Decoder (LTE &amp; 5G NR)</h2>
+          <p class="muted">Per-burst isolated DC removal, FFT spur notching, 1/2/4-TX CRS/SFBC LTE PBCH, DMRS-MRC NR PBCH &amp; multi-burst consensus via analysis/cellular_decoder_stress.py.</p>
         </div>
         <div class="control-row">
           <label class="field">
@@ -293,9 +313,20 @@
               <option value="boxcar">Legacy Boxcar</option>
             </select>
           </label>
+          <label class="field">
+            <span>Target Motion</span>
+            <select id="cell-target-motion">
+              <option value="static_terrestrial" selected>Static Terrestrial</option>
+              <option value="moving_or_leo">Moving / LEO Doppler</option>
+            </select>
+          </label>
           <label class="field-check">
             <input type="checkbox" id="cell-remove-dc" checked>
             <span>Remove DC</span>
+          </label>
+          <label class="field-check">
+            <input type="checkbox" id="cell-notch-spurs" checked>
+            <span>Notch Spurs</span>
           </label>
           <button id="btn-cell-decode" class="btn btn-accent" type="button">Run On-Demand Decode</button>
         </div>
@@ -305,10 +336,11 @@
 
       <div id="cell-content">
         <div class="continuity-banner" id="cell-verdict-banner"></div>
+        <div class="cfo-note-banner" id="cell-cfo-attribution-note"></div>
         <div class="kpi-grid" id="cell-kpis"></div>
 
         <div class="card">
-          <h3>Per-Burst Broadcast Decode Table</h3>
+          <h3>Per-Burst Hardened Broadcast Decode &amp; Physical CFO Decomposition</h3>
           <div class="table-wrap">
             <table id="table-cellular">
               <thead>
@@ -321,8 +353,11 @@
                   <th>PCI</th>
                   <th>SFN</th>
                   <th>BW / SCS</th>
-                  <th>CFO (Hz)</th>
-                  <th>XTAL ppm</th>
+                  <th>TX Ports</th>
+                  <th>Notches (Supp)</th>
+                  <th>Apparent CFO (Hz)</th>
+                  <th>Apparent ppm</th>
+                  <th>CFO Attribution</th>
                   <th>SNR (dB)</th>
                   <th>PSS</th>
                   <th>SSS</th>
@@ -370,6 +405,14 @@
           <label class="field">
             <span>Min El (deg)</span>
             <input id="sky-min-el" type="number" step="1" min="0" max="85" value="5">
+          </label>
+          <label class="field">
+            <span>Propagator</span>
+            <select id="sky-propagator">
+              <option value="sgp4" selected>Clean-Room SGP4 (WGS-72)</option>
+              <option value="kepler_j2">Kepler + J2 Baseline</option>
+              <option value="sgp4_wgs84">Clean-Room SGP4 (WGS-84)</option>
+            </select>
           </label>
           <label class="field">
             <span>Freq Override (MHz)</span>
@@ -445,14 +488,33 @@
     <section id="tab-sessions" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-sessions">
       <div class="panel-header">
         <div>
-          <h2>Session Catalog &amp; Walk Survey Replay</h2>
-          <p class="muted">Switch between built-in synthetic demos, disk .iq8 + .json captures, Walk Survey bundles, and examples/rc1_sample_session.</p>
+          <h2>Session Catalog, History Search &amp; Walk Survey Replay</h2>
+          <p class="muted">Dynamic disk rescan across built-in demos, .iq8 + .json captures, live observatory runs, Walk Surveys, and examples/rc1_sample_session.</p>
         </div>
         <div class="control-row">
+          <label class="field">
+            <span>Search History</span>
+            <input id="session-search-input" type="search" placeholder="Search id, PCI, band, tag...">
+          </label>
+          <label class="field">
+            <span>Band Filter</span>
+            <select id="session-band-filter">
+              <option value="all" selected>All Bands</option>
+              <option value="eu_band1">EU Band 1 (2110-2170 MHz)</option>
+              <option value="eu_band7">EU Band 7 (2620-2690 MHz)</option>
+              <option value="ism_24">ISM / Wi-Fi 2.4 GHz</option>
+              <option value="1997">LEO D2C (1997 MHz)</option>
+            </select>
+          </label>
+          <label class="field-check">
+            <input type="checkbox" id="session-decoded-only">
+            <span>Decoded Only</span>
+          </label>
           <div class="filter-group" id="session-filters">
             <button class="btn btn-secondary active" data-filter="all" type="button">All</button>
             <button class="btn btn-secondary" data-filter="demo_iq" type="button">Demo IQ</button>
             <button class="btn btn-secondary" data-filter="iq_capture" type="button">IQ8 Captures</button>
+            <button class="btn btn-secondary" data-filter="observatory_run" type="button">Observatory Runs</button>
             <button class="btn btn-secondary" data-filter="walk" type="button">Walk / Telemetry</button>
           </div>
           <button id="btn-sessions-rescan" class="btn btn-primary" type="button">Rescan Disk</button>
@@ -461,7 +523,10 @@
 
       <div class="sessions-layout">
         <div class="card">
-          <h3>Available Sessions</h3>
+          <div class="card-head">
+            <h3>Available Sessions</h3>
+            <span class="readout" id="session-filter-count"></span>
+          </div>
           <div id="sessions-list" class="session-list"></div>
         </div>
 

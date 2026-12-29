@@ -5,9 +5,18 @@
 
 const state = {
   sessions: [],
+  filteredSessions: [],
+  totalSessionCount: 0,
   activeSessionId: null,
   activeTab: "spectrum",
   sessionFilter: "all",
+  sessionSearchQuery: "",
+  sessionBandFilter: "all",
+  sessionDecodedOnly: false,
+  autoRefreshMs: 0,
+  autoRefreshTimer: null,
+  refreshInFlight: false,
+  liveStatus: null,
   overview: null,
   spectrum: null,
   waterfall: null,
@@ -152,7 +161,7 @@ async function loadActiveTabData() {
       if (!state.sky) await loadSky(false);
       else renderSky(state.sky);
     } else if (state.activeTab === "sessions") {
-      renderSessionsList();
+      await fetchFilteredSessions();
       await loadOverview();
     }
   } catch (err) {
@@ -160,19 +169,108 @@ async function loadActiveTabData() {
   }
 }
 
-/* ==================== BOOTSTRAP & SESSIONS ==================== */
+/* ==================== BOOTSTRAP, LIVE STATUS & SESSIONS ==================== */
+
+function buildSessionsFilterQuery() {
+  const params = new URLSearchParams();
+  if (state.sessionSearchQuery.trim()) params.set("q", state.sessionSearchQuery.trim());
+  if (state.sessionFilter && state.sessionFilter !== "all") params.set("kind", state.sessionFilter);
+  if (state.sessionBandFilter && state.sessionBandFilter !== "all") params.set("band", state.sessionBandFilter);
+  if (state.sessionDecodedOnly) params.set("decoded_only", "1");
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+async function fetchLiveStatus() {
+  const live = await apiJson("/api/live/status");
+  state.liveStatus = live;
+  renderLiveStatus(live);
+  return live;
+}
+
+function renderLiveStatus(live) {
+  const badge = $("badge-live");
+  const banner = $("live-acquisition-banner");
+  const dot = $("live-banner-dot");
+  const title = $("live-banner-title");
+  const detail = $("live-banner-detail");
+  const openBtn = $("btn-live-open");
+
+  if (!live || !live.latest) {
+    badge.className = "badge badge-muted";
+    badge.textContent = "LIVE: IDLE";
+    banner.classList.add("hidden");
+    return;
+  }
+
+  const latest = live.latest;
+  const active = Boolean(live.active);
+  badge.className = `badge ${active ? "badge-ok" : "badge-info"}`;
+  badge.textContent = active
+    ? `LIVE: ${String(latest.state || "running").toUpperCase()}`
+    : `LAST RUN: ${String(latest.state || "completed").toUpperCase()}`;
+
+  banner.classList.remove("hidden", "idle");
+  if (!active) banner.classList.add("idle");
+  dot.className = `live-dot ${active ? "active" : ""}`;
+  title.textContent = active
+    ? `Live Acquisition Active (${latest.run_id})`
+    : `Latest Observatory Run (${latest.run_id})`;
+
+  const cycleSuffix = latest.cycles_total === 0
+    ? "/continuous"
+    : (latest.cycles_total !== null && latest.cycles_total !== undefined ? "/" + latest.cycles_total : "");
+  const parts = [
+    `state=${latest.state}`,
+    latest.band ? `band=${latest.band}` : null,
+    latest.cycle !== null && latest.cycle !== undefined
+      ? `cycle=${latest.cycle}${cycleSuffix}`
+      : null,
+    latest.current_freq_mhz !== null && latest.current_freq_mhz !== undefined
+      ? `freq=${fmtNum(latest.current_freq_mhz, 1)} MHz`
+      : null,
+    `bursts=${latest.bursts_captured ?? 0}`,
+    `decoded=${latest.decoded_bursts ?? 0} (LTE MIB ${latest.lte_mib_decoded ?? 0}, NR MIB ${latest.nr_mib_decoded ?? 0})`,
+    latest.rf_owner ? `rf=${latest.rf_owner}` : null,
+    latest.baud ? `baud=${latest.baud}` : null,
+    latest.message ? `event=${latest.message}` : null,
+    latest.failures_count ? `failures=${latest.failures_count}` : null,
+    latest.updated_at_utc ? `updated=${latest.updated_at_utc}` : null,
+  ].filter(Boolean);
+  detail.textContent = parts.join(" | ");
+
+  if (latest.matched_session_id) {
+    openBtn.dataset.sid = latest.matched_session_id;
+    openBtn.classList.remove("hidden");
+  } else {
+    openBtn.classList.add("hidden");
+  }
+}
+
+async function fetchFilteredSessions() {
+  const qs = buildSessionsFilterQuery();
+  const resp = await apiJson(`/api/sessions${qs}`);
+  state.filteredSessions = resp.sessions || [];
+  state.totalSessionCount = resp.total_count ?? state.filteredSessions.length;
+  renderSessionsList();
+  return resp;
+}
 
 async function loadHealthAndSessions(refreshDisk = false) {
-  const [health, sessResp] = await Promise.all([
+  const [health, sessResp, liveResp] = await Promise.all([
     apiJson("/api/health"),
     apiJson(`/api/sessions${refreshDisk ? "?refresh=1" : ""}`),
+    apiJson("/api/live/status"),
   ]);
   $("badge-localhost").textContent = health.localhost_only
     ? `LOCALHOST ${health.host}:${health.port}`
     : `${health.host}:${health.port}`;
-  $("badge-dsp").textContent = `DSP: sdr_signal_analysis (${health.has_numpy ? "NumPy" : "stdlib"})`;
+  $("badge-dsp").textContent = `DSP: sdr + WP3 cellular (${health.has_numpy ? "NumPy" : "stdlib"})`;
+  state.liveStatus = liveResp;
+  renderLiveStatus(liveResp);
 
   state.sessions = sessResp.sessions || [];
+  state.totalSessionCount = sessResp.total_count ?? state.sessions.length;
   const sel = $("global-session-select");
   sel.innerHTML = state.sessions
     .map((s) => `<option value="${escHtml(s.id)}">${escHtml(s.title)}</option>`)
@@ -185,7 +283,51 @@ async function loadHealthAndSessions(refreshDisk = false) {
     sel.value = state.activeSessionId;
   }
   await syncBurstSelectors();
-  renderSessionsList();
+  if (
+    state.sessionSearchQuery.trim() ||
+    state.sessionFilter !== "all" ||
+    state.sessionBandFilter !== "all" ||
+    state.sessionDecodedOnly
+  ) {
+    await fetchFilteredSessions();
+  } else {
+    state.filteredSessions = state.sessions;
+    renderSessionsList();
+  }
+}
+
+function setAutoRefreshInterval(ms) {
+  state.autoRefreshMs = Number(ms) || 0;
+  if (state.autoRefreshTimer !== null) {
+    clearInterval(state.autoRefreshTimer);
+    state.autoRefreshTimer = null;
+  }
+  if (state.autoRefreshMs > 0) {
+    state.autoRefreshTimer = setInterval(runAutoRefreshTick, state.autoRefreshMs);
+  }
+}
+
+async function runAutoRefreshTick() {
+  if (state.refreshInFlight) return;
+  state.refreshInFlight = true;
+  try {
+    const prevCount = state.overview ? state.overview.burst_count : null;
+    await loadHealthAndSessions(false);
+    const curCount = state.overview ? state.overview.burst_count : null;
+    if (state.activeTab === "sessions") {
+      await loadOverview();
+    } else if (state.activeTab === "spectrum" || state.activeTab === "waterfall" || state.activeTab === "iq") {
+      if (curCount !== prevCount || (state.liveStatus && state.liveStatus.active)) {
+        await loadActiveTabData();
+      }
+    } else if (state.activeTab === "cellular" && curCount !== prevCount) {
+      await loadCellular(false);
+    }
+  } catch (err) {
+    showStatus(`Auto-refresh error: ${err.message}`, true);
+  } finally {
+    state.refreshInFlight = false;
+  }
 }
 
 async function syncBurstSelectors() {
@@ -736,7 +878,7 @@ function drawHistogramCanvas(canvasId, edges, counts, color, xLabel) {
   ctx.fillText(xLabel, pad.l + pw / 2 - 42, h - 2);
 }
 
-/* ==================== TAB 4: CELLULAR ==================== */
+/* ==================== TAB 4: CELLULAR (WP3 HARDENED + CFO DECOMPOSITION) ==================== */
 
 async function loadCellular(forcePost) {
   if (!state.activeSessionId) return;
@@ -744,6 +886,8 @@ async function loadCellular(forcePost) {
   const maxCfo = Number($("cell-cfo").value);
   const decimator = $("cell-decimator").value;
   const removeDc = $("cell-remove-dc").checked;
+  const notchSpurs = $("cell-notch-spurs").checked;
+  const targetMotion = $("cell-target-motion").value;
 
   const btn = $("btn-cell-decode");
   btn.disabled = true;
@@ -754,12 +898,25 @@ async function loadCellular(forcePost) {
     if (forcePost) {
       data = await apiJson(base, {
         method: "POST",
-        body: JSON.stringify({ standard, max_cfo_hz: maxCfo, decimator, remove_dc: removeDc }),
+        body: JSON.stringify({
+          standard,
+          max_cfo_hz: maxCfo,
+          decimator,
+          remove_dc: removeDc,
+          notch_spurs: notchSpurs,
+          target_motion: targetMotion,
+        }),
       });
     } else {
-      data = await apiJson(
-        `${base}?standard=${encodeURIComponent(standard)}&max_cfo_hz=${maxCfo}&decimator=${encodeURIComponent(decimator)}&remove_dc=${removeDc ? 1 : 0}`
-      );
+      const params = new URLSearchParams({
+        standard,
+        max_cfo_hz: String(maxCfo),
+        decimator,
+        remove_dc: removeDc ? "1" : "0",
+        notch_spurs: notchSpurs ? "1" : "0",
+        target_motion: targetMotion,
+      });
+      data = await apiJson(`${base}?${params.toString()}`);
     }
     state.cellular = data;
     renderCellular(data);
@@ -783,37 +940,92 @@ function renderCellular(data) {
   content.classList.remove("hidden");
 
   const s = data.summary || {};
+  const cons = (data.consensus && data.consensus.primary) || null;
+  const cfoDecomp = data.cfo_decomposition || {};
+
   const banner = $("cell-verdict-banner");
   if (data.verdict === "decoded") {
     banner.className = "continuity-banner ok";
+    const consStr = cons && cons.consensus_locked
+      ? `Consensus ${String(cons.rat || "").toUpperCase()} PCI ${cons.consensus_pci} (${cons.pci_votes}/${cons.detected_bursts} votes, MIB=${cons.consensus_mib_valid ? "VALID" : "partial"})`
+      : "Single-burst / unlocked consensus";
     banner.textContent =
-      `Decoded ${s.decoded_bursts}/${s.burst_count} burst(s): ${(s.unique_pcis || []).join(", ")} ` +
-      `(no_indoor_decode on ${s.no_decode_bursts} burst(s); decode time ${fmtNum(data.elapsed_ms, 1)} ms).`;
+      `Decoded ${s.decoded_bursts}/${s.burst_count} burst(s): ${(s.unique_pcis || []).join(", ")} | ` +
+      `${consStr} | no_indoor_decode on ${s.no_decode_bursts} burst(s) (${fmtNum(data.elapsed_ms, 1)} ms).`;
   } else {
     banner.className = "continuity-banner warn";
     banner.textContent =
       `Honest Verdict: no_indoor_decode across all ${s.burst_count} burst(s) ` +
-      `(${data.parameters.decimator.toUpperCase()}, +/-${fmtNum(data.parameters.max_cfo_hz / 1000, 1)} kHz CFO search, ${fmtNum(data.elapsed_ms, 1)} ms).`;
+      `(${data.parameters.decimator.toUpperCase()}, notches=${s.total_notches_applied ?? 0}, ` +
+      `+/-${fmtNum(data.parameters.max_cfo_hz / 1000, 1)} kHz CFO search, ${fmtNum(data.elapsed_ms, 1)} ms).`;
   }
+
+  const cfoBanner = $("cell-cfo-attribution-note");
+  const cfoValid = Boolean(cfoDecomp.xtal_attribution_valid);
+  cfoBanner.className = `cfo-note-banner${cfoValid ? "" : " confounded"}`;
+  cfoBanner.textContent =
+    `CFO Attribution (rx_xtal_vs_center_vs_doppler): ${data.rx_xtal_vs_center_vs_doppler || s.rx_xtal_vs_center_vs_doppler || "n/a"}`;
+
+  const portsText = (s.tx_ports_detected && s.tx_ports_detected.length)
+    ? s.tx_ports_detected.map((p) => `${p}-TX`).join(", ")
+    : "n/a";
+  const consLabel = cons && cons.consensus_locked
+    ? `${String(cons.rat || "").toUpperCase()} PCI ${cons.consensus_pci}`
+    : "Unlocked";
+  const consSub = cons && cons.consensus_locked
+    ? `${cons.pci_votes}/${cons.total_bursts} bursts | MIB ${cons.consensus_mib_valid ? "consensus OK" : "no consensus"}`
+    : `${s.decoded_bursts || 0}/${s.burst_count || 0} decoded`;
 
   renderKpis("cell-kpis", [
     { label: "Overall Verdict", value: data.verdict, sub: `${s.decoded_bursts} decoded / ${s.no_decode_bursts} no_decode` },
-    { label: "Unique Cells", value: (s.unique_pcis || []).length ? s.unique_pcis.join(", ") : "None", sub: data.parameters.standard.toUpperCase() },
-    { label: "Median XTAL ppm", value: s.median_xtal_ppm !== null ? `${fmtNum(s.median_xtal_ppm, 2)} ppm` : "n/a", sub: `Max CFO +/-${fmtNum(data.parameters.max_cfo_hz / 1000, 0)} kHz` },
-    { label: "Decimator", value: data.parameters.decimator.toUpperCase(), sub: `DC rem: ${data.parameters.remove_dc ? "ON" : "OFF"}` },
+    { label: "Multi-Burst Consensus", value: consLabel, sub: consSub },
+    { label: "TX Ports", value: portsText, sub: `Unique: ${(s.unique_pcis || []).join(", ") || "None"}` },
+    {
+      label: "Spur Notches",
+      value: String(s.total_notches_applied ?? 0),
+      sub: `Max supp ${fmtNum(s.max_spur_suppression_db, 1)} dB (${data.parameters.notch_spurs ? "ON" : "OFF"})`,
+    },
+    {
+      label: "Apparent CFO / ppm",
+      value: s.median_apparent_cfo_hz !== null && s.median_apparent_cfo_hz !== undefined
+        ? `${fmtNum(s.median_apparent_cfo_hz, 1)} Hz`
+        : "n/a",
+      sub: s.median_apparent_ppm !== null && s.median_apparent_ppm !== undefined
+        ? `${fmtNum(s.median_apparent_ppm, 3)} ppm (${data.parameters.target_motion})`
+        : `Max CFO +/-${fmtNum(data.parameters.max_cfo_hz / 1000, 0)} kHz`,
+    },
+    {
+      label: "WP3 Preproc",
+      value: data.parameters.decimator.toUpperCase(),
+      sub: `DC: ${data.parameters.remove_dc ? "ON" : "OFF"} | Notch: ${data.parameters.notch_spurs ? "ON" : "OFF"}`,
+    },
   ]);
 
   const tbody = $("table-cellular").querySelector("tbody");
   tbody.innerHTML = (data.bursts || [])
     .map((r) => {
       const bwText = r.bw_mhz !== null ? `${r.bw_mhz} MHz` : (r.scs_common_khz ? `${r.scs_common_khz} kHz SCS` : "—");
+      const portsCell = r.tx_ports !== null && r.tx_ports !== undefined
+        ? `${r.tx_ports}-TX${r.pbch_equalizer ? " (" + r.pbch_equalizer.replace("crs_", "") + ")" : ""}`
+        : (r.pbch_equalizer ? r.pbch_equalizer : "—");
+      const notchCell = (r.notches_applied || 0) > 0
+        ? `${r.notches_applied} (${fmtNum(r.spur_suppression_db, 1)} dB)`
+        : "0";
+      const decomp = r.cfo_decomposition || {};
+      const attrBadge = r.apparent_cfo_hz === null || r.apparent_cfo_hz === undefined
+        ? `<span class="badge badge-muted">N/A</span>`
+        : (decomp.xtal_attribution_valid
+            ? `<span class="badge badge-ok" title="${escHtml(r.rx_xtal_vs_center_vs_doppler)}">XTAL cand.</span>`
+            : `<span class="badge badge-warn" title="${escHtml(r.rx_xtal_vs_center_vs_doppler)}">CONFOUNDED</span>`);
       const badgeCls = r.verdict === "no_indoor_decode" ? "badge-warn" : "badge-ok";
       return (
         `<tr><td>${r.burst_index}</td><td>${r.ts_us}</td><td>${r.gap_us}</td><td>${fmtNum(r.center_freq_mhz, 2)}</td>` +
         `<td>${escHtml(r.standard)}</td><td>${r.pci !== null ? r.pci : "—"}</td>` +
         `<td>${r.sfn !== null ? r.sfn : "—"}</td><td>${escHtml(bwText)}</td>` +
-        `<td>${r.cfo_hz !== null ? fmtNum(r.cfo_hz, 1) : "—"}</td>` +
-        `<td>${r.xtal_ppm !== null ? fmtNum(r.xtal_ppm, 2) : "—"}</td>` +
+        `<td>${escHtml(portsCell)}</td><td>${escHtml(notchCell)}</td>` +
+        `<td>${r.apparent_cfo_hz !== null && r.apparent_cfo_hz !== undefined ? fmtNum(r.apparent_cfo_hz, 1) : "—"}</td>` +
+        `<td>${r.apparent_ppm !== null && r.apparent_ppm !== undefined ? fmtNum(r.apparent_ppm, 3) : "—"}</td>` +
+        `<td>${attrBadge}</td>` +
         `<td>${fmtNum(r.spectrum_snr_db, 1)}</td><td>${escHtml(r.pss_status)}</td>` +
         `<td>${escHtml(r.sss_status)}</td><td>${escHtml(r.mib_status)}</td>` +
         `<td><span class="badge ${badgeCls}">${escHtml(r.verdict)}</span></td></tr>`
@@ -831,6 +1043,7 @@ async function loadSky(useCustomTle = false) {
   const alt = Number($("sky-alt").value);
   const hours = Number($("sky-hours").value);
   const minEl = Number($("sky-min-el").value);
+  const propagator = ($("sky-propagator") && $("sky-propagator").value) || "sgp4";
   const freqRaw = $("sky-freq").value.trim();
   const customTle = $("sky-custom-tle").value.trim();
 
@@ -845,6 +1058,7 @@ async function loadSky(useCustomTle = false) {
         alt_m: alt,
         hours,
         min_el: minEl,
+        propagator,
         freq_mhz: freqRaw ? Number(freqRaw) : null,
         tle_text: customTle,
       }),
@@ -857,6 +1071,7 @@ async function loadSky(useCustomTle = false) {
       alt_m: String(alt),
       hours: String(hours),
       min_el: String(minEl),
+      propagator,
     });
     if (freqRaw) params.set("freq_mhz", freqRaw);
     data = await apiJson(`/api/sky/passes?${params.toString()}`);
@@ -1061,19 +1276,22 @@ function drawDopplerCanvas(passObj) {
 
 function renderSessionsList() {
   const container = $("sessions-list");
-  const filtered = state.sessions.filter((s) => {
-    if (state.sessionFilter === "all") return true;
-    if (state.sessionFilter === "walk") return s.has_walk_telemetry;
-    return s.kind === state.sessionFilter;
-  });
+  const filtered = state.filteredSessions || state.sessions || [];
+  const countEl = $("session-filter-count");
+  if (countEl) {
+    countEl.textContent = `${filtered.length} / ${state.totalSessionCount || state.sessions.length} shown`;
+  }
 
   container.innerHTML = filtered.length
     ? filtered
         .map((s) => {
           const activeCls = s.id === state.activeSessionId ? "active" : "";
           const meta = s.has_iq
-            ? `${s.burst_count} burst(s) | ${fmtNum((s.sample_rate_hz || 0) / 1e6, 2)} MS/s | ${fmtNum((s.center_freq_hz || 0) / 1e6, 2)} MHz`
-            : `Walk / Telemetry | ${s.source}`;
+            ? `${s.burst_count} burst(s) | ${fmtNum((s.sample_rate_hz || 0) / 1e6, 2)} MS/s | ${s.band || fmtNum((s.center_freq_hz || 0) / 1e6, 2) + " MHz"}`
+            : `${s.band || "Walk / Telemetry"} | ${s.source}`;
+          const extraBadges = [];
+          if (s.is_live) extraBadges.push(`<span class="badge badge-ok">LIVE: ${escHtml(s.live_state || "active")}</span>`);
+          if (s.has_decoded_cells === true) extraBadges.push(`<span class="badge badge-info">DECODED (${s.decoded_bursts || 1})</span>`);
           const tags = (s.tags || [])
             .map((t) => `<span class="badge badge-muted">${escHtml(t)}</span>`)
             .join("");
@@ -1081,11 +1299,11 @@ function renderSessionsList() {
             `<div class="session-item ${activeCls}" data-sid="${escHtml(s.id)}">` +
             `<div class="session-item-title">${escHtml(s.title)}</div>` +
             `<div class="session-item-meta">${escHtml(meta)}</div>` +
-            `<div class="tag-row">${tags}</div></div>`
+            `<div class="tag-row">${extraBadges.join("")}${tags}</div></div>`
           );
         })
         .join("")
-    : `<p class="muted">No sessions match this filter.</p>`;
+    : `<p class="muted">No sessions match the current search / filter criteria.</p>`;
 
   container.querySelectorAll(".session-item").forEach((el) => {
     el.addEventListener("click", async () => {
@@ -1238,6 +1456,22 @@ function initEvents() {
     await loadActiveTabData();
   });
 
+  $("auto-refresh-select").addEventListener("change", (e) => {
+    setAutoRefreshInterval(Number(e.target.value));
+  });
+
+  $("btn-live-open").addEventListener("click", async (e) => {
+    const sid = e.target.dataset.sid;
+    if (!sid) return;
+    await loadHealthAndSessions(true);
+    if (state.sessions.some((s) => s.id === sid)) {
+      state.activeSessionId = sid;
+      $("global-session-select").value = sid;
+      await syncBurstSelectors();
+      switchTab("sessions");
+    }
+  });
+
   $("btn-spec-update").addEventListener("click", () => loadSpectrum());
   $("btn-wf-update").addEventListener("click", () => loadWaterfall());
   $("wf-cmap").addEventListener("change", () => {
@@ -1258,11 +1492,30 @@ function initEvents() {
     await loadOverview();
   });
 
+  let searchDebounce = null;
+  $("session-search-input").addEventListener("input", (e) => {
+    state.sessionSearchQuery = e.target.value || "";
+    if (searchDebounce) clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      fetchFilteredSessions().catch((err) => showStatus(`Search error: ${err.message}`, true));
+    }, 180);
+  });
+
+  $("session-band-filter").addEventListener("change", (e) => {
+    state.sessionBandFilter = e.target.value || "all";
+    fetchFilteredSessions().catch((err) => showStatus(`Filter error: ${err.message}`, true));
+  });
+
+  $("session-decoded-only").addEventListener("change", (e) => {
+    state.sessionDecodedOnly = Boolean(e.target.checked);
+    fetchFilteredSessions().catch((err) => showStatus(`Filter error: ${err.message}`, true));
+  });
+
   $("session-filters").querySelectorAll("button").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.sessionFilter = btn.dataset.filter;
       $("session-filters").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
-      renderSessionsList();
+      fetchFilteredSessions().catch((err) => showStatus(`Filter error: ${err.message}`, true));
     });
   });
 

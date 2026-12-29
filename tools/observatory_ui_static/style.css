@@ -207,7 +207,7 @@ body {
   border-radius: 6px;
 }
 
-select, input[type="number"], textarea {
+select, input[type="number"], input[type="search"], textarea {
   background: var(--surface-alt);
   color: var(--text);
   border: 1px solid var(--border);
@@ -219,6 +219,10 @@ select, input[type="number"], textarea {
 
 input[type="number"] {
   width: 94px;
+}
+
+input[type="search"] {
+  width: 205px;
 }
 
 #global-session-select {
@@ -466,6 +470,62 @@ tbody tr.selected-row {
   border-color: rgba(34, 197, 94, 0.45);
   background: rgba(34, 197, 94, 0.1);
   color: #bbf7d0;
+}
+
+.cfo-note-banner {
+  padding: 9px 13px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-family: var(--mono);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.08);
+  color: #bae6fd;
+}
+
+.cfo-note-banner.confounded {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.11);
+  color: #fde68a;
+}
+
+.live-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.1);
+  font-size: 12.5px;
+}
+
+.live-banner.idle {
+  border-color: var(--border);
+  background: var(--surface-alt);
+}
+
+.live-banner-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.live-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  display: inline-block;
+}
+
+.live-dot.active {
+  background: var(--ok);
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
 }
 
 .status-banner.err {
