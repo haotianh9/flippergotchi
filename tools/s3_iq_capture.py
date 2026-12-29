@@ -480,6 +480,8 @@ def validate_iq8_burst(
     header: dict[str, Any],
     payload: bytes,
     footer: dict[str, Any] | None = None,
+    *,
+    compute_stats: bool = True,
 ) -> dict[str, Any]:
     """Validate sample count, CRC32, footer consistency, and IQ8 ``(I, -Q)`` unpacking."""
     expected_samples = int(header["samples"])
@@ -516,12 +518,16 @@ def validate_iq8_burst(
         guard_ok = bool(footer.get("guard_ok", True))
         transport = str(footer.get("transport", "uart0"))
 
-    pairs = unpack_iq8_qneg(payload)
-    if len(pairs) != expected_samples:
-        raise IqCaptureError(
-            f"unpacked sample count {len(pairs)} != expected {expected_samples}"
-        )
-    stats = compute_iq_stats(pairs)
+    stats: dict[str, float] | None
+    if compute_stats:
+        pairs = unpack_iq8_qneg(payload)
+        if len(pairs) != expected_samples:
+            raise IqCaptureError(
+                f"unpacked sample count {len(pairs)} != expected {expected_samples}"
+            )
+        stats = compute_iq_stats(pairs)
+    else:
+        stats = None
     rec: dict[str, Any] = {
         "seq": int(header["seq"]),
         "ts_us": int(header["ts_us"]),
@@ -1247,7 +1253,7 @@ def open_s3_serial(
     set_buf = getattr(ser, "set_buffer_size", None)
     if callable(set_buf):
         try:
-            set_buf(rx_size=65536, tx_size=8192)
+            set_buf(rx_size=524288, tx_size=8192)
         except Exception:
             pass
     return ser
@@ -1264,7 +1270,7 @@ class S3IqCaptureClient:
         capture_baud: int = DEFAULT_INIT_BAUD,
         revert_s: int = REVERT_DEFAULT_S,
         transport: str = TRANSPORT_AUTO,
-        timeout_s: float = 1.0,
+        timeout_s: float = 0.05,
         settle_s: float | None = None,
         ser: Any = None,
         serial_module: Any = None,
@@ -1355,7 +1361,18 @@ class S3IqCaptureClient:
                 pass
 
     def _fill(self) -> int:
-        chunk = self.ser.read(4096)
+        if self._is_mock:
+            chunk = self.ser.read(4096)
+        else:
+            avail = int(getattr(self.ser, "in_waiting", 0) or 0)
+            if avail > 0:
+                chunk = self.ser.read(min(avail, 65536))
+            else:
+                chunk = self.ser.read(1)
+                if chunk:
+                    more = int(getattr(self.ser, "in_waiting", 0) or 0)
+                    if more > 0:
+                        chunk += self.ser.read(min(more, 65536))
         if chunk:
             self._buf.extend(chunk)
             return len(chunk)
@@ -1708,6 +1725,9 @@ class S3IqCaptureClient:
         raw_chunks: list[bytes],
         deadline_s: float | None = None,
     ) -> dict[str, Any]:
+        for rec, chunk in zip(burst_records, raw_chunks):
+            if rec.get("stats") is None:
+                rec["stats"] = compute_iq_stats(unpack_iq8_qneg(chunk))
         combined_payload = b"".join(raw_chunks)
         timing = compute_capture_timing(burst_records, rate_msps=rate_msps)
         is_multi = (
@@ -1957,7 +1977,7 @@ class S3IqCaptureClient:
                     if stop_batch or footer is None:
                         break
 
-                    rec = validate_iq8_burst(header, payload, footer)
+                    rec = validate_iq8_burst(header, payload, footer, compute_stats=False)
 
                     # Reconcile inter-chunk gap from S3 monotonic ts_us across repeated commands.
                     if in_chunk_idx == 0 and burst_records:

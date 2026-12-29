@@ -798,7 +798,7 @@ class TestS3NativeUsbJtagHostTooling(unittest.TestCase):
         self.assertIs(before_open["set:dsrdtr"], False)
         self.assertIs(before_open["set:dtr"], False)
         self.assertIs(before_open["set:rts"], False)
-        self.assertIn(("set_buffer_size", (65536, 8192)), events[open_idx + 1 :])
+        self.assertIn(("set_buffer_size", (524288, 8192)), events[open_idx + 1 :])
 
         # 2. Verify VID:PID 303A:1001 auto-detection via list_ports (COM12 -> usb_jtag, COM9 -> None).
         self.assertEqual(
@@ -900,6 +900,64 @@ class TestS3NativeUsbJtagHostTooling(unittest.TestCase):
             cap.main(["--mock", "--transport", "usb_jtag", "--samples", "512", "--bursts", "2", "--baud", "1000000"]),
             0,
         )
+
+    def test_fill_drains_in_waiting_and_defers_python_stats_until_post_chunk(self) -> None:
+        """Regression test for live Native USB 360 KB/s Windows usbser.sys RX stability."""
+        read_sizes: list[int] = []
+
+        class _ChunkedLiveSerial:
+            def __init__(self) -> None:
+                self._buf = bytearray(b"USDR_CAP_END ok=1\n" + b"X" * 100)
+                self.baudrate = 115200
+
+            @property
+            def in_waiting(self) -> int:
+                return len(self._buf)
+
+            def read(self, n: int = 1) -> bytes:
+                read_sizes.append(n)
+                out = bytes(self._buf[:n])
+                del self._buf[:n]
+                return out
+
+            def write(self, data: bytes) -> int:
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        fake_live = _ChunkedLiveSerial()
+        client = cap.S3IqCaptureClient(ser=fake_live, transport="usb_jtag")
+        self.assertEqual(client.timeout_s, 0.05)
+        n_read = client._fill()
+        self.assertEqual(n_read, 118)
+        # Must read exact in_waiting (118) instead of blocking for 4096 B!
+        self.assertEqual(read_sizes, [118])
+
+        # Verify validate_iq8_burst(compute_stats=False) still validates CRC32 & footer,
+        # and S3IqCaptureClient.capture() populates exact stats post-chunk.
+        payload = cap.generate_synthetic_iq8(256)
+        hdr = {
+            "seq": 0, "ts_us": 1000, "freq_mhz": 2437, "rate_msps": 16,
+            "samples": 256, "bytes": 512, "gain_mode": "auto", "gain_code": -1,
+            "iq_fmt": "iq8_qneg", "clipped": 0, "pll_in_window": True,
+            "crc32": cap.crc32_hex(payload), "capture_us": 16, "gap_us": 0,
+        }
+        rec_fast = cap.validate_iq8_burst(hdr, payload, compute_stats=False)
+        self.assertIsNone(rec_fast["stats"])
+        self.assertTrue(rec_fast["crc_ok"])
+
+        mock_usb = cap.MockS3IqSerial(console="usb_jtag")
+        res = cap.run_capture_session(
+            ser=mock_usb, transport="usb_jtag", freq_mhz=2437, samples=256, bursts=3
+        )
+        self.assertEqual(res["bursts_captured"], 3)
+        for b in res["bursts"]:
+            self.assertIsInstance(b["stats"], dict)
+            self.assertIn("power_mean", b["stats"])
 
 
 if __name__ == "__main__":
