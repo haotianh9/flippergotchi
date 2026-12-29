@@ -32,7 +32,7 @@ The firmware starts in passive receive mode. Users can authorize Wi-Fi and BLE c
 
 ## Hardware and installation
 
-You need a Flipper Zero, microSD card, ESP32-S3 board, UART wiring, and a computer. See [Quickstart](docs/quickstart.md) and the [hardware guide](docs/current_hardware_development_guide.md) for the tested setup and firmware installation.
+You need a Flipper Zero, microSD card, ESP32-S3 board, UART wiring, and a computer. See [Quickstart](docs/quickstart.md) and the [hardware guide](docs/current_hardware_development_guide.md) for the tested setup and firmware installation. An optional 3D-printed clip-on enclosure prototype for the short-form `57 × 28 mm` ESP32-S3 board and silicone-sleeved Flipper Zero is in [hardware/s3_backpack/](hardware/s3_backpack/README.md) (CC BY-NC-SA derived CAD/STL/3MF models; see [attribution](hardware/s3_backpack/ATTRIBUTION.md)).
 
 ## Release evidence (`v1.0.0-alpha.1`, 2026-12-28)
 
@@ -50,7 +50,7 @@ Clean CI uses pinned ESP-IDF 6.1.1 and uFBT 0.2.6 / Flipper SDK 1.4.3 (API 87.1)
 
 ## Developer resources
 
-[Documentation](docs/README.md) · [Project structure](PROJECT_STRUCTURE.md) · [Radio OS roadmap](docs/sdr_lte_integration_plan.md) · [Post-release plan](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) · [Experiments](experiments/README.md) · [Data policy](docs/evidence_policy.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+[Documentation](docs/README.md) · [Project structure](PROJECT_STRUCTURE.md) · [3D-printed S3 enclosure](hardware/s3_backpack/README.md) · [Radio OS roadmap](docs/sdr_lte_integration_plan.md) · [Post-release plan](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) · [Experiments](experiments/README.md) · [Data policy](docs/evidence_policy.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 ## Default Update Path
 
@@ -106,7 +106,7 @@ FlipperGotchi 是面向 Flipper Zero 和 ESP32-S3 的便携式无线电研究平
 
 ### 硬件与安装
 
-准备 Flipper Zero、microSD 卡、ESP32-S3 开发板、UART 接线和电脑。已测试的硬件及固件安装流程见[快速入门](docs/quickstart.md)和[硬件指南](docs/current_hardware_development_guide.md)。
+准备 Flipper Zero、microSD 卡、ESP32-S3 开发板、UART 接线和电脑。已测试的硬件及固件安装流程见[快速入门](docs/quickstart.md)和[硬件指南](docs/current_hardware_development_guide.md)。适配 `57 × 28 mm` 短板 ESP32-S3 与硅胶套 Flipper Zero 的可选 3D 打印背夹外壳原型见 [hardware/s3_backpack/](hardware/s3_backpack/README.md)（衍生 CAD/STL/3MF 模型遵循 CC BY-NC-SA，见[原作署名](hardware/s3_backpack/ATTRIBUTION.md)）。
 
 ### 发布验证（`v1.0.0-alpha.1`，2026-12-28）
 
@@ -124,7 +124,7 @@ M26 RC1-2 的 ESP32-S3 固件（`68c1bd6`，与 `v1.0.0-alpha.1` 之间 S3 源�
 
 ### 开发者资源
 
-[文档索引](docs/README.md) · [项目结构](PROJECT_STRUCTURE.md) · [Radio OS 路线图](docs/sdr_lte_integration_plan.md) · [首发后开发计划](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) · [实验](experiments/README.md) · [数据政策](docs/evidence_policy.md) · [更新日志](CHANGELOG.md) · [安全政策](SECURITY.md)
+[文档索引](docs/README.md) · [项目结构](PROJECT_STRUCTURE.md) · [3D 打印 S3 背夹外壳](hardware/s3_backpack/README.md) · [Radio OS 路线图](docs/sdr_lte_integration_plan.md) · [首发后开发计划](docs/sdr_lte_integration_plan.md#9-post-release-development-plan) · [实验](experiments/README.md) · [数据政策](docs/evidence_policy.md) · [更新日志](CHANGELOG.md) · [安全政策](SECURITY.md)
 
 ### 默认更新流程
 

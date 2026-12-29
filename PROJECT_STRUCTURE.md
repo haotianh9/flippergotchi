@@ -71,6 +71,7 @@ and evidence, not duplicated firmware trees. Keep curated education on the same 
 
 ## Shared (root level)
 
+- [hardware/s3_backpack/](hardware/s3_backpack/README.md): optional 3D-printed mechanical enclosure prototype (`57 × 28 mm` ESP32-S3 N16R8 + silicone-sleeved Flipper Zero), including Bambu Studio `.3mf` plates, `.stl` exports, OpenSCAD CAD sources (`cad/openscad/`), BOM (`BOM.csv`), rebuild/clearance helper scripts (`build/`), and third-party CAD attribution ([ATTRIBUTION.md](hardware/s3_backpack/ATTRIBUTION.md)).
 - [docs/](docs/README.md): canonical documentation, report source, generated fragments, and retired historical notes in [docs/archive/](docs/archive/README.md).
 - [vendor/](vendor/README.md): nine peer, optional, pinned read-only development references, including `vendor/newmodem` (nrwave). Ordinary clones and the intended public unified build do not initialize them. The separate standalone ESP-SDR tools and legacy Marauder working fork retain their own dependencies. Other roadmap references remain link-only unless explicitly promoted.
 - [AGENTS.md](AGENTS.md) and [.agents/skills/](.agents/skills): shared contributor instructions and task-specific skills. Keep private agent notes and scratch state under ignored local paths.

@@ -23,6 +23,7 @@ The current product supports this stack; the established Wi-Fi curriculum remain
 - Unified S3 RC1-2 and separate historical S2 reference images
 - `Flipper SD`
 - `Windows Python / Wireshark analysis tools`
+- Optional 3D-printed mechanical enclosure prototype for `57 × 28 mm` ESP32-S3 N16R8 + silicone-sleeved Flipper Zero: [hardware/s3_backpack/README.md](../hardware/s3_backpack/README.md) (BOM, Bambu A1 `.3mf` plates, `.stl` exports, OpenSCAD sources, and [ATTRIBUTION.md](../hardware/s3_backpack/ATTRIBUTION.md))
 
 Anything requiring Linux monitor-mode adapters, GPS, ESP32-C5, LoRa, HaLow, or other new boards is
 out of scope for the current-hardware completion line and belongs in `learning/study_guides/future_extensions.md`.
