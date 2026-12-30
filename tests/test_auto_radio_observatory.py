@@ -4,12 +4,17 @@
 
 from __future__ import annotations
 
+import cmath
 import csv
 import io
 import json
+import math
+import os
+import random
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -1333,6 +1338,580 @@ class TestSprint3HardeningEscalationCfoAndMultiCycle(unittest.TestCase):
         self.assertEqual(len(seen_t), 1)
         self.assertAlmostEqual(float(seen_t[0]), exp_usb_100, places=6)
         self.assertFalse(any(c.startswith("UBAUD") for c in usb_ser_t.commands_received))
+
+
+class TestSprint4DecoupledStoragePhaseAndExperiments(unittest.TestCase):
+    """Sprint 4 P0/P1 tests: decoupling, backpressure, crash-safe segments, jitter, and A1-A5 suite."""
+
+    def test_decoupled_async_process_and_async_thread_zero_rx_drops_under_cpu_burn(self) -> None:
+        # Prove both async_process (separate OS PID) and async_thread complete with 0 RX drops
+        # while the decode worker executes a real CPU burn on every segment.
+        for mode in ("async_process", "async_thread"):
+            usb_ser = _FullMockUnifiedSerial(console="usb_jtag", tone_mhz=1.5, amplitude=70.0)
+            with tempfile.TemporaryDirectory(prefix=f"fg_obs_s4_{mode}_") as tmp:
+                out_dir = Path(tmp) / f"run_{mode}"
+                cfg = obs.ObservatoryConfig(
+                    source="live",
+                    port="COM12",
+                    transport="usb_jtag",
+                    start_mhz=2140,
+                    stop_mhz=2140,
+                    step_mhz=8,
+                    sweep_samples=512,
+                    capture_samples=512,
+                    bursts_per_candidate=6,
+                    segment_bursts=2,
+                    max_candidates=1,
+                    escalate_on="none",
+                    decode_lte=False,
+                    decode_nr=False,
+                    decode_mode=mode,
+                    decode_queue_max=8,
+                    decode_burn_ms=120.0,
+                    out_dir=out_dir,
+                    exact_out_dir=True,
+                )
+                res = obs.run_observatory_pipeline(cfg, live_ser=usb_ser)
+                summary = res["summary"]
+                dp = summary["decode_pipeline"]
+
+                self.assertEqual(summary["decode_mode"], mode)
+                self.assertEqual(summary["totals"]["bursts_captured"], 6)
+                self.assertEqual(summary["totals"]["failures_count"], 0)
+                self.assertEqual(dp["decode_segments_queued"], 3)
+                self.assertEqual(dp["decode_segments_completed"], 3)
+                self.assertEqual(dp["decode_segments_failed"], 0)
+                self.assertEqual(summary["final_device_state"]["rf_owner"], "IDLE")
+                self.assertEqual(summary["final_device_state"]["armed"], 0)
+                self.assertEqual(usb_ser.rf_owner, "IDLE")
+
+                if mode == "async_process":
+                    # True OS-process isolation: worker PID differs from acquisition producer PID.
+                    worker_pids = dp["decode_worker_pids"]
+                    self.assertTrue(worker_pids)
+                    self.assertTrue(any(pid != os.getpid() for pid in worker_pids), f"expected child PID != {os.getpid()}, got {worker_pids}")
+
+                # Verify crash-safe segment artifacts & independent CRC32 integrity.
+                seg_idx = obs.load_segments_index(out_dir)
+                self.assertEqual(seg_idx["segments_count"], 3)
+                self.assertEqual(seg_idx["segments_decoded"], 3)
+                self.assertEqual(seg_idx["total_bursts"], 6)
+                for seg in seg_idx["segments"]:
+                    self.assertEqual(seg["decode_status"], "completed")
+                    self.assertTrue((out_dir / seg["iq_file"]).is_file())
+                    self.assertTrue((out_dir / seg["iq_meta_file"]).is_file())
+                    self.assertTrue((out_dir / seg["meta_file"]).is_file())
+                    self.assertTrue((out_dir / seg["decode_file"]).is_file())
+                    iso = obs.load_iq8_bursts_isolated(out_dir / seg["iq_meta_file"])
+                    self.assertEqual(len(iso), 2)
+
+        # Verify capture_only writes crash-safe segments with zero decode work and replays cleanly.
+        with tempfile.TemporaryDirectory(prefix="fg_obs_s4_caponly_") as tmp:
+            out_cap = Path(tmp) / "cap_only"
+            res_cap = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2138,
+                    stop_mhz=2142,
+                    step_mhz=4,
+                    sweep_samples=1024,
+                    capture_samples=512,
+                    bursts_per_candidate=4,
+                    segment_bursts=2,
+                    escalate_on="none",
+                    decode_mode="capture_only",
+                    out_dir=out_cap,
+                    exact_out_dir=True,
+                )
+            )
+            s_cap = res_cap["summary"]
+            self.assertEqual(s_cap["decode_mode"], "capture_only")
+            self.assertEqual(s_cap["decode_segments_queued"], 0)
+            self.assertEqual(s_cap["decode_segments_completed"], 0)
+            self.assertEqual(s_cap["totals"]["bursts_captured"], 4)
+            seg_idx_cap = obs.load_segments_index(out_cap)
+            self.assertEqual(seg_idx_cap["segments_count"], 2)
+            self.assertTrue(all(s["decode_status"] == "capture_only" for s in seg_idx_cap["segments"]))
+
+            # Replay the capture_only bundle offline and decode every segment cleanly.
+            out_rep = Path(tmp) / "cap_only_replayed"
+            res_rep = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="replay",
+                    replay_path=out_cap,
+                    decode_mode="inline",
+                    decode_lte=False,
+                    decode_nr=False,
+                    out_dir=out_rep,
+                    exact_out_dir=True,
+                )
+            )
+            self.assertEqual(res_rep["summary"]["totals"]["bursts_captured"], 4)
+            self.assertEqual(res_rep["summary"]["totals"]["failures_count"], 0)
+
+    def test_bounded_queue_backpressure_metrics_emitted_in_live_status_json(self) -> None:
+        # Gate the first in-flight segment deterministically so producer fills bounded queue
+        # (maxsize=2) and triggers backpressure waits + disk deferral with 0 IQ drops and
+        # zero timing flakiness across fast/slow CI runners.
+        with tempfile.TemporaryDirectory(prefix="fg_obs_s4_bp_") as tmp:
+            out_dir = Path(tmp) / "bp_run"
+            live_snapshots: list[dict] = []
+            worker_started = threading.Event()
+            release_worker = threading.Event()
+
+            def _gated_worker(task: dict) -> dict:
+                if task["segment_id"] == "seg_0001":
+                    worker_started.set()
+                    release_worker.wait(timeout=10.0)
+                return obs._decode_segment_worker(task)
+
+            def _capture_live(doc: dict) -> None:
+                disk_doc = json.loads((out_dir / "live_status.json").read_text(encoding="utf-8"))
+                self.assertEqual(disk_doc["checkpoint_seq"], doc["checkpoint_seq"])
+                for key in (
+                    "decode_mode",
+                    "decode_queue_max",
+                    "decode_queue_depth",
+                    "decode_queue_high_water",
+                    "decode_segments_queued",
+                    "decode_segments_completed",
+                    "decode_backpressure_waits",
+                    "decode_backpressure_deferred",
+                ):
+                    self.assertIn(key, disk_doc)
+                self.assertLessEqual(disk_doc["decode_queue_depth"], 2)
+                live_snapshots.append(disk_doc)
+                # Once seg_0001 is popped into worker, wait briefly so seg_0002..0006 deterministically
+                # saturate queue_max=2 and trigger backpressure waits + deferrals.
+                if doc.get("phase") == "segment_captured" and doc.get("segments_count") == 1:
+                    worker_started.wait(timeout=5.0)
+                if doc.get("phase") == "candidate_capture":
+                    release_worker.set()
+
+            res = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2138,
+                    stop_mhz=2142,
+                    step_mhz=4,
+                    sweep_samples=1024,
+                    capture_samples=512,
+                    bursts_per_candidate=12,
+                    segment_bursts=2,
+                    max_candidates=1,
+                    escalate_on="none",
+                    decode_lte=False,
+                    decode_nr=False,
+                    decode_mode="async_thread",
+                    decode_queue_max=2,
+                    decode_backpressure_wait_s=0.01,
+                    out_dir=out_dir,
+                    exact_out_dir=True,
+                ),
+                checkpoint_callback=_capture_live,
+                decode_worker_fn=_gated_worker,
+            )
+            release_worker.set()
+            summary = res["summary"]
+            final_live = json.loads((out_dir / "live_status.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(final_live["decode_mode"], "async_thread")
+            self.assertEqual(final_live["decode_queue_max"], 2)
+            self.assertEqual(final_live["decode_queue_high_water"], 2)
+            self.assertEqual(final_live["decode_backpressure_waits"], 3)
+            self.assertEqual(final_live["decode_backpressure_deferred"], 3)
+            self.assertEqual(final_live["decode_segments_queued"], 3)
+            self.assertEqual(final_live["decode_segments_completed"], 3)
+            self.assertEqual(summary["totals"]["bursts_captured"], 12)
+            self.assertEqual(summary["totals"]["failures_count"], 0)
+            self.assertTrue(any(snap["decode_queue_depth"] == 2 for snap in live_snapshots))
+            self.assertTrue(any(snap["decode_backpressure_waits"] >= 1 for snap in live_snapshots))
+            self.assertTrue(any(snap["decode_backpressure_deferred"] >= 1 for snap in live_snapshots))
+
+            # Deferred segments remain intact on disk and cleanly replayable!
+            seg_idx = obs.load_segments_index(out_dir)
+            self.assertEqual(seg_idx["segments_count"], 6)
+            self.assertEqual(seg_idx["segments_deferred"], 3)
+            self.assertEqual(seg_idx["segments_decoded"], 3)
+            self.assertEqual(seg_idx["total_bursts"], 12)
+
+            rep_out = Path(tmp) / "bp_replayed"
+            rep_res = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="replay",
+                    replay_path=out_dir,
+                    decode_mode="inline",
+                    decode_lte=False,
+                    decode_nr=False,
+                    out_dir=rep_out,
+                    exact_out_dir=True,
+                )
+            )
+            self.assertEqual(rep_res["summary"]["totals"]["bursts_captured"], 12)
+            self.assertEqual(rep_res["summary"]["totals"]["failures_count"], 0)
+
+    def test_sigint_mid_run_preserves_completed_segments_in_segments_index_and_replays(self) -> None:
+        # Interrupt mid-run on segment #4 (burst index 6) after segments 1..3 (6 bursts) completed.
+        class _MidRunInterruptBackend(obs.MockObservatoryBackend):
+            def capture_single_burst(self, **kwargs):
+                if kwargs.get("stage") == "capture" and int(kwargs.get("burst_index", 0)) >= 6:
+                    self.baud = 1_000_000
+                    self.baud_history.append(1_000_000)
+                    self.rf_owner = "SDR_RX"
+                    raise KeyboardInterrupt("simulated SIGINT mid-segment 4")
+                return super().capture_single_burst(**kwargs)
+
+        orig_cls = obs.MockObservatoryBackend
+        obs.MockObservatoryBackend = _MidRunInterruptBackend  # type: ignore[misc]
+        try:
+            with tempfile.TemporaryDirectory(prefix="fg_obs_s4_sigint_seg_") as tmp:
+                out_dir = Path(tmp) / "sigint_segmented"
+                res = obs.run_observatory_pipeline(
+                    obs.ObservatoryConfig(
+                        source="mock",
+                        start_mhz=2138,
+                        stop_mhz=2142,
+                        step_mhz=4,
+                        sweep_samples=1024,
+                        capture_samples=512,
+                        bursts_per_candidate=10,
+                        segment_bursts=2,
+                        escalate_on="none",
+                        capture_baud=1_000_000,
+                        decode_mode="async_thread",
+                        decode_lte=False,
+                        decode_nr=False,
+                        out_dir=out_dir,
+                        exact_out_dir=True,
+                    )
+                )
+                summary = res["summary"]
+                self.assertTrue(summary["interrupted"])
+                self.assertEqual(summary["final_device_state"]["rf_owner"], "IDLE")
+                self.assertEqual(summary["final_device_state"]["armed"], 0)
+                self.assertEqual(summary["final_device_state"]["baud"], 115200)
+
+                # All 3 completed segments (6 bursts) must be valid, indexed, and free of temp files.
+                seg_idx = obs.load_segments_index(out_dir)
+                self.assertEqual(seg_idx["segments_count"], 3)
+                self.assertEqual(seg_idx["total_bursts"], 6)
+                self.assertEqual([s["segment_id"] for s in seg_idx["segments"]], ["seg_0001", "seg_0002", "seg_0003"])
+                for seg in seg_idx["segments"]:
+                    ver = s3cap.load_and_verify_iq8_capture(out_dir / seg["iq_meta_file"])
+                    self.assertTrue(ver["all_crc_ok"])
+                    self.assertEqual(ver["bursts_verified"], 2)
+                self.assertEqual(list(out_dir.rglob("*.tmp.*")), [])
+
+                # Replaying the interrupted directory recovers all 6 bursts cleanly.
+                rep_dir = Path(tmp) / "sigint_replayed"
+                obs.MockObservatoryBackend = orig_cls  # type: ignore[misc]
+                rep = obs.run_observatory_pipeline(
+                    obs.ObservatoryConfig(
+                        source="replay",
+                        replay_path=out_dir,
+                        decode_mode="inline",
+                        decode_lte=False,
+                        decode_nr=False,
+                        out_dir=rep_dir,
+                        exact_out_dir=True,
+                    )
+                )
+                self.assertEqual(rep["summary"]["totals"]["bursts_captured"], 6)
+                self.assertEqual(rep["summary"]["totals"]["failures_count"], 0)
+        finally:
+            obs.MockObservatoryBackend = orig_cls  # type: ignore[misc]
+
+    def test_long_run_duration_and_disk_budgets_stop_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fg_obs_s4_budget_") as tmp:
+            # 1. Disk budget (--max-disk-mb) stops cleanly before exhausting burst count.
+            disk_dir = Path(tmp) / "disk_budget"
+            res_disk = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2138,
+                    stop_mhz=2142,
+                    step_mhz=4,
+                    sweep_samples=1024,
+                    capture_samples=4096,
+                    bursts_per_candidate=30,
+                    segment_bursts=2,
+                    escalate_on="none",
+                    decode_lte=False,
+                    decode_nr=False,
+                    decode_mode="async_thread",
+                    max_disk_mb=0.06,
+                    out_dir=disk_dir,
+                    exact_out_dir=True,
+                )
+            )
+            s_disk = res_disk["summary"]
+            self.assertEqual(s_disk["segmentation"]["budget_stop_reason"], "disk_budget_reached")
+            self.assertGreaterEqual(s_disk["segmentation"]["segments_count"], 1)
+            self.assertLess(s_disk["totals"]["bursts_captured"], 30)
+            self.assertEqual(s_disk["final_device_state"]["rf_owner"], "IDLE")
+            self.assertEqual(s_disk["final_device_state"]["baud"], 115200)
+
+            # 2. Duration budget (--duration-s) stops continuous loop cleanly.
+            dur_dir = Path(tmp) / "dur_budget"
+            res_dur = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    source="mock",
+                    start_mhz=2138,
+                    stop_mhz=2142,
+                    step_mhz=4,
+                    sweep_samples=512,
+                    capture_samples=512,
+                    bursts_per_candidate=2,
+                    segment_bursts=2,
+                    escalate_on="none",
+                    decode_lte=False,
+                    decode_nr=False,
+                    decode_mode="async_thread",
+                    cycles=0,
+                    interval_s=0.04,
+                    duration_s=0.15,
+                    out_dir=dur_dir,
+                    exact_out_dir=True,
+                )
+            )
+            s_dur = res_dur["summary"]
+            self.assertEqual(s_dur["segmentation"]["budget_stop_reason"], "duration_budget_reached")
+            self.assertGreaterEqual(s_dur["cycles_completed"], 1)
+            self.assertEqual(s_dur["final_device_state"]["rf_owner"], "IDLE")
+            live_dur = json.loads((dur_dir / "live_status.json").read_text(encoding="utf-8"))
+            self.assertEqual(live_dur["budget_stop_reason"], "duration_budget_reached")
+            self.assertGreater(live_dur["elapsed_s"], 0.0)
+
+    def test_fixed_vs_jittered_phase_uniformity_in_observatory_summary_and_report(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fg_obs_s4_phase_") as tmp:
+            fixed_dir = Path(tmp) / "fixed"
+            jit_dir = Path(tmp) / "jitter"
+            common = dict(
+                source="mock",
+                start_mhz=2138,
+                stop_mhz=2142,
+                step_mhz=4,
+                sweep_samples=1024,
+                capture_samples=512,
+                bursts_per_candidate=28,
+                segment_bursts=10,
+                escalate_on="none",
+                decode_lte=False,
+                decode_nr=False,
+                decode_mode="inline",
+                mock_inter_burst_gap_us=90_000,
+                exact_out_dir=True,
+            )
+            res_fix = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(phase_mode="fixed", out_dir=fixed_dir, **common)
+            )
+            res_jit = obs.run_observatory_pipeline(
+                obs.ObservatoryConfig(
+                    phase_mode="jitter",
+                    jitter_min_ms=0.0,
+                    jitter_max_ms=20.0,
+                    jitter_seed=1234,
+                    out_dir=jit_dir,
+                    **common,
+                )
+            )
+
+            pd_fix = res_fix["summary"]["phase_diagnostics"]
+            pd_jit = res_jit["summary"]["phase_diagnostics"]
+            self.assertEqual(pd_fix["overall_aliasing_risk"], "high")
+            self.assertEqual(pd_jit["overall_aliasing_risk"], "low")
+            for p_key in ("5000", "10000", "20000"):
+                hf = pd_fix["gap_mod_us"][p_key]
+                hj = pd_jit["gap_mod_us"][p_key]
+                self.assertEqual(hf["occupied_bins"], 1)
+                self.assertAlmostEqual(hf["uniformity_score"], 0.0, places=4)
+                self.assertGreaterEqual(hj["bin_occupancy"], 0.7)
+                self.assertGreater(hj["uniformity_score"], 0.85)
+
+            rep_md = (jit_dir / "observatory_report.md").read_text(encoding="utf-8")
+            self.assertIn("Sampling Phase-Coverage & Aliasing Diagnostics", rep_md)
+            self.assertIn("20,000 us", rep_md)
+
+    def test_a4_lo_shift_classifier_separates_external_tone_from_fixed_baseband_spur(self) -> None:
+        fs_hz = 16_000_000.0
+        n_samp = 8192
+        rng_a = random.Random(501)
+        rng_b = random.Random(502)
+
+        def _synth(ext_bb_hz: float, spur_bb_hz: float, rng: random.Random, *, include_ext: bool = True, include_spur: bool = True) -> list[complex]:
+            out: list[complex] = []
+            for k in range(n_samp):
+                z = complex(rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0)) + complex(25.0, -18.0)
+                if include_ext:
+                    z += 12.0 * cmath.exp(2j * math.pi * (ext_bb_hz / fs_hz) * k)
+                if include_spur:
+                    z += 10.0 * cmath.exp(2j * math.pi * (spur_bb_hz / fs_hz) * k)
+                out.append(z)
+            return out
+
+        # Capture A (LO = 2140 MHz): external tone at +2.5 MHz BB (2142.5 MHz RF) + fixed spur at -3.0 MHz BB.
+        # Capture B (LO = 2141 MHz, delta_f = +1.0 MHz): external moves to +1.5 MHz BB; fixed spur stays at -3.0 MHz BB.
+        cap_a = {"complex_samples": _synth(2_500_000.0, -3_000_000.0, rng_a), "sample_rate_hz": fs_hz, "freq_mhz": 2140}
+        cap_b = {"complex_samples": _synth(1_500_000.0, -3_000_000.0, rng_b), "sample_rate_hz": fs_hz, "freq_mhz": 2141}
+
+        cls = obs.classify_external_vs_spur_by_lo_shift(cap_a, cap_b, delta_f_mhz=1.0)
+        self.assertEqual(cls["dominant_classification"], "mixed_external_and_spur")
+        self.assertEqual(cls["counts"]["external_rf"], 1)
+        self.assertEqual(cls["counts"]["internal_baseband_spur"], 1)
+
+        ext = cls["external_signals"][0]
+        spur = cls["internal_spurs"][0]
+        self.assertAlmostEqual(ext["peak_a_bb_mhz"], 2.5, delta=0.03)
+        self.assertAlmostEqual(ext["observed_shift_hz"], -1_000_000.0, delta=25_000.0)
+        self.assertAlmostEqual(spur["peak_a_bb_mhz"], -3.0, delta=0.03)
+        self.assertAlmostEqual(spur["observed_shift_hz"], 0.0, delta=25_000.0)
+
+        # Pure external-only vs pure internal-spur-only vs inverted-image sign check.
+        cls_ext = obs.classify_external_vs_spur_by_lo_shift(
+            _synth(2_000_000.0, 0.0, random.Random(601), include_spur=False),
+            _synth(1_000_000.0, 0.0, random.Random(602), include_spur=False),
+            delta_f_mhz=1.0,
+        )
+        self.assertEqual(cls_ext["dominant_classification"], "external_rf")
+
+        cls_spur = obs.classify_external_vs_spur_by_lo_shift(
+            _synth(0.0, -2_000_000.0, random.Random(603), include_ext=False),
+            _synth(0.0, -2_000_000.0, random.Random(604), include_ext=False),
+            delta_f_mhz=1.0,
+        )
+        self.assertEqual(cls_spur["dominant_classification"], "internal_baseband_spur")
+
+        cls_img = obs.classify_external_vs_spur_by_lo_shift(
+            _synth(2_000_000.0, 0.0, random.Random(605), include_spur=False),
+            _synth(3_000_000.0, 0.0, random.Random(606), include_spur=False),
+            delta_f_mhz=1.0,
+        )
+        self.assertEqual(cls_img["dominant_classification"], "image_or_inverted_lo_shift")
+
+        with self.assertRaises(ValueError):
+            obs.classify_external_vs_spur_by_lo_shift(cap_a, cap_b, delta_f_mhz=0.0)
+
+    def test_controlled_rf_experiments_a1_to_a5_cli_and_compare_runs(self) -> None:
+        # 1. Verify default decode_mode auto-resolves to async_process for live / multi-cycle / duration-s.
+        for extra_args in (
+            ["--source", "live", "--port", "COM12", "--band", "eu_band1"],
+            ["--source", "mock", "--band", "eu_band1", "--cycles", "0"],
+            ["--source", "mock", "--band", "eu_band1", "--duration-s", "60"],
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main([*extra_args, "--dry-run", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue())["decode_mode"], "async_process")
+
+        # 2. Execute A1-A5 tagged runs via CLI and compare with --compare-dirs.
+        with tempfile.TemporaryDirectory(prefix="fg_obs_s4_a1_a5_") as tmp:
+            dir_a = Path(tmp) / "run_a_indoor_bare"
+            dir_b = Path(tmp) / "run_b_outdoor_backpack"
+            dir_c = Path(tmp) / "run_c_lo_shift"
+            cmp_out = Path(tmp) / "compare_out"
+
+            common_cli = [
+                "--source", "mock",
+                "--start-mhz", "2138",
+                "--stop-mhz", "2142",
+                "--step-mhz", "4",
+                "--sweep-samples", "1024",
+                "--capture-samples", "1024",
+                "--bursts", "6",
+                "--segment-bursts", "3",
+                "--escalate-on", "none",
+                "--no-lte",
+                "--no-nr",
+                "--decode-mode", "inline",
+                "--exact-out-dir",
+            ]
+
+            for args in (
+                [
+                    *common_cli,
+                    "--out-dir", str(dir_a),
+                    "--experiment-id", "A1_A3_A5_indoor_bare",
+                    "--env-label", "indoor",
+                    "--antenna-orientation", "vertical",
+                    "--gain-list", "auto,40",
+                    "--enclosure-state", "bare",
+                    "--phase-mode", "fixed",
+                ],
+                [
+                    *common_cli,
+                    "--out-dir", str(dir_b),
+                    "--experiment-id", "A1_A2_A5_outdoor_bp",
+                    "--env-label", "outdoor",
+                    "--antenna-orientation", "horizontal",
+                    "--enclosure-state", "backpack",
+                    "--phase-mode", "jitter",
+                    "--jitter-min-ms", "0",
+                    "--jitter-max-ms", "20",
+                    "--jitter-seed", "17",
+                ],
+                [
+                    *common_cli,
+                    "--out-dir", str(dir_c),
+                    "--experiment-id", "A4_shift_plus1mhz",
+                    "--env-label", "indoor",
+                    "--antenna-orientation", "vertical",
+                    "--center-shift-mhz", "1",
+                    "--enclosure-state", "bare",
+                    "--phase-mode", "fixed",
+                ],
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli.main([*args, "--json"])
+                self.assertEqual(rc, 0)
+
+            sum_a = json.loads((dir_a / "observatory_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(sum_a["experiment_metadata"]["experiment_id"], "A1_A3_A5_indoor_bare")
+            self.assertEqual(sum_a["experiment_metadata"]["env_label"], "indoor")
+            self.assertEqual(sum_a["experiment_metadata"]["enclosure_state"], "bare")
+            self.assertEqual(sum_a["experiment_metadata"]["gain_list"], ["auto", 40])
+            self.assertEqual(len(sum_a["experiment_metadata"]["gain_sweep"]), 2)
+            # 6 bursts x 2 gains = 12 bursts total
+            self.assertEqual(sum_a["totals"]["bursts_captured"], 12)
+
+            sum_c = json.loads((dir_c / "observatory_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(sum_c["experiment_metadata"]["center_shift_mhz"], 1.0)
+            self.assertEqual(sum_c["captures"]["candidates"][0]["freq_mhz"], 2141)
+            self.assertEqual(sum_c["captures"]["candidates"][0]["nominal_freq_mhz"], 2140)
+
+            # Compare all 3 runs via CLI --compare-dirs + --compare-out.
+            buf_cmp = io.StringIO()
+            with redirect_stdout(buf_cmp):
+                rc_cmp = cli.main(
+                    [
+                        "--compare-dirs",
+                        str(dir_a),
+                        str(dir_b),
+                        str(dir_c),
+                        "--compare-out",
+                        str(cmp_out),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_cmp, 0)
+            cmp_json = json.loads(buf_cmp.getvalue())
+            self.assertEqual(cmp_json["runs_count"], 3)
+            for axis in (
+                "A1_location_env_label",
+                "A2_antenna_orientation",
+                "A3_gain_sweep",
+                "A4_center_shift_lo",
+                "A5_enclosure_state",
+                "phase_mode",
+            ):
+                self.assertIn(axis, cmp_json["varied_axes"])
+            self.assertTrue((cmp_out / "comparison_summary.json").is_file())
+            self.assertTrue((cmp_out / "comparison_report.md").is_file())
+            cmp_md = (cmp_out / "comparison_report.md").read_text(encoding="utf-8")
+            self.assertIn("Controlled RF Experiment Cross-Run Comparison", cmp_md)
+            self.assertIn("A1_A3_A5_indoor_bare", cmp_md)
+            self.assertIn("A4 LO-Shift", cmp_md)
 
 
 if __name__ == "__main__":

@@ -54,6 +54,19 @@ def _parse_gain_arg(raw: str) -> str | int:
     return val
 
 
+def _parse_gain_list_arg(raw: str) -> tuple[str | int, ...]:
+    text = str(raw or "").strip()
+    if not text:
+        return ()
+    out: list[str | int] = []
+    for part in text.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        out.append(_parse_gain_arg(tok))
+    return tuple(out)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="auto_radio_observatory.py",
@@ -158,14 +171,119 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--cycles",
         type=int,
-        default=1,
-        help="Number of observation cycles to execute (default: 1; 0 = continuous until interrupted).",
+        default=None,
+        help="Number of observation cycles to execute (default: 1, or 0/continuous when --duration-s is set).",
     )
     ap.add_argument(
         "--interval-s",
         type=float,
         default=0.0,
         help="Wait interval in seconds between consecutive observation cycles (default: 0.0).",
+    )
+    # Decoupled decode & bounded queue options
+    ap.add_argument(
+        "--decode-mode",
+        choices=obs.ALLOWED_DECODE_MODES,
+        default=None,
+        help=(
+            "Decode execution mode: inline, async_process, async_thread, or capture_only "
+            "(default: async_process for live, multi-cycle, or budget-bounded runs; inline for single-cycle offline)."
+        ),
+    )
+    ap.add_argument(
+        "--decode-queue-max",
+        type=int,
+        default=obs.DEFAULT_DECODE_QUEUE_MAX,
+        help=f"Maximum bounded segment decode queue depth (default: {obs.DEFAULT_DECODE_QUEUE_MAX}).",
+    )
+    ap.add_argument(
+        "--decode-backpressure-wait-s",
+        type=float,
+        default=obs.DEFAULT_DECODE_BACKPRESSURE_WAIT_S,
+        help="Max wait in seconds when decode queue is full before deferring segment to disk (default: 0.05).",
+    )
+    # Segmented crash-safe long-run budgets
+    ap.add_argument(
+        "--duration-s",
+        type=float,
+        default=None,
+        help="Maximum wall-clock acquisition duration budget in seconds (clean stop + teardown).",
+    )
+    ap.add_argument(
+        "--max-disk-mb",
+        type=float,
+        default=None,
+        help="Maximum bundle disk budget in MiB (stops cleanly before exceeding budget).",
+    )
+    ap.add_argument(
+        "--segment-bursts",
+        type=int,
+        default=obs.DEFAULT_SEGMENT_BURSTS,
+        help=f"Bursts per crash-safe segment under segments/seg_NNNN/ (default: {obs.DEFAULT_SEGMENT_BURSTS}).",
+    )
+    # Sampling phase jitter control
+    ap.add_argument(
+        "--phase-mode",
+        choices=obs.ALLOWED_PHASE_MODES,
+        default=s3cap.PHASE_MODE_FIXED,
+        help="Sampling cadence phase mode: fixed or jitter (randomized dwell to break 5/10/20 ms aliasing).",
+    )
+    ap.add_argument(
+        "--jitter-min-ms",
+        type=float,
+        default=s3cap.DEFAULT_JITTER_MIN_MS,
+        help="Minimum inter-burst/inter-chunk jitter dwell in ms when --phase-mode jitter (default: 0.0).",
+    )
+    ap.add_argument(
+        "--jitter-max-ms",
+        type=float,
+        default=s3cap.DEFAULT_JITTER_MAX_MS,
+        help="Maximum inter-burst/inter-chunk jitter dwell in ms when --phase-mode jitter (default: 20.0).",
+    )
+    ap.add_argument(
+        "--jitter-seed",
+        type=int,
+        default=None,
+        help="Optional deterministic RNG seed for --phase-mode jitter (uses OS randomness when omitted).",
+    )
+    # Controlled RF experiment metadata (A1-A5) & cross-run comparator
+    ap.add_argument("--experiment-id", default="", help="Controlled RF experiment identifier (e.g. A1_window_vs_indoor).")
+    ap.add_argument(
+        "--env-label",
+        choices=obs.ALLOWED_ENV_LABELS,
+        default=None,
+        help="Experiment A1 environment label: indoor, window, or outdoor.",
+    )
+    ap.add_argument("--antenna-orientation", default="", help="Experiment A2 antenna orientation label (e.g. vertical, horizontal).")
+    ap.add_argument(
+        "--gain-list",
+        default="",
+        help="Experiment A3 comma-separated gain sweep list (e.g. auto,20,40,60).",
+    )
+    ap.add_argument(
+        "--center-shift-mhz",
+        type=float,
+        default=0.0,
+        help="Experiment A4 center-frequency LO shift in MHz for external-vs-spur testing (default: 0.0).",
+    )
+    ap.add_argument(
+        "--enclosure-state",
+        choices=obs.ALLOWED_ENCLOSURE_STATES,
+        default=None,
+        help="Experiment A5 hardware enclosure state: bare or backpack.",
+    )
+    ap.add_argument(
+        "--compare-dirs",
+        nargs="+",
+        type=Path,
+        default=None,
+        help="Compare multiple completed observatory run directories (A1-A5) and emit Markdown + JSON tables.",
+    )
+    ap.add_argument(
+        "--compare-out",
+        type=Path,
+        default=None,
+        help="Optional directory to persist comparison_summary.json and comparison_report.md when using --compare-dirs.",
     )
     ap.add_argument(
         "--spur-harmonic-mhz",
@@ -193,9 +311,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--port", default=None, help="Live ESP32-S3 or Flipper bridge COM port (required for --source live).")
     ap.add_argument(
         "--transport",
-        choices=("direct", "flipper-bridge"),
+        choices=("direct", "flipper-bridge", "usb_jtag"),
         default="direct",
-        help="Live UART link type (flipper-bridge stays locked to 115200 baud).",
+        help="Live UART/USB link type (direct, usb_jtag, or flipper-bridge locked to 115200 baud).",
     )
     ap.add_argument(
         "--baud",
@@ -280,6 +398,16 @@ def config_from_args(args: argparse.Namespace) -> obs.ObservatoryConfig:
             )
         )
 
+    eff_cycles = (
+        int(args.cycles)
+        if args.cycles is not None
+        else (0 if (args.duration_s is not None and args.source != "replay") else 1)
+    )
+    try:
+        gain_list = _parse_gain_list_arg(args.gain_list)
+    except (argparse.ArgumentTypeError, ValueError) as exc:
+        raise ValueError(str(exc)) from exc
+
     return obs.ObservatoryConfig(
         source=args.source,
         band=args.band,
@@ -304,8 +432,24 @@ def config_from_args(args: argparse.Namespace) -> obs.ObservatoryConfig:
         known_doppler_hz=args.known_doppler_hz,
         carrier_center_offset_hz=args.carrier_center_offset_hz,
         carrier_center_uncertainty_hz=args.carrier_center_uncertainty_hz,
-        cycles=args.cycles,
+        cycles=eff_cycles,
         interval_s=args.interval_s,
+        decode_mode=args.decode_mode,
+        decode_queue_max=args.decode_queue_max,
+        decode_backpressure_wait_s=args.decode_backpressure_wait_s,
+        duration_s=args.duration_s,
+        max_disk_mb=args.max_disk_mb,
+        segment_bursts=args.segment_bursts,
+        phase_mode=args.phase_mode,
+        jitter_min_ms=args.jitter_min_ms,
+        jitter_max_ms=args.jitter_max_ms,
+        jitter_seed=args.jitter_seed,
+        experiment_id=str(args.experiment_id or ""),
+        env_label=args.env_label,
+        antenna_orientation=str(args.antenna_orientation or ""),
+        gain_list=gain_list,
+        center_shift_mhz=float(args.center_shift_mhz),
+        enclosure_state=args.enclosure_state,
         spur_harmonic_base_mhz=args.spur_harmonic_mhz,
         extra_spur_mhz=tuple(float(v) for v in (args.spur_mhz or [])),
         out_dir=args.out_dir,
@@ -330,13 +474,20 @@ def _format_human_summary(result: dict[str, Any]) -> str:
     cands = s["candidate_selection"]["selected"]
     spurs = s["candidate_selection"]["filtered_spurs"]
     final_dev = s["final_device_state"]
+    dp = s.get("decode_pipeline") or {}
+    seg = s.get("segmentation") or {}
     lines = [
         f"[observatory] run_id={s['run_id']} source={s['source']} band={s['band_plan']['band']} "
-        f"cycles={s.get('cycles_completed', 1)}/{s.get('cycles_target', 1)}",
+        f"cycles={s.get('cycles_completed', 1)}/{s.get('cycles_target', 1)} "
+        f"decode_mode={dp.get('decode_mode', s.get('decode_mode', 'inline'))} "
+        f"phase_mode={s.get('phase_mode', 'fixed')}",
         f"[observatory] sweep={s['sweep']['points_captured']}/{s['sweep']['points_requested']} centers, "
         f"selected={len(cands)} candidates ({[c['tune_freq_mhz'] for c in cands]} MHz), "
         f"filtered_spurs={len(spurs)} ({[round(sp['freq_mhz'], 1) for sp in spurs]} MHz)",
         f"[observatory] bursts_captured={t['bursts_captured']} failures={t['failures_count']} "
+        f"segments={seg.get('segments_count', 0)} "
+        f"q_hw={dp.get('decode_queue_high_water', 0)}/{dp.get('decode_queue_max', 0)} "
+        f"bp_waits/def={dp.get('decode_backpressure_waits', 0)}/{dp.get('decode_backpressure_deferred', 0)} "
         f"escalated={t.get('candidates_escalated', 0)} "
         f"notches={t.get('total_notches_applied', 0)} "
         f"eta_capture={t['eta_capture_overall']:.6f} "
@@ -344,7 +495,8 @@ def _format_human_summary(result: dict[str, Any]) -> str:
         f"nr_pci/mib={t['nr_pci_detected']}/{t['nr_mib_decoded']} "
         f"no_decode={t['no_decode_bursts']}",
         f"[observatory] final_state: rf_owner={final_dev.get('rf_owner')} "
-        f"armed={final_dev.get('armed')} baud={final_dev.get('baud')}",
+        f"armed={final_dev.get('armed')} baud={final_dev.get('baud')} "
+        f"disk_mb={seg.get('disk_used_mb', 0.0):.3f} stop_reason={seg.get('budget_stop_reason') or 'none'}",
         f"[observatory] bundle={result['bundle_dir']}",
     ]
     return "\n".join(lines)
@@ -353,6 +505,22 @@ def _format_human_summary(result: dict[str, Any]) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.compare_dirs:
+        try:
+            comp = obs.compare_observatory_runs(
+                args.compare_dirs,
+                out_dir=args.compare_out or args.out_dir,
+            )
+        except (FileNotFoundError, ValueError, obs.ObservatoryError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            payload = {k: v for k, v in comp.items() if k != "markdown"}
+            print(json.dumps(payload, indent=2))
+        else:
+            print(comp["markdown"])
+        return 0
 
     try:
         cfg = config_from_args(args)
@@ -366,6 +534,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pyserial_ok, pyserial_info = s3cap.check_pyserial_available()
         else:
             pyserial_ok, pyserial_info = None, "not required for offline source"
+        eff_transport = s3cap.TRANSPORT_USB_JTAG if cfg.transport == "usb_jtag" else s3cap.TRANSPORT_UART0
         eff_baud = (
             cfg.capture_baud
             if cfg.transport == "direct"
@@ -375,7 +544,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             float(cfg.deadline_s)
             if cfg.deadline_s is not None
             else s3cap.estimate_capture_timeout_s(
-                cfg.bursts_per_candidate, cfg.capture_samples, eff_baud
+                cfg.bursts_per_candidate,
+                cfg.capture_samples,
+                eff_baud,
+                transport=eff_transport,
+                phase_mode=cfg.phase_mode,
+                jitter_max_ms=cfg.jitter_max_ms if cfg.phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
             )
         )
         est_esc_timeout_s = (
@@ -385,8 +559,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max(cfg.bursts_per_candidate, cfg.escalate_bursts),
                 cfg.capture_samples,
                 eff_baud,
+                transport=eff_transport,
+                phase_mode=cfg.phase_mode,
+                jitter_max_ms=cfg.jitter_max_ms if cfg.phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
             )
         )
+        eff_decode_mode = obs.resolve_effective_decode_mode(cfg)
         dry = {
             "dry_run": True,
             "source": cfg.source,
@@ -399,6 +577,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             "escalate_on": cfg.escalate_on,
             "cycles": cfg.cycles,
             "interval_s": cfg.interval_s,
+            "decode_mode": eff_decode_mode,
+            "decode_queue_max": cfg.decode_queue_max,
+            "duration_s": cfg.duration_s,
+            "max_disk_mb": cfg.max_disk_mb,
+            "segment_bursts": cfg.segment_bursts,
+            "phase_mode": cfg.phase_mode,
+            "jitter_min_ms": cfg.jitter_min_ms,
+            "jitter_max_ms": cfg.jitter_max_ms,
+            "experiment_metadata": obs.build_experiment_metadata(cfg),
             "target_motion": cfg.target_motion,
             "estimated_timeout_s": round(est_init_timeout_s, 3),
             "estimated_escalated_timeout_s": round(est_esc_timeout_s, 3),
@@ -419,6 +606,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"sweep_samples={cfg.sweep_samples} capture_samples={cfg.capture_samples} "
                 f"bursts={cfg.bursts_per_candidate} escalate={cfg.escalate_bursts}({cfg.escalate_on}) "
                 f"cycles={cfg.cycles} interval_s={cfg.interval_s} "
+                f"decode_mode={eff_decode_mode}(qmax={cfg.decode_queue_max}) "
+                f"phase_mode={cfg.phase_mode} seg_bursts={cfg.segment_bursts} "
+                f"duration_s={cfg.duration_s} max_disk_mb={cfg.max_disk_mb} "
                 f"timeout_s={est_init_timeout_s:.1f} pyserial={pyserial_ok}"
             )
         return 0

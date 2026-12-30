@@ -30,15 +30,17 @@ import datetime as dt
 import io
 import json
 import math
+import random
 import struct
 import sys
 import time
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 SCHEMA_VERSION = "fg-s3-iq8-v1"
+PHASE_DIAGNOSTICS_SCHEMA = "fg-phase-coverage-v1"
 DEFAULT_INIT_BAUD = 115200
 FAST_CAPTURE_BAUD = 1000000
 ALLOWED_BAUDS = (DEFAULT_INIT_BAUD, FAST_CAPTURE_BAUD)
@@ -48,6 +50,12 @@ TRANSPORT_AUTO = "auto"
 TRANSPORT_UART0 = "uart0"
 TRANSPORT_USB_JTAG = "usb_jtag"
 ALLOWED_TRANSPORTS = (TRANSPORT_AUTO, TRANSPORT_UART0, TRANSPORT_USB_JTAG)
+PHASE_MODE_FIXED = "fixed"
+PHASE_MODE_JITTER = "jitter"
+ALLOWED_PHASE_MODES = (PHASE_MODE_FIXED, PHASE_MODE_JITTER)
+DEFAULT_JITTER_MIN_MS = 0.0
+DEFAULT_JITTER_MAX_MS = 20.0
+DEFAULT_PHASE_PERIODS_US = (5_000, 10_000, 20_000)
 USB_JTAG_ESTIMATED_BYTES_PER_S = 350_000.0
 ALLOWED_RATES_MSPS = (16, 40, 80)
 FREQ_MIN_MHZ = 1842
@@ -107,6 +115,8 @@ def estimate_capture_timeout_s(
     baud: int = DEFAULT_INIT_BAUD,
     *,
     transport: str = TRANSPORT_UART0,
+    phase_mode: str = PHASE_MODE_FIXED,
+    jitter_max_ms: float = 0.0,
 ) -> float:
     """Compute a safe dynamic capture timeout in seconds from burst count, samples, baud, and transport.
 
@@ -122,12 +132,15 @@ def estimate_capture_timeout_s(
     n_bursts = max(1, int(bursts))
     n_samples = max(1, int(samples))
     wire_bytes = n_bursts * n_samples * 2
+    jitter_budget_s = 0.0
+    if str(phase_mode).strip().lower() == PHASE_MODE_JITTER and n_bursts > 1 and jitter_max_ms > 0.0:
+        jitter_budget_s = (n_bursts - 1) * (float(jitter_max_ms) / 1000.0) * 1.25
     if str(transport).strip().lower() == TRANSPORT_USB_JTAG:
         wire_s = float(wire_bytes) / USB_JTAG_ESTIMATED_BYTES_PER_S
-        return max(30.0, wire_s * 1.8 + 15.0 + n_bursts * 0.10)
+        return max(30.0, wire_s * 1.8 + 15.0 + n_bursts * 0.10 + jitter_budget_s)
     eff_baud = max(1, int(baud))
     wire_s = (wire_bytes * 10.0) / float(eff_baud)
-    return max(30.0, wire_s * 1.8 + 15.0 + n_bursts * 0.15)
+    return max(30.0, wire_s * 1.8 + 15.0 + n_bursts * 0.15 + jitter_budget_s)
 
 
 def crc32_hex(data: bytes) -> str:
@@ -567,6 +580,213 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
     hi = min(len(sorted_vals) - 1, lo + 1)
     frac = pos - lo
     return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _regularized_gamma_q(a: float, x: float) -> float:
+    """Compute regularized upper incomplete gamma Q(a, x) using stdlib only."""
+    if x <= 0.0:
+        return 1.0
+    if a <= 0.0:
+        return 0.0
+    gln = math.lgamma(a)
+    if x < a + 1.0:
+        # Series representation for P(a, x), then Q = 1 - P.
+        ap = a
+        term = 1.0 / a
+        total = term
+        for _ in range(200):
+            ap += 1.0
+            term *= x / ap
+            total += term
+            if abs(term) <= abs(total) * 1e-13:
+                break
+        log_pref = -x + a * math.log(x) - gln
+        p_val = total * math.exp(log_pref) if log_pref > -700.0 else 0.0
+        return max(0.0, min(1.0, 1.0 - p_val))
+    # Lentz continued fraction for Q(a, x).
+    fpmin = 1e-300
+    b = x + 1.0 - a
+    c = 1.0 / fpmin
+    d = 1.0 / b if abs(b) > fpmin else 1.0 / fpmin
+    h = d
+    for i in range(1, 200):
+        an = -float(i) * (float(i) - a)
+        b += 2.0
+        d = an * d + b
+        if abs(d) < fpmin:
+            d = fpmin
+        c = b + an / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) <= 1e-13:
+            break
+    log_pref = -x + a * math.log(x) - gln
+    q_val = math.exp(log_pref) * h if log_pref > -700.0 else 0.0
+    return max(0.0, min(1.0, q_val))
+
+
+def _chi2_survival_prob(chi2_stat: float, df: int) -> float:
+    """Compute exact upper-tail chi-square p-value P(X >= chi2_stat) for integer df >= 1."""
+    if df <= 0:
+        return 1.0
+    if chi2_stat <= 0.0:
+        return 1.0
+    return _regularized_gamma_q(0.5 * float(df), 0.5 * float(chi2_stat))
+
+
+def _modulo_phase_histogram(
+    values_us: list[int],
+    period_us: int,
+    *,
+    num_bins: int = 10,
+) -> dict[str, Any]:
+    """Compute modulo phase histogram, bin occupancy, and chi-square uniformity score."""
+    p = max(1, int(period_us))
+    k = max(2, int(num_bins))
+    bin_width = float(p) / float(k)
+    edges = [round(i * bin_width, 3) for i in range(k + 1)]
+    counts = [0] * k
+    for v in values_us:
+        rem = int(v) % p
+        b_idx = min(k - 1, int((rem * k) // p))
+        counts[b_idx] += 1
+
+    n = len(values_us)
+    occupied = sum(1 for c in counts if c > 0)
+    occupancy = float(occupied) / float(k)
+    if n <= 0:
+        return {
+            "period_us": p,
+            "period_ms": round(p / 1000.0, 3),
+            "num_bins": k,
+            "bin_width_us": round(bin_width, 3),
+            "bin_edges_us": edges,
+            "sample_count": 0,
+            "counts": counts,
+            "occupied_bins": 0,
+            "bin_occupancy": 0.0,
+            "chi2_stat": 0.0,
+            "chi2_df": k - 1,
+            "chi2_p_value": 1.0,
+            "uniformity_score": 0.0,
+            "aliasing_risk": "insufficient_samples",
+        }
+
+    expected = float(n) / float(k)
+    chi2 = sum(((float(c) - expected) ** 2) / expected for c in counts)
+    chi2_max = float(n * (k - 1))
+    uniformity = max(0.0, min(1.0, 1.0 - (chi2 / chi2_max))) if chi2_max > 0.0 else 0.0
+    p_val = _chi2_survival_prob(chi2, k - 1)
+
+    if n < 3:
+        risk = "insufficient_samples"
+    elif occupancy <= 0.3 or uniformity < 0.5:
+        risk = "high"
+    elif occupancy < 0.7 or uniformity < 0.8:
+        risk = "moderate"
+    else:
+        risk = "low"
+
+    return {
+        "period_us": p,
+        "period_ms": round(p / 1000.0, 3),
+        "num_bins": k,
+        "bin_width_us": round(bin_width, 3),
+        "bin_edges_us": edges,
+        "sample_count": n,
+        "counts": counts,
+        "occupied_bins": occupied,
+        "bin_occupancy": round(occupancy, 6),
+        "chi2_stat": round(chi2, 6),
+        "chi2_df": k - 1,
+        "chi2_p_value": round(p_val, 6),
+        "uniformity_score": round(uniformity, 6),
+        "aliasing_risk": risk,
+    }
+
+
+def compute_phase_coverage_diagnostics(
+    burst_records: Iterable[dict[str, Any]],
+    *,
+    periods_us: Iterable[int] = DEFAULT_PHASE_PERIODS_US,
+    num_bins: int = 10,
+    phase_mode: str = PHASE_MODE_FIXED,
+    jitter_min_ms: float = 0.0,
+    jitter_max_ms: float = 0.0,
+) -> dict[str, Any]:
+    """Compute empirical ``gap_us`` distribution and modulo 5/10/20 ms phase-aliasing metrics."""
+    records = list(burst_records)
+    gaps_us = [int(b.get("gap_us", 0)) for b in records if int(b.get("gap_us", 0)) > 0]
+    ts_starts_us: list[int] = []
+    for b in records:
+        ts_val = int(b.get("ts_us", 0))
+        if ts_val > 0:
+            cap_us = max(0, int(b.get("capture_us", 0)))
+            ts_starts_us.append(max(0, ts_val - cap_us))
+
+    if gaps_us:
+        sg = sorted(float(g) for g in gaps_us)
+        mean_g = sum(sg) / float(len(sg))
+        var_g = sum((x - mean_g) ** 2 for x in sg) / float(len(sg))
+        p25 = _percentile(sg, 25.0)
+        p75 = _percentile(sg, 75.0)
+        gap_dist = {
+            "sample_count": len(gaps_us),
+            "min_us": round(sg[0], 3),
+            "p10_us": round(_percentile(sg, 10.0), 3),
+            "p25_us": round(p25, 3),
+            "median_us": round(_percentile(sg, 50.0), 3),
+            "mean_us": round(mean_g, 3),
+            "std_us": round(math.sqrt(max(0.0, var_g)), 3),
+            "p75_us": round(p75, 3),
+            "p90_us": round(_percentile(sg, 90.0), 3),
+            "p95_us": round(_percentile(sg, 95.0), 3),
+            "max_us": round(sg[-1], 3),
+            "iqr_us": round(p75 - p25, 3),
+        }
+    else:
+        gap_dist = {
+            "sample_count": 0,
+            "min_us": 0.0,
+            "p10_us": 0.0,
+            "p25_us": 0.0,
+            "median_us": 0.0,
+            "mean_us": 0.0,
+            "std_us": 0.0,
+            "p75_us": 0.0,
+            "p90_us": 0.0,
+            "p95_us": 0.0,
+            "max_us": 0.0,
+            "iqr_us": 0.0,
+        }
+
+    period_list = [int(p) for p in periods_us]
+    gap_mod_hist: dict[str, dict[str, Any]] = {}
+    ts_mod_hist: dict[str, dict[str, Any]] = {}
+    for p in period_list:
+        key = str(p)
+        gap_mod_hist[key] = _modulo_phase_histogram(gaps_us, p, num_bins=num_bins)
+        ts_mod_hist[key] = _modulo_phase_histogram(ts_starts_us, p, num_bins=num_bins)
+
+    # Summarize worst aliasing risk across tracked cellular broadcast periods.
+    risk_rank = {"insufficient_samples": 0, "low": 1, "moderate": 2, "high": 3}
+    risks = [h["aliasing_risk"] for h in gap_mod_hist.values()]
+    overall_risk = max(risks, key=lambda r: risk_rank.get(r, 0)) if risks else "insufficient_samples"
+
+    return {
+        "schema_version": PHASE_DIAGNOSTICS_SCHEMA,
+        "phase_mode": str(phase_mode),
+        "jitter_min_ms": round(float(jitter_min_ms), 4),
+        "jitter_max_ms": round(float(jitter_max_ms), 4),
+        "burst_count": len(records),
+        "gap_us_distribution": gap_dist,
+        "gap_mod_us": gap_mod_hist,
+        "ts_start_mod_us": ts_mod_hist,
+        "overall_aliasing_risk": overall_risk,
+    }
 
 
 def compute_capture_timing(
@@ -1724,12 +1944,24 @@ class S3IqCaptureClient:
         burst_records: list[dict[str, Any]],
         raw_chunks: list[bytes],
         deadline_s: float | None = None,
+        compute_stats: bool = True,
+        phase_mode: str = PHASE_MODE_FIXED,
+        jitter_min_ms: float = 0.0,
+        jitter_max_ms: float = 0.0,
+        jitter_seed: int | None = None,
     ) -> dict[str, Any]:
-        for rec, chunk in zip(burst_records, raw_chunks):
-            if rec.get("stats") is None:
-                rec["stats"] = compute_iq_stats(unpack_iq8_qneg(chunk))
+        if compute_stats:
+            for rec, chunk in zip(burst_records, raw_chunks):
+                if rec.get("stats") is None:
+                    rec["stats"] = compute_iq_stats(unpack_iq8_qneg(chunk))
         combined_payload = b"".join(raw_chunks)
         timing = compute_capture_timing(burst_records, rate_msps=rate_msps)
+        phase_diag = compute_phase_coverage_diagnostics(
+            burst_records,
+            phase_mode=phase_mode,
+            jitter_min_ms=jitter_min_ms if phase_mode == PHASE_MODE_JITTER else 0.0,
+            jitter_max_ms=jitter_max_ms if phase_mode == PHASE_MODE_JITTER else 0.0,
+        )
         is_multi = (
             len(burst_records) > 1
             or bursts_requested > 1
@@ -1747,6 +1979,10 @@ class S3IqCaptureClient:
             "deadline_s": round(float(deadline_s), 3) if deadline_s is not None else None,
             "capture_mode": capture_mode,
             "observation_mode": obs_mode,
+            "phase_mode": phase_mode,
+            "jitter_min_ms": round(float(jitter_min_ms), 4) if phase_mode == PHASE_MODE_JITTER else 0.0,
+            "jitter_max_ms": round(float(jitter_max_ms), 4) if phase_mode == PHASE_MODE_JITTER else 0.0,
+            "jitter_seed": jitter_seed if phase_mode == PHASE_MODE_JITTER else None,
             "iq_fmt": "iq8_qneg",
             "freq_mhz": freq_mhz,
             "rate_msps": rate_msps,
@@ -1763,6 +1999,7 @@ class S3IqCaptureClient:
             "seq_gaps": timing["seq_gaps"],
             "eta_capture": timing["eta_capture"],
             "timing": timing,
+            "phase_diagnostics": phase_diag,
             "aborted": self.aborted,
             "failures": list(self.failures),
             "device_summaries": list(self.device_summaries),
@@ -1785,6 +2022,12 @@ class S3IqCaptureClient:
         best_effort: bool = False,
         verify_ustatus: bool = True,
         log_stream: Any = None,
+        compute_stats: bool = True,
+        phase_mode: str = PHASE_MODE_FIXED,
+        jitter_min_ms: float = DEFAULT_JITTER_MIN_MS,
+        jitter_max_ms: float = DEFAULT_JITTER_MAX_MS,
+        jitter_seed: int | None = None,
+        jitter_sleep_fn: Callable[[float], None] | None = None,
     ) -> dict[str, Any]:
         """Execute ``USDR_CAP`` (1..100+ bursts, chunked automatically) with integrity & recovery."""
         if freq_mhz < FREQ_MIN_MHZ or freq_mhz > FREQ_MAX_MHZ:
@@ -1799,6 +2042,24 @@ class S3IqCaptureClient:
             raise ValueError(
                 f"chunk_bursts {chunk_bursts} out of range [{BURSTS_MIN}, {DEVICE_BURSTS_MAX}]"
             )
+        norm_phase_mode = str(phase_mode).strip().lower()
+        if norm_phase_mode not in ALLOWED_PHASE_MODES:
+            raise ValueError(f"phase_mode must be in {ALLOWED_PHASE_MODES}, got {phase_mode!r}")
+        j_min = float(jitter_min_ms)
+        j_max = float(jitter_max_ms)
+        if j_min < 0.0 or j_max < 0.0 or j_min > j_max or j_max > 10_000.0:
+            raise ValueError(
+                f"invalid jitter bounds [{j_min}, {j_max}] ms (require 0 <= min <= max <= 10000)"
+            )
+
+        eff_chunk_bursts = chunk_bursts
+        if norm_phase_mode == PHASE_MODE_JITTER and bursts > 1 and chunk_bursts == DEVICE_BURSTS_MAX:
+            # Break inter-burst cadence phase-locking on every burst by jittering between bursts.
+            eff_chunk_bursts = 1
+
+        jitter_rng: Any = None
+        if norm_phase_mode == PHASE_MODE_JITTER:
+            jitter_rng = random.Random(jitter_seed) if jitter_seed is not None else random.SystemRandom()
 
         eff_baud = self.current_baud if self.current_baud > 0 else self.capture_baud
         eff_transport = self.resolved_transport or (
@@ -1807,7 +2068,14 @@ class S3IqCaptureClient:
         eff_deadline_s = (
             float(deadline_s)
             if deadline_s is not None
-            else estimate_capture_timeout_s(bursts, samples, eff_baud, transport=eff_transport)
+            else estimate_capture_timeout_s(
+                bursts,
+                samples,
+                eff_baud,
+                transport=eff_transport,
+                phase_mode=norm_phase_mode,
+                jitter_max_ms=j_max if norm_phase_mode == PHASE_MODE_JITTER else 0.0,
+            )
         )
         if eff_deadline_s <= 0.0:
             raise ValueError(f"deadline_s must be positive, got {eff_deadline_s}")
@@ -1837,7 +2105,17 @@ class S3IqCaptureClient:
 
         try:
             while remaining > 0 and not stop_batch:
-                this_chunk = min(remaining, chunk_bursts)
+                applied_jitter_ms = 0.0
+                if norm_phase_mode == PHASE_MODE_JITTER and chunks_executed > 0:
+                    applied_jitter_ms = float(jitter_rng.uniform(j_min, j_max))
+                    if jitter_sleep_fn is not None:
+                        jitter_sleep_fn(applied_jitter_ms / 1000.0)
+                    elif self._is_mock and hasattr(self.ser, "_ts_us"):
+                        self.ser._ts_us += int(round(applied_jitter_ms * 1000.0))
+                    elif applied_jitter_ms > 0.0:
+                        time.sleep(applied_jitter_ms / 1000.0)
+
+                this_chunk = min(remaining, eff_chunk_bursts)
                 chunks_executed += 1
                 cmd = f"USDR_CAP freq={freq_mhz} samples={samples} rate={rate_msps} gain={gain_arg}"
                 if this_chunk > 1:
@@ -2014,6 +2292,7 @@ class S3IqCaptureClient:
                     rec["burst_idx"] = global_idx
                     rec["burst_total"] = bursts
                     rec["byte_offset"] = byte_offset
+                    rec["applied_jitter_ms"] = round(applied_jitter_ms, 4) if in_chunk_idx == 0 else 0.0
                     byte_offset += len(payload)
                     burst_records.append(rec)
                     raw_chunks.append(payload)
@@ -2072,6 +2351,11 @@ class S3IqCaptureClient:
                         burst_records=burst_records,
                         raw_chunks=raw_chunks,
                         deadline_s=eff_deadline_s,
+                        compute_stats=compute_stats,
+                        phase_mode=norm_phase_mode,
+                        jitter_min_ms=j_min,
+                        jitter_max_ms=j_max,
+                        jitter_seed=jitter_seed,
                     )
                 raise
 
@@ -2087,6 +2371,11 @@ class S3IqCaptureClient:
             burst_records=burst_records,
             raw_chunks=raw_chunks,
             deadline_s=eff_deadline_s,
+            compute_stats=compute_stats,
+            phase_mode=norm_phase_mode,
+            jitter_min_ms=j_min,
+            jitter_max_ms=j_max,
+            jitter_seed=jitter_seed,
         )
 
 
@@ -2200,6 +2489,12 @@ def run_capture_session(
     save_on_error: bool = False,
     verify_ustatus: bool = True,
     log_bursts: bool = False,
+    compute_stats: bool = True,
+    phase_mode: str = PHASE_MODE_FIXED,
+    jitter_min_ms: float = DEFAULT_JITTER_MIN_MS,
+    jitter_max_ms: float = DEFAULT_JITTER_MAX_MS,
+    jitter_seed: int | None = None,
+    jitter_sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
     """Run an end-to-end capture session with guaranteed IDLE recovery and ``finally`` baud revert."""
     client = S3IqCaptureClient(
@@ -2218,7 +2513,12 @@ def run_capture_session(
             float(deadline_s)
             if deadline_s is not None
             else estimate_capture_timeout_s(
-                bursts, samples, capture_baud, transport=eff_transport
+                bursts,
+                samples,
+                capture_baud,
+                transport=eff_transport,
+                phase_mode=phase_mode,
+                jitter_max_ms=jitter_max_ms if phase_mode == PHASE_MODE_JITTER else 0.0,
             )
         )
         if eff_transport != TRANSPORT_USB_JTAG and capture_baud != DEFAULT_INIT_BAUD:
@@ -2235,6 +2535,12 @@ def run_capture_session(
             best_effort=best_effort,
             verify_ustatus=verify_ustatus,
             log_stream=sys.stderr if log_bursts else None,
+            compute_stats=compute_stats,
+            phase_mode=phase_mode,
+            jitter_min_ms=jitter_min_ms,
+            jitter_max_ms=jitter_max_ms,
+            jitter_seed=jitter_seed,
+            jitter_sleep_fn=jitter_sleep_fn,
         )
     except BaseException as exc:
         captured_exc = exc
@@ -2323,6 +2629,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--tx", choices=("uart0", "usb_jtag"), default=None, help="Optional explicit USDR_CAP tx= override")
     ap.add_argument("--out-prefix", type=Path, default=None, help="Output file prefix for .iq8/.json/(optional .npz)")
     ap.add_argument("--npz", action="store_true", help="Also write NumPy-compatible .npz archive")
+    ap.add_argument(
+        "--phase-mode",
+        choices=ALLOWED_PHASE_MODES,
+        default=PHASE_MODE_FIXED,
+        help="Sampling phase cadence mode: fixed (back-to-back) or jitter (randomized dwell to break 5/10/20 ms aliasing).",
+    )
+    ap.add_argument(
+        "--jitter-min-ms",
+        type=float,
+        default=DEFAULT_JITTER_MIN_MS,
+        help="Minimum inter-burst/inter-chunk jitter dwell in ms when --phase-mode jitter (default: 0.0).",
+    )
+    ap.add_argument(
+        "--jitter-max-ms",
+        type=float,
+        default=DEFAULT_JITTER_MAX_MS,
+        help="Maximum inter-burst/inter-chunk jitter dwell in ms when --phase-mode jitter (default: 20.0).",
+    )
+    ap.add_argument(
+        "--jitter-seed",
+        type=int,
+        default=None,
+        help="Optional deterministic RNG seed for --phase-mode jitter (uses OS randomness when omitted).",
+    )
     ap.add_argument("--allow-partial", action="store_true", help="Preserve verified bursts and failures[] on mid-batch abort")
     ap.add_argument("--log-bursts", action="store_true", help="Log per-burst seq/CRC32/gap_us/eta_capture progress to stderr")
     ap.add_argument("--mock-tone-mhz", type=float, default=1.0, help="Synthetic complex tone frequency in --mock mode")
@@ -2343,8 +2673,17 @@ def _auto_deadline_s(
     baud: int,
     *,
     transport: str = TRANSPORT_UART0,
+    phase_mode: str = PHASE_MODE_FIXED,
+    jitter_max_ms: float = 0.0,
 ) -> float:
-    return estimate_capture_timeout_s(bursts, samples, baud, transport=transport)
+    return estimate_capture_timeout_s(
+        bursts,
+        samples,
+        baud,
+        transport=transport,
+        phase_mode=phase_mode,
+        jitter_max_ms=jitter_max_ms,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2353,12 +2692,24 @@ def main(argv: list[str] | None = None) -> int:
     eff_deadline = (
         float(args.deadline_s)
         if args.deadline_s is not None
-        else _auto_deadline_s(args.bursts, args.samples, args.baud, transport=dry_transport)
+        else _auto_deadline_s(
+            args.bursts,
+            args.samples,
+            args.baud,
+            transport=dry_transport,
+            phase_mode=args.phase_mode,
+            jitter_max_ms=args.jitter_max_ms if args.phase_mode == PHASE_MODE_JITTER else 0.0,
+        )
     )
 
     if args.dry_run:
         ok, info = check_pyserial_available()
-        chunks = (args.bursts + args.chunk_bursts - 1) // args.chunk_bursts
+        eff_chunk = (
+            1
+            if (args.phase_mode == PHASE_MODE_JITTER and args.bursts > 1 and args.chunk_bursts == DEVICE_BURSTS_MAX)
+            else args.chunk_bursts
+        )
+        chunks = (args.bursts + eff_chunk - 1) // eff_chunk
         baud_plan = (
             "native_usb_jtag (UBAUD skipped)"
             if args.transport == TRANSPORT_USB_JTAG
@@ -2367,7 +2718,9 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[dry-run] S3 USDR_CAP capture plan: freq={args.freq} MHz samples={args.samples} "
             f"rate={args.rate} MS/s gain={args.gain} bursts={args.bursts} "
-            f"(chunks={chunks} x <= {args.chunk_bursts}) transport={args.transport} "
+            f"(chunks={chunks} x <= {eff_chunk}) phase_mode={args.phase_mode} "
+            f"jitter_ms=[{args.jitter_min_ms:.1f},{args.jitter_max_ms:.1f}] "
+            f"transport={args.transport} "
             f"baud={baud_plan} deadline_s={eff_deadline:.1f} npz={args.npz}"
         )
         print(f"[dry-run] pyserial available: {ok} ({info})")
@@ -2399,6 +2752,10 @@ def main(argv: list[str] | None = None) -> int:
             deadline_s=args.deadline_s,
             best_effort=args.allow_partial,
             log_bursts=args.log_bursts,
+            phase_mode=args.phase_mode,
+            jitter_min_ms=args.jitter_min_ms,
+            jitter_max_ms=args.jitter_max_ms,
+            jitter_seed=args.jitter_seed,
         )
         summary = {k: v for k, v in res.items() if k != "payload"}
         print(json.dumps(summary, indent=2))
@@ -2430,6 +2787,10 @@ def main(argv: list[str] | None = None) -> int:
         deadline_s=args.deadline_s,
         best_effort=args.allow_partial,
         log_bursts=args.log_bursts,
+        phase_mode=args.phase_mode,
+        jitter_min_ms=args.jitter_min_ms,
+        jitter_max_ms=args.jitter_max_ms,
+        jitter_seed=args.jitter_seed,
     )
     summary = {k: v for k, v in res.items() if k != "payload"}
     print(json.dumps(summary, indent=2))
