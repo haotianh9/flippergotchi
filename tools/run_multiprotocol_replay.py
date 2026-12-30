@@ -62,23 +62,45 @@ def _format_source_links(source_text: str) -> str:
 
 def _render_calibration_table(provenance_map: dict[str, dict[str, Any]]) -> list[str]:
     lines = [
-        "| Modality | RF Chain | Provenance | `t_setup` (ms) | `t_restore` (ms) | Active / Overhead Power (W) | Source & Notes |",
-        "| --- | --- | --- | ---: | ---: | --- | --- |",
+        "| Modality | RF Chain | `total_provenance` | `split_provenance` | Measured Total / Overhead (ms) | `t_setup` (ms) | `t_restore` (ms) | Active / Overhead Power (W) | Split Note & Source |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
     ]
     for mod in mp.MODALITIES:
         p = provenance_map[mod]
         rf_chain = p.get("rf_chain", "unknown")
-        prov_tag = p.get("provenance", "modeled")
-        prov_badge = "`measured`" if prov_tag == "measured" else "**`modeled`**"
-        setup_ms = float(p.get("setup_base_s", 0.0)) * 1000.0
-        restore_ms = float(p.get("restore_base_s", 0.0)) * 1000.0
+        total_prov = p.get("total_provenance") or p.get("total_overhead_provenance") or p.get("provenance", "modeled")
+        split_prov = p.get("split_provenance") or ("modeled" if total_prov == "modeled" else "measured")
+        total_badge = "`measured`" if total_prov == "measured" else "**`modeled`**"
+        if split_prov == "measured":
+            split_badge = "`measured`"
+        elif split_prov == "estimated_from_total":
+            split_badge = "`estimated_from_total`"
+        else:
+            split_badge = "**`modeled`**"
+        setup_ms = float(p.get("setup_s", p.get("setup_base_s", 0.0))) * 1000.0
+        restore_ms = float(p.get("restore_s", p.get("restore_base_s", 0.0))) * 1000.0
+        meas_tot = p.get("measured_total_s")
+        meas_ov = p.get("measured_overhead_s")
+        if meas_tot is not None and meas_ov is not None:
+            tot_str = f"`{float(meas_tot) * 1000.0:.2f}` / `{float(meas_ov) * 1000.0:.2f}`"
+        elif meas_tot is not None:
+            tot_str = f"`{float(meas_tot) * 1000.0:.2f}`"
+        elif meas_ov is not None:
+            tot_str = f"`n/a` / `{float(meas_ov) * 1000.0:.2f}`"
+        else:
+            tot_str = "`modeled`"
+        includes_rt = bool(p.get("includes_roundtrip_overhead", False))
         if mod == "wifi":
             settle_ms = float(p.get("channel_settle_s", 0.0)) * 1000.0
-            setup_str = f"`{setup_ms:.3f}` (+ `{settle_ms:.1f}` ch settle)"
-            restore_str = f"`{restore_ms:.3f}` + UART tail"
+            setup_str = (
+                f"`{setup_ms:.3f}`"
+                if (includes_rt and settle_ms <= 0.0)
+                else f"`{setup_ms:.3f}` (+ `{settle_ms:.1f}` ch settle)"
+            )
+            restore_str = f"`{restore_ms:.3f}`" if includes_rt else f"`{restore_ms:.3f}` + UART tail"
         elif mod == "ble":
             setup_str = f"`{setup_ms:.3f}`"
-            restore_str = f"`{restore_ms:.3f}` + UART tail"
+            restore_str = f"`{restore_ms:.3f}`" if includes_rt else f"`{restore_ms:.3f}` + UART tail"
         elif mod == "sdr_iq":
             samples = int(p.get("default_samples", 16380))
             burst_b = samples * 2 + 140
@@ -90,16 +112,18 @@ def _render_calibration_table(provenance_map: dict[str, dict[str, Any]]) -> list
             restore_str = f"`{restore_ms:.3f}` + `{t_115k_ms:,.0f}` (`115200`) / `{t_1m_ms:,.0f}` (`1 Mbaud`)"
         elif mod == "cellular":
             setup_str = f"`{setup_ms:.3f}`"
-            restore_str = f"`{restore_ms:.3f}` + `CELL_SUM` tail"
+            restore_str = f"`{restore_ms:.3f}`" if includes_rt else f"`{restore_ms:.3f}` + `CELL_SUM` tail"
         else:
             setup_str = f"`{setup_ms:.3f}`"
             restore_str = f"`{restore_ms:.3f}` (local, `0` UART)"
         p_act = float(p.get("power_active_w", 0.0))
         p_ov = float(p.get("power_overhead_w", 0.0))
         src_disp = _format_source_links(str(p.get("source", "")))
+        split_note = str(p.get("split_note", "")).strip()
+        note_cell = f"{split_note} ({src_disp})" if (split_note and src_disp) else (split_note or src_disp)
         lines.append(
-            f"| `{mod}` | `{rf_chain}` | {prov_badge} | {setup_str} | {restore_str} "
-            f"| `{p_act:.2f} / {p_ov:.2f}` | {src_disp} |"
+            f"| `{mod}` | `{rf_chain}` | {total_badge} | {split_badge} | {tot_str} "
+            f"| {setup_str} | {restore_str} | `{p_act:.2f} / {p_ov:.2f}` | {note_cell} |"
         )
     return lines
 

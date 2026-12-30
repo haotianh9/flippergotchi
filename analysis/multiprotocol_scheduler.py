@@ -35,20 +35,39 @@ under ``AUTONOMOUS_AGENT_OPTIMIZATION.md``.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import math
 import random
+import re
 import statistics
+import sys
+import time
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable
 
 MODALITIES: tuple[str, ...] = ("wifi", "ble", "sdr_iq", "cellular", "subghz")
 POLICIES: tuple[str, ...] = ("FixedScan", "RoundRobin", "EDF", "UCB", "ucb_fair")
 POLICY_ALIASES: dict[str, str] = {
+    "fixed_scan": "FixedScan",
+    "fixedscan": "FixedScan",
+    "FixedScan": "FixedScan",
+    "round_robin": "RoundRobin",
+    "roundrobin": "RoundRobin",
+    "RoundRobin": "RoundRobin",
+    "edf": "EDF",
+    "EDF": "EDF",
+    "ucb": "UCB",
+    "UCB": "UCB",
+    "ucb_fair": "ucb_fair",
+    "ucb-fair": "ucb_fair",
+    "UCB-Fair": "ucb_fair",
+    "UCB_Fair": "ucb_fair",
     "UCB-Constrained": "ucb_fair",
     "ucb-constrained": "ucb_fair",
+    "ucb_constrained": "ucb_fair",
 }
 REGIMES: tuple[str, ...] = (
     "stationary",
@@ -58,6 +77,21 @@ REGIMES: tuple[str, ...] = (
     "uniform_matched_overhead",
 )
 VALID_PROVENANCE: tuple[str, ...] = ("measured", "modeled")
+VALID_TOTAL_PROVENANCE: tuple[str, ...] = ("measured", "modeled")
+VALID_SPLIT_PROVENANCE: tuple[str, ...] = ("measured", "estimated_from_total", "modeled")
+
+
+def normalize_policy_name(policy: str) -> str:
+    """Resolve CLI/report policy names (e.g. ``fixed_scan``, ``UCB-Fair``) to canonical ``POLICIES``."""
+    raw = str(policy).strip()
+    if raw in POLICIES:
+        return raw
+    if raw in POLICY_ALIASES:
+        return POLICY_ALIASES[raw]
+    low = raw.lower()
+    if low in POLICY_ALIASES:
+        return POLICY_ALIASES[low]
+    raise ValueError(f"unknown policy {policy!r}; expected one of {POLICIES}")
 
 
 class ObsState(str, Enum):
@@ -91,11 +125,23 @@ MODALITY_VALUE_WEIGHTS: dict[str, float] = {
 }
 
 # Hardware provenance for the calibrated resource model.
+# Explicitly separates ``total_overhead_provenance`` ("measured" | "modeled") from
+# ``split_provenance`` ("measured" | "estimated_from_total" | "modeled") so total
+# round-trip measurements without direct sub-ms split probes are never conflated
+# with directly timed setup/restore splits.
 RESOURCE_MODEL_PROVENANCE: dict[str, dict[str, Any]] = {
     "wifi": {
         "rf_chain": "esp32s3",
         "provenance": "measured",
+        "total_overhead_provenance": "measured",
+        "total_provenance": "measured",
+        "split_provenance": "measured",
         "calibration_status": "measured_s3_hardware",
+        "measured_total_s": 1.011523,
+        "measured_overhead_s": 0.011528,
+        "obs_s": 0.999995,
+        "setup_s": 0.008432,
+        "restore_s": 0.003096,
         "setup_base_s": 0.008432,
         "channel_settle_s": 0.300,
         "restore_base_s": 0.003096,
@@ -103,24 +149,49 @@ RESOURCE_MODEL_PROVENANCE: dict[str, dict[str, Any]] = {
         "same_slot_restore_s": 0.001000,
         "power_active_w": 0.55,
         "power_overhead_w": 0.35,
+        "split_note": (
+            "S3 UWIFI acquire_us=8432 / capture_us=999995 / release_us=3096 directly timed "
+            "in firmware; channel_settle_s=0.300 from Flipper app_config.h."
+        ),
         "source": "experiments/sdr_integration/r2_unified_2026-12-25.md; firmware/flipper_app/services/app_config.h",
     },
     "ble": {
         "rf_chain": "esp32s3",
         "provenance": "measured",
+        "total_overhead_provenance": "measured",
+        "total_provenance": "measured",
+        "split_provenance": "estimated_from_total",
         "calibration_status": "measured_s3_hardware",
+        "measured_total_s": 2.050835,
+        "measured_overhead_s": 0.050835,
+        "obs_s": 2.000000,
+        "setup_s": 0.040835,
+        "restore_s": 0.010000,
         "setup_base_s": 0.040835,
         "restore_base_s": 0.010000,
         "same_slot_setup_s": 0.008000,
         "same_slot_restore_s": 0.004000,
         "power_active_w": 0.48,
         "power_overhead_w": 0.35,
+        "split_note": (
+            "Total 50.835 ms overhead measured via UBLE ms=2000 -> capture_us=2050835; "
+            "40.835/10.000 ms setup/restore split is estimated_from_total (UBLE lacks "
+            "separate acquire_us/release_us firmware timers)."
+        ),
         "source": "experiments/sdr_integration/r8_2_s3_hw_validation_2026-12-25.md",
     },
     "sdr_iq": {
         "rf_chain": "esp32s3",
         "provenance": "measured",
+        "total_overhead_provenance": "measured",
+        "total_provenance": "measured",
+        "split_provenance": "measured",
         "calibration_status": "measured_s3_hardware",
+        "measured_total_s": 0.004218,
+        "measured_overhead_s": 0.004160,
+        "obs_s": 0.000058,
+        "setup_s": 0.003850,
+        "restore_s": 0.000310,
         "setup_base_s": 0.003850,
         "restore_base_s": 0.000310,
         "same_slot_setup_s": 0.001200,
@@ -130,30 +201,58 @@ RESOURCE_MODEL_PROVENANCE: dict[str, dict[str, Any]] = {
         "uart_1mbaud_effective_Bps": 92000.0,
         "power_active_w": 0.62,
         "power_overhead_w": 0.42,
+        "split_note": (
+            "S3 USDR acquire_us=3850 / release_us=310 directly timed in firmware; "
+            "115200 baud transfer (32,760 B in 3.039 s) directly measured on hardware."
+        ),
         "source": "experiments/sdr_integration/develop_alpha2_walk_iq_qual_2026-12-28.md (32,760 B in 3.039 s @ 115200)",
     },
     "cellular": {
         "rf_chain": "esp32s3",
         "provenance": "measured",
+        "total_overhead_provenance": "measured",
+        "total_provenance": "measured",
+        "split_provenance": "estimated_from_total",
         "calibration_status": "measured_s3_hardware",
+        "measured_total_s": 0.423988,
+        "measured_overhead_s": 0.004160,
+        "obs_s": 0.419828,
+        "setup_s": 0.003850,
+        "restore_s": 0.000310,
         "setup_base_s": 0.003850,
         "restore_base_s": 0.000310,
         "same_slot_setup_s": 0.001500,
         "same_slot_restore_s": 0.000310,
         "power_active_w": 0.65,
         "power_overhead_w": 0.42,
+        "split_note": (
+            "Total 423.988 ms measured via ULTE_SCAN elapsed_us; 3.850/0.310 ms "
+            "setup/restore split estimated from shared sdr_rx lease open/close timers."
+        ),
         "source": "experiments/sdr_integration/r8_2_s3_hw_validation_2026-12-25.md (ULTE_SCAN 423.988 ms, UNR_SCAN 127.589 ms)",
     },
     "subghz": {
         "rf_chain": "flipper_cc1101",
         "provenance": "modeled",
+        "total_overhead_provenance": "modeled",
+        "total_provenance": "modeled",
+        "split_provenance": "modeled",
         "calibration_status": "modeled_pending_hw_calibration",
+        "measured_total_s": None,
+        "measured_overhead_s": None,
+        "obs_s": None,
+        "setup_s": 0.002500,
+        "restore_s": 0.001000,
         "setup_base_s": 0.002500,
         "restore_base_s": 0.001000,
         "same_slot_setup_s": 0.001000,
         "same_slot_restore_s": 0.001000,
         "power_active_w": 0.09,
         "power_overhead_w": 0.07,
+        "split_note": (
+            "Modeled CC1101 datasheet wake/PLL settle + idle/sleep estimate; "
+            "pending live Flipper CC1101 reference measurement."
+        ),
         "source": "CC1101 datasheet wake/PLL settle + idle/sleep estimate; pending Flipper CC1101 reference measurement",
     },
 }
@@ -266,7 +365,8 @@ class HardwareResourceModel:
 
     Supports both built-in M26/``develop`` hardware measurements and external
     measured calibration JSON files loaded via :meth:`from_calibration_json`,
-    tracking explicit ``provenance: "measured" | "modeled"`` per modality.
+    tracking explicit ``total_overhead_provenance: "measured" | "modeled"``
+    separately from ``split_provenance: "measured" | "estimated_from_total" | "modeled"``.
     """
 
     def __init__(
@@ -286,11 +386,38 @@ class HardwareResourceModel:
                     raise ValueError(f"unsupported modality {mod!r}; expected one of {MODALITIES}")
                 merged = dict(self._modality_params[mod])
                 merged.update(overrides)
-                prov_tag = str(merged.get("provenance", ""))
-                if prov_tag not in VALID_PROVENANCE:
+                total_prov = str(
+                    merged.get("total_overhead_provenance")
+                    or merged.get("total_provenance")
+                    or merged.get("provenance")
+                    or ""
+                ).strip().lower()
+                if total_prov not in VALID_TOTAL_PROVENANCE:
                     raise ValueError(
-                        f"modality {mod!r} provenance must be one of {VALID_PROVENANCE}, got {prov_tag!r}"
+                        f"modality {mod!r} total_overhead_provenance must be one of "
+                        f"{VALID_TOTAL_PROVENANCE}, got {total_prov!r}"
                     )
+                split_prov_raw = merged.get("split_provenance")
+                if split_prov_raw is None:
+                    split_prov = "modeled" if total_prov == "modeled" else "measured"
+                else:
+                    split_prov = str(split_prov_raw).strip().lower()
+                if split_prov not in VALID_SPLIT_PROVENANCE:
+                    raise ValueError(
+                        f"modality {mod!r} split_provenance must be one of "
+                        f"{VALID_SPLIT_PROVENANCE}, got {split_prov_raw!r}"
+                    )
+                if total_prov == "modeled" and split_prov == "measured":
+                    raise ValueError(
+                        f"modality {mod!r} cannot have split_provenance='measured' when "
+                        "total_overhead_provenance='modeled'"
+                    )
+                merged["provenance"] = total_prov
+                merged["total_overhead_provenance"] = total_prov
+                merged["total_provenance"] = total_prov
+                merged["split_provenance"] = split_prov
+                merged["setup_s"] = float(merged["setup_base_s"])
+                merged["restore_s"] = float(merged["restore_base_s"])
                 self._modality_params[mod] = merged
 
         sdr_p = self._modality_params["sdr_iq"]
@@ -332,13 +459,22 @@ class HardwareResourceModel:
         for mod in MODALITIES:
             mod_params[mod] = {
                 "provenance": "modeled",
+                "total_overhead_provenance": "modeled",
+                "total_provenance": "modeled",
+                "split_provenance": "modeled",
                 "calibration_status": "synthetic_matched_negative_control",
+                "measured_total_s": None,
+                "measured_overhead_s": None,
+                "obs_s": None,
+                "setup_s": setup_s,
+                "restore_s": restore_s,
                 "setup_base_s": setup_s,
                 "restore_base_s": restore_s,
                 "same_slot_setup_s": setup_s,
                 "same_slot_restore_s": restore_s,
                 "power_active_w": power_active_w,
                 "power_overhead_w": power_overhead_w,
+                "split_note": "Synthetic matched-overhead symmetric negative control (modeled).",
                 "source": "Synthetic matched-overhead symmetric negative control",
             }
             if mod == "wifi":
@@ -362,7 +498,14 @@ class HardwareResourceModel:
         *,
         source_label: str | None = None,
     ) -> HardwareResourceModel:
-        """Build a ``HardwareResourceModel`` from a validated calibration JSON dict."""
+        """Build a ``HardwareResourceModel`` from a validated calibration JSON dict.
+
+        Supports both direct setup/restore split timings and round-trip total
+        measurements (``measured_total_s`` / ``measured_overhead_s`` + ``obs_s``)
+        where ``total_overhead_provenance="measured"`` while the internal
+        setup/restore allocation is transparently marked
+        ``split_provenance="estimated_from_total"``.
+        """
         if not isinstance(data, dict):
             raise ValueError("calibration payload must be a JSON object")
 
@@ -393,48 +536,199 @@ class HardwareResourceModel:
             if not isinstance(entry, dict):
                 raise ValueError(f"calibration entry for {mod!r} must be a JSON object")
 
-            prov_raw = entry.get("provenance")
+            prov_raw = (
+                entry.get("total_overhead_provenance")
+                if entry.get("total_overhead_provenance") is not None
+                else (
+                    entry.get("total_provenance")
+                    if entry.get("total_provenance") is not None
+                    else entry.get("provenance")
+                )
+            )
             if prov_raw is None:
                 cs = str(entry.get("calibration_status") or "").lower()
                 if cs.startswith("measured"):
-                    prov_tag = "measured"
-                elif cs.startswith("modeled"):
-                    prov_tag = "modeled"
+                    total_prov = "measured"
+                elif cs.startswith("modeled") or cs.startswith("simulated"):
+                    total_prov = "modeled"
                 else:
                     raise ValueError(
-                        f"modality {mod!r} must specify explicit provenance ('measured' or 'modeled')"
+                        f"modality {mod!r} must specify explicit provenance/total_overhead_provenance "
+                        "('measured' or 'modeled')"
                     )
             else:
-                prov_tag = str(prov_raw).strip().lower()
-                if prov_tag not in VALID_PROVENANCE:
+                total_prov = str(prov_raw).strip().lower()
+                if total_prov not in VALID_TOTAL_PROVENANCE:
                     raise ValueError(
-                        f"modality {mod!r} provenance must be one of {VALID_PROVENANCE}, got {prov_raw!r}"
+                        f"modality {mod!r} total_overhead_provenance must be one of "
+                        f"{VALID_TOTAL_PROVENANCE}, got {prov_raw!r}"
                     )
 
+            setup_s = _extract_seconds(entry, ("setup_base_s", "t_setup_s", "setup_s"), ("setup_base_ms", "t_setup_ms", "setup_ms"))
+            restore_s = _extract_seconds(entry, ("restore_base_s", "t_restore_s", "restore_s"), ("restore_base_ms", "t_restore_ms", "restore_ms"))
+            obs_s = _extract_seconds(entry, ("obs_s", "t_obs_s", "dwell_s"), ("obs_ms", "t_obs_ms", "dwell_ms"))
+            measured_total_s = _extract_seconds(
+                entry,
+                ("measured_total_s", "t_total_s", "total_s"),
+                ("measured_total_ms", "t_total_ms", "total_ms"),
+            )
+            measured_overhead_s = _extract_seconds(
+                entry,
+                ("measured_overhead_s", "overhead_s"),
+                ("measured_overhead_ms", "overhead_ms"),
+            )
+            settle_s = _extract_seconds(entry, ("channel_settle_s",), ("channel_settle_ms",))
+            same_setup_s = _extract_seconds(entry, ("same_slot_setup_s",), ("same_slot_setup_ms",))
+            same_restore_s = _extract_seconds(entry, ("same_slot_restore_s",), ("same_slot_restore_ms",))
+
+            setup_frac_raw = entry.get("setup_fraction", 0.5)
+            setup_frac = float(setup_frac_raw)
+            if not (0.0 <= setup_frac <= 1.0):
+                raise ValueError(f"{mod}.setup_fraction must be in [0, 1], got {setup_frac_raw!r}")
+
+            has_total_spec = (measured_total_s is not None) or (measured_overhead_s is not None)
+            if measured_total_s is not None and obs_s is not None:
+                derived_ov = measured_total_s - obs_s
+                if derived_ov < -1e-6:
+                    raise ValueError(
+                        f"{mod}.measured_total_s ({measured_total_s:.6f}) < obs_s ({obs_s:.6f})"
+                    )
+                derived_ov = max(0.0, derived_ov)
+                if measured_overhead_s is not None and abs(measured_overhead_s - derived_ov) > 0.002:
+                    raise ValueError(
+                        f"{mod}.measured_overhead_s ({measured_overhead_s:.6f}) disagrees with "
+                        f"measured_total_s - obs_s ({derived_ov:.6f})"
+                    )
+                measured_overhead_s = derived_ov
+            elif measured_total_s is not None and measured_overhead_s is None:
+                if setup_s is not None and restore_s is not None:
+                    # Caller supplied total alongside explicit setup & restore.
+                    if (setup_s + restore_s) <= measured_total_s + 0.002:
+                        measured_overhead_s = setup_s + restore_s
+                        obs_s = max(0.0, measured_total_s - measured_overhead_s)
+                    else:
+                        raise ValueError(
+                            f"{mod}: setup_s + restore_s ({setup_s + restore_s:.6f}) exceeds "
+                            f"measured_total_s ({measured_total_s:.6f})"
+                        )
+                else:
+                    # Total represents round-trip command overhead when obs_s is omitted.
+                    obs_s = 0.0
+                    measured_overhead_s = measured_total_s
+            elif measured_overhead_s is not None and measured_total_s is None:
+                measured_total_s = measured_overhead_s + (obs_s or 0.0)
+
+            split_raw = entry.get("split_provenance")
+            if split_raw is not None:
+                split_prov = str(split_raw).strip().lower()
+                if split_prov not in VALID_SPLIT_PROVENANCE:
+                    raise ValueError(
+                        f"modality {mod!r} split_provenance must be one of "
+                        f"{VALID_SPLIT_PROVENANCE}, got {split_raw!r}"
+                    )
+            elif total_prov == "modeled":
+                split_prov = "modeled"
+            elif has_total_spec:
+                split_prov = "estimated_from_total"
+            else:
+                split_prov = "measured"
+
+            if total_prov == "modeled" and split_prov == "measured":
+                raise ValueError(
+                    f"modality {mod!r} cannot have split_provenance='measured' when "
+                    "total_overhead_provenance='modeled'"
+                )
+
+            if measured_overhead_s is not None:
+                if setup_s is None and restore_s is None:
+                    setup_s = round(measured_overhead_s * setup_frac, 6)
+                    restore_s = round(max(0.0, measured_overhead_s - setup_s), 6)
+                elif setup_s is not None and restore_s is None:
+                    if setup_s > measured_overhead_s + 1e-6:
+                        raise ValueError(
+                            f"{mod}.setup_s ({setup_s:.6f}) exceeds measured_overhead_s ({measured_overhead_s:.6f})"
+                        )
+                    restore_s = round(max(0.0, measured_overhead_s - setup_s), 6)
+                elif setup_s is None and restore_s is not None:
+                    if restore_s > measured_overhead_s + 1e-6:
+                        raise ValueError(
+                            f"{mod}.restore_s ({restore_s:.6f}) exceeds measured_overhead_s ({measured_overhead_s:.6f})"
+                        )
+                    setup_s = round(max(0.0, measured_overhead_s - restore_s), 6)
+                else:
+                    # Both setup_s and restore_s supplied: reconcile against measured_overhead_s.
+                    sum_sr = setup_s + restore_s
+                    settle_chk = settle_s or 0.0
+                    if (
+                        abs(sum_sr - measured_overhead_s) > 0.002
+                        and abs((sum_sr + settle_chk) - measured_overhead_s) > 0.002
+                    ):
+                        raise ValueError(
+                            f"{mod}: setup_s + restore_s ({sum_sr:.6f}s) does not match "
+                            f"measured_overhead_s ({measured_overhead_s:.6f}s)"
+                        )
+            elif setup_s is not None and restore_s is not None:
+                measured_overhead_s = round(setup_s + restore_s, 6)
+
+            default_split_note = ""
+            if split_prov == "estimated_from_total" and measured_overhead_s is not None:
+                pct_setup = int(round(100.0 * (setup_s / measured_overhead_s))) if measured_overhead_s > 0.0 else 50
+                pct_rest = 100 - pct_setup
+                if obs_s is not None and obs_s > 0.0 and measured_total_s is not None:
+                    default_split_note = (
+                        f"Exact measured total {measured_total_s * 1000.0:.2f} ms "
+                        f"(obs {obs_s * 1000.0:.2f} ms, overhead {measured_overhead_s * 1000.0:.2f} ms); "
+                        f"{pct_setup}/{pct_rest} setup/restore split estimated_from_total without sub-ms split probes."
+                    )
+                else:
+                    default_split_note = (
+                        f"Exact measured overhead {measured_overhead_s * 1000.0:.2f} ms; "
+                        f"{pct_setup}/{pct_rest} setup/restore split estimated_from_total without sub-ms split probes."
+                    )
+            elif split_prov == "measured":
+                default_split_note = "Setup and restore timings supplied from direct split measurement."
+            else:
+                default_split_note = "Modeled timing parameters (not directly measured on live hardware)."
+
             upd: dict[str, Any] = {
-                "provenance": prov_tag,
+                "provenance": total_prov,
+                "total_overhead_provenance": total_prov,
+                "total_provenance": total_prov,
+                "split_provenance": split_prov,
                 "calibration_status": str(
                     entry.get("calibration_status")
-                    or ("measured_calibration_json" if prov_tag == "measured" else "modeled_calibration_json")
+                    or ("measured_calibration_json" if total_prov == "measured" else "modeled_calibration_json")
                 ),
+                "measured_total_s": round(measured_total_s, 6) if measured_total_s is not None else None,
+                "measured_overhead_s": round(measured_overhead_s, 6) if measured_overhead_s is not None else None,
+                "obs_s": round(obs_s, 6) if obs_s is not None else None,
+                "split_note": str(entry.get("split_note") or default_split_note),
                 "source": str(entry.get("source") or top_source),
             }
             if "rf_chain" in entry and entry["rf_chain"]:
                 upd["rf_chain"] = str(entry["rf_chain"])
-
-            setup_s = _extract_seconds(entry, ("setup_base_s", "t_setup_s", "setup_s"), ("setup_base_ms", "t_setup_ms", "setup_ms"))
             if setup_s is not None:
                 upd["setup_base_s"] = setup_s
-            restore_s = _extract_seconds(entry, ("restore_base_s", "t_restore_s", "restore_s"), ("restore_base_ms", "t_restore_ms", "restore_ms"))
+                upd["setup_s"] = setup_s
             if restore_s is not None:
                 upd["restore_base_s"] = restore_s
-            settle_s = _extract_seconds(entry, ("channel_settle_s",), ("channel_settle_ms",))
+                upd["restore_s"] = restore_s
+
+            # When loaded from round-trip measured_total_s/measured_overhead_s without an
+            # explicit channel_settle_s, avoid silently adding Flipper's 300 ms channel
+            # settle or synthetic UART tails on top of the exact measured round-trip total.
+            includes_rt = entry.get("includes_roundtrip_overhead")
+            if includes_rt is None:
+                includes_rt = bool(has_total_spec and settle_s is None)
+            upd["includes_roundtrip_overhead"] = bool(includes_rt)
+
             if settle_s is not None:
                 upd["channel_settle_s"] = settle_s
-            same_setup_s = _extract_seconds(entry, ("same_slot_setup_s",), ("same_slot_setup_ms",))
+            elif mod == "wifi" and upd["includes_roundtrip_overhead"]:
+                upd["channel_settle_s"] = 0.0
+
             if same_setup_s is not None:
                 upd["same_slot_setup_s"] = same_setup_s
-            same_restore_s = _extract_seconds(entry, ("same_slot_restore_s",), ("same_slot_restore_ms",))
             if same_restore_s is not None:
                 upd["same_slot_restore_s"] = same_restore_s
 
@@ -490,19 +784,45 @@ class HardwareResourceModel:
         return cls.from_calibration_dict(data, source_label=p.as_posix())
 
     def provenance_table(self) -> dict[str, dict[str, Any]]:
-        """Return per-modality parameter and ``measured``/``modeled`` provenance table."""
-        return {mod: dict(self._modality_params[mod]) for mod in MODALITIES}
+        """Return per-modality parameter, ``total_provenance``, and ``split_provenance`` table."""
+        out: dict[str, dict[str, Any]] = {}
+        for mod in MODALITIES:
+            p = dict(self._modality_params[mod])
+            total_p = str(p.get("total_overhead_provenance") or p.get("provenance") or "modeled")
+            split_p = str(p.get("split_provenance") or ("modeled" if total_p == "modeled" else "measured"))
+            p["provenance"] = total_p
+            p["total_overhead_provenance"] = total_p
+            p["total_provenance"] = total_p
+            p["split_provenance"] = split_p
+            p["setup_s"] = float(p.get("setup_s", p.get("setup_base_s", 0.0)))
+            p["restore_s"] = float(p.get("restore_s", p.get("restore_base_s", 0.0)))
+            p.setdefault("measured_total_s", None)
+            p.setdefault("measured_overhead_s", None)
+            p.setdefault("obs_s", None)
+            p.setdefault("split_note", "")
+            out[mod] = p
+        return out
 
     def modality_provenance(self, modality: str) -> str:
-        """Return ``'measured'`` or ``'modeled'`` for ``modality``."""
+        """Return total overhead provenance (``'measured'`` or ``'modeled'``) for ``modality``."""
         if modality not in self._modality_params:
             raise ValueError(f"unsupported modality {modality!r}")
-        return str(self._modality_params[modality]["provenance"])
+        return str(self._modality_params[modality]["total_overhead_provenance"])
+
+    def modality_total_provenance(self, modality: str) -> str:
+        """Return ``total_overhead_provenance`` (``'measured'`` or ``'modeled'``) for ``modality``."""
+        return self.modality_provenance(modality)
+
+    def modality_split_provenance(self, modality: str) -> str:
+        """Return ``split_provenance`` (``'measured'``, ``'estimated_from_total'``, or ``'modeled'``)."""
+        if modality not in self._modality_params:
+            raise ValueError(f"unsupported modality {modality!r}")
+        return str(self._modality_params[modality]["split_provenance"])
 
     def to_calibration_dict(self) -> dict[str, Any]:
-        """Serialize the active calibrated model and provenance metadata."""
+        """Serialize the active calibrated model with explicit total & split provenance."""
         return {
-            "schema": "fg-hw-calibration-v1",
+            "schema": "fg-hw-calibration-v2",
             "source": self.calibration_source or "built_in_s3_m26_develop_defaults",
             "uart_effective_Bps": {str(k): v for k, v in sorted(self._uart_effective_bps.items())},
             "modalities": self.provenance_table(),
@@ -555,6 +875,7 @@ class HardwareResourceModel:
         )
 
         prov = self._modality_params[task.modality]
+        includes_rt = bool(prov.get("includes_roundtrip_overhead", False))
 
         if task.modality == "wifi":
             if same_slot:
@@ -562,13 +883,18 @@ class HardwareResourceModel:
                 t_restore = float(prov.get("same_slot_restore_s", 0.0010))
             elif same_modality:
                 # Switching Wi-Fi channel requires channel settle (app_config.h).
-                t_setup = float(prov.get("channel_settle_s", 0.300))
+                t_setup = (
+                    float(prov["setup_base_s"])
+                    if includes_rt
+                    else float(prov.get("channel_settle_s", 0.300))
+                )
                 t_restore = float(prov["restore_base_s"])
             else:
                 t_setup = float(prov["setup_base_s"]) + float(prov.get("channel_settle_s", 0.300))
                 t_restore = float(prov["restore_base_s"])
             bytes_out = int(round(128 + 320.0 * t_obs))
-            t_restore += min(0.05, bytes_out / uart_bps * 0.15)
+            if not includes_rt:
+                t_restore += min(0.05, bytes_out / uart_bps * 0.15)
         elif task.modality == "ble":
             if same_slot:
                 t_setup = float(prov.get("same_slot_setup_s", 0.0080))
@@ -577,7 +903,8 @@ class HardwareResourceModel:
                 t_setup = float(prov["setup_base_s"])
                 t_restore = float(prov["restore_base_s"])
             bytes_out = int(round(96 + 180.0 * t_obs))
-            t_restore += min(0.04, bytes_out / uart_bps * 0.10)
+            if not includes_rt:
+                t_restore += min(0.04, bytes_out / uart_bps * 0.10)
         elif task.modality == "sdr_iq":
             samples = task.samples if task.samples > 0 else int(prov.get("default_samples", 16380))
             bytes_out = samples * 2 + 140  # IQ8 payload + USDR_CAP_HDR/END framing
@@ -592,7 +919,7 @@ class HardwareResourceModel:
                 transfer_s = bytes_out / uart_bps
             else:
                 bytes_out = 240  # Compact CELL_SUM telemetry summary
-                transfer_s = bytes_out / uart_bps
+                transfer_s = 0.0 if includes_rt else (bytes_out / uart_bps)
             base_rest = float(prov.get("same_slot_restore_s", prov["restore_base_s"])) if same_slot else float(prov["restore_base_s"])
             t_restore = base_rest + transfer_s
         elif task.modality == "subghz":
@@ -1376,9 +1703,7 @@ def run_policy_replay(
     ledger, and strictly separates ``signal``, ``no_signal``, ``invalid_data``,
     and ``unsampled`` states.
     """
-    policy = POLICY_ALIASES.get(policy, policy)
-    if policy not in POLICIES:
-        raise ValueError(f"unknown policy {policy!r}; expected one of {POLICIES}")
+    policy = normalize_policy_name(policy)
 
     if resource_model is not None:
         model = resource_model
@@ -1835,6 +2160,8 @@ def run_policy_replay(
             "no_signal": sum(1 for r in mod_recs if r.obs_state == ObsState.OBSERVED_NO_SIGNAL.value),
             "invalid_data": sum(1 for r in mod_recs if r.obs_state == ObsState.INVALID_DATA.value),
             "provenance": model.modality_provenance(mod),
+            "total_provenance": model.modality_total_provenance(mod),
+            "split_provenance": model.modality_split_provenance(mod),
         }
 
     per_modality_coverage_ratio = {
@@ -1906,6 +2233,9 @@ def run_policy_replay(
         },
         "resource_model_provenance": {
             mod: model.modality_provenance(mod) for mod in trace_modalities
+        },
+        "resource_model_split_provenance": {
+            mod: model.modality_split_provenance(mod) for mod in trace_modalities
         },
         "energy_used_j": round(used_energy_j, 4),
         "bytes_out_total": used_bytes,
@@ -2127,4 +2457,1702 @@ def run_multiseed_benchmark(
         "calibration_json": calibration_json,
         "resource_model_provenance": active_model.provenance_table(),
         "regimes": regime_reports,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Live & Pluggable Multi-Protocol Scheduler Runner (Sprint 4 WP6)
+# ---------------------------------------------------------------------------
+
+S3_ALLOWED_PASSIVE_PREFIXES: frozenset[str] = frozenset({
+    "UINFO",
+    "USTATUS",
+    "USTAT",
+    "UMEM",
+    "STOP",
+    "UWIFI",
+    "UBLE",
+    "USDR",
+    "USDR_CAP",
+    "ULTE_SCAN",
+    "UNR_SCAN",
+})
+
+S3_FORBIDDEN_COMMAND_PREFIXES: tuple[str, ...] = (
+    "UTX",
+    "FGLAB",
+    "USDR_TX",
+    "UWIFI_TX",
+    "UBLE_ADV",
+    "UBOOTLOADER",
+    "UFAULT_INJECT",
+    "REBOOT",
+    "ERASE",
+)
+
+_S3_SHELL_META_RE = re.compile(r"[;&|`$\r\n\x00]")
+
+
+class S3RxOnlyViolationError(ValueError):
+    """Raised whenever an S3 command violates the strictly passive RX-only allowlist."""
+
+
+def validate_s3_passive_command(command: str) -> str:
+    """Validate an ESP32-S3 unified CLI command against a strict passive RX-only allowlist."""
+    if not isinstance(command, str):
+        raise S3RxOnlyViolationError(f"S3 command must be str, got {type(command).__name__}")
+    stripped = command.strip()
+    if not stripped:
+        raise S3RxOnlyViolationError("empty S3 CLI command rejected")
+    if _S3_SHELL_META_RE.search(stripped):
+        raise S3RxOnlyViolationError(f"control/chaining characters forbidden in S3 command: {command!r}")
+
+    tokens = stripped.split()
+    head = tokens[0].upper()
+    for bad in S3_FORBIDDEN_COMMAND_PREFIXES:
+        if head == bad or head.startswith(bad):
+            raise S3RxOnlyViolationError(f"forbidden S3 transmit/control command: {command!r}")
+    for tok in tokens[1:]:
+        up_tok = tok.upper()
+        if any(bad in up_tok for bad in ("TX_ARM", "SDR_TX", "WIFI_TX", "BLE_ADV", "FGLAB")):
+            raise S3RxOnlyViolationError(f"forbidden transmit token {tok!r} in S3 command: {command!r}")
+
+    if head not in S3_ALLOWED_PASSIVE_PREFIXES:
+        raise S3RxOnlyViolationError(
+            f"S3 command {head!r} not in strictly passive RX-only allowlist {sorted(S3_ALLOWED_PASSIVE_PREFIXES)}"
+        )
+    return stripped
+
+
+def is_allowed_s3_passive_command(command: str) -> bool:
+    """Return ``True`` iff ``command`` passes :func:`validate_s3_passive_command`."""
+    try:
+        validate_s3_passive_command(command)
+        return True
+    except S3RxOnlyViolationError:
+        return False
+
+
+def _wifi_mhz_to_channel(freq_mhz: float) -> int:
+    if abs(freq_mhz - 2484.0) <= 2.0:
+        return 14
+    ch = int(round((freq_mhz - 2407.0) / 5.0))
+    return max(1, min(13, ch))
+
+
+def _parse_kv_line(line: str) -> tuple[str, dict[str, str]]:
+    parts = line.strip().split()
+    if not parts:
+        return "", {}
+    kv: dict[str, str] = {}
+    for tok in parts[1:]:
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            kv[k] = v
+    return parts[0], kv
+
+
+def _percentile_sorted(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = (pct / 100.0) * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+@dataclass(frozen=True)
+class ExecutionResult:
+    """Realized execution outcome and measured wall-clock timings for one task step."""
+
+    outcome: ObservationOutcome
+    actual_total_s: float
+    actual_obs_s: float
+    actual_setup_s: float | None = None
+    actual_restore_s: float | None = None
+    bytes_out: int = 0
+    energy_j: float | None = None
+    rx_only_verified: bool = True
+    cli_command: str = ""
+    raw_metrics: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def actual_overhead_s(self) -> float:
+        return max(0.0, float(self.actual_total_s) - float(self.actual_obs_s))
+
+
+class ObservationExecutor:
+    """Pluggable passive observation backend for :class:`LiveMultiprotocolRunner`."""
+
+    is_live: bool = False
+    source_label: str = "abstract"
+
+    def available_modalities(self) -> tuple[str, ...]:
+        return MODALITIES
+
+    def open(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def reset_for_trial(self, trial_seed: int) -> None:
+        del trial_seed
+
+    def __enter__(self) -> ObservationExecutor:
+        self.open()
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+        self.close()
+
+    def execute(
+        self,
+        task: ObsTask,
+        *,
+        now_s: float,
+        seen_entities: int,
+        prev_task: ObsTask | None = None,
+    ) -> ExecutionResult:
+        raise NotImplementedError
+
+    def device_health(self) -> dict[str, Any]:
+        return {"is_live": self.is_live, "source": self.source_label}
+
+
+class MockObservationExecutor(ObservationExecutor):
+    """Deterministic offline ``ObservationExecutor`` backed by ``EnvironmentTrace``.
+
+    Never touches host COM ports. Simulates realistic measured wall-clock
+    execution durations (with optional deterministic jitter and configurable
+    direct split-probe availability per modality) so tests exercise both
+    direct ``measured`` splits and ``estimated_from_total`` splits.
+    """
+
+    is_live: bool = False
+
+    def __init__(
+        self,
+        *,
+        regime: str = "stationary",
+        seed: int = 20261230,
+        duration_s: float = 30.0,
+        resource_model: HardwareResourceModel | None = None,
+        timing_jitter_frac: float = 0.03,
+        split_probes_by_modality: dict[str, bool] | None = None,
+        modalities: tuple[str, ...] = MODALITIES,
+    ) -> None:
+        self.regime = regime
+        self.base_seed = int(seed)
+        self.duration_s = float(duration_s)
+        self.resource_model = resource_model or HardwareResourceModel()
+        self.timing_jitter_frac = max(0.0, min(0.25, float(timing_jitter_frac)))
+        self._split_probes = dict(
+            split_probes_by_modality
+            if split_probes_by_modality is not None
+            else {
+                "wifi": True,
+                "ble": False,
+                "sdr_iq": True,
+                "cellular": False,
+                "subghz": True,
+            }
+        )
+        self._modalities = tuple(m for m in modalities if m in MODALITIES)
+        self.source_label = f"mock:{regime}"
+        self._trace = EnvironmentTrace(regime, self.base_seed, duration_s=max(duration_s, 10.0))
+        self._step_counter = 0
+
+    def available_modalities(self) -> tuple[str, ...]:
+        return self._modalities
+
+    @property
+    def default_tasks(self) -> list[ObsTask]:
+        return [t for t in self._trace.tasks if t.modality in self._modalities]
+
+    @property
+    def default_budget(self) -> ResourceBudget:
+        return ResourceBudget(
+            max_time_s=self.duration_s,
+            max_energy_j=self._trace.budget.max_energy_j,
+            max_bytes_out=self._trace.budget.max_bytes_out,
+            uart_baud_override=self._trace.budget.uart_baud_override,
+        )
+
+    def reset_for_trial(self, trial_seed: int) -> None:
+        self._trace = EnvironmentTrace(
+            self.regime, int(trial_seed), duration_s=max(self.duration_s, 10.0)
+        )
+        self._step_counter = 0
+
+    def execute(
+        self,
+        task: ObsTask,
+        *,
+        now_s: float,
+        seen_entities: int,
+        prev_task: ObsTask | None = None,
+    ) -> ExecutionResult:
+        if not task.rx_only:
+            raise ValueError(f"MockObservationExecutor refuses non-RX task {task.task_id!r}")
+        if task.modality not in self._modalities:
+            raise ValueError(f"modality {task.modality!r} unavailable on executor")
+
+        est = self.resource_model.estimate_cost(task, prev_task=prev_task)
+        rng = random.Random(
+            self._trace.seed * 65537
+            + sum((i + 1) * ord(ch) for i, ch in enumerate(task.task_id)) * 131
+            + int(round(now_s * 100.0)) * 17
+        )
+        jitter = 1.0 + rng.uniform(-self.timing_jitter_frac, self.timing_jitter_frac)
+        actual_setup = max(0.0001, est.t_setup_s * jitter)
+        actual_restore = max(0.0001, est.t_restore_s * jitter)
+        actual_obs = est.t_obs_s
+        actual_total = actual_setup + actual_obs + actual_restore
+
+        if task.task_id in self._trace._profile_by_id:
+            outcome = self._trace.observe(
+                task, now_s, now_s + actual_total, seen_entities=seen_entities
+            )
+        else:
+            # Fallback deterministic outcome for custom user-supplied tasks.
+            p_sig = 0.55 if (hash(task.task_id) & 1) == 0 else 0.35
+            if rng.random() < 0.02:
+                outcome = ObservationOutcome(ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="mock_fault")
+            elif rng.random() < p_sig:
+                w = MODALITY_VALUE_WEIGHTS[task.modality]
+                outcome = ObservationOutcome(ObsState.OBSERVED_SIGNAL, 4, 1, round(0.45 * w, 4))
+            else:
+                outcome = ObservationOutcome(ObsState.OBSERVED_NO_SIGNAL, 0, 0, 0.0)
+
+        self._step_counter += 1
+        has_split = bool(self._split_probes.get(task.modality, False))
+        return ExecutionResult(
+            outcome=outcome,
+            actual_total_s=round(actual_total, 6),
+            actual_obs_s=round(actual_obs, 6),
+            actual_setup_s=round(actual_setup, 6) if has_split else None,
+            actual_restore_s=round(actual_restore, 6) if has_split else None,
+            bytes_out=est.bytes_out,
+            energy_j=round(est.energy_j * jitter, 6),
+            rx_only_verified=True,
+            cli_command=f"MOCK_RX {task.modality} {task.freq_mhz:.2f}MHz {task.duration_s:.3f}s",
+            raw_metrics={"simulated": True, "step_idx": self._step_counter},
+        )
+
+    def device_health(self) -> dict[str, Any]:
+        return {
+            "is_live": False,
+            "simulated": True,
+            "source": self.source_label,
+            "rx_only_verified": True,
+            "steps_executed": self._step_counter,
+        }
+
+
+class LiveHardwareExecutor(ObservationExecutor):
+    """Strictly passive RX-only live hardware executor for ESP32-S3 + optional Flipper Zero.
+
+    - Connects to ESP32-S3 (Native USB ``COM12`` or UART0) via
+      ``tools/s3_iq_capture.py:open_s3_serial`` for passive ``UWIFI``, ``UBLE``,
+      ``USDR``, and ``ULTE_SCAN``/``UNR_SCAN`` observations.
+    - Optionally connects to Flipper Zero (``COM5``) via pure-MITNC
+      ``tools/flipper_serial_cli.py`` and ``tools/run_subghz_passive_test.py``
+      for strictly passive CC1101 ``subghz rx_carrier`` / ``subghz rx`` sweeps.
+    - Enforces hard RX-only command allowlists on both links, checks
+      ``tx_armed=0`` and ``rf_uncertain=0`` on open, and sends ``STOP`` +
+      ``USTATUS`` on close inside ``finally``.
+    """
+
+    is_live: bool = True
+
+    def __init__(
+        self,
+        *,
+        s3_port: str | None = None,
+        s3_baud: int = 115200,
+        flipper_port: str | None = None,
+        flipper_cli_mode: str = "auto",
+        s3_ser: Any = None,
+        flipper_serial_factory: Callable[..., Any] | None = None,
+        clock_fn: Callable[[], float] = time.perf_counter,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        command_timeout_s: float = 15.0,
+    ) -> None:
+        if not s3_port and s3_ser is None and not flipper_port and flipper_serial_factory is None:
+            raise ValueError("LiveHardwareExecutor requires s3_port/s3_ser and/or flipper_port")
+        self.s3_port = s3_port
+        self.s3_baud = int(s3_baud)
+        self.flipper_port = flipper_port
+        self.flipper_cli_mode = flipper_cli_mode
+        self._injected_s3_ser = s3_ser
+        self._flipper_serial_factory = flipper_serial_factory
+        self._clock = clock_fn
+        self._sleep = sleep_fn
+        self.command_timeout_s = max(1.0, float(command_timeout_s))
+
+        self._s3_ser: Any = None
+        self._owns_s3_ser = False
+        self._s3_buf = bytearray()
+        self._flipper_client: Any = None
+        self._flipper_transport: Any = None
+        self._flipper_mode = "rx_carrier" if flipper_cli_mode in ("auto", "rx_carrier") else "rx"
+        self.s3_commands_sent: list[str] = []
+        self.s3_uinfo: dict[str, str] = {}
+        self.s3_last_ustatus: dict[str, str] = {}
+        self.s3_last_umem: dict[str, str] = {}
+        self.flipper_idle_ok = True
+        self._open_complete = False
+
+        parts: list[str] = []
+        if s3_port or s3_ser is not None:
+            parts.append(f"s3:{s3_port or 'injected'}")
+        if flipper_port or flipper_serial_factory is not None:
+            parts.append(f"flipper:{flipper_port or 'injected'}")
+        self.source_label = "live:" + "+".join(parts)
+
+    def available_modalities(self) -> tuple[str, ...]:
+        mods: list[str] = []
+        if self.s3_port or self._injected_s3_ser is not None:
+            mods.extend(["wifi", "ble", "sdr_iq", "cellular"])
+        if self.flipper_port or self._flipper_serial_factory is not None:
+            mods.append("subghz")
+        return tuple(mods)
+
+    def _s3_send_and_expect(self, command: str, expected_prefixes: tuple[str, ...], *, timeout_s: float | None = None) -> tuple[str | None, list[str]]:
+        canonical = validate_s3_passive_command(command)
+        if self._s3_ser is None:
+            raise RuntimeError("S3 serial link is not open")
+        self.s3_commands_sent.append(canonical)
+
+        reset_fn = getattr(self._s3_ser, "reset_input_buffer", None)
+        if callable(reset_fn):
+            try:
+                reset_fn()
+            except Exception:
+                pass
+        self._s3_buf.clear()
+        self._s3_ser.write((canonical + "\n").encode("ascii"))
+        flush_fn = getattr(self._s3_ser, "flush", None)
+        if callable(flush_fn):
+            flush_fn()
+
+        deadline = self._clock() + (self.command_timeout_s if timeout_s is None else float(timeout_s))
+        seen_lines: list[str] = []
+        while True:
+            idx = self._s3_buf.find(b"\n")
+            if idx >= 0:
+                line = bytes(self._s3_buf[:idx]).decode("ascii", errors="replace").strip()
+                del self._s3_buf[: idx + 1]
+                if not line:
+                    continue
+                seen_lines.append(line)
+                if line.startswith("UERR"):
+                    return line, seen_lines
+                for pref in expected_prefixes:
+                    if line.startswith(pref):
+                        return line, seen_lines
+                continue
+
+            if self._clock() >= deadline:
+                return None, seen_lines
+
+            avail = int(getattr(self._s3_ser, "in_waiting", 0) or 0)
+            if avail > 0:
+                chunk = self._s3_ser.read(min(avail, 65536))
+            else:
+                chunk = self._s3_ser.read(4096) if not hasattr(self._s3_ser, "in_waiting") else b""
+            if chunk:
+                self._s3_buf.extend(chunk)
+            else:
+                if self._injected_s3_ser is not None and not hasattr(self._s3_ser, "in_waiting"):
+                    return None, seen_lines
+                self._sleep(0.005)
+
+    def open(self) -> None:
+        if self._open_complete:
+            return
+        tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+
+        try:
+            if self._injected_s3_ser is not None:
+                self._s3_ser = self._injected_s3_ser
+                self._owns_s3_ser = False
+            elif self.s3_port:
+                import s3_iq_capture as s3cap
+
+                self._s3_ser = s3cap.open_s3_serial(self.s3_port, self.s3_baud, timeout_s=0.05)
+                self._owns_s3_ser = True
+
+            if self._s3_ser is not None:
+                uinfo_line, _ = self._s3_send_and_expect("UINFO", ("UINFO ",), timeout_s=3.0)
+                if uinfo_line and uinfo_line.startswith("UINFO "):
+                    _, self.s3_uinfo = _parse_kv_line(uinfo_line)
+                ustatus_line, _ = self._s3_send_and_expect("USTATUS", ("USTATUS ",), timeout_s=3.0)
+                if ustatus_line and ustatus_line.startswith("USTATUS "):
+                    _, self.s3_last_ustatus = _parse_kv_line(ustatus_line)
+                    if self.s3_last_ustatus.get("tx_armed", "0") != "0":
+                        raise S3RxOnlyViolationError(
+                            f"S3 reports tx_armed={self.s3_last_ustatus.get('tx_armed')} — refusing live passive run"
+                        )
+                    if self.s3_last_ustatus.get("rf_uncertain", "0") != "0":
+                        raise RuntimeError("S3 reports rf_uncertain=1 before experiment start")
+
+            if self.flipper_port or self._flipper_serial_factory is not None:
+                import flipper_serial_cli as fcli
+                import run_subghz_passive_test as sgtest
+
+                self._flipper_client = fcli.FlipperSerialClient(
+                    self.flipper_port or "injected_flipper",
+                    serial_factory=self._flipper_serial_factory,
+                    sleep_fn=self._sleep,
+                    startup_timeout_s=4.0,
+                )
+                self._flipper_client.start()
+                self._flipper_transport = sgtest.RxOnlyFlipperSubGhzTransport(
+                    self._flipper_client,
+                    clock_fn=self._clock,
+                    sleep_fn=self._sleep,
+                    poll_interval_s=0.0 if self._flipper_serial_factory is not None else 0.01,
+                )
+
+            self._open_complete = True
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        self._open_complete = False
+        if self._s3_ser is not None:
+            try:
+                self._s3_send_and_expect("STOP", ("USTOP ",), timeout_s=2.0)
+                ustatus_line, _ = self._s3_send_and_expect("USTATUS", ("USTATUS ",), timeout_s=2.0)
+                if ustatus_line and ustatus_line.startswith("USTATUS "):
+                    _, self.s3_last_ustatus = _parse_kv_line(ustatus_line)
+                umem_line, _ = self._s3_send_and_expect("UMEM", ("UMEM ",), timeout_s=2.0)
+                if umem_line and umem_line.startswith("UMEM "):
+                    _, self.s3_last_umem = _parse_kv_line(umem_line)
+            except Exception:
+                pass
+            if self._owns_s3_ser:
+                try:
+                    self._s3_ser.close()
+                except Exception:
+                    pass
+            self._s3_ser = None
+
+        if self._flipper_client is not None:
+            try:
+                if self._flipper_transport is not None:
+                    self.flipper_idle_ok = bool(self._flipper_transport.verify_idle_prompt())
+            except Exception:
+                self.flipper_idle_ok = False
+            try:
+                self._flipper_client.stop()
+            except Exception:
+                pass
+            self._flipper_client = None
+            self._flipper_transport = None
+
+    def execute(
+        self,
+        task: ObsTask,
+        *,
+        now_s: float,
+        seen_entities: int,
+        prev_task: ObsTask | None = None,
+    ) -> ExecutionResult:
+        del now_s, prev_task
+        if not task.rx_only:
+            raise S3RxOnlyViolationError(f"LiveHardwareExecutor refuses non-RX task {task.task_id!r}")
+        if not self._open_complete:
+            self.open()
+
+        if task.modality == "wifi":
+            return self._exec_wifi(task, seen_entities=seen_entities)
+        if task.modality == "ble":
+            return self._exec_ble(task, seen_entities=seen_entities)
+        if task.modality == "sdr_iq":
+            return self._exec_sdr(task, seen_entities=seen_entities)
+        if task.modality == "cellular":
+            return self._exec_cellular(task, seen_entities=seen_entities)
+        if task.modality == "subghz":
+            return self._exec_subghz(task, seen_entities=seen_entities)
+        raise ValueError(f"unsupported modality {task.modality!r}")
+
+    def _exec_wifi(self, task: ObsTask, *, seen_entities: int) -> ExecutionResult:
+        ch = _wifi_mhz_to_channel(task.freq_mhz)
+        ms = max(100, min(30_000, int(round(task.duration_s * 1000.0))))
+        cmd = f"UWIFI channel={ch} ms={ms}"
+        t0 = self._clock()
+        line, all_lines = self._s3_send_and_expect(cmd, ("UWIFI ",), timeout_s=max(5.0, ms / 1000.0 + 4.0))
+        wall_s = max(0.0, self._clock() - t0)
+        bytes_out = sum(len(x) + 1 for x in all_lines)
+        if line is None or not line.startswith("UWIFI "):
+            return ExecutionResult(
+                outcome=ObservationOutcome(ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="uwifi_timeout_or_err"),
+                actual_total_s=round(wall_s, 6),
+                actual_obs_s=round(ms / 1000.0, 6),
+                bytes_out=bytes_out,
+                cli_command=cmd,
+                raw_metrics={"reply": line},
+            )
+        _, kv = _parse_kv_line(line)
+        ok = kv.get("ok") == "1"
+        guard_ok = kv.get("guard_ok", "1") == "1"
+        frames = int(kv.get("frames", "0"))
+        acq_us = int(kv["acquire_us"]) if "acquire_us" in kv else None
+        cap_us = int(kv["capture_us"]) if "capture_us" in kv else None
+        rel_us = int(kv["release_us"]) if "release_us" in kv else None
+        obs_s = (cap_us / 1e6) if (cap_us is not None and cap_us > 0) else (ms / 1000.0)
+        fw_setup_s = (acq_us / 1e6) if (acq_us is not None and acq_us >= 0) else None
+        fw_restore_s = (rel_us / 1e6) if (rel_us is not None and rel_us >= 0) else None
+
+        if not ok or not guard_ok:
+            outcome = ObservationOutcome(
+                ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason=f"uwifi_{kv.get('step', 'err')}"
+            )
+        elif frames <= 0:
+            outcome = ObservationOutcome(ObsState.OBSERVED_NO_SIGNAL, 0, 0, 0.0)
+        else:
+            rem_frac = max(0.10, math.exp(-float(seen_entities) / 30.0))
+            disc = MODALITY_VALUE_WEIGHTS["wifi"] * (0.30 + 0.70 * rem_frac) * min(1.0, math.log1p(frames) / math.log1p(15.0))
+            outcome = ObservationOutcome(ObsState.OBSERVED_SIGNAL, frames, max(1, frames // 5), round(disc, 6))
+
+        # Only expose split as directly measured if firmware timers cover wall overhead within 2 ms.
+        wall_ov = max(0.0, wall_s - obs_s)
+        split_covers_wall = (
+            fw_setup_s is not None
+            and fw_restore_s is not None
+            and abs((fw_setup_s + fw_restore_s) - wall_ov) <= 0.002
+        )
+        return ExecutionResult(
+            outcome=outcome,
+            actual_total_s=round(wall_s, 6),
+            actual_obs_s=round(obs_s, 6),
+            actual_setup_s=round(fw_setup_s, 6) if split_covers_wall else None,
+            actual_restore_s=round(fw_restore_s, 6) if split_covers_wall else None,
+            bytes_out=bytes_out,
+            cli_command=cmd,
+            raw_metrics={
+                "frames": frames,
+                "guard_ok": guard_ok,
+                "firmware_acquire_s": round(fw_setup_s, 6) if fw_setup_s is not None else None,
+                "firmware_release_s": round(fw_restore_s, 6) if fw_restore_s is not None else None,
+            },
+        )
+
+    def _exec_ble(self, task: ObsTask, *, seen_entities: int) -> ExecutionResult:
+        ms = max(100, min(15_000, int(round(task.duration_s * 1000.0))))
+        cmd = f"UBLE ms={ms}"
+        t0 = self._clock()
+        line, all_lines = self._s3_send_and_expect(cmd, ("UBLE ",), timeout_s=max(5.0, ms / 1000.0 + 4.0))
+        wall_s = max(0.0, self._clock() - t0)
+        bytes_out = sum(len(x) + 1 for x in all_lines)
+        if line is None or not line.startswith("UBLE "):
+            return ExecutionResult(
+                outcome=ObservationOutcome(ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="uble_timeout_or_err"),
+                actual_total_s=round(wall_s, 6),
+                actual_obs_s=round(ms / 1000.0, 6),
+                bytes_out=bytes_out,
+                cli_command=cmd,
+                raw_metrics={"reply": line},
+            )
+        _, kv = _parse_kv_line(line)
+        ok = kv.get("ok") == "1"
+        guard_ok = kv.get("guard_ok", "1") == "1"
+        adv = int(kv.get("adv", "0"))
+        uniq = int(kv.get("unique_addr", "0"))
+        if not ok or not guard_ok:
+            outcome = ObservationOutcome(
+                ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason=f"uble_{kv.get('step', 'err')}"
+            )
+        elif adv <= 0:
+            outcome = ObservationOutcome(ObsState.OBSERVED_NO_SIGNAL, 0, 0, 0.0)
+        else:
+            rem_frac = max(0.10, math.exp(-float(seen_entities) / 30.0))
+            disc = MODALITY_VALUE_WEIGHTS["ble"] * (0.30 + 0.70 * rem_frac) * min(1.0, math.log1p(adv) / math.log1p(15.0))
+            outcome = ObservationOutcome(ObsState.OBSERVED_SIGNAL, adv, max(1, uniq), round(disc, 6))
+
+        # UBLE does not emit separate acquire_us/release_us -> split stays None (estimated_from_total).
+        return ExecutionResult(
+            outcome=outcome,
+            actual_total_s=round(wall_s, 6),
+            actual_obs_s=round(ms / 1000.0, 6),
+            actual_setup_s=None,
+            actual_restore_s=None,
+            bytes_out=bytes_out,
+            cli_command=cmd,
+            raw_metrics={"adv": adv, "unique_addr": uniq, "guard_ok": guard_ok},
+        )
+
+    def _exec_sdr(self, task: ObsTask, *, seen_entities: int) -> ExecutionResult:
+        freq = max(1842, min(2700, int(round(task.freq_mhz))))
+        samples = max(256, min(16380, task.samples if task.samples > 0 else 4096))
+        rate = 16
+        cmd = f"USDR freq={freq} samples={samples} rate={rate} gain=auto"
+        t0 = self._clock()
+        line, all_lines = self._s3_send_and_expect(cmd, ("USDR ",), timeout_s=8.0)
+        wall_s = max(0.0, self._clock() - t0)
+        bytes_out = sum(len(x) + 1 for x in all_lines)
+        if line is None or not line.startswith("USDR "):
+            return ExecutionResult(
+                outcome=ObservationOutcome(ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="usdr_timeout_or_err"),
+                actual_total_s=round(wall_s, 6),
+                actual_obs_s=round(samples / float(rate * 1_000_000), 6),
+                bytes_out=bytes_out,
+                cli_command=cmd,
+                raw_metrics={"reply": line},
+            )
+        _, kv = _parse_kv_line(line)
+        ok = kv.get("ok") == "1"
+        guard_ok = kv.get("guard_ok", "1") == "1"
+        pll_ok = kv.get("pll_in_window", "1") == "1"
+        clipped = int(kv.get("clipped", "0"))
+        power_mean = float(kv.get("power_mean", "0.0"))
+        acq_us = int(kv["acquire_us"]) if "acquire_us" in kv else None
+        cap_us = int(kv["capture_us"]) if "capture_us" in kv else None
+        rel_us = int(kv["release_us"]) if "release_us" in kv else None
+        obs_s = (cap_us / 1e6) if (cap_us is not None and cap_us > 0) else (samples / float(rate * 1_000_000))
+        fw_setup_s = (acq_us / 1e6) if (acq_us is not None and acq_us >= 0) else None
+        fw_restore_s = (rel_us / 1e6) if (rel_us is not None and rel_us >= 0) else None
+
+        if not ok or not guard_ok or not pll_ok:
+            outcome = ObservationOutcome(
+                ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="usdr_pll_or_guard_fail"
+            )
+        elif clipped > max(16, samples // 10):
+            outcome = ObservationOutcome(ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="adc_clipped")
+        elif power_mean > 250.0:
+            rem_frac = max(0.10, math.exp(-float(seen_entities) / 25.0))
+            disc = MODALITY_VALUE_WEIGHTS["sdr_iq"] * (0.30 + 0.70 * rem_frac) * min(1.0, math.log1p(power_mean) / math.log1p(5000.0))
+            outcome = ObservationOutcome(ObsState.OBSERVED_SIGNAL, 1, 1, round(disc, 6))
+        else:
+            outcome = ObservationOutcome(ObsState.OBSERVED_NO_SIGNAL, 0, 0, 0.0)
+
+        wall_ov = max(0.0, wall_s - obs_s)
+        split_covers_wall = (
+            fw_setup_s is not None
+            and fw_restore_s is not None
+            and abs((fw_setup_s + fw_restore_s) - wall_ov) <= 0.002
+        )
+        return ExecutionResult(
+            outcome=outcome,
+            actual_total_s=round(wall_s, 6),
+            actual_obs_s=round(obs_s, 6),
+            actual_setup_s=round(fw_setup_s, 6) if split_covers_wall else None,
+            actual_restore_s=round(fw_restore_s, 6) if split_covers_wall else None,
+            bytes_out=bytes_out,
+            cli_command=cmd,
+            raw_metrics={
+                "power_mean": power_mean,
+                "clipped": clipped,
+                "pll_in_window": pll_ok,
+                "firmware_acquire_s": round(fw_setup_s, 6) if fw_setup_s is not None else None,
+                "firmware_release_s": round(fw_restore_s, 6) if fw_restore_s is not None else None,
+            },
+        )
+
+    def _exec_cellular(self, task: ObsTask, *, seen_entities: int) -> ExecutionResult:
+        freq = max(1842, min(2700, int(round(task.freq_mhz))))
+        is_nr = "nr" in task.task_id.lower() or "nr" in task.label.lower()
+        bursts = max(1, min(20, 8 if is_nr else 12))
+        prefix = "UNR_SCAN" if is_nr else "ULTE_SCAN"
+        cmd = f"{prefix} freq={freq} bursts={bursts}"
+        t0 = self._clock()
+        line, all_lines = self._s3_send_and_expect(cmd, (prefix + " ",), timeout_s=10.0)
+        wall_s = max(0.0, self._clock() - t0)
+        bytes_out = sum(len(x) + 1 for x in all_lines)
+        if line is None or not line.startswith(prefix + " "):
+            return ExecutionResult(
+                outcome=ObservationOutcome(ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="cell_timeout_or_err"),
+                actual_total_s=round(wall_s, 6),
+                actual_obs_s=round(task.duration_s, 6),
+                bytes_out=bytes_out,
+                cli_command=cmd,
+                raw_metrics={"reply": line},
+            )
+        _, kv = _parse_kv_line(line)
+        ok = kv.get("ok") == "1"
+        detected = kv.get("detected") == "1"
+        mib_ok = kv.get("mib_ok") == "1"
+        papr_db = float(kv.get("best_papr_db", "0.0"))
+        cap_us = int(kv["capture_us"]) if "capture_us" in kv else None
+        obs_s = (cap_us / 1e6) if (cap_us is not None and cap_us > 0) else task.duration_s
+
+        if not ok:
+            outcome = ObservationOutcome(ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="cell_scan_fail")
+        elif detected:
+            rem_frac = max(0.10, math.exp(-float(seen_entities) / 20.0))
+            bonus = 1.0 if mib_ok else 0.65
+            disc = MODALITY_VALUE_WEIGHTS["cellular"] * bonus * (0.35 + 0.65 * rem_frac)
+            outcome = ObservationOutcome(ObsState.OBSERVED_SIGNAL, 1, 1 if mib_ok else 0, round(disc, 6))
+        else:
+            outcome = ObservationOutcome(ObsState.OBSERVED_NO_SIGNAL, 0, 0, 0.0)
+
+        return ExecutionResult(
+            outcome=outcome,
+            actual_total_s=round(wall_s, 6),
+            actual_obs_s=round(obs_s, 6),
+            actual_setup_s=None,
+            actual_restore_s=None,
+            bytes_out=bytes_out,
+            cli_command=cmd,
+            raw_metrics={"detected": detected, "mib_ok": mib_ok, "best_papr_db": papr_db},
+        )
+
+    def _exec_subghz(self, task: ObsTask, *, seen_entities: int) -> ExecutionResult:
+        if self._flipper_transport is None:
+            raise RuntimeError("Flipper Sub-GHz transport not connected")
+        import run_subghz_passive_test as sgtest
+
+        freq_hz = int(round(task.freq_mhz * 1_000_000.0))
+        probe = self._flipper_transport.run_passive_rx(
+            self._flipper_mode,
+            freq_hz,
+            dwell_s=max(0.05, min(5.0, task.duration_s)),
+            device=0,
+        )
+        parsed = sgtest.parse_flipper_subghz_output(
+            probe["lines"],
+            band="ism_868_eu" if freq_hz >= 800_000_000 else "ism_433",
+            freq_hz=freq_hz,
+            seq=1,
+            dwell_ms=int(round(task.duration_s * 1000.0)),
+            tick_ms=int(round(self._clock() * 1000.0)),
+        )
+        if (
+            self.flipper_cli_mode == "auto"
+            and self._flipper_mode == "rx_carrier"
+            and probe["prompt_returned_early"]
+            and parsed["unsupported_reason"] is not None
+        ):
+            self._flipper_mode = "rx"
+            probe = self._flipper_transport.run_passive_rx(
+                self._flipper_mode,
+                freq_hz,
+                dwell_s=max(0.05, min(5.0, task.duration_s)),
+                device=0,
+            )
+            parsed = sgtest.parse_flipper_subghz_output(
+                probe["lines"],
+                band="ism_868_eu" if freq_hz >= 800_000_000 else "ism_433",
+                freq_hz=freq_hz,
+                seq=1,
+                dwell_ms=int(round(task.duration_s * 1000.0)),
+                tick_ms=int(round(self._clock() * 1000.0)),
+            )
+
+        if not probe["idle_recovered"]:
+            outcome = ObservationOutcome(ObsState.INVALID_DATA, 0, 0, 0.0, fault_reason="flipper_teardown_err")
+        elif parsed["rssi_samples_dbm"]:
+            peak_dbm = max(parsed["rssi_samples_dbm"])
+            if peak_dbm > -92.0:
+                rem_frac = max(0.10, math.exp(-float(seen_entities) / 25.0))
+                disc = MODALITY_VALUE_WEIGHTS["subghz"] * (0.35 + 0.65 * rem_frac)
+                outcome = ObservationOutcome(ObsState.OBSERVED_SIGNAL, len(parsed["rssi_samples_dbm"]), 1, round(disc, 6))
+            else:
+                outcome = ObservationOutcome(ObsState.OBSERVED_NO_SIGNAL, 0, 0, 0.0)
+        elif parsed["decoded_lines"]:
+            rem_frac = max(0.10, math.exp(-float(seen_entities) / 25.0))
+            disc = MODALITY_VALUE_WEIGHTS["subghz"] * (0.35 + 0.65 * rem_frac)
+            outcome = ObservationOutcome(ObsState.OBSERVED_SIGNAL, len(parsed["decoded_lines"]), 1, round(disc, 6))
+        else:
+            outcome = ObservationOutcome(ObsState.OBSERVED_NO_SIGNAL, 0, 0, 0.0)
+
+        tune_s = probe["tune_setup_s"]
+        teardown_s = probe["teardown_s"]
+        split_ok = (
+            tune_s is not None
+            and abs((float(tune_s) + float(teardown_s)) - float(probe["overhead_s"])) <= 0.005
+        )
+        return ExecutionResult(
+            outcome=outcome,
+            actual_total_s=float(probe["total_elapsed_s"]),
+            actual_obs_s=float(probe["actual_dwell_s"]),
+            actual_setup_s=round(float(tune_s), 6) if split_ok else None,
+            actual_restore_s=round(float(teardown_s), 6) if split_ok else None,
+            bytes_out=int(probe["raw_bytes"]),
+            cli_command=str(probe["command"]),
+            raw_metrics={
+                "cli_mode": self._flipper_mode,
+                "rssi_samples_count": len(parsed["rssi_samples_dbm"]),
+                "decoded_lines_count": len(parsed["decoded_lines"]),
+                "idle_recovered": probe["idle_recovered"],
+            },
+        )
+
+    def device_health(self) -> dict[str, Any]:
+        return {
+            "is_live": True,
+            "simulated": False,
+            "source": self.source_label,
+            "rx_only_verified": all(is_allowed_s3_passive_command(c) for c in self.s3_commands_sent),
+            "s3_commands_sent_count": len(self.s3_commands_sent),
+            "s3_uinfo": dict(self.s3_uinfo),
+            "s3_last_ustatus": dict(self.s3_last_ustatus),
+            "s3_last_umem": dict(self.s3_last_umem),
+            "flipper_attached": self.flipper_port is not None or self._flipper_serial_factory is not None,
+            "flipper_idle_ok": self.flipper_idle_ok,
+        }
+
+
+def default_live_observation_tasks(
+    *,
+    include_subghz: bool = True,
+    uart_baud: int = 115200,
+) -> list[ObsTask]:
+    """Return a balanced strictly passive multi-protocol task set for live/mock experiments."""
+    tasks = [
+        ObsTask("wifi_ch1", "wifi", 2412.0, 20.0, 0.50, deadline_s=10.0, uart_baud=uart_baud, label="Wi-Fi ch1"),
+        ObsTask("wifi_ch6", "wifi", 2437.0, 20.0, 0.50, deadline_s=8.0, uart_baud=uart_baud, label="Wi-Fi ch6"),
+        ObsTask("wifi_ch11", "wifi", 2462.0, 20.0, 0.50, deadline_s=12.0, uart_baud=uart_baud, label="Wi-Fi ch11"),
+        ObsTask("ble_adv", "ble", 2402.0, 2.0, 0.50, deadline_s=10.0, uart_baud=uart_baud, label="BLE Adv"),
+        ObsTask(
+            "sdr_iq_2437",
+            "sdr_iq",
+            2437.0,
+            16.0,
+            0.05,
+            deadline_s=12.0,
+            samples=4096,
+            uart_baud=uart_baud,
+            label="SDR IQ 2437",
+        ),
+        ObsTask(
+            "cell_lte_b1",
+            "cellular",
+            2140.0,
+            10.0,
+            0.42,
+            deadline_s=14.0,
+            uart_baud=uart_baud,
+            label="LTE B1 Scan",
+        ),
+    ]
+    if include_subghz:
+        tasks.extend([
+            ObsTask("subghz_433", "subghz", 433.92, 1.74, 0.25, deadline_s=9.0, uart_baud=uart_baud, label="Sub-GHz 433 ISM"),
+            ObsTask("subghz_868", "subghz", 868.35, 0.60, 0.25, deadline_s=12.0, uart_baud=uart_baud, label="Sub-GHz 868 EU"),
+        ])
+    return tasks
+
+
+def _select_policy_action(
+    policy: str,
+    *,
+    admitted_tasks: list[ObsTask],
+    feasible: list[tuple[ObsTask, ResourceCost]],
+    beliefs: dict[str, TaskBelief],
+    j_scores: dict[str, float],
+    now_s: float,
+    budget: ResourceBudget,
+    used_bytes: int,
+    rr_cursor: int,
+    total_valid_visits: int,
+    trace_modalities: list[str],
+    mod_task_counts: dict[str, int],
+    worst_case_switch_time_s: dict[str, float],
+    fairness_floor: float,
+) -> tuple[ObsTask, ResourceCost, dict[str, float], str, int]:
+    """Select the next observation action for ``FixedScan``, ``RoundRobin``, ``EDF``, ``UCB``, or ``ucb_fair``."""
+    feas_map = {t.task_id: (t, c) for t, c in feasible}
+
+    if policy in ("FixedScan", "RoundRobin"):
+        chosen_pair: tuple[ObsTask, ResourceCost] | None = None
+        next_cursor = rr_cursor
+        for offset in range(len(admitted_tasks)):
+            cand = admitted_tasks[(rr_cursor + offset) % len(admitted_tasks)]
+            if cand.task_id in feas_map:
+                chosen_pair = feas_map[cand.task_id]
+                next_cursor = (rr_cursor + offset + 1) % len(admitted_tasks)
+                break
+        assert chosen_pair is not None
+        rationale = "fixed_sweep_order" if policy == "FixedScan" else "round_robin_cyclic_order"
+        return chosen_pair[0], chosen_pair[1], dict(j_scores), rationale, next_cursor
+
+    if policy == "EDF":
+        edf_scores: dict[str, float] = {}
+        unvisited = [(t, c) for t, c in feasible if beliefs[t.task_id].valid_visits == 0]
+        if unvisited:
+            for t, _c in feasible:
+                dl = t.deadline_s if t.deadline_s is not None else 1e6
+                edf_scores[t.task_id] = -dl if beliefs[t.task_id].valid_visits == 0 else -1e9
+            chosen_task, chosen_cost = min(
+                unvisited,
+                key=lambda tc: (tc[0].deadline_s if tc[0].deadline_s is not None else 1e6, tc[0].task_id),
+            )
+            return chosen_task, chosen_cost, edf_scores, "edf_unvisited_shortest_deadline", rr_cursor
+
+        ready: list[tuple[ObsTask, ResourceCost, float]] = []
+        for t, c in feasible:
+            b = beliefs[t.task_id]
+            dl = t.deadline_s if t.deadline_s is not None else 60.0
+            last_t = b.last_valid_end_s if b.last_valid_end_s is not None else 0.0
+            age = now_s - last_t
+            slack = (last_t + dl) - (now_s + c.total_time_s)
+            edf_scores[t.task_id] = -slack
+            if b.fault_streak > 0 and b.last_attempt_end_s is not None:
+                retry_wait = min(dl, 2.0 * float(b.fault_streak))
+                if (now_s - b.last_attempt_end_s) < retry_wait:
+                    continue
+            if age >= 0.45 * dl:
+                ready.append((t, c, slack))
+        if ready:
+            chosen_task, chosen_cost, slack_val = min(ready, key=lambda item: (item[2], item[0].task_id))
+            return chosen_task, chosen_cost, edf_scores, f"edf_min_slack({slack_val:.2f}s)", rr_cursor
+
+        chosen_task, chosen_cost = max(
+            feasible,
+            key=lambda tc: (
+                (now_s - (beliefs[tc[0].task_id].last_valid_end_s or 0.0)) / (tc[0].deadline_s or 60.0)
+            ),
+        )
+        return chosen_task, chosen_cost, edf_scores, "edf_work_conserving_staleness", rr_cursor
+
+    if policy == "ucb_fair":
+        def _in_fault_backoff(task_obj: ObsTask) -> bool:
+            b_obj = beliefs[task_obj.task_id]
+            if b_obj.fault_streak <= 0 or b_obj.last_attempt_end_s is None:
+                return False
+            dl_v = task_obj.deadline_s if task_obj.deadline_s is not None else 60.0
+            retry_wait = min(dl_v, 2.0 * float(b_obj.fault_streak))
+            return (now_s - b_obj.last_attempt_end_s) < retry_wait
+
+        unsampled_feas = [
+            (t, c) for t, c in feasible if beliefs[t.task_id].last_state == ObsState.UNSAMPLED
+        ]
+        if unsampled_feas:
+            chosen_task, chosen_cost = min(
+                unsampled_feas,
+                key=lambda tc: (
+                    tc[0].deadline_s if tc[0].deadline_s is not None else 1e6,
+                    -j_scores[tc[0].task_id],
+                    tc[0].task_id,
+                ),
+            )
+            return chosen_task, chosen_cost, dict(j_scores), "ucb_fair_initial_probe", rr_cursor
+
+        byte_overload_scale = 1.0
+        heavy_byte_thresh = 0.0
+        if budget.max_bytes_out is not None:
+            rem_time = max(budget.max_time_s - now_s, 1.0)
+            rem_bytes = max(float(budget.max_bytes_out - used_bytes), 0.0)
+            avail_bps = rem_bytes / rem_time
+            total_nom_bps = sum(
+                float(c.bytes_out) / float(t.deadline_s)
+                for t, c in feasible
+                if t.deadline_s is not None
+            )
+            if avail_bps > 0.0 and total_nom_bps > 0.85 * avail_bps:
+                byte_overload_scale = total_nom_bps / max(0.80 * avail_bps, 1.0)
+                heavy_byte_thresh = 0.02 * float(budget.max_bytes_out)
+
+        dl_obligations: list[tuple[ObsTask, ResourceCost, float, float]] = []
+        for t, c in feasible:
+            if t.deadline_s is None or _in_fault_backoff(t):
+                continue
+            b = beliefs[t.task_id]
+            ref_t = b.last_valid_end_s if b.last_valid_end_s is not None else 0.0
+            c_sw = worst_case_switch_time_s[t.task_id]
+            eff_period = float(t.deadline_s)
+            if byte_overload_scale > 1.0 and float(c.bytes_out) >= heavy_byte_thresh:
+                eff_period = float(t.deadline_s) * byte_overload_scale
+            retry_cushion = (
+                min(0.28 * eff_period, 2.1 + c_sw)
+                if b.fault_streak == 0 and byte_overload_scale <= 1.0
+                else 0.0
+            )
+            eff_abs_dl = ref_t + max(c_sw, eff_period - retry_cushion)
+            dl_obligations.append((t, c, eff_abs_dl, c_sw))
+        dl_obligations.sort(key=lambda item: (item[2], item[0].task_id))
+
+        if dl_obligations:
+            def _is_deadline_safe(cand_t: ObsTask, cand_c: ResourceCost) -> bool:
+                rem_cum = cand_c.total_time_s
+                for t_dl, _c_dl, abs_dl, c_sw in dl_obligations:
+                    if t_dl.task_id == cand_t.task_id:
+                        continue
+                    rem_cum += c_sw
+                    if now_s + rem_cum > abs_dl - 1e-6:
+                        return False
+                return True
+
+            safe_pool = [(t, c) for t, c in feasible if _is_deadline_safe(t, c)]
+        else:
+            safe_pool = list(feasible)
+
+        if not safe_pool:
+            chosen_task, chosen_cost = dl_obligations[0][0], dl_obligations[0][1]
+            slack_now = dl_obligations[0][2] - (now_s + chosen_cost.total_time_s)
+            return chosen_task, chosen_cost, dict(j_scores), f"ucb_fair_edf_slack_guard({slack_now:.2f}s)", rr_cursor
+        if len(safe_pool) == 1:
+            return safe_pool[0][0], safe_pool[0][1], dict(j_scores), "ucb_fair_edf_only_safe_candidate", rr_cursor
+
+        fair_pool = safe_pool
+        fair_triggered = False
+        if len(trace_modalities) > 1 and total_valid_visits >= len(admitted_tasks):
+            mod_rates = {
+                m: (
+                    sum(beliefs[t.task_id].valid_visits for t in admitted_tasks if t.modality == m)
+                    / float(mod_task_counts[m])
+                )
+                for m in trace_modalities
+            }
+            mean_rate = statistics.fmean(mod_rates.values())
+            if mean_rate > 0.0:
+                lagging_mods = {
+                    m for m, r_val in mod_rates.items() if r_val < fairness_floor * mean_rate
+                }
+                lag_candidates = [
+                    (t, c)
+                    for t, c in safe_pool
+                    if t.modality in lagging_mods and not _in_fault_backoff(t)
+                ]
+                if lag_candidates:
+                    fair_pool = lag_candidates
+                    fair_triggered = True
+
+        chosen_task, chosen_cost = max(fair_pool, key=lambda tc: (j_scores[tc[0].task_id], tc[0].task_id))
+        rationale = (
+            f"ucb_fair_coverage_floor({chosen_task.modality})"
+            if fair_triggered
+            else f"ucb_fair_max_J({j_scores[chosen_task.task_id]:.3f}/s)"
+        )
+        return chosen_task, chosen_cost, dict(j_scores), rationale, rr_cursor
+
+    # Unconstrained UCB
+    unsampled_feas = [
+        (t, c) for t, c in feasible if beliefs[t.task_id].last_state == ObsState.UNSAMPLED
+    ]
+    if unsampled_feas:
+        chosen_task, chosen_cost = max(
+            unsampled_feas, key=lambda tc: (j_scores[tc[0].task_id], tc[0].task_id)
+        )
+        return chosen_task, chosen_cost, dict(j_scores), "ucb_initial_probe_max_J", rr_cursor
+
+    chosen_task, chosen_cost = max(feasible, key=lambda tc: (j_scores[tc[0].task_id], tc[0].task_id))
+    return chosen_task, chosen_cost, dict(j_scores), f"ucb_max_J({j_scores[chosen_task.task_id]:.3f}/s)", rr_cursor
+
+
+class LiveMultiprotocolRunner:
+    """Executes WP6 scheduling policies against any pluggable ``ObservationExecutor``.
+
+    Wires ``FixedScan``, ``RoundRobin``, ``EDF``, ``UCB``, and ``ucb_fair``
+    (``UCB-Fair``) to ``MockObservationExecutor`` or ``LiveHardwareExecutor``,
+    recording full per-step decision ledgers, actual measured ``t_total_s`` per
+    modality, missed deadlines, modality coverage, Jain fairness, and 3-state
+    observation counts.
+    """
+
+    def __init__(
+        self,
+        executor: ObservationExecutor,
+        *,
+        resource_model: HardwareResourceModel | None = None,
+        explore_c: float = 0.55,
+        half_life_s: float = 45.0,
+        fairness_floor: float = 0.65,
+    ) -> None:
+        self.executor = executor
+        self.resource_model = resource_model or HardwareResourceModel()
+        self.explore_c = float(explore_c)
+        self.half_life_s = float(half_life_s)
+        self.fairness_floor = float(fairness_floor)
+
+    def run_policy(
+        self,
+        policy: str,
+        tasks: Iterable[ObsTask],
+        *,
+        budget: ResourceBudget | None = None,
+        duration_s: float = 30.0,
+    ) -> dict[str, Any]:
+        """Run one policy to budget exhaustion against ``self.executor``."""
+        pol = normalize_policy_name(policy)
+        eff_budget = budget or ResourceBudget(max_time_s=duration_s)
+        task_list = list(tasks)
+        avail_mods = set(self.executor.available_modalities())
+
+        rejected_non_rx = [t.task_id for t in task_list if not t.rx_only]
+        skipped_unavailable_mods = sorted({t.modality for t in task_list if t.rx_only and t.modality not in avail_mods})
+        admitted_tasks = [t for t in task_list if t.rx_only and t.modality in avail_mods]
+        if not admitted_tasks:
+            raise ValueError("no rx_only=True tasks match executor available modalities")
+
+        trace_modalities = [m for m in MODALITIES if any(t.modality == m for t in admitted_tasks)]
+        mod_task_counts = {m: sum(1 for t in admitted_tasks if t.modality == m) for m in trace_modalities}
+        worst_case_switch_time_s = {
+            t.task_id: self.resource_model.estimate_cost(
+                t,
+                prev_task=None,
+                allow_same_slot_fastpath=False,
+                uart_baud_override=eff_budget.uart_baud_override,
+            ).total_time_s
+            for t in admitted_tasks
+        }
+
+        beliefs: dict[str, TaskBelief] = {
+            t.task_id: TaskBelief(task_id=t.task_id, modality=t.modality) for t in admitted_tasks
+        }
+        ledger: list[dict[str, Any]] = []
+        per_mod_samples: dict[str, list[dict[str, Any]]] = {m: [] for m in trace_modalities}
+
+        now_s = 0.0
+        used_energy_j = 0.0
+        used_bytes = 0
+        step = 0
+        rr_cursor = 0
+        prev_task: ObsTask | None = None
+        total_valid_visits = 0
+        stop_reason = "budget_time_exhausted"
+
+        total_realized_di = 0.0
+        valid_obs_s = 0.0
+        total_obs_s = 0.0
+        total_overhead_s = 0.0
+        task_switches = 0
+        modality_switches = 0
+        deadline_checks = 0
+        deadline_misses = 0
+        fault_reason_counts: dict[str, int] = {}
+
+        while True:
+            feasible: list[tuple[ObsTask, ResourceCost]] = []
+            blocked_by = {"time": 0, "energy": 0, "bytes": 0}
+            for task in admitted_tasks:
+                est_cost = self.resource_model.estimate_cost(
+                    task,
+                    prev_task=prev_task,
+                    allow_same_slot_fastpath=(pol != "FixedScan"),
+                    uart_baud_override=eff_budget.uart_baud_override,
+                )
+                if now_s + est_cost.total_time_s > eff_budget.max_time_s + 1e-9:
+                    blocked_by["time"] += 1
+                    continue
+                if eff_budget.max_energy_j is not None and used_energy_j + est_cost.energy_j > eff_budget.max_energy_j + 1e-9:
+                    blocked_by["energy"] += 1
+                    continue
+                if eff_budget.max_bytes_out is not None and used_bytes + est_cost.bytes_out > eff_budget.max_bytes_out:
+                    blocked_by["bytes"] += 1
+                    continue
+                feasible.append((task, est_cost))
+
+            if not feasible:
+                if blocked_by["bytes"] > 0 and blocked_by["time"] == 0 and blocked_by["energy"] == 0:
+                    stop_reason = "budget_bytes_exhausted"
+                elif blocked_by["energy"] > 0 and blocked_by["time"] == 0:
+                    stop_reason = "budget_energy_exhausted"
+                else:
+                    stop_reason = "budget_time_exhausted"
+                break
+
+            j_scores: dict[str, float] = {}
+            pred_di_map: dict[str, float] = {}
+            for task, cost in feasible:
+                b = beliefs[task.task_id]
+                pred_di = b.predicted_delta_i(
+                    now_s,
+                    total_valid_visits=total_valid_visits,
+                    explore_c=self.explore_c,
+                    half_life_s=self.half_life_s,
+                    include_ucb=(pol in ("UCB", "ucb_fair")),
+                )
+                pred_di_map[task.task_id] = pred_di
+                j_scores[task.task_id] = pred_di / max(cost.total_time_s, 1e-9)
+
+            chosen_task, pred_cost, candidate_scores, rationale, rr_cursor = _select_policy_action(
+                pol,
+                admitted_tasks=admitted_tasks,
+                feasible=feasible,
+                beliefs=beliefs,
+                j_scores=j_scores,
+                now_s=now_s,
+                budget=eff_budget,
+                used_bytes=used_bytes,
+                rr_cursor=rr_cursor,
+                total_valid_visits=total_valid_visits,
+                trace_modalities=trace_modalities,
+                mod_task_counts=mod_task_counts,
+                worst_case_switch_time_s=worst_case_switch_time_s,
+                fairness_floor=self.fairness_floor,
+            )
+
+            start_s = now_s
+            belief = beliefs[chosen_task.task_id]
+            exec_res = self.executor.execute(
+                chosen_task,
+                now_s=start_s,
+                seen_entities=belief.seen_entities,
+                prev_task=prev_task,
+            )
+            if not exec_res.rx_only_verified:
+                raise S3RxOnlyViolationError(
+                    f"executor failed rx_only verification on step {step} ({chosen_task.task_id})"
+                )
+
+            actual_total_s = max(1e-6, float(exec_res.actual_total_s))
+            actual_obs_s = max(0.0, min(actual_total_s, float(exec_res.actual_obs_s)))
+            actual_overhead_s = max(0.0, actual_total_s - actual_obs_s)
+            split_measured = (
+                exec_res.actual_setup_s is not None and exec_res.actual_restore_s is not None
+            )
+            if split_measured:
+                realized_setup = float(exec_res.actual_setup_s)  # type: ignore[arg-type]
+                realized_restore = float(exec_res.actual_restore_s)  # type: ignore[arg-type]
+            else:
+                realized_setup = 0.5 * actual_overhead_s
+                realized_restore = actual_overhead_s - realized_setup
+
+            prov_entry = self.resource_model.provenance_table()[chosen_task.modality]
+            energy_j = (
+                float(exec_res.energy_j)
+                if exec_res.energy_j is not None
+                else float(prov_entry["power_active_w"]) * actual_obs_s
+                + float(prov_entry["power_overhead_w"]) * actual_overhead_s
+            )
+            realized_cost = ResourceCost(
+                t_setup_s=realized_setup,
+                t_obs_s=actual_obs_s,
+                t_restore_s=realized_restore,
+                bytes_out=int(exec_res.bytes_out),
+                energy_j=energy_j,
+            )
+
+            end_s = start_s + actual_total_s
+            deadline_met: bool | None = None
+            if chosen_task.deadline_s is not None:
+                deadline_checks += 1
+                ref_t = belief.last_valid_end_s if belief.last_valid_end_s is not None else 0.0
+                revisit_s = end_s - ref_t
+                deadline_met = revisit_s <= chosen_task.deadline_s + 1e-6
+                if not deadline_met:
+                    deadline_misses += 1
+
+            realized_di = belief.update(
+                exec_res.outcome.obs_state,
+                realized_discovery=exec_res.outcome.realized_discovery,
+                cost=realized_cost,
+                end_s=end_s,
+                novel_entities=exec_res.outcome.novel_entities,
+                half_life_s=self.half_life_s,
+            )
+
+            if exec_res.outcome.obs_state == ObsState.INVALID_DATA:
+                rk = exec_res.outcome.fault_reason or "unknown_fault"
+                fault_reason_counts[rk] = fault_reason_counts.get(rk, 0) + 1
+            else:
+                total_valid_visits += 1
+                valid_obs_s += actual_obs_s
+
+            if prev_task is not None:
+                if prev_task.task_id != chosen_task.task_id:
+                    task_switches += 1
+                if prev_task.modality != chosen_task.modality:
+                    modality_switches += 1
+
+            per_mod_samples[chosen_task.modality].append({
+                "t_total_s": actual_total_s,
+                "obs_s": actual_obs_s,
+                "overhead_s": actual_overhead_s,
+                "setup_s": exec_res.actual_setup_s,
+                "restore_s": exec_res.actual_restore_s,
+                "split_measured": split_measured,
+                "bytes_out": int(exec_res.bytes_out),
+                "raw_metrics": dict(exec_res.raw_metrics),
+            })
+
+            ledger.append({
+                "step": step,
+                "timestamp_s": round(start_s, 6),
+                "end_s": round(end_s, 6),
+                "policy": pol,
+                "chosen": {
+                    "task_id": chosen_task.task_id,
+                    "modality": chosen_task.modality,
+                    "freq_mhz": chosen_task.freq_mhz,
+                    "bandwidth_mhz": chosen_task.bandwidth_mhz,
+                    "duration_s": chosen_task.duration_s,
+                },
+                "candidate_scores": {k: round(v, 6) for k, v in candidate_scores.items()},
+                "predicted_delta_i": round(pred_di_map[chosen_task.task_id], 6),
+                "predicted_j": round(j_scores[chosen_task.task_id], 6),
+                "predicted_cost": pred_cost.to_dict(),
+                "actual_timing": {
+                    "t_total_s": round(actual_total_s, 6),
+                    "obs_s": round(actual_obs_s, 6),
+                    "overhead_s": round(actual_overhead_s, 6),
+                    "setup_s": round(exec_res.actual_setup_s, 6) if exec_res.actual_setup_s is not None else None,
+                    "restore_s": round(exec_res.actual_restore_s, 6) if exec_res.actual_restore_s is not None else None,
+                    "split_measured": split_measured,
+                    "prediction_error_s": round(actual_total_s - pred_cost.total_time_s, 6),
+                },
+                "cost": realized_cost.to_dict(),
+                "rationale": rationale,
+                "cli_command": exec_res.cli_command,
+                "rx_only_verified": exec_res.rx_only_verified,
+                "obs_state": exec_res.outcome.obs_state.value,
+                "fault_reason": exec_res.outcome.fault_reason,
+                "realized_delta_i": round(realized_di, 6),
+                "deadline_met": deadline_met,
+                "signal_events": exec_res.outcome.signal_events,
+                "novel_entities": exec_res.outcome.novel_entities,
+            })
+
+            now_s = end_s
+            used_energy_j += energy_j
+            used_bytes += int(exec_res.bytes_out)
+            total_realized_di += realized_di
+            total_obs_s += actual_obs_s
+            total_overhead_s += actual_overhead_s
+            prev_task = chosen_task
+            step += 1
+
+        elapsed_s = max(now_s, 1e-9)
+        total_steps = max(len(ledger), 1)
+        signal_count = sum(b.signal_visits for b in beliefs.values())
+        no_signal_count = sum(b.no_signal_visits for b in beliefs.values())
+        invalid_count = sum(b.invalid_visits for b in beliefs.values())
+        unsampled_tasks = sorted(
+            tid for tid, b in beliefs.items() if b.last_state == ObsState.UNSAMPLED
+        )
+
+        per_modality: dict[str, dict[str, Any]] = {}
+        actual_t_total_by_modality: dict[str, dict[str, Any]] = {}
+        for mod in trace_modalities:
+            mod_recs = [r for r in ledger if r["chosen"]["modality"] == mod]
+            s_list = per_mod_samples[mod]
+            t_vals = sorted(x["t_total_s"] for x in s_list)
+            ov_vals = sorted(x["overhead_s"] for x in s_list)
+            obs_vals = sorted(x["obs_s"] for x in s_list)
+            mod_valid_obs_s = sum(
+                r["actual_timing"]["obs_s"] for r in mod_recs if r["obs_state"] != ObsState.INVALID_DATA.value
+            )
+            mod_valid_visits = sum(
+                1 for r in mod_recs if r["obs_state"] != ObsState.INVALID_DATA.value
+            )
+            t_cnt = mod_task_counts[mod]
+            actual_t_total_by_modality[mod] = {
+                "count": len(t_vals),
+                "t_total_s_min": round(t_vals[0], 6) if t_vals else 0.0,
+                "t_total_s_median": round(_percentile_sorted(t_vals, 50.0), 6) if t_vals else 0.0,
+                "t_total_s_mean": round(statistics.fmean(t_vals), 6) if t_vals else 0.0,
+                "t_total_s_p95": round(_percentile_sorted(t_vals, 95.0), 6) if t_vals else 0.0,
+                "t_total_s_max": round(t_vals[-1], 6) if t_vals else 0.0,
+                "obs_s_median": round(_percentile_sorted(obs_vals, 50.0), 6) if obs_vals else 0.0,
+                "overhead_s_median": round(_percentile_sorted(ov_vals, 50.0), 6) if ov_vals else 0.0,
+                "split_measured_count": sum(1 for x in s_list if x["split_measured"]),
+            }
+            per_modality[mod] = {
+                "steps": len(mod_recs),
+                "valid_visits": mod_valid_visits,
+                "task_count": t_cnt,
+                "visits_per_task": round(mod_valid_visits / float(max(t_cnt, 1)), 4),
+                "wall_time_s": round(sum(r["actual_timing"]["t_total_s"] for r in mod_recs), 4),
+                "obs_time_s": round(sum(r["actual_timing"]["obs_s"] for r in mod_recs), 4),
+                "valid_obs_time_s": round(mod_valid_obs_s, 4),
+                "overhead_time_s": round(sum(r["actual_timing"]["overhead_s"] for r in mod_recs), 4),
+                "coverage_ratio": round(mod_valid_obs_s / elapsed_s, 5),
+                "step_share": round(len(mod_recs) / float(total_steps), 5),
+                "bytes_out": sum(r["cost"]["bytes_out"] for r in mod_recs),
+                "energy_j": round(sum(r["cost"]["energy_j"] for r in mod_recs), 4),
+                "realized_delta_i": round(sum(r["realized_delta_i"] for r in mod_recs), 4),
+                "signal": sum(1 for r in mod_recs if r["obs_state"] == ObsState.OBSERVED_SIGNAL.value),
+                "no_signal": sum(1 for r in mod_recs if r["obs_state"] == ObsState.OBSERVED_NO_SIGNAL.value),
+                "invalid_data": sum(1 for r in mod_recs if r["obs_state"] == ObsState.INVALID_DATA.value),
+                "actual_timing": actual_t_total_by_modality[mod],
+            }
+
+        per_modality_coverage_ratio = {m: per_modality[m]["coverage_ratio"] for m in trace_modalities}
+        per_modality_step_share = {m: per_modality[m]["step_share"] for m in trace_modalities}
+        jain_visits = jain_fairness_index([per_modality[m]["visits_per_task"] for m in trace_modalities])
+        jain_obs = jain_fairness_index([per_modality[m]["valid_obs_time_s"] for m in trace_modalities])
+
+        return {
+            "policy": pol,
+            "simulated": not self.executor.is_live,
+            "source_label": self.executor.source_label,
+            "rx_only_verified": all(r["rx_only_verified"] for r in ledger),
+            "stop_reason": stop_reason,
+            "rejected_non_rx_tasks": rejected_non_rx,
+            "skipped_unavailable_modalities": skipped_unavailable_mods,
+            "steps": len(ledger),
+            "elapsed_s": round(now_s, 4),
+            "budget": asdict(eff_budget),
+            "total_realized_delta_i": round(total_realized_di, 4),
+            "info_gain_per_s": round(total_realized_di / elapsed_s, 5),
+            "info_gain_per_j": round(total_realized_di / max(used_energy_j, 1e-9), 5),
+            "valid_obs_time_s": round(valid_obs_s, 4),
+            "valid_capture_coverage_pct": round(100.0 * valid_obs_s / elapsed_s, 3),
+            "overhead_time_s": round(total_overhead_s, 4),
+            "overhead_tax_pct": round(100.0 * total_overhead_s / elapsed_s, 3),
+            "task_switches": task_switches,
+            "modality_switches": modality_switches,
+            "jain_fairness_index": round(jain_visits, 5),
+            "jain_fairness_obs_time": round(jain_obs, 5),
+            "per_modality_coverage_ratio": per_modality_coverage_ratio,
+            "per_modality_step_share": per_modality_step_share,
+            "actual_t_total_s_by_modality": actual_t_total_by_modality,
+            "energy_used_j": round(used_energy_j, 4),
+            "bytes_out_total": used_bytes,
+            "deadline_checks": deadline_checks,
+            "deadline_misses": deadline_misses,
+            "deadline_miss_rate_pct": round(100.0 * deadline_misses / max(1, deadline_checks), 3),
+            "observation_states": {
+                "signal": signal_count,
+                "no_signal": no_signal_count,
+                "invalid_data": invalid_count,
+                "unsampled_tasks_count": len(unsampled_tasks),
+                "unsampled_tasks": unsampled_tasks,
+                "fault_reasons": fault_reason_counts,
+            },
+            "per_modality": per_modality,
+            "device_health": self.executor.device_health(),
+            "ledger": ledger,
+        }
+
+
+def build_calibration_from_live_runs(
+    runs: Iterable[dict[str, Any]],
+    *,
+    is_live: bool,
+    source_label: str,
+) -> dict[str, Any]:
+    """Aggregate executed step timings into a ``HardwareResourceModel.from_calibration_json()`` dict."""
+    samples_by_mod: dict[str, list[dict[str, Any]]] = {m: [] for m in MODALITIES}
+    for run in runs:
+        for rec in run.get("ledger", []):
+            mod = str(rec["chosen"]["modality"])
+            if mod in samples_by_mod:
+                samples_by_mod[mod].append(rec["actual_timing"])
+
+    modalities_out: dict[str, Any] = {}
+    for mod in MODALITIES:
+        rows = samples_by_mod[mod]
+        if not rows:
+            continue
+        t_totals = [float(r["t_total_s"]) for r in rows]
+        obs_vals = [float(r["obs_s"]) for r in rows]
+        ov_vals = [float(r["overhead_s"]) for r in rows]
+        med_obs = round(statistics.median(obs_vals), 6)
+        med_ov = round(max(0.0, statistics.median(ov_vals)), 6)
+        med_total = round(med_obs + med_ov, 6)
+
+        split_rows = [r for r in rows if r.get("split_measured") and r.get("setup_s") is not None and r.get("restore_s") is not None]
+        all_splits_measured = len(split_rows) == len(rows) and len(split_rows) > 0
+
+        base_defaults = RESOURCE_MODEL_PROVENANCE[mod]
+        if not is_live:
+            total_prov = "modeled"
+            split_prov = "modeled"
+            cal_status = "simulated_mock_scheduler_experiment"
+            if all_splits_measured:
+                setup_s = round(min(med_ov, statistics.median(float(r["setup_s"]) for r in split_rows)), 6)
+                restore_s = round(max(0.0, med_ov - setup_s), 6)
+            else:
+                setup_s = round(0.5 * med_ov, 6)
+                restore_s = round(max(0.0, med_ov - setup_s), 6)
+            split_note = (
+                f"Simulated mock run ({len(rows)} steps; median total {med_total * 1000.0:.2f} ms, "
+                f"obs {med_obs * 1000.0:.2f} ms, overhead {med_ov * 1000.0:.2f} ms); NOT live hardware calibration."
+            )
+        elif all_splits_measured:
+            total_prov = "measured"
+            split_prov = "measured"
+            cal_status = "measured_live_scheduler_experiment"
+            setup_s = round(min(med_ov, statistics.median(float(r["setup_s"]) for r in split_rows)), 6)
+            restore_s = round(max(0.0, med_ov - setup_s), 6)
+            split_note = (
+                f"Directly timed across {len(rows)} live steps "
+                f"(median total {med_total * 1000.0:.2f} ms = {setup_s * 1000.0:.2f} ms setup + "
+                f"{med_obs * 1000.0:.2f} ms obs + {restore_s * 1000.0:.2f} ms restore)."
+            )
+        else:
+            total_prov = "measured"
+            split_prov = "estimated_from_total"
+            cal_status = "measured_live_scheduler_experiment"
+            setup_s = round(0.5 * med_ov, 6)
+            restore_s = round(max(0.0, med_ov - setup_s), 6)
+            split_note = (
+                f"Exact measured total {med_total * 1000.0:.2f} ms across {len(rows)} live steps "
+                f"(obs {med_obs * 1000.0:.2f} ms, overhead {med_ov * 1000.0:.2f} ms); "
+                "50/50 setup/restore split estimated_from_total without sub-ms split probes."
+            )
+
+        modalities_out[mod] = {
+            "rf_chain": base_defaults["rf_chain"],
+            "provenance": total_prov,
+            "total_overhead_provenance": total_prov,
+            "total_provenance": total_prov,
+            "split_provenance": split_prov,
+            "calibration_status": cal_status,
+            "samples_measured": len(rows),
+            "measured_total_s": med_total,
+            "measured_overhead_s": med_ov,
+            "obs_s": med_obs,
+            "setup_s": setup_s,
+            "restore_s": restore_s,
+            "setup_base_s": setup_s,
+            "restore_base_s": restore_s,
+            "power_active_w": base_defaults["power_active_w"],
+            "power_overhead_w": base_defaults["power_overhead_w"],
+            "split_note": split_note,
+            "source": source_label,
+        }
+
+    return {
+        "schema": "fg-hw-calibration-v2",
+        "simulated": not is_live,
+        "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "source": source_label,
+        "modalities": modalities_out,
+    }
+
+
+def run_paired_live_experiment(
+    executor: ObservationExecutor,
+    *,
+    policies: Iterable[str] = ("FixedScan", "EDF", "ucb_fair"),
+    tasks: Iterable[ObsTask] | None = None,
+    duration_s: float = 30.0,
+    trials: int = 1,
+    seed: int = 20261230,
+    resource_model: HardwareResourceModel | None = None,
+    budget_template: ResourceBudget | None = None,
+) -> dict[str, Any]:
+    """Execute randomized paired policy trials over ``executor`` and export calibration data."""
+    if trials < 1:
+        raise ValueError(f"trials must be >= 1, got {trials}")
+    if duration_s <= 0.0:
+        raise ValueError(f"duration_s must be > 0, got {duration_s}")
+
+    norm_policies: list[str] = []
+    for raw_pol in policies:
+        p = normalize_policy_name(raw_pol)
+        if p not in norm_policies:
+            norm_policies.append(p)
+    if not norm_policies:
+        raise ValueError("at least one scheduling policy is required")
+
+    active_model = resource_model or HardwareResourceModel()
+    runner = LiveMultiprotocolRunner(executor, resource_model=active_model)
+    all_runs: list[dict[str, Any]] = []
+    per_policy_runs: dict[str, list[dict[str, Any]]] = {p: [] for p in norm_policies}
+    trial_blocks: list[dict[str, Any]] = []
+
+    with executor:
+        if tasks is not None:
+            task_list = list(tasks)
+        elif isinstance(executor, MockObservationExecutor):
+            task_list = executor.default_tasks
+        else:
+            task_list = default_live_observation_tasks(
+                include_subghz=("subghz" in executor.available_modalities())
+            )
+
+        base_budget = budget_template or ResourceBudget(max_time_s=duration_s)
+
+        for trial_idx in range(trials):
+            trial_seed = int(seed) + trial_idx * 997
+            order_rng = random.Random(trial_seed * 31 + 7)
+            order = list(norm_policies)
+            order_rng.shuffle(order)
+
+            block_runs: dict[str, dict[str, Any]] = {}
+            for pol in order:
+                executor.reset_for_trial(trial_seed)
+                run_res = runner.run_policy(pol, task_list, budget=base_budget, duration_s=duration_s)
+                run_res["trial_index"] = trial_idx
+                run_res["trial_seed"] = trial_seed
+                all_runs.append(run_res)
+                per_policy_runs[pol].append(run_res)
+                block_runs[pol] = {k: v for k, v in run_res.items() if k != "ledger"}
+
+            trial_blocks.append({
+                "trial_index": trial_idx,
+                "trial_seed": trial_seed,
+                "randomized_policy_order": order,
+                "runs": block_runs,
+            })
+
+        final_health = executor.device_health()
+
+    policy_summary: dict[str, Any] = {}
+    for pol in norm_policies:
+        runs = per_policy_runs[pol]
+        mods = sorted({m for r in runs for m in r["per_modality_coverage_ratio"]})
+        policy_summary[pol] = {
+            "trials": len(runs),
+            "steps_mean": round(statistics.fmean(r["steps"] for r in runs), 2),
+            "elapsed_s_mean": round(statistics.fmean(r["elapsed_s"] for r in runs), 4),
+            "info_gain_per_s_mean": round(statistics.fmean(r["info_gain_per_s"] for r in runs), 5),
+            "info_gain_per_s_std": round(statistics.stdev(r["info_gain_per_s"] for r in runs), 5) if len(runs) >= 2 else 0.0,
+            "valid_capture_coverage_pct_mean": round(statistics.fmean(r["valid_capture_coverage_pct"] for r in runs), 3),
+            "deadline_miss_rate_pct_mean": round(statistics.fmean(r["deadline_miss_rate_pct"] for r in runs), 3),
+            "deadline_misses_total": sum(r["deadline_misses"] for r in runs),
+            "deadline_checks_total": sum(r["deadline_checks"] for r in runs),
+            "jain_fairness_index_mean": round(statistics.fmean(r["jain_fairness_index"] for r in runs), 5),
+            "per_modality_coverage_ratio_mean": {
+                m: round(statistics.fmean(r["per_modality_coverage_ratio"].get(m, 0.0) for r in runs), 5)
+                for m in mods
+            },
+            "observation_states_totals": {
+                "signal": sum(r["observation_states"]["signal"] for r in runs),
+                "no_signal": sum(r["observation_states"]["no_signal"] for r in runs),
+                "invalid_data": sum(r["observation_states"]["invalid_data"] for r in runs),
+                "unsampled_tasks_total": sum(r["observation_states"]["unsampled_tasks_count"] for r in runs),
+            },
+        }
+
+    # Paired trial-by-trial deltas against baseline (FixedScan if present, else first policy).
+    baseline_pol = "FixedScan" if "FixedScan" in norm_policies else norm_policies[0]
+    paired_deltas: dict[str, Any] = {}
+    for pol in norm_policies:
+        if pol == baseline_pol:
+            continue
+        for metric_key, suffix in (
+            ("info_gain_per_s", "info_per_s"),
+            ("deadline_miss_rate_pct", "miss_rate_pct"),
+            ("jain_fairness_index", "jain_fairness"),
+        ):
+            diffs = [
+                per_policy_runs[pol][i][metric_key] - per_policy_runs[baseline_pol][i][metric_key]
+                for i in range(trials)
+            ]
+            paired_deltas[f"{pol}_minus_{baseline_pol}_{suffix}"] = {
+                "mean": round(statistics.fmean(diffs), 5),
+                "std": round(statistics.stdev(diffs), 5) if len(diffs) >= 2 else 0.0,
+                "per_trial": [round(d, 5) for d in diffs],
+            }
+
+    calibration_export = build_calibration_from_live_runs(
+        all_runs,
+        is_live=executor.is_live,
+        source_label=f"tools/run_live_scheduler_experiment.py ({executor.source_label})",
+    )
+
+    return {
+        "schema": "fg-wp6-live-scheduler-experiment-v1",
+        "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "simulated": not executor.is_live,
+        "source_label": executor.source_label,
+        "rx_only_verified": all(r["rx_only_verified"] for r in all_runs),
+        "policies": norm_policies,
+        "baseline_policy": baseline_pol,
+        "trials": trials,
+        "duration_s": duration_s,
+        "seed": seed,
+        "available_modalities": list(executor.available_modalities()),
+        "prior_resource_model_provenance": active_model.provenance_table(),
+        "policy_summary": policy_summary,
+        "paired_deltas": paired_deltas,
+        "exported_calibration": calibration_export,
+        "device_health": final_health,
+        "trial_blocks": trial_blocks,
+        "runs_with_ledgers": all_runs,
     }
