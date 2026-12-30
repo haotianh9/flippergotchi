@@ -14,7 +14,9 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -219,6 +221,185 @@ class TestSkyEphemeris(unittest.TestCase):
         st = sky.run_selftest()
         self.assertTrue(st["passed"], msg=json.dumps(st, indent=2))
         self.assertTrue(st["sgp4_physics_passed"])
+        self.assertTrue(st["tle_staleness_guard_ok"])
+        self.assertTrue(st["signal_attribution_guard_ok"])
+
+    def test_tle_staleness_classification_and_drift_guidance(self) -> None:
+        sat = sky.get_sgp4_validation_catalog()[0]  # NOAA-19, epoch 2026-12-26T12:00:00Z
+        d2c = sky.get_sgp4_validation_catalog()[3]  # LEO-D2C 540 km high-drag
+
+        # < 24 h -> fresh (including symmetric backward offset)
+        for delta_h in (0.0, 12.0, -12.0, 23.9):
+            res = sky.compute_tle_staleness(sat, sat.epoch_utc + dt.timedelta(hours=delta_h), propagator="sgp4")
+            self.assertEqual(res["status"], "fresh")
+            self.assertEqual(res["severity"], "ok")
+            self.assertFalse(res["is_stale"])
+
+        # 24-72 h inclusive -> aging
+        for delta_h in (24.0, 48.0, 72.0):
+            res = sky.compute_tle_staleness(sat, sat.epoch_utc + dt.timedelta(hours=delta_h), propagator="sgp4")
+            self.assertEqual(res["status"], "aging")
+            self.assertEqual(res["severity"], "warn")
+            self.assertFalse(res["is_stale"])
+            self.assertTrue(res["recommended_refresh"])
+
+        # > 72 h -> stale
+        st_stale = sky.compute_tle_staleness(sat, sat.epoch_utc + dt.timedelta(hours=72.1), propagator="sgp4")
+        st_old = sky.compute_tle_staleness(d2c, d2c.epoch_utc + dt.timedelta(hours=120.0), propagator="sgp4")
+        self.assertEqual(st_stale["status"], "stale")
+        self.assertEqual(st_stale["severity"], "err")
+        self.assertTrue(st_stale["is_stale"])
+        self.assertEqual(st_old["status"], "stale")
+        self.assertIn("STALE", st_old["guidance"])
+
+        # Monotonic drift growth & kepler_j2 > sgp4 drift at 72 h
+        st_fresh = sky.compute_tle_staleness(sat, sat.epoch_utc + dt.timedelta(hours=6.0), propagator="sgp4")
+        st_aging = sky.compute_tle_staleness(sat, sat.epoch_utc + dt.timedelta(hours=48.0), propagator="sgp4")
+        st_kep72 = sky.compute_tle_staleness(sat, sat.epoch_utc + dt.timedelta(hours=72.0), propagator="kepler_j2")
+        st_sgp72 = sky.compute_tle_staleness(sat, sat.epoch_utc + dt.timedelta(hours=72.0), propagator="sgp4")
+        self.assertLess(st_fresh["expected_tca_drift_s"]["rms"], st_aging["expected_tca_drift_s"]["rms"])
+        self.assertLess(st_aging["expected_tca_drift_s"]["rms"], st_stale["expected_tca_drift_s"]["rms"])
+        self.assertGreater(st_kep72["expected_tca_drift_s"]["rms"], st_sgp72["expected_tca_drift_s"]["rms"] * 10.0)
+        self.assertGreater(
+            st_old["expected_doppler_drift_hz"]["d2c_1997mhz"]["rms_hz"],
+            st_old["expected_doppler_drift_hz"]["vhf_137mhz"]["rms_hz"],
+        )
+
+    def test_attribute_signal_to_pass_fail_closed(self) -> None:
+        sat = sky.get_sgp4_validation_catalog()[0]  # NOAA-19 @ 137.100 MHz
+        # Fresh prediction window (epoch + 6 h)
+        t0 = sat.epoch_utc + dt.timedelta(hours=6.0)
+        pred = sky.predict_passes([sat], start_utc=t0, hours=24.0, min_elevation_deg=15.0, propagator="sgp4")
+        self.assertEqual(pred["tle_staleness"]["status"], "fresh")
+        complete = [p for p in pred["passes"] if p["aos_offset_s"] > 5.0 and p["los_offset_s"] < 24.0 * 3600.0 - 5.0]
+        self.assertGreaterEqual(len(complete), 1)
+        p0 = complete[0]
+        tr = p0["track"]
+        idx = max(2, len(tr) // 4)
+        pt = tr[idx]
+        dt_s = max(1.0, float(tr[idx + 1]["t_offset_s"]) - float(tr[idx - 1]["t_offset_s"]))
+        true_rate = (float(tr[idx + 1]["doppler_hz"]) - float(tr[idx - 1]["doppler_hz"])) / dt_s
+        self.assertLess(true_rate, -1.0)
+
+        # 1. Positive pass match with matching freq, Doppler offset, and negative LEO Doppler rate.
+        pos = sky.attribute_signal_to_pass(
+            p0["freq_mhz"],
+            pt["doppler_hz"] + 120.0,
+            pt["t_utc"],
+            pred["passes"],
+            rx_xtal_uncertainty_hz=1500.0,
+            observed_doppler_rate_hz_s=true_rate * 0.95,
+        )
+        self.assertTrue(pos["attributed"], msg=json.dumps(pos, indent=2))
+        self.assertEqual(pos["verdict"], "attributed_to_pass")
+        self.assertEqual(pos["confidence"], "high_rate_verified")
+        self.assertTrue(pos["doppler_rate_verified"])
+        self.assertEqual(pos["matched_pass"]["pass_id"], p0["pass_id"])
+
+        # 2. Positive pass match via multi-epoch observations (derives LEO Doppler slope automatically).
+        obs_series = [
+            {"obs_time_utc": tr[idx - 1]["t_utc"], "observed_cfo_hz": tr[idx - 1]["doppler_hz"] + 80.0},
+            {"obs_time_utc": tr[idx]["t_utc"], "observed_cfo_hz": tr[idx]["doppler_hz"] + 80.0},
+            {"obs_time_utc": tr[idx + 1]["t_utc"], "observed_cfo_hz": tr[idx + 1]["doppler_hz"] + 80.0},
+        ]
+        pos_multi = sky.attribute_signal_to_pass(
+            p0["freq_mhz"],
+            None,
+            None,
+            pred["passes"],
+            rx_xtal_uncertainty_hz=1500.0,
+            observations=obs_series,
+        )
+        self.assertTrue(pos_multi["attributed"], msg=json.dumps(pos_multi, indent=2))
+        self.assertTrue(pos_multi["doppler_rate_verified"])
+
+        # 3. Terrestrial zero-Doppler-rate signal MUST be rejected even with exact pass freq/time/CFO!
+        terr_zero_rate = sky.attribute_signal_to_pass(
+            p0["freq_mhz"],
+            pt["doppler_hz"],
+            pt["t_utc"],
+            pred["passes"],
+            rx_xtal_uncertainty_hz=1500.0,
+            observed_doppler_rate_hz_s=0.0,
+        )
+        self.assertFalse(terr_zero_rate["attributed"])
+        self.assertEqual(terr_zero_rate["verdict"], "rejected_terrestrial_zero_doppler_rate")
+        self.assertIsNone(terr_zero_rate["matched_pass"])
+
+        # 4. Multi-epoch stationary terrestrial signal (constant CFO -> 0 Hz/s slope) MUST be rejected!
+        terr_multi = sky.attribute_signal_to_pass(
+            p0["freq_mhz"],
+            pt["doppler_hz"],
+            pt["t_utc"],
+            pred["passes"],
+            rx_xtal_uncertainty_hz=1500.0,
+            observations=[
+                {"obs_time_utc": tr[idx - 1]["t_utc"], "observed_cfo_hz": pt["doppler_hz"]},
+                {"obs_time_utc": tr[idx]["t_utc"], "observed_cfo_hz": pt["doppler_hz"]},
+                {"obs_time_utc": tr[idx + 1]["t_utc"], "observed_cfo_hz": pt["doppler_hz"]},
+            ],
+        )
+        self.assertFalse(terr_multi["attributed"])
+        self.assertEqual(terr_multi["verdict"], "rejected_terrestrial_zero_doppler_rate")
+
+        # 5. Uncalibrated large RX XTAL uncertainty without Doppler rate -> fail-closed terrestrial ambiguous!
+        ambig = sky.attribute_signal_to_pass(
+            p0["freq_mhz"],
+            pt["doppler_hz"],
+            pt["t_utc"],
+            pred["passes"],
+            rx_xtal_uncertainty_hz=40_000.0,
+        )
+        self.assertFalse(ambig["attributed"])
+        self.assertEqual(ambig["verdict"], "rejected_terrestrial_ambiguous")
+
+        # 6. Carrier band mismatch (terrestrial LTE 2140 MHz during 137.1 MHz pass) -> rejected!
+        wrong_band = sky.attribute_signal_to_pass(
+            2140.0,
+            pt["doppler_hz"],
+            pt["t_utc"],
+            pred["passes"],
+            rx_xtal_uncertainty_hz=1500.0,
+            observed_doppler_rate_hz_s=true_rate,
+        )
+        self.assertFalse(wrong_band["attributed"])
+        self.assertIn("carrier_band_mismatch", wrong_band["rejection_reasons"])
+
+        # 7. Outside pass window / below horizon (elevation <= 0) -> rejected!
+        below_horizon_t = sky._parse_utc_timestamp(p0["los_utc"]) + dt.timedelta(minutes=20)
+        below = sky.attribute_signal_to_pass(
+            p0["freq_mhz"],
+            pt["doppler_hz"],
+            below_horizon_t,
+            [p0],
+            rx_xtal_uncertainty_hz=1500.0,
+            observed_doppler_rate_hz_s=true_rate,
+        )
+        self.assertFalse(below["attributed"])
+        self.assertIn("outside_pass_window_or_below_horizon", below["rejection_reasons"])
+
+        # 8. Strict stale-TLE rejection when reject_stale_tle=True.
+        stale_pred = sky.predict_passes(
+            [sat],
+            start_utc=sat.epoch_utc + dt.timedelta(hours=96.0),
+            hours=24.0,
+            min_elevation_deg=15.0,
+            propagator="sgp4",
+        )
+        self.assertEqual(stale_pred["tle_staleness"]["status"], "stale")
+        sp0 = stale_pred["passes"][0]
+        spt = sp0["track"][max(2, len(sp0["track"]) // 4)]
+        stale_rej = sky.attribute_signal_to_pass(
+            sp0["freq_mhz"],
+            spt["doppler_hz"],
+            spt["t_utc"],
+            [sp0],
+            rx_xtal_uncertainty_hz=1500.0,
+            observed_doppler_rate_hz_s=-12.0,
+            reject_stale_tle=True,
+        )
+        self.assertFalse(stale_rej["attributed"])
+        self.assertIn("stale_tle_rejected", stale_rej["rejection_reasons"])
 
 
 class TestSecurityAndOfflineAssets(unittest.TestCase):
@@ -308,6 +489,14 @@ class TestSecurityAndOfflineAssets(unittest.TestCase):
             "session-band-filter",
             "session-decoded-only",
             "sky-propagator",
+            "badge-decode-queue",
+            "live-banner-metrics",
+            "cell-job-status",
+            "sky-staleness-banner",
+            "sky-attribute-panel",
+            "btn-sky-attribute",
+            "sky-attribute-result",
+            "insp-segments-section",
         ):
             self.assertIn(f'id="{elem_id}"', html)
 
@@ -861,17 +1050,582 @@ class TestLiveHttpServerAllSixTabs(unittest.TestCase):
         self.assertEqual(pdoc["catalog"][0]["name"], "CUSTOM-SAT")
         self.assertGreaterEqual(pdoc["pass_count"], 1)
 
-        # Verify SGP4 clean-room propagator selectable over HTTP API.
+        # Verify SGP4 clean-room propagator selectable over HTTP API + TLE staleness surfacing.
         st_sgp, sgp_doc = self._get_json(
             "/api/sky/passes?lat=43.2965&lon=5.3698&hours=12&freq_mhz=137.1&start_utc=2026-12-29T00:00:00Z&propagator=sgp4"
         )
         self.assertEqual(st_sgp, 200)
         self.assertEqual(sgp_doc["propagator"], "sgp4_wgs72_cleanroom")
         self.assertGreaterEqual(sgp_doc["pass_count"], 5)
+        self.assertEqual(sgp_doc["tle_staleness"]["status"], "aging")  # 60 h after 2026-12-26T12:00Z
+        self.assertIn("tle_staleness_status", sgp_doc["passes"][0])
+
+        st_fresh, fresh_doc = self._get_json(
+            "/api/sky/passes?lat=43.2965&lon=5.3698&hours=12&freq_mhz=137.1&start_utc=2026-12-27T00:00:00Z&propagator=sgp4"
+        )
+        self.assertEqual(st_fresh, 200)
+        self.assertEqual(fresh_doc["tle_staleness"]["status"], "fresh")
+
+        st_stale, stale_doc = self._get_json(
+            "/api/sky/passes?lat=43.2965&lon=5.3698&hours=12&freq_mhz=137.1&start_utc=2026-12-31T00:00:00Z&propagator=sgp4"
+        )
+        self.assertEqual(st_stale, 200)
+        self.assertEqual(stale_doc["tle_staleness"]["status"], "stale")
+
+        # POST & GET /api/sky/attribute: positive pass match vs terrestrial zero-Doppler-rate rejection.
+        p0 = fresh_doc["passes"][0]
+        tr = p0["track"]
+        mid_i = max(1, len(tr) // 4)
+        pt = tr[mid_i]
+        dt_s = max(1.0, float(tr[mid_i + 1]["t_offset_s"]) - float(tr[mid_i - 1]["t_offset_s"]))
+        true_rate = (float(tr[mid_i + 1]["doppler_hz"]) - float(tr[mid_i - 1]["doppler_hz"])) / dt_s
+
+        st_ap, raw_ap, _ = self._request(
+            "/api/sky/attribute",
+            method="POST",
+            body={
+                "observed_freq_mhz": p0["freq_mhz"],
+                "observed_cfo_hz": pt["doppler_hz"],
+                "obs_time_utc": pt["t_utc"],
+                "observed_doppler_rate_hz_s": true_rate,
+                "rx_xtal_uncertainty_hz": 1500.0,
+                "passes": [p0],
+            },
+        )
+        self.assertEqual(st_ap, 200)
+        ap_doc = json.loads(raw_ap.decode("utf-8"))
+        self.assertTrue(ap_doc["attributed"])
+        self.assertEqual(ap_doc["matched_pass"]["pass_id"], p0["pass_id"])
+
+        st_at, raw_at, _ = self._request(
+            "/api/sky/attribute",
+            method="POST",
+            body={
+                "observed_freq_mhz": p0["freq_mhz"],
+                "observed_cfo_hz": pt["doppler_hz"],
+                "obs_time_utc": pt["t_utc"],
+                "observed_doppler_rate_hz_s": 0.0,
+                "rx_xtal_uncertainty_hz": 1500.0,
+                "passes": [p0],
+            },
+        )
+        self.assertEqual(st_at, 200)
+        at_doc = json.loads(raw_at.decode("utf-8"))
+        self.assertFalse(at_doc["attributed"])
+        self.assertEqual(at_doc["verdict"], "rejected_terrestrial_zero_doppler_rate")
+
+        # GET /api/sky/attribute server-computed passes check (terrestrial zero rate rejected).
+        st_get_attr, get_attr_doc = self._get_json(
+            f"/api/sky/attribute?observed_freq_mhz={p0['freq_mhz']}&observed_cfo_hz={pt['doppler_hz']}"
+            f"&obs_time_utc={pt['t_utc']}&observed_doppler_rate_hz_s=0&rx_xtal_uncertainty_hz=1500"
+        )
+        self.assertEqual(st_get_attr, 200)
+        self.assertFalse(get_attr_doc["attributed"])
 
         # Invalid lat returns 400.
         st_bad, _ = self._get_json("/api/sky/passes?lat=120.0")
         self.assertEqual(st_bad, 400)
+
+    def test_async_cellular_job_queue_serialization_and_429_backpressure(self) -> None:
+        # 1. End-to-end async POST (202) -> poll GET /api/jobs/<id> -> completed on main server.
+        st_sub, raw_sub, _ = self._request(
+            "/api/session/demo-nr-band7-single/cellular?async=1",
+            method="POST",
+            body={"standard": "nr", "max_cfo_hz": 60000, "decimator": "fir", "remove_dc": True},
+        )
+        self.assertEqual(st_sub, 202)
+        sub_doc = json.loads(raw_sub.decode("utf-8"))
+        job_id = sub_doc["job_id"]
+        self.assertTrue(sub_doc["accepted"])
+        self.assertEqual(sub_doc["job_url"], f"/api/jobs/{job_id}")
+        self.assertEqual(sub_doc["queue"]["max_workers"], 1)
+        self.assertEqual(sub_doc["queue"]["max_pending"], 8)
+
+        final_doc: dict[str, Any] = {}
+        deadline = time.monotonic() + 90.0
+        while time.monotonic() < deadline:
+            st_j, final_doc = self._get_json(f"/api/jobs/{job_id}")
+            self.assertEqual(st_j, 200)
+            if final_doc["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(final_doc.get("status"), "completed")
+        self.assertEqual(final_doc["job"]["result"]["verdict"], "decoded")
+        self.assertEqual(final_doc["job"]["result"]["bursts"][0]["pci"], 507)
+
+        st_jl, jl_doc = self._get_json("/api/jobs")
+        self.assertEqual(st_jl, 200)
+        self.assertTrue(any(j["job_id"] == job_id for j in jl_doc["jobs"]))
+        self.assertEqual(jl_doc["queue"]["max_workers"], 1)
+        self.assertLessEqual(jl_doc["queue"]["max_concurrent_observed"], 1)
+
+        # Missing job -> 404, traversal job id -> 403.
+        st_j404, _ = self._get_json("/api/jobs/decode-99999")
+        self.assertEqual(st_j404, 404)
+        st_j403, _, _ = self._request("/api/jobs/..%2Fsecret")
+        self.assertEqual(st_j403, 403)
+
+        # 2. Dedicated ephemeral server testing strict serialization (max_workers=1) and HTTP 429 bound (max_pending=8).
+        bp_srv = ui.create_server(
+            host="127.0.0.1",
+            port=0,
+            sessions_dirs=[],
+            include_example_session=False,
+            include_demos=True,
+            decode_max_pending=8,
+            quiet=True,
+        )
+        bp_host, bp_port = bp_srv.server_address[:2]
+        bp_base = f"http://{bp_host}:{bp_port}"
+        bp_thread = threading.Thread(target=bp_srv.serve_forever, daemon=True)
+        bp_thread.start()
+
+        def _bp_req(path: str, method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any], dict[str, str]]:
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            headers = {"Content-Type": "application/json"} if data is not None else {}
+            req = urllib.request.Request(bp_base + path, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=30.0) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8")), dict(resp.headers.items())
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8")), dict(err.headers.items())
+
+        gate = threading.Event()
+        first_started = threading.Event()
+        active_lock = threading.Lock()
+        active_now = 0
+        peak_active = 0
+
+        def _gated_decode(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            nonlocal active_now, peak_active
+            with active_lock:
+                active_now += 1
+                if active_now > peak_active:
+                    peak_active = active_now
+            first_started.set()
+            gate.wait(timeout=10.0)
+            with active_lock:
+                active_now -= 1
+            return {
+                "schema": "fg-observatory-cellular-v2",
+                "verdict": "decoded",
+                "summary": {"burst_count": 1, "decoded_bursts": 1, "unique_pcis": ["NR PCI 507"]},
+                "bursts": [],
+            }
+
+        try:
+            with mock.patch.object(bp_srv.store, "_compute_cellular_uncached", side_effect=_gated_decode):
+                # Job #1 starts running immediately and blocks on `gate`.
+                st1, d1, _ = _bp_req("/api/session/demo-nr-band7-single/cellular?async=1", method="POST", body={"standard": "nr"})
+                self.assertEqual(st1, 202)
+                self.assertTrue(first_started.wait(timeout=5.0))
+
+                # Fill all 8 pending slots -> all 8 return 202 Accepted.
+                queued_ids = [d1["job_id"]]
+                for _ in range(8):
+                    st_q, d_q, _ = _bp_req("/api/session/demo-nr-band7-single/cellular?async=1", method="POST", body={"standard": "nr"})
+                    self.assertEqual(st_q, 202)
+                    queued_ids.append(d_q["job_id"])
+
+                # 10th async request exceeds max_pending=8 -> rejected with 429 Too Many Requests!
+                st_429, d_429, hdrs_429 = _bp_req(
+                    "/api/session/demo-nr-band7-single/cellular?async=1", method="POST", body={"standard": "nr"}
+                )
+                self.assertEqual(st_429, 429)
+                self.assertEqual(d_429["code"], "decode_queue_full")
+                self.assertEqual(d_429["queue"]["pending_count"], 8)
+                self.assertEqual(d_429["queue"]["max_pending"], 8)
+                self.assertEqual(d_429["queue"]["jobs_rejected_429"], 1)
+                self.assertIn("Retry-After", hdrs_429)
+
+                # Synchronous POST while queue is full ALSO rejects cleanly with 429 (no bypass/CPU storm!).
+                st_sync_429, d_sync_429, _ = _bp_req(
+                    "/api/session/demo-nr-band7-single/cellular", method="POST", body={"standard": "nr"}
+                )
+                self.assertEqual(st_sync_429, 429)
+                self.assertEqual(d_sync_429["queue"]["jobs_rejected_429"], 2)
+
+                # Release worker barrier and verify all 9 accepted jobs complete serially (peak_active == 1).
+                gate.set()
+                for jid in queued_ids:
+                    dl = time.monotonic() + 10.0
+                    st_fin = ""
+                    while time.monotonic() < dl:
+                        st_g, d_g, _ = _bp_req(f"/api/jobs/{jid}")
+                        self.assertEqual(st_g, 200)
+                        st_fin = d_g["status"]
+                        if st_fin == "completed":
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual(st_fin, "completed")
+
+                self.assertEqual(peak_active, 1)
+                _, jobs_fin, _ = _bp_req("/api/jobs")
+                self.assertEqual(jobs_fin["queue"]["max_concurrent_observed"], 1)
+                self.assertEqual(jobs_fin["queue"]["high_water_pending"], 8)
+                self.assertEqual(jobs_fin["queue"]["jobs_completed"], 9)
+                self.assertEqual(jobs_fin["queue"]["jobs_rejected_429"], 2)
+        finally:
+            gate.set()
+            bp_srv.shutdown()
+            bp_srv.server_close()
+            bp_thread.join(timeout=3.0)
+
+    def test_segmented_long_run_bundle_live_metrics_and_predecoded_disk_reuse(self) -> None:
+        # Build a realistic Sprint 4 segmented long-run bundle matching segments_index.json + segments/seg_NNNN/ contract.
+        seg_bundle = self._sessions_dir / "obs_20261230_140000Z_mock_segmented_b1"
+        seg1_dir = seg_bundle / "segments" / "seg_0001"
+        seg2_dir = seg_bundle / "segments" / "seg_0002"
+        seg1_dir.mkdir(parents=True, exist_ok=True)
+        seg2_dir.mkdir(parents=True, exist_ok=True)
+
+        syn_lte = sdr.synthesize_lte_burst_16msps(
+            149,
+            total_samples=sdr.DEFAULT_S3_BURST_SAMPLES,
+            snr_db=12.0,
+            cfo_hz=36_000.0,
+            subframe=0,
+            include_pbch=True,
+            dl_bw_mhz=10.0,
+            sfn=348,
+            seed=991,
+            quantize_iq8=True,
+        )
+        assert syn_lte["iq8_bytes"] is not None
+        raw_b = bytes(syn_lte["iq8_bytes"])
+        crc_b = sdr.iq8_crc32_hex(raw_b)
+
+        def _write_seg_iq(sdir: Path, seq_base: int, ts_base: int) -> None:
+            iq_bytes = raw_b + raw_b
+            (sdir / "segment_iq.iq8").write_bytes(iq_bytes)
+            sidecar = {
+                "schema_version": "fg-s3-iq8-v1",
+                "iq_file": "segment_iq.iq8",
+                "freq_mhz": 2140,
+                "rate_msps": 16,
+                "samples_per_burst": sdr.DEFAULT_S3_BURST_SAMPLES,
+                "overall_crc32": sdr.iq8_crc32_hex(iq_bytes),
+                "bursts": [
+                    {
+                        "seq": seq_base,
+                        "ts_us": ts_base,
+                        "freq_mhz": 2140,
+                        "rate_msps": 16,
+                        "samples": sdr.DEFAULT_S3_BURST_SAMPLES,
+                        "bytes": len(raw_b),
+                        "byte_offset": 0,
+                        "capture_us": 1024,
+                        "gap_us": 0 if seq_base == 0 else 91_000,
+                        "crc32": crc_b,
+                        "pll_in_window": True,
+                        "gain_mode": "auto",
+                        "gain_code": 42,
+                        "clipped": 0,
+                        "iq_fmt": "iq8_qneg",
+                    },
+                    {
+                        "seq": seq_base + 1,
+                        "ts_us": ts_base + 92_024,
+                        "freq_mhz": 2140,
+                        "rate_msps": 16,
+                        "samples": sdr.DEFAULT_S3_BURST_SAMPLES,
+                        "bytes": len(raw_b),
+                        "byte_offset": len(raw_b),
+                        "capture_us": 1024,
+                        "gap_us": 91_000,
+                        "crc32": crc_b,
+                        "pll_in_window": True,
+                        "gain_mode": "auto",
+                        "gain_code": 42,
+                        "clipped": 0,
+                        "iq_fmt": "iq8_qneg",
+                    },
+                ],
+            }
+            (sdir / "segment_iq.json").write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+
+        def _predecoded_burst_entry(seq: int, ts_us: int, sfn: int) -> dict[str, Any]:
+            return {
+                "seq": seq,
+                "ts_us": ts_us,
+                "capture_us": 1024,
+                "gap_us": 0 if seq == 0 else 91_000,
+                "samples": sdr.DEFAULT_S3_BURST_SAMPLES,
+                "freq_mhz": 2140,
+                "notches_applied": 1,
+                "spur_suppression_db": 18.5,
+                "tx_ports": 1,
+                "spectrum": {"snr_db": 14.2},
+                "iq_explorer": {"dc_offset_mag": 12.1},
+                "noise_spur_clipping": {"clipping_pct": 0.0},
+                "lte": {
+                    "detected": True,
+                    "pss_detected": True,
+                    "sss_detected": True,
+                    "mib_decoded": True,
+                    "pci": 149,
+                    "nid1": 49,
+                    "nid2": 2,
+                    "subframe": 0,
+                    "tx_ports": 1,
+                    "num_tx_ports": 1,
+                    "pbch_equalizer": "crs_1tx_mmse",
+                    "cfo_hz": 36_000.0,
+                    "pss_papr_db": 11.4,
+                    "pss_corr_mag": 0.88,
+                    "sss_score": 0.79,
+                    "mib": {"sfn": sfn, "dl_bw_mhz": 10.0, "num_tx_ports": 1},
+                },
+                "nr": {
+                    "detected": False,
+                    "pss_detected": False,
+                    "sss_detected": False,
+                    "mib_decoded": False,
+                    "pci": None,
+                    "cfo_hz": 0.0,
+                    "pss_papr_db": 2.1,
+                    "sss_score": 0.05,
+                    "mib": None,
+                },
+                "verdict": "lte_mib_pci149",
+            }
+
+        _write_seg_iq(seg1_dir, 0, 1_000_000)
+        _write_seg_iq(seg2_dir, 2, 1_200_000)
+
+        (seg1_dir / "decode_result.json").write_text(
+            json.dumps({
+                "segment_id": "seg_0001",
+                "decode_mode": "async_process",
+                "decoded_at_utc": "2026-12-30T14:01:30Z",
+                "decode_elapsed_s": 0.42,
+                "bursts_decoded": 2,
+                "lte_pci_detected": 2,
+                "lte_mib_decoded": 2,
+                "nr_pci_detected": 0,
+                "nr_mib_decoded": 0,
+                "bursts": [
+                    _predecoded_burst_entry(0, 1_000_000, 348),
+                    _predecoded_burst_entry(1, 1_092_024, 352),
+                ],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (seg2_dir / "decode_result.json").write_text(
+            json.dumps({
+                "segment_id": "seg_0002",
+                "decode_mode": "async_process",
+                "decoded_at_utc": "2026-12-30T14:03:05Z",
+                "decode_elapsed_s": 0.39,
+                "bursts_decoded": 2,
+                "lte_pci_detected": 2,
+                "lte_mib_decoded": 2,
+                "nr_pci_detected": 0,
+                "nr_mib_decoded": 0,
+                "bursts": [
+                    _predecoded_burst_entry(2, 1_200_000, 356),
+                    _predecoded_burst_entry(3, 1_292_024, 360),
+                ],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        (seg_bundle / "segments_index.json").write_text(
+            json.dumps({
+                "schema_version": "fg-observatory-segments-index-v1",
+                "run_id": seg_bundle.name,
+                "source": "mock",
+                "band": "eu_band1",
+                "band_label": "EU LTE Band 1 / NR n1 DL",
+                "decode_mode": "async_process",
+                "phase_mode": "jitter",
+                "segment_bursts": 2,
+                "elapsed_s": 185.5,
+                "duration_s": 1800.0,
+                "disk_used_bytes": 4_456_448,
+                "disk_used_mb": 4.25,
+                "max_disk_mb": 512.0,
+                "budget_stop_reason": None,
+                "segments_count": 2,
+                "segments_decoded": 2,
+                "segments_pending": 0,
+                "segments_deferred": 0,
+                "total_bursts": 4,
+                "segments": [
+                    {
+                        "segment_id": "seg_0001",
+                        "segment_index": 1,
+                        "segment_dir": "segments/seg_0001",
+                        "cycle_index": 1,
+                        "freq_mhz": 2140.0,
+                        "rate_msps": 16,
+                        "bursts_count": 2,
+                        "iq_meta_file": "segments/seg_0001/segment_iq.json",
+                        "decode_file": "segments/seg_0001/decode_result.json",
+                        "decode_status": "completed",
+                        "bytes_on_disk": 66_000,
+                        "lte_pci_detected": 2,
+                        "lte_mib_decoded": 2,
+                        "nr_pci_detected": 0,
+                        "nr_mib_decoded": 0,
+                    },
+                    {
+                        "segment_id": "seg_0002",
+                        "segment_index": 2,
+                        "segment_dir": "segments/seg_0002",
+                        "cycle_index": 1,
+                        "freq_mhz": 2140.0,
+                        "rate_msps": 16,
+                        "bursts_count": 2,
+                        "iq_meta_file": "segments/seg_0002/segment_iq.json",
+                        "decode_file": "segments/seg_0002/decode_result.json",
+                        "decode_status": "completed",
+                        "bytes_on_disk": 66_000,
+                        "lte_pci_detected": 2,
+                        "lte_mib_decoded": 2,
+                        "nr_pci_detected": 0,
+                        "nr_mib_decoded": 0,
+                    },
+                ],
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (seg_bundle / "live_status.json").write_text(
+            json.dumps({
+                "schema_version": "fg-observatory-live-v1",
+                "run_id": seg_bundle.name,
+                "source": "mock",
+                "band": "eu_band1",
+                "band_label": "EU LTE Band 1 / NR n1 DL",
+                "state": "capturing",
+                "phase": "candidate_capture",
+                "cycle_current": 3,
+                "cycles_target": 0,
+                "current_candidate_freq_mhz": 2140.0,
+                "decode_mode": "async_process",
+                "decode_queue_max": 16,
+                "decode_queue_depth": 2,
+                "decode_queue_high_water": 5,
+                "decode_segments_queued": 4,
+                "decode_segments_completed": 2,
+                "decode_backpressure_waits": 1,
+                "decode_backpressure_deferred": 0,
+                "phase_mode": "jitter",
+                "jitter_min_ms": 5.0,
+                "jitter_max_ms": 25.0,
+                "segments_count": 2,
+                "segments_decoded": 2,
+                "segments_pending": 0,
+                "segments_deferred": 0,
+                "segments_index_file": "segments_index.json",
+                "elapsed_s": 185.5,
+                "duration_s": 1800.0,
+                "disk_used_bytes": 4_456_448,
+                "disk_used_mb": 4.25,
+                "max_disk_mb": 512.0,
+                "totals": {
+                    "bursts_captured": 4,
+                    "lte_pci_detected": 4,
+                    "lte_mib_decoded": 4,
+                    "nr_pci_detected": 0,
+                    "nr_mib_decoded": 0,
+                    "failures_count": 0,
+                },
+                "updated_at_utc": "2026-12-30T14:03:06Z",
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        sid = f"obs-{seg_bundle.name}"
+        try:
+            # 1. /api/live/status exposes all segmented long-run, disk budget, queue, and phase metrics.
+            st_live, live_doc = self._get_json("/api/live/status")
+            self.assertEqual(st_live, 200)
+            self.assertTrue(live_doc["active"])
+            self.assertIn("ui_decode_queue", live_doc)
+            lat = live_doc["latest"]
+            self.assertEqual(lat["run_id"], seg_bundle.name)
+            self.assertEqual(lat["matched_session_id"], sid)
+            self.assertTrue(lat["is_segmented"])
+            self.assertEqual(lat["segment_count"], 2)
+            self.assertEqual(lat["segments_count"], 2)
+            self.assertAlmostEqual(lat["elapsed_s"], 185.5, places=1)
+            self.assertAlmostEqual(lat["duration_budget_s"], 1800.0, places=1)
+            self.assertAlmostEqual(lat["disk_used_mb"], 4.25, places=2)
+            self.assertAlmostEqual(lat["disk_budget_mb"], 512.0, places=1)
+            self.assertAlmostEqual(lat["disk_usage_pct"], (4.25 / 512.0) * 100.0, places=1)
+            self.assertEqual(lat["decode_mode"], "async_process")
+            self.assertEqual(lat["decode_queue_max"], 16)
+            self.assertEqual(lat["decode_queue_depth"], 2)
+            self.assertEqual(lat["decode_queue_high_water"], 5)
+            self.assertEqual(lat["decode_segments_completed"], 2)
+            self.assertEqual(lat["decode_backpressure_waits"], 1)
+            self.assertEqual(lat["phase_mode"], "jitter")
+
+            # 2. /api/sessions surfaces segmented fields & tag without decoding IQ8s.
+            st_sess, sess_doc = self._get_json(f"/api/sessions?q={seg_bundle.name}")
+            self.assertEqual(st_sess, 200)
+            self.assertEqual(len(sess_doc["sessions"]), 1)
+            s_entry = sess_doc["sessions"][0]
+            self.assertEqual(s_entry["id"], sid)
+            self.assertTrue(s_entry["is_segmented"])
+            self.assertEqual(s_entry["segment_count"], 2)
+            self.assertEqual(s_entry["burst_count"], 4)
+            self.assertEqual(s_entry["decode_mode"], "async_process")
+            self.assertEqual(s_entry["decode_queue_depth"], 2)
+            self.assertEqual(s_entry["decode_queue_high_water"], 5)
+            self.assertEqual(s_entry["decode_segments_completed"], 2)
+            self.assertEqual(s_entry["phase_mode"], "jitter")
+            self.assertIn("segmented", s_entry["tags"])
+
+            # 3. /api/session/<id>/overview & /waterfall load all 4 segmented bursts cleanly.
+            st_ov, ov_doc = self._get_json(f"/api/session/{sid}/overview")
+            self.assertEqual(st_ov, 200)
+            self.assertEqual(ov_doc["burst_count"], 4)
+            self.assertIsNotNone(ov_doc["segmented_run"])
+            self.assertEqual(ov_doc["segmented_run"]["segment_count"], 2)
+            self.assertEqual(len(ov_doc["segmented_run"]["segments"]), 2)
+
+            st_wf, wf_doc = self._get_json(f"/api/session/{sid}/waterfall?fft_size=128")
+            self.assertEqual(st_wf, 200)
+            self.assertTrue(wf_doc["iq_available"])
+            self.assertEqual(wf_doc["burst_count"], 4)
+            self.assertTrue(wf_doc["has_discontinuities"])
+
+            # 4. GET /api/session/<id>/cellular reuses pre-decoded disk decode_result.json with ZERO DSP CPU calls!
+            with mock.patch.object(
+                ui.cell_stress, "detect_lte_stress_hardened", side_effect=AssertionError("DSP must not run on disk reuse!")
+            ) as mock_lte, mock.patch.object(
+                ui.cell_stress, "detect_nr_stress_hardened", side_effect=AssertionError("DSP must not run on disk reuse!")
+            ) as mock_nr:
+                st_ce, ce_doc = self._get_json(f"/api/session/{sid}/cellular?standard=both&max_cfo_hz=60000")
+                self.assertEqual(st_ce, 200)
+                self.assertTrue(ce_doc["reused_from_disk"])
+                self.assertEqual(ce_doc["verdict"], "decoded")
+                self.assertEqual(ce_doc["summary"]["decoded_bursts"], 4)
+                self.assertEqual(ce_doc["summary"]["consensus_pci"], 149)
+                self.assertTrue(ce_doc["summary"]["consensus_locked"])
+                self.assertEqual(ce_doc["bursts"][0]["segment_id"], "seg_0001")
+                self.assertEqual(ce_doc["bursts"][2]["segment_id"], "seg_0002")
+                self.assertEqual(mock_lte.call_count, 0)
+                self.assertEqual(mock_nr.call_count, 0)
+
+            # 5. Explicit POST /api/session/<id>/cellular forces live WP3 DSP decode (reused_from_disk=False).
+            st_re, raw_re, _ = self._request(
+                f"/api/session/{sid}/cellular",
+                method="POST",
+                body={"standard": "lte", "max_cfo_hz": 60000, "decimator": "fir", "remove_dc": True},
+            )
+            self.assertEqual(st_re, 200)
+            re_doc = json.loads(raw_re.decode("utf-8"))
+            self.assertFalse(re_doc["reused_from_disk"])
+            self.assertTrue(re_doc["rerun_triggered"])
+            self.assertEqual(re_doc["verdict"], "decoded")
+            self.assertEqual(re_doc["summary"]["consensus_pci"], 149)
+        finally:
+            if seg_bundle.exists():
+                import shutil
+                shutil.rmtree(seg_bundle)
 
     def test_walk_survey_and_rc1_example_session_replay(self) -> None:
         # Walk Survey bundle.

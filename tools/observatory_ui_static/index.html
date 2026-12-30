@@ -36,6 +36,7 @@
       <span class="badge badge-ok" id="badge-localhost">LOCALHOST</span>
       <span class="badge badge-info" id="badge-offline">100% OFFLINE</span>
       <span class="badge badge-muted" id="badge-live">LIVE: IDLE</span>
+      <span class="badge badge-muted" id="badge-decode-queue">UI Q: 0/8</span>
       <span class="badge badge-muted" id="badge-dsp">DSP: sdr + WP3 cellular</span>
     </div>
   </header>
@@ -51,10 +52,13 @@
 
   <main class="workspace">
     <div id="live-acquisition-banner" class="live-banner hidden" role="status">
-      <div class="live-banner-main">
-        <span class="live-dot" id="live-banner-dot" aria-hidden="true"></span>
-        <strong id="live-banner-title">Live Observatory Acquisition</strong>
-        <span id="live-banner-detail" class="readout"></span>
+      <div class="live-banner-col">
+        <div class="live-banner-main">
+          <span class="live-dot" id="live-banner-dot" aria-hidden="true"></span>
+          <strong id="live-banner-title">Live Observatory Acquisition</strong>
+          <span id="live-banner-detail" class="readout"></span>
+        </div>
+        <div id="live-banner-metrics" class="live-metrics-strip hidden"></div>
       </div>
       <div class="live-banner-actions">
         <button id="btn-live-open" class="btn btn-secondary hidden" type="button">Inspect Live Run</button>
@@ -334,6 +338,8 @@
 
       <div id="cell-non-iq-notice" class="notice-card hidden"></div>
 
+      <div id="cell-job-status" class="cfo-note-banner hidden" role="status"></div>
+
       <div id="cell-content">
         <div class="continuity-banner" id="cell-verdict-banner"></div>
         <div class="cfo-note-banner" id="cell-cfo-attribution-note"></div>
@@ -433,6 +439,8 @@
         </div>
       </details>
 
+      <div id="sky-staleness-banner" class="continuity-banner hidden" role="status"></div>
+
       <div class="kpi-grid" id="sky-kpis"></div>
 
       <div class="split-grid">
@@ -476,11 +484,43 @@
                 <th>Dur (s)</th>
                 <th>Max El (deg)</th>
                 <th>Doppler Span (kHz)</th>
+                <th>TLE Age</th>
               </tr>
             </thead>
             <tbody></tbody>
           </table>
         </div>
+      </div>
+
+      <div class="card" id="sky-attribute-panel">
+        <div class="card-head">
+          <h3>Fail-Closed Satellite Signal Attribution Guard</h3>
+          <span class="readout">Checks El &gt; 0, carrier band match, and LEO negative Doppler rate/offset</span>
+        </div>
+        <div class="control-row">
+          <label class="field">
+            <span>Obs Freq (MHz)</span>
+            <input id="attr-freq-mhz" type="number" step="0.001" min="1" max="100000" value="137.100">
+          </label>
+          <label class="field">
+            <span>Obs CFO (Hz)</span>
+            <input id="attr-cfo-hz" type="number" step="1" value="0">
+          </label>
+          <label class="field">
+            <span>Obs Time (UTC ISO)</span>
+            <input id="attr-obs-time" type="text" placeholder="2026-12-27T00:10:00Z">
+          </label>
+          <label class="field">
+            <span>Doppler Rate (Hz/s, opt)</span>
+            <input id="attr-doppler-rate" type="number" step="0.1" placeholder="e.g. -12.5 or 0">
+          </label>
+          <label class="field">
+            <span>RX XTAL Unc (Hz)</span>
+            <input id="attr-xtal-unc" type="number" step="10" min="0" value="2500">
+          </label>
+          <button id="btn-sky-attribute" class="btn btn-primary" type="button">Check Attribution</button>
+        </div>
+        <div id="sky-attribute-result" class="cfo-note-banner hidden" role="status"></div>
       </div>
     </section>
 
@@ -579,6 +619,26 @@
             <div class="walk-curve-box" id="walk-curve-box">
               <h4>Cumulative Unique BSSID Discovery Curve</h4>
               <div class="canvas-wrap"><canvas id="canvas-walk-discovery" height="190"></canvas></div>
+            </div>
+          </div>
+
+          <div id="insp-segments-section" class="hidden">
+            <h4>Segmented Long-Run Index &amp; Decode Queue</h4>
+            <div class="table-wrap">
+              <table id="table-insp-segments">
+                <thead>
+                  <tr>
+                    <th>Segment</th>
+                    <th>Freq (MHz)</th>
+                    <th>Bursts</th>
+                    <th>Decode Status</th>
+                    <th>LTE PCI/MIB</th>
+                    <th>NR PCI/MIB</th>
+                    <th>Disk (KB)</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
             </div>
           </div>
 

@@ -53,6 +53,12 @@ DEFAULT_OBSERVER_LAT: float = 43.2965
 DEFAULT_OBSERVER_LON: float = 5.3698
 DEFAULT_OBSERVER_ALT_M: float = 12.0
 
+# TLE staleness thresholds & fail-closed signal attribution defaults.
+TLE_FRESH_MAX_HOURS: float = 24.0
+TLE_AGING_MAX_HOURS: float = 72.0
+DEFAULT_RX_XTAL_UNCERTAINTY_HZ: float = 2_500.0
+DEFAULT_BAND_TOLERANCE_MHZ: float = 0.5
+
 
 @dataclass(frozen=True)
 class TLEElement:
@@ -367,6 +373,694 @@ def ensure_utc(ts: dt.datetime | None) -> dt.datetime:
     if ts.tzinfo is None:
         return ts.replace(tzinfo=dt.timezone.utc)
     return ts.astimezone(dt.timezone.utc)
+
+
+def _parse_utc_timestamp(value: dt.datetime | str | None) -> dt.datetime:
+    """Parse an ISO-8601 UTC string or datetime into timezone-aware UTC."""
+    if value is None or isinstance(value, dt.datetime):
+        return ensure_utc(value)
+    text = str(value).strip()
+    if not text:
+        raise ValueError("empty UTC timestamp string")
+    norm = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = dt.datetime.fromisoformat(norm)
+    except ValueError as exc:
+        raise ValueError(f"invalid ISO-8601 UTC timestamp: {value!r}") from exc
+    return ensure_utc(parsed)
+
+
+def compute_tle_staleness(
+    tle: TLEElement,
+    ref_utc: dt.datetime | str | None = None,
+    *,
+    propagator: str = "sgp4",
+) -> dict[str, Any]:
+    """Classify TLE epoch age and provide SGP4 timing/Doppler drift guidance.
+
+    Classification thresholds (symmetric in ``|ref_utc - tle.epoch_utc|``):
+      - ``< 24 h``: ``fresh`` (nominal operational SGP4 accuracy)
+      - ``24 h <= age <= 72 h``: ``aging`` (growing atmospheric B* drag uncertainty)
+      - ``> 72 h``: ``stale`` (TLE refresh required; elevated pass/Doppler drift)
+
+    Expected timing and Doppler drift guidance is grounded in FlipperGotchi's
+    offline Marseille SGP4 validation report (0 h / 24 h / 72 h across NOAA-19,
+    SO-50, ISS-class 420 km high-drag LEO, and 540 km 1997 MHz LEO-D2C).
+    """
+    ref = _parse_utc_timestamp(ref_utc)
+    prop_key = str(propagator or "sgp4").strip().lower()
+    if prop_key not in PROPAGATOR_LABELS:
+        raise ValueError(
+            f"unsupported propagator {propagator!r}; expected one of {sorted(PROPAGATOR_LABELS)}"
+        )
+
+    signed_age_h = (ref - tle.epoch_utc).total_seconds() / 3600.0
+    age_h = abs(signed_age_h)
+    age_d = age_h / 24.0
+
+    if age_h < TLE_FRESH_MAX_HOURS:
+        status = "fresh"
+        severity = "ok"
+    elif age_h <= TLE_AGING_MAX_HOURS:
+        status = "aging"
+        severity = "warn"
+    else:
+        status = "stale"
+        severity = "err"
+
+    perigee_km = tle.perigee_alt_km
+    if perigee_km < 550.0:
+        drag_regime = "high_drag_vleo"
+    elif perigee_km < 750.0:
+        drag_regime = "mid_leo"
+    else:
+        drag_regime = "high_leo"
+
+    # Expected TCA timing drift (s) calibrated to verified SGP4 validation report.
+    if prop_key.startswith("sgp4"):
+        if drag_regime == "high_drag_vleo":
+            # Grounded in 420-540 km SGP4 B* drag ablation (3.26-8.29 s full-drag at 72 h).
+            tca_rms_s = 0.15 + 0.35 * age_d + 0.40 * (age_d * age_d)
+        elif drag_regime == "mid_leo":
+            tca_rms_s = 0.10 + 0.18 * age_d + 0.15 * (age_d * age_d)
+        else:
+            tca_rms_s = 0.08 + 0.10 * age_d + 0.08 * (age_d * age_d)
+        tca_peak_s = tca_rms_s * 2.2
+    else:
+        # Baseline kepler_j2 suffers linear Kozai n0 / m_dot_j2 double-counting drift:
+        # ~55 s/day polar (NOAA-19: 179.4 s @ 72 h), ~30 s/day mid-inc (SO-50: 93.2 s),
+        # ~5.5-11 s/day at 51.6-53.2 deg (LEO-D2C/ISS: 16.5-33.2 s).
+        cos_i = math.cos(math.radians(tle.inclination_deg))
+        kozai_factor = max(0.12, abs(3.0 * cos_i * cos_i - 1.0))
+        tca_rms_s = 1.5 + 58.0 * kozai_factor * age_d
+        tca_peak_s = tca_rms_s * 1.25
+
+    # Convert timing drift to RMS / peak Doppler drift across target bands:
+    # empirical pass-averaged LEO slope ~0.075 Hz/(s*MHz) RMS, ~0.21 Hz/(s*MHz) peak.
+    def _doppler_err(f_mhz: float) -> dict[str, float]:
+        return {
+            "rms_hz": round(tca_rms_s * 0.075 * f_mhz, 1),
+            "peak_hz": round(tca_peak_s * 0.21 * f_mhz, 1),
+        }
+
+    nom_f = float(tle.nominal_freq_mhz)
+    doppler_guidance = {
+        "nominal_freq_mhz": round(nom_f, 3),
+        "nominal_band": _doppler_err(nom_f),
+        "vhf_137mhz": _doppler_err(137.0),
+        "uhf_437mhz": _doppler_err(437.0),
+        "d2c_1997mhz": _doppler_err(1997.0),
+    }
+
+    nom_rms = doppler_guidance["nominal_band"]["rms_hz"]
+    nom_peak = doppler_guidance["nominal_band"]["peak_hz"]
+    d2c_rms = doppler_guidance["d2c_1997mhz"]["rms_hz"]
+    prop_tag = "SGP4" if prop_key.startswith("sgp4") else prop_key
+    if status == "fresh":
+        guidance = (
+            f"FRESH TLE ({age_h:.1f} h < 24 h, {prop_tag}, {drag_regime}): "
+            f"expected TCA drift ~{tca_rms_s:.2f} s RMS (~{nom_rms:.0f} Hz RMS / {nom_peak:.0f} Hz peak "
+            f"at {nom_f:.1f} MHz; ~{d2c_rms:.0f} Hz RMS at 1997 MHz). Suitable for pass tracking and attribution."
+        )
+    elif status == "aging":
+        guidance = (
+            f"AGING TLE ({age_h:.1f} h in 24-72 h, {prop_tag}, {drag_regime}): "
+            f"B* atmospheric drag uncertainty grows quadratically; expected TCA drift ~{tca_rms_s:.1f} s RMS "
+            f"(~{nom_rms:.0f} Hz RMS / {nom_peak:.0f} Hz peak at {nom_f:.1f} MHz; ~{d2c_rms:.0f} Hz RMS at 1997 MHz). "
+            "Refresh TLE before narrowband UHF or 1997 MHz D2C tracking."
+        )
+    else:
+        guidance = (
+            f"STALE TLE ({age_h:.1f} h > 72 h, {prop_tag}, {drag_regime}): "
+            f"drag/maneuver extrapolation unreliable; expected TCA drift >={tca_rms_s:.1f} s RMS "
+            f"(>={nom_rms:.0f} Hz RMS / {nom_peak:.0f} Hz peak at {nom_f:.1f} MHz; >={d2c_rms:.0f} Hz RMS at 1997 MHz). "
+            "Load fresh NORAD TLEs (< 24 h) before operational pass tracking or signal attribution."
+        )
+
+    return {
+        "schema": "fg-tle-staleness-v1",
+        "satellite": tle.name,
+        "norad_id": tle.norad_id,
+        "epoch_utc": tle.epoch_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ref_utc": ref.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "propagator": prop_key,
+        "signed_age_hours": round(signed_age_h, 3),
+        "age_hours": round(age_h, 3),
+        "age_days": round(age_d, 3),
+        "status": status,
+        "classification": status,
+        "severity": severity,
+        "is_stale": status == "stale",
+        "recommended_refresh": status != "fresh",
+        "drag_regime": drag_regime,
+        "perigee_alt_km": round(perigee_km, 1),
+        "bstar": tle.bstar,
+        "expected_tca_drift_s": {
+            "rms": round(tca_rms_s, 2),
+            "peak": round(tca_peak_s, 2),
+        },
+        "expected_doppler_drift_hz": doppler_guidance,
+        "thresholds_hours": {
+            "fresh_lt": TLE_FRESH_MAX_HOURS,
+            "aging_le": TLE_AGING_MAX_HOURS,
+            "stale_gt": TLE_AGING_MAX_HOURS,
+        },
+        "guidance": guidance,
+    }
+
+
+def summarize_tle_staleness(
+    satellites: Sequence[TLEElement],
+    ref_utc: dt.datetime | str | None = None,
+    *,
+    propagator: str = "sgp4",
+) -> dict[str, Any]:
+    """Summarize TLE staleness across a catalog of satellites."""
+    items = [compute_tle_staleness(sat, ref_utc, propagator=propagator) for sat in satellites]
+    counts = {"fresh": 0, "aging": 0, "stale": 0}
+    for it in items:
+        counts[it["status"]] += 1
+
+    if counts["stale"] > 0:
+        overall_status = "stale"
+        overall_severity = "err"
+    elif counts["aging"] > 0:
+        overall_status = "aging"
+        overall_severity = "warn"
+    else:
+        overall_status = "fresh"
+        overall_severity = "ok"
+
+    ages = [it["age_hours"] for it in items]
+    worst = max(items, key=lambda x: x["age_hours"]) if items else None
+    return {
+        "status": overall_status,
+        "classification": overall_status,
+        "severity": overall_severity,
+        "is_stale": overall_status == "stale",
+        "counts": counts,
+        "satellite_count": len(items),
+        "min_age_hours": round(min(ages), 2) if ages else 0.0,
+        "max_age_hours": round(max(ages), 2) if ages else 0.0,
+        "thresholds_hours": {
+            "fresh_lt": TLE_FRESH_MAX_HOURS,
+            "aging_le": TLE_AGING_MAX_HOURS,
+            "stale_gt": TLE_AGING_MAX_HOURS,
+        },
+        "guidance": worst["guidance"] if worst is not None else "No TLEs loaded.",
+        "per_satellite": items,
+    }
+
+
+def _interpolate_pass_at_time(
+    pass_obj: dict[str, Any],
+    obs_t: dt.datetime,
+) -> dict[str, Any] | None:
+    """Interpolate topocentric elevation, azimuth, Doppler, and Doppler rate from a pass track."""
+    aos_s = pass_obj.get("aos_utc")
+    los_s = pass_obj.get("los_utc")
+    track = pass_obj.get("track")
+    if not aos_s or not los_s or not isinstance(track, list) or len(track) < 2:
+        return None
+
+    aos_t = _parse_utc_timestamp(aos_s)
+    los_t = _parse_utc_timestamp(los_s)
+    if obs_t < aos_t or obs_t > los_t:
+        return None
+
+    t_off = (obs_t - aos_t).total_seconds()
+    pts_t: list[float] = []
+    for pt in track:
+        if "t_offset_s" in pt and pt["t_offset_s"] is not None:
+            pts_t.append(float(pt["t_offset_s"]))
+        elif pt.get("t_utc"):
+            pts_t.append((_parse_utc_timestamp(pt["t_utc"]) - aos_t).total_seconds())
+        else:
+            return None
+
+    if t_off < pts_t[0] - 0.5 or t_off > pts_t[-1] + 0.5:
+        return None
+
+    # Locate bracketing interval [i, i + 1].
+    idx = 0
+    for k in range(len(pts_t) - 1):
+        if pts_t[k] <= t_off <= pts_t[k + 1]:
+            idx = k
+            break
+    else:
+        idx = len(pts_t) - 2
+
+    p0 = track[idx]
+    p1 = track[idx + 1]
+    dt_seg = max(1e-6, pts_t[idx + 1] - pts_t[idx])
+    frac = max(0.0, min(1.0, (t_off - pts_t[idx]) / dt_seg))
+
+    def _lerp(key: str) -> float:
+        return float(p0[key]) + (float(p1[key]) - float(p0[key])) * frac
+
+    # Azimuth wrap-aware linear interpolation.
+    az0 = float(p0["az_deg"])
+    az1 = float(p1["az_deg"])
+    d_az = ((az1 - az0 + 180.0) % 360.0) - 180.0
+    az_deg = (az0 + d_az * frac) % 360.0
+
+    # Local Doppler rate (Hz/s) using central difference across neighbors when interior.
+    if 0 < idx < len(track) - 2:
+        dt_cen = max(1e-6, pts_t[idx + 2] - pts_t[idx - 1])
+        # Use bracketing segment derivative blended smoothly with wider stencil for stability.
+        rate_seg = (float(p1["doppler_hz"]) - float(p0["doppler_hz"])) / dt_seg
+        rate_wide = (float(track[idx + 2]["doppler_hz"]) - float(track[idx - 1]["doppler_hz"])) / dt_cen
+        doppler_rate_hz_s = 0.7 * rate_seg + 0.3 * rate_wide
+    else:
+        doppler_rate_hz_s = (float(p1["doppler_hz"]) - float(p0["doppler_hz"])) / dt_seg
+
+    return {
+        "t_offset_s": round(t_off, 2),
+        "el_deg": round(_lerp("el_deg"), 3),
+        "az_deg": round(az_deg, 3),
+        "range_km": round(_lerp("range_km"), 3),
+        "range_rate_m_s": round(_lerp("range_rate_m_s"), 3),
+        "doppler_hz": round(_lerp("doppler_hz"), 3),
+        "doppler_rate_hz_s": round(doppler_rate_hz_s, 4),
+    }
+
+
+def _estimate_observed_doppler_rate(
+    observations: Sequence[dict[str, Any]],
+) -> tuple[float, float, dt.datetime, float]:
+    """Fit linear Doppler rate (Hz/s) from >=2 timestamped CFO observations.
+
+    Returns ``(slope_hz_s, cfo_at_mid_hz, t_mid_utc, span_s)``.
+    """
+    pts: list[tuple[dt.datetime, float]] = []
+    for item in observations:
+        if not isinstance(item, dict):
+            raise ValueError("each observation entry must be an object with obs_time_utc and observed_cfo_hz")
+        t_raw = item.get("obs_time_utc") or item.get("t_utc") or item.get("time_utc")
+        cfo_raw = item.get("observed_cfo_hz")
+        if cfo_raw is None:
+            cfo_raw = item.get("cfo_hz")
+        if t_raw is None or cfo_raw is None:
+            raise ValueError("each observation requires obs_time_utc and observed_cfo_hz")
+        cfo_v = float(cfo_raw)
+        if not math.isfinite(cfo_v):
+            raise ValueError("non-finite observed_cfo_hz in observations")
+        pts.append((_parse_utc_timestamp(t_raw), cfo_v))
+
+    if len(pts) < 2:
+        raise ValueError("observations must contain at least 2 points to estimate Doppler rate")
+    pts.sort(key=lambda x: x[0])
+    t0 = pts[0][0]
+    xs = [(t - t0).total_seconds() for t, _ in pts]
+    ys = [c for _, c in pts]
+    span_s = xs[-1] - xs[0]
+    if span_s < 1.0:
+        raise ValueError(f"observation span {span_s:.3f} s too short (< 1.0 s) to estimate Doppler rate")
+
+    x_mean = sum(xs) / len(xs)
+    y_mean = sum(ys) / len(ys)
+    sxx = sum((x - x_mean) ** 2 for x in xs)
+    sxy = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, ys))
+    slope = sxy / max(sxx, 1e-12)
+    t_mid = t0 + dt.timedelta(seconds=x_mean)
+    return slope, y_mean, t_mid, span_s
+
+
+def attribute_signal_to_pass(
+    observed_freq_mhz: float,
+    observed_cfo_hz: float | None,
+    obs_time_utc: dt.datetime | str | None,
+    passes: Sequence[dict[str, Any]],
+    rx_xtal_uncertainty_hz: float = DEFAULT_RX_XTAL_UNCERTAINTY_HZ,
+    *,
+    observed_doppler_rate_hz_s: float | None = None,
+    observations: Sequence[dict[str, Any]] | None = None,
+    band_tolerance_mhz: float = DEFAULT_BAND_TOLERANCE_MHZ,
+    min_elevation_deg: float = 0.0,
+    max_doppler_rate_rel_err: float = 0.50,
+    require_doppler_rate: bool = False,
+    reject_stale_tle: bool = False,
+) -> dict[str, Any]:
+    """Fail-closed satellite pass signal attribution guard.
+
+    Verifies EVERY condition before attributing an observed RF carrier to a LEO pass:
+      1. Pass visibility: ``obs_time_utc`` inside ``[AOS, LOS]`` and interpolated
+         elevation strictly ``> max(0.0, min_elevation_deg)``.
+      2. Carrier band match: ``|observed_freq_mhz - pass.freq_mhz| <= band_tolerance_mhz``.
+      3. Doppler offset consistency: ``|observed_cfo_hz - predicted_doppler_hz| <= rx_xtal_uncertainty_hz + margin``.
+      4. LEO Doppler rate / terrestrial rejection:
+         - Whenever ``observed_doppler_rate_hz_s`` or multi-epoch ``observations``
+           are supplied, the measured rate MUST be strictly negative (LEO pass
+           always sweeps from positive approaching Doppler to negative receding
+           Doppler) and consistent with the pass's predicted ``df/dt``. Static
+           terrestrial signals (``df/dt ~= 0 Hz/s``) are ALWAYS rejected.
+         - For single-epoch observations without measured Doppler rate, if a
+           stationary zero-Doppler terrestrial signal is plausible inside
+           ``rx_xtal_uncertainty_hz`` (``|observed_cfo_hz| <= rx_xtal_uncertainty_hz``
+           or ``|predicted_doppler_hz| <= rx_xtal_uncertainty_hz`` or wrong Doppler
+           sign), attribution fails closed rather than misattributing a terrestrial
+           signal to a satellite pass.
+      5. Uniqueness: simultaneous ambiguous matches across distinct satellites fail closed.
+    """
+    obs_freq = float(observed_freq_mhz)
+    if not math.isfinite(obs_freq) or obs_freq <= 0.0:
+        raise ValueError(f"observed_freq_mhz must be positive and finite, got {observed_freq_mhz!r}")
+    rx_unc = float(rx_xtal_uncertainty_hz)
+    if not math.isfinite(rx_unc) or rx_unc < 0.0:
+        raise ValueError(f"rx_xtal_uncertainty_hz must be non-negative and finite, got {rx_xtal_uncertainty_hz!r}")
+    band_tol = float(band_tolerance_mhz)
+    if not math.isfinite(band_tol) or band_tol <= 0.0:
+        raise ValueError(f"band_tolerance_mhz must be positive, got {band_tolerance_mhz!r}")
+    min_el = max(0.0, float(min_elevation_deg))
+
+    eff_rate: float | None = None
+    rate_source = "none"
+    obs_span_s: float | None = None
+    eff_cfo: float | None = float(observed_cfo_hz) if observed_cfo_hz is not None else None
+    if eff_cfo is not None and not math.isfinite(eff_cfo):
+        raise ValueError(f"observed_cfo_hz must be finite, got {observed_cfo_hz!r}")
+
+    if observed_doppler_rate_hz_s is not None:
+        eff_rate = float(observed_doppler_rate_hz_s)
+        if not math.isfinite(eff_rate):
+            raise ValueError(f"observed_doppler_rate_hz_s must be finite, got {observed_doppler_rate_hz_s!r}")
+        rate_source = "explicit"
+
+    obs_t: dt.datetime | None = None
+    if observations is not None and len(observations) > 0:
+        slope, mid_cfo, t_mid, span_s = _estimate_observed_doppler_rate(observations)
+        obs_span_s = round(span_s, 2)
+        if eff_rate is None:
+            eff_rate = slope
+            rate_source = "multi_epoch_observations"
+        if eff_cfo is None:
+            eff_cfo = mid_cfo
+        if obs_time_utc is None:
+            obs_t = t_mid
+
+    if obs_t is None:
+        obs_t = _parse_utc_timestamp(obs_time_utc)
+
+    base_input = {
+        "observed_freq_mhz": round(obs_freq, 6),
+        "observed_cfo_hz": round(eff_cfo, 3) if eff_cfo is not None else None,
+        "obs_time_utc": obs_t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "rx_xtal_uncertainty_hz": round(rx_unc, 2),
+        "observed_doppler_rate_hz_s": round(eff_rate, 4) if eff_rate is not None else None,
+        "doppler_rate_source": rate_source,
+        "observation_span_s": obs_span_s,
+        "band_tolerance_mhz": round(band_tol, 4),
+        "min_elevation_deg": round(min_el, 2),
+        "require_doppler_rate": bool(require_doppler_rate),
+        "reject_stale_tle": bool(reject_stale_tle),
+    }
+
+    if eff_cfo is None:
+        return {
+            "schema": "fg-sky-signal-attribution-v1",
+            "attributed": False,
+            "fail_closed": True,
+            "verdict": "rejected_missing_cfo",
+            "confidence": "none",
+            "doppler_rate_verified": False,
+            "input": base_input,
+            "matched_pass": None,
+            "candidate_count": len(passes),
+            "evaluated": [],
+            "rejection_reasons": ["missing_observed_cfo"],
+            "explanation": "Fail-closed rejection: observed_cfo_hz is missing.",
+        }
+
+    if not passes:
+        return {
+            "schema": "fg-sky-signal-attribution-v1",
+            "attributed": False,
+            "fail_closed": True,
+            "verdict": "rejected_no_passes",
+            "confidence": "none",
+            "doppler_rate_verified": False,
+            "input": base_input,
+            "matched_pass": None,
+            "candidate_count": 0,
+            "evaluated": [],
+            "rejection_reasons": ["no_predicted_passes"],
+            "explanation": "Fail-closed rejection: no predicted satellite passes available for comparison.",
+        }
+
+    evaluated: list[dict[str, Any]] = []
+    passing_candidates: list[dict[str, Any]] = []
+    terrestrial_rate_rejected = False
+    terrestrial_ambiguous_rejected = False
+
+    for p in passes:
+        pass_id = str(p.get("pass_id") or f"{p.get('norad_id', 'sat')}-{p.get('aos_utc', '')}")
+        sat_name = str(p.get("satellite") or "unknown")
+        norad_id = p.get("norad_id")
+        pass_freq_mhz = float(p.get("freq_mhz") or p.get("nominal_freq_mhz") or 0.0)
+        tle_stale_info = p.get("tle_staleness") if isinstance(p.get("tle_staleness"), dict) else None
+        tle_status = str(
+            p.get("tle_staleness_status")
+            or (tle_stale_info.get("status") if tle_stale_info else "unknown")
+        )
+
+        reasons: list[str] = []
+        checks = {
+            "in_pass_window": False,
+            "elevation_positive": False,
+            "carrier_band_match": False,
+            "tle_freshness_ok": True,
+            "doppler_offset_consistent": False,
+            "doppler_rate_consistent": False,
+        }
+
+        # 1. Carrier band check (always evaluate for diagnostics).
+        freq_diff_mhz = abs(obs_freq - pass_freq_mhz) if pass_freq_mhz > 0.0 else float("inf")
+        if pass_freq_mhz > 0.0 and freq_diff_mhz <= band_tol:
+            checks["carrier_band_match"] = True
+        else:
+            reasons.append(
+                f"carrier_band_mismatch (obs={obs_freq:.3f} MHz vs pass={pass_freq_mhz:.3f} MHz, "
+                f"|df|={freq_diff_mhz:.3f} > {band_tol:.3f} MHz)"
+            )
+
+        # 2. Visibility & elevation > 0 check.
+        interp = _interpolate_pass_at_time(p, obs_t)
+        if interp is None:
+            reasons.append("outside_pass_window_or_below_horizon")
+            evaluated.append({
+                "pass_id": pass_id,
+                "satellite": sat_name,
+                "norad_id": norad_id,
+                "pass_freq_mhz": round(pass_freq_mhz, 6),
+                "tle_staleness_status": tle_status,
+                "checks": checks,
+                "passed": False,
+                "reasons": reasons,
+            })
+            continue
+
+        checks["in_pass_window"] = True
+        el_deg = float(interp["el_deg"])
+        if el_deg > min_el:
+            checks["elevation_positive"] = True
+        else:
+            reasons.append(f"elevation_not_positive (el={el_deg:.2f} deg <= {min_el:.2f} deg)")
+
+        # 3. Optional strict stale-TLE guard.
+        if reject_stale_tle and tle_status == "stale":
+            checks["tle_freshness_ok"] = False
+            reasons.append("stale_tle_rejected")
+
+        # 4. Doppler offset consistency check.
+        pred_doppler_hz = float(interp["doppler_hz"])
+        pred_rate_hz_s = float(interp["doppler_rate_hz_s"])
+        doppler_span_hz = abs(float(p.get("doppler_span_hz") or 0.0))
+        ephem_margin_hz = max(25.0, min(500.0, 0.02 * doppler_span_hz))
+        offset_err_hz = eff_cfo - pred_doppler_hz
+        offset_tol_hz = rx_unc + ephem_margin_hz
+
+        if abs(offset_err_hz) <= offset_tol_hz:
+            checks["doppler_offset_consistent"] = True
+        else:
+            reasons.append(
+                f"doppler_offset_mismatch (obs={eff_cfo:+.1f} Hz vs pred={pred_doppler_hz:+.1f} Hz, "
+                f"|err|={abs(offset_err_hz):.1f} > tol={offset_tol_hz:.1f} Hz)"
+            )
+
+        # 5. Doppler rate & fail-closed terrestrial zero-Doppler-rate rejection.
+        rate_verified = False
+        rate_err_hz_s: float | None = None
+        min_leo_rate = max(0.5, 0.20 * abs(pred_rate_hz_s))
+        rate_tol_hz_s = max(2.5, max_doppler_rate_rel_err * abs(pred_rate_hz_s))
+
+        if eff_rate is not None:
+            rate_err_hz_s = eff_rate - pred_rate_hz_s
+            if eff_rate >= -min_leo_rate:
+                terrestrial_rate_rejected = True
+                reasons.append(
+                    f"terrestrial_zero_or_non_leo_doppler_rate (obs_rate={eff_rate:+.2f} Hz/s, "
+                    f"expected LEO slope {pred_rate_hz_s:+.2f} Hz/s <= -{min_leo_rate:.2f} Hz/s)"
+                )
+            elif abs(rate_err_hz_s) > rate_tol_hz_s:
+                reasons.append(
+                    f"doppler_rate_mismatch (obs_rate={eff_rate:+.2f} Hz/s vs pred={pred_rate_hz_s:+.2f} Hz/s, "
+                    f"|err|={abs(rate_err_hz_s):.2f} > tol={rate_tol_hz_s:.2f} Hz/s)"
+                )
+            else:
+                checks["doppler_rate_consistent"] = True
+                rate_verified = True
+        else:
+            if require_doppler_rate:
+                reasons.append("missing_doppler_rate_required")
+            elif (
+                abs(eff_cfo) <= rx_unc
+                or abs(pred_doppler_hz) <= rx_unc
+                or (eff_cfo * pred_doppler_hz) <= 0.0
+            ):
+                terrestrial_ambiguous_rejected = True
+                reasons.append(
+                    "terrestrial_ambiguous_requires_doppler_rate "
+                    f"(|obs_cfo|={abs(eff_cfo):.1f} Hz or |pred_doppler|={abs(pred_doppler_hz):.1f} Hz "
+                    f"not separable from zero-Doppler terrestrial signal under rx_xtal_uncertainty={rx_unc:.1f} Hz)"
+                )
+            else:
+                checks["doppler_rate_consistent"] = True
+
+        passed_all = all(checks.values())
+        score = (
+            abs(offset_err_hz) / max(offset_tol_hz, 1.0)
+            + (freq_diff_mhz / max(band_tol, 1e-6)) * 0.5
+            + ((abs(rate_err_hz_s) / max(rate_tol_hz_s, 1.0)) if rate_err_hz_s is not None else 0.5)
+        )
+        cand_rec = {
+            "pass_id": pass_id,
+            "satellite": sat_name,
+            "norad_id": norad_id,
+            "band_label": p.get("band_label", ""),
+            "pass_freq_mhz": round(pass_freq_mhz, 6),
+            "freq_diff_mhz": round(freq_diff_mhz, 6),
+            "el_deg": interp["el_deg"],
+            "az_deg": interp["az_deg"],
+            "range_km": interp["range_km"],
+            "range_rate_m_s": interp["range_rate_m_s"],
+            "predicted_doppler_hz": round(pred_doppler_hz, 2),
+            "predicted_doppler_rate_hz_s": round(pred_rate_hz_s, 4),
+            "doppler_offset_error_hz": round(offset_err_hz, 2),
+            "doppler_offset_tolerance_hz": round(offset_tol_hz, 2),
+            "doppler_rate_error_hz_s": round(rate_err_hz_s, 4) if rate_err_hz_s is not None else None,
+            "doppler_rate_verified": rate_verified,
+            "tle_staleness_status": tle_status,
+            "tle_age_hours": p.get("tle_age_hours"),
+            "checks": checks,
+            "score": round(score, 4),
+            "passed": passed_all,
+            "reasons": reasons,
+        }
+        evaluated.append(cand_rec)
+        if passed_all:
+            passing_candidates.append(cand_rec)
+
+    if not passing_candidates:
+        if terrestrial_rate_rejected:
+            verdict = "rejected_terrestrial_zero_doppler_rate"
+            explanation = (
+                "Fail-closed rejection: observed Doppler rate is zero or non-LEO "
+                "(consistent with a stationary terrestrial transmitter, not an overhead LEO pass)."
+            )
+            top_reasons = ["terrestrial_zero_or_non_leo_doppler_rate"]
+        elif terrestrial_ambiguous_rejected:
+            verdict = "rejected_terrestrial_ambiguous"
+            explanation = (
+                "Fail-closed rejection: single-epoch CFO cannot be separated from a zero-Doppler "
+                "terrestrial signal under rx_xtal_uncertainty_hz; provide observed_doppler_rate_hz_s "
+                "or multi-epoch observations."
+            )
+            top_reasons = ["terrestrial_ambiguous_requires_doppler_rate"]
+        else:
+            verdict = "rejected_no_matching_pass"
+            unique_reasons: list[str] = []
+            for ev in evaluated:
+                for r in ev["reasons"]:
+                    tag = r.split(" ", 1)[0]
+                    if tag not in unique_reasons:
+                        unique_reasons.append(tag)
+            top_reasons = unique_reasons or ["no_matching_pass"]
+            explanation = (
+                "Fail-closed rejection: no predicted pass satisfied elevation > 0, "
+                "carrier band match, and Doppler offset/rate consistency."
+            )
+        return {
+            "schema": "fg-sky-signal-attribution-v1",
+            "attributed": False,
+            "fail_closed": True,
+            "verdict": verdict,
+            "confidence": "none",
+            "doppler_rate_verified": False,
+            "input": base_input,
+            "matched_pass": None,
+            "candidate_count": len(passes),
+            "evaluated": evaluated,
+            "rejection_reasons": top_reasons,
+            "explanation": explanation,
+        }
+
+    passing_candidates.sort(key=lambda item: item["score"])
+    best = passing_candidates[0]
+    distinct_sats = [c for c in passing_candidates[1:] if c["norad_id"] != best["norad_id"]]
+    if distinct_sats and (distinct_sats[0]["score"] - best["score"]) < 0.15:
+        return {
+            "schema": "fg-sky-signal-attribution-v1",
+            "attributed": False,
+            "fail_closed": True,
+            "verdict": "rejected_ambiguous_multiple_passes",
+            "confidence": "none",
+            "doppler_rate_verified": bool(best["doppler_rate_verified"]),
+            "input": base_input,
+            "matched_pass": None,
+            "candidate_count": len(passes),
+            "evaluated": evaluated,
+            "rejection_reasons": ["ambiguous_multiple_passes"],
+            "explanation": (
+                f"Fail-closed rejection: multiple simultaneous passes ({best['satellite']} and "
+                f"{distinct_sats[0]['satellite']}) match within tolerance."
+            ),
+        }
+
+    warnings: list[str] = []
+    if best["tle_staleness_status"] == "stale":
+        warnings.append("matched pass uses a STALE TLE (> 72 h); refresh TLE for operational verification")
+    elif best["tle_staleness_status"] == "aging":
+        warnings.append("matched pass uses an AGING TLE (24-72 h); drag drift may affect Doppler residual")
+
+    if best["doppler_rate_verified"]:
+        confidence = "degraded_stale_tle" if best["tle_staleness_status"] == "stale" else "high_rate_verified"
+    else:
+        confidence = "degraded_stale_tle" if best["tle_staleness_status"] == "stale" else "provisional_offset_only"
+        warnings.append(
+            "single-epoch CFO offset match without measured Doppler rate; "
+            "confirm negative LEO df/dt across >=2 epochs to rule out off-center terrestrial emitters"
+        )
+
+    return {
+        "schema": "fg-sky-signal-attribution-v1",
+        "attributed": True,
+        "fail_closed": True,
+        "verdict": "attributed_to_pass",
+        "confidence": confidence,
+        "doppler_rate_verified": bool(best["doppler_rate_verified"]),
+        "warnings": warnings,
+        "input": base_input,
+        "matched_pass": best,
+        "candidate_count": len(passes),
+        "evaluated": evaluated,
+        "rejection_reasons": [],
+        "explanation": (
+            f"Attributed to {best['satellite']} (NORAD {best['norad_id']}) at El={best['el_deg']:.1f} deg, "
+            f"pred Doppler={best['predicted_doppler_hz']:+.1f} Hz (err={best['doppler_offset_error_hz']:+.1f} Hz), "
+            f"pred rate={best['predicted_doppler_rate_hz_s']:+.2f} Hz/s "
+            f"({'rate verified' if best['doppler_rate_verified'] else 'offset-only provisional'})."
+        ),
+    }
 
 
 def datetime_to_julian_date(ts_utc: dt.datetime) -> float:
@@ -1363,6 +2057,8 @@ def predict_passes(
                 track.append(pt)
 
             dops = [p["doppler_hz"] for p in track]
+            tca_dt = t0 + dt.timedelta(seconds=t_tca)
+            pass_staleness = compute_tle_staleness(sat, tca_dt, propagator=prop_key)
             all_passes.append({
                 "pass_id": f"{sat.norad_id}-{int(round(t_aos))}",
                 "satellite": sat.name,
@@ -1386,6 +2082,9 @@ def predict_passes(
                 "max_doppler_hz": round(max(dops), 3),
                 "min_doppler_hz": round(min(dops), 3),
                 "doppler_span_hz": round(max(dops) - min(dops), 3),
+                "tle_age_hours": pass_staleness["age_hours"],
+                "tle_staleness_status": pass_staleness["status"],
+                "tle_staleness": pass_staleness,
                 "track": track,
             })
 
@@ -1411,6 +2110,16 @@ def predict_passes(
             _finalize_pass(pass_aos, total_s)
 
     all_passes.sort(key=lambda item: (item["aos_offset_s"], item["norad_id"]))
+    staleness_summary = summarize_tle_staleness(sats, t0, propagator=prop_key)
+    stale_by_norad = {
+        (item["norad_id"], item["epoch_utc"]): item for item in staleness_summary["per_satellite"]
+    }
+    catalog_entries: list[dict[str, Any]] = []
+    for s in sats:
+        entry = s.to_summary_dict()
+        entry["tle_staleness"] = stale_by_norad.get((s.norad_id, entry["epoch_utc"]))
+        catalog_entries.append(entry)
+
     return {
         "schema": "fg-sky-ephemeris-v1",
         "propagator": PROPAGATOR_LABELS[prop_key],
@@ -1438,7 +2147,8 @@ def predict_passes(
         "hours": hours,
         "min_elevation_deg": min_elevation_deg,
         "freq_mhz_override": freq_mhz_override,
-        "catalog": [s.to_summary_dict() for s in sats],
+        "tle_staleness": staleness_summary,
+        "catalog": catalog_entries,
         "current_positions": current_positions,
         "pass_count": len(all_passes),
         "passes": all_passes,
@@ -2110,6 +2820,48 @@ def run_selftest() -> dict[str, Any]:
         window_hours=12.0,
     )
     sgp4_cmp_ok = cmp_0h["matched_pass_count"] >= 1 and (cmp_0h["tca_err_s"]["max_abs"] or 0.0) < 60.0
+
+    # Verify TLE staleness classification boundaries (fresh / aging / stale) and fail-closed attribution.
+    st_fresh = compute_tle_staleness(val_sat, val_sat.epoch_utc + dt.timedelta(hours=12.0), propagator="sgp4")
+    st_aging = compute_tle_staleness(val_sat, val_sat.epoch_utc + dt.timedelta(hours=48.0), propagator="sgp4")
+    st_stale = compute_tle_staleness(val_sat, val_sat.epoch_utc + dt.timedelta(hours=96.0), propagator="sgp4")
+    staleness_ok = (
+        st_fresh["status"] == "fresh"
+        and st_aging["status"] == "aging"
+        and st_stale["status"] == "stale"
+    )
+
+    attr_ok = False
+    if passes:
+        p0 = passes[0]
+        tr = p0["track"]
+        mid_i = max(1, len(tr) // 4)
+        obs_pt = tr[mid_i]
+        dt_s = max(1.0, float(tr[mid_i + 1]["t_offset_s"]) - float(tr[mid_i - 1]["t_offset_s"]))
+        true_rate = (float(tr[mid_i + 1]["doppler_hz"]) - float(tr[mid_i - 1]["doppler_hz"])) / dt_s
+        pos_attr = attribute_signal_to_pass(
+            p0["freq_mhz"],
+            obs_pt["doppler_hz"],
+            obs_pt["t_utc"],
+            [p0],
+            rx_xtal_uncertainty_hz=1500.0,
+            observed_doppler_rate_hz_s=true_rate,
+        )
+        terr_attr = attribute_signal_to_pass(
+            p0["freq_mhz"],
+            obs_pt["doppler_hz"],
+            obs_pt["t_utc"],
+            [p0],
+            rx_xtal_uncertainty_hz=1500.0,
+            observed_doppler_rate_hz_s=0.0,
+        )
+        attr_ok = (
+            pos_attr["attributed"] is True
+            and pos_attr["matched_pass"]["pass_id"] == p0["pass_id"]
+            and terr_attr["attributed"] is False
+            and terr_attr["verdict"] == "rejected_terrestrial_zero_doppler_rate"
+        )
+
     return {
         "schema": "fg-sky-ephemeris-selftest-v1",
         "catalog_size": len(cat),
@@ -2119,12 +2871,16 @@ def run_selftest() -> dict[str, Any]:
         "sgp4_physics_checks": sgp4_phys["checks"],
         "sgp4_0h_smoke_tca_rms_s": cmp_0h["tca_err_s"]["rms"],
         "sgp4_0h_smoke_el_rms_deg": cmp_0h["el_err_deg"]["rms"],
+        "tle_staleness_guard_ok": staleness_ok,
+        "signal_attribution_guard_ok": attr_ok,
         "passed": (
             len(cat) >= 6
             and len(passes) >= 6
             and sign_ok
             and sgp4_phys["passed"]
             and sgp4_cmp_ok
+            and staleness_ok
+            and attr_ok
         ),
     }
 
