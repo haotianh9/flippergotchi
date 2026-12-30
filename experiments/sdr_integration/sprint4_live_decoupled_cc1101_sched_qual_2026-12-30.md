@@ -37,7 +37,7 @@ Pre-session `COM12` baseline (`uptime_ms=65,748,676`): `owner=IDLE`, `lease_id=6
 | Observable queue & `live_status.json` metrics | `checkpoint_seq=46`, `decode_queue_max=16`, `decode_queue_high_water=1`, `decode_segments_queued=16`, `decode_segments_completed=16`, `decode_segments_failed=0`, `decode_backpressure_waits=0`, `decode_backpressure_deferred=0` | **PASS** |
 | Concurrent UI endpoint stress (`0` HTTP errors) | `/api/live/status` `21/21` `200 OK` (`17` observed `active=true`), `/api/sessions` `21/21` `200 OK` (dynamically discovered `obs-run_live` mid-capture), `/overview` `21/21`, `/spectrum` `21/21`, `/waterfall` `21/21`, `GET /cellular` `7/7`, **`0` HTTP/client errors** | **PASS** |
 | Bounded async UI cellular job queue (`202` -> `/api/jobs/<id>`) | **`14/14` jobs completed (`0` failed, `0` `429`)** incl. `11` async `202` jobs submitted during live capture plus a full `160`-burst post-run decode (`52.44 s`, `no_indoor_decode`); **`max_workers=1`**, **`max_concurrent_observed=1`**, `high_water_pending=2` | **PASS** |
-| Spur rejection & indoor cellular honesty | `3` `40 MHz` spurs filtered (`2120.0`, `2123.9`, `2160.0 MHz`), `159` FFT spur notches applied (max `82.21 dB` suppression), `0/160` LTE and `0/160` NR false alarms (`no_decode_bursts=160`) | **PASS** |
+| Spur rejection & indoor cellular honesty | `3` static spurs filtered (`2` `40 MHz` internal clock harmonics at `2120.0` & `2160.0 MHz` + `1` `static_dc_residual` at `2123.875 MHz`, LO `2124.0 MHz`), `159` FFT spur notches applied (max `82.21 dB` suppression), `0/160` LTE and `0/160` NR false alarms (`no_decode_bursts=160`) | **PASS** |
 | Post-run S3 device health & restoration | `rf_owner=IDLE`, `tx_armed=0`, `rf_uncertain=0`, `baud=115200`, `heap_int_free=122,932 B` (`0 B` drift), `heap_int_min=76,872 B`, same `boot_id=2937d1cb`, `UFAULT_SELFTEST ok=1` | **PASS** |
 
 ---
@@ -46,22 +46,22 @@ Pre-session `COM12` baseline (`uptime_ms=65,748,676`): `owner=IDLE`, `lease_id=6
 
 ### 3.1 Experiment A3 — Manual Gain Sweep vs. AGC (`2140 MHz` Band 1 & `2437 MHz` ISM Control)
 
-Ten `16,380`-sample `16 MS/s` bursts (`K=10` per setting, `100/100` bursts CRC32 PASS, `100/100` `pll_in_window=1`, `rf_owner=IDLE` after every capture) were acquired over `COM12` across `gain = auto, 20, 40, 60, 75` (`a3_summary.json`):
+Ten `16,380`-sample `16 MS/s` bursts (`K=10` per setting, `100/100` bursts CRC32 PASS, `100/100` `pll_in_window=1`, `rf_owner=IDLE` after every capture) were acquired over `COM12` across `gain = auto, 20, 40, 60, 75` (`a3_summary.json`, with `clipping_pct` computed by `sdr.analyze_noise_spur_clipping(..., full_scale=127.0)`):
 
 | Center (`MHz`) | Gain Setting | Reported `gain_code` | Mean Noise Floor (`dB`) | Floor Std (`dB`) | Mean RMS (`LSB`) | Mean DC Offset (`LSB`) | Mean Clipping (`%`) | Max Clipping (`%`) | Mean SNR (`dB`) | Max SNR (`dB`) |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `2140` (Band 1) | `auto` | `-1` (AGC) | `14.86` | `0.36` | `59.65` | `52.08` | `0.0171%` | `0.0366%` | `7.42` | `12.55` |
-| `2140` (Band 1) | `20` | `20` | `-3.96` | `0.19` | `1.84` | `1.69` | `0.0000%` | `0.0000%` | `2.19` | `2.73` |
-| `2140` (Band 1) | `40` | `40` | `-3.51` | `0.17` | `3.84` | `3.74` | `0.0000%` | `0.0000%` | `3.14` | `3.98` |
-| `2140` (Band 1) | `60` | `60` | `2.00` | `0.21` | `8.42` | `7.92` | `0.0000%` | `0.0000%` | `5.41` | `6.29` |
-| `2140` (Band 1) | `75` | `75` | `15.07` | `0.21` | `52.36` | `45.32` | `0.0208%` | `0.0488%` | `6.25` | `7.64` |
-| `2437` (ISM 2.4) | `auto` | `-1` (AGC) | `20.29` | `8.04` | `18.67` | `2.99` | `0.0653%` | `0.5678%` | `14.55` | `34.40` |
-| `2437` (ISM 2.4) | `20` | `20` | `6.03` | `9.29` | `4.24` | `1.97` | `0.0000%` | `0.0000%` | `6.02` | `6.89` |
-| `2437` (ISM 2.4) | `40` | `40` | `2.19` | `5.33` | `2.70` | `1.69` | `0.0000%` | `0.0000%` | `7.46` | `17.75` |
-| `2437` (ISM 2.4) | `60` | `60` | `17.97` | `6.14` | `34.93` | `3.05` | `8.1911%` | `15.8059%` | `8.16` | `12.72` |
-| `2437` (ISM 2.4) | `75` | `75` | `28.29` | `3.81` | `60.45` | `5.25` | `15.4890%` | `33.2418%` | `11.62` | `26.24` |
+| `2140` (Band 1) | `auto` | `-1` (AGC) | `14.86` | `1.14` | `59.65` | `56.67` | `0.0171%` | `0.1709%` | `7.42` | `12.55` |
+| `2140` (Band 1) | `20` | `20` | `-3.96` | `0.69` | `1.84` | `1.71` | `0.0000%` | `0.0000%` | `2.19` | `2.73` |
+| `2140` (Band 1) | `40` | `40` | `-3.51` | `0.28` | `3.84` | `3.77` | `0.0000%` | `0.0000%` | `3.14` | `3.98` |
+| `2140` (Band 1) | `60` | `60` | `2.00` | `0.58` | `8.42` | `8.31` | `0.0000%` | `0.0000%` | `5.41` | `6.29` |
+| `2140` (Band 1) | `75` | `75` | `15.07` | `3.18` | `52.36` | `51.68` | `0.0208%` | `0.2076%` | `6.25` | `7.64` |
+| `2437` (ISM 2.4) | `auto` | `-1` (AGC) | `20.29` | `4.91` | `18.67` | `3.94` | `0.0653%` | `0.2992%` | `14.55` | `34.40` |
+| `2437` (ISM 2.4) | `20` | `20` | `6.03` | `10.22` | `4.24` | `0.50` | `0.0000%` | `0.0000%` | `6.02` | `6.89` |
+| `2437` (ISM 2.4) | `40` | `40` | `2.19` | `6.93` | `2.70` | `1.07` | `0.0000%` | `0.0000%` | `7.46` | `17.75` |
+| `2437` (ISM 2.4) | `60` | `60` | `17.97` | `16.71` | `34.93` | `1.58` | `8.1911%` | `64.0415%` | `8.16` | `12.72` |
+| `2437` (ISM 2.4) | `75` | `75` | `28.29` | `11.14` | `60.45` | `1.83` | `15.4890%` | `46.7827%` | `11.62` | `26.24` |
 
-**Physical interpretation:** On weak indoor Band 1 (`2140 MHz`), noise floor and RMS rise monotonically from `gain=20` (`-3.96 dB`, `1.84 LSB`) to `gain=75` (`15.07 dB`, `52.36 LSB`), and `gain=auto` tracks near `gain=75` with minimal clipping (`0.017%`) and the highest SNR (`7.42 dB` mean / `12.55 dB` max). On live 2.4 GHz ISM traffic (`2437 MHz`), fixed high gains saturate the 8-bit ADC heavily (`8.19%` clipping at `gain=60`, `15.49%` mean / `33.24%` max clipping at `gain=75`), whereas `gain=auto` backs off dynamically to hold mean clipping to `0.065%` (`237×` lower than `gain=75`) while achieving `14.55 dB` mean / `34.40 dB` max SNR.
+**Physical interpretation:** On weak indoor Band 1 (`2140 MHz`), noise floor and RMS rise monotonically from `gain=20` (`-3.96 dB`, `1.84 LSB`) to `gain=75` (`15.07 dB`, `52.36 LSB`), and `gain=auto` tracks near `gain=75` with minimal clipping (`0.017%` mean, `0.171%` max) and the highest SNR (`7.42 dB` mean / `12.55 dB` max). On live 2.4 GHz ISM traffic (`2437 MHz`), fixed high gains saturate the 8-bit ADC heavily (`8.19%` mean / `64.04%` max single-burst clipping at `gain=60`; `15.49%` mean / `46.78%` max single-burst clipping at `gain=75`), whereas `gain=auto` backs off dynamically to hold mean clipping to `0.065%` (`0.299%` max, `237×` lower mean clipping than `gain=75`) while achieving `14.55 dB` mean / `34.40 dB` max SNR.
 
 ### 3.2 Experiment A4 — LO Center-Shift External-vs.-Spur Classification (`--compare-dirs`)
 
