@@ -232,6 +232,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional prior calibration JSON loaded via HardwareResourceModel.from_calibration_json()",
     )
     ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Optional output directory for JSON, Markdown, and calibration JSON outputs",
+    )
+    ap.add_argument(
         "--calibration-out",
         type=Path,
         default=None,
@@ -282,18 +288,30 @@ def main(argv: list[str] | None = None) -> int:
         resource_model=prior_model,
     )
 
-    if args.calibration_out is not None:
-        args.calibration_out.parent.mkdir(parents=True, exist_ok=True)
-        args.calibration_out.write_text(
+    cal_out = args.calibration_out
+    json_out = args.json_out
+    md_out = args.md_out
+    if args.out_dir is not None:
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        if cal_out is None:
+            cal_out = args.out_dir / "live_scheduler_calibration.json"
+        if json_out is None:
+            json_out = args.out_dir / "live_scheduler_report.json"
+        if md_out is None:
+            md_out = args.out_dir / "live_scheduler_report.md"
+
+    if cal_out is not None:
+        cal_out.parent.mkdir(parents=True, exist_ok=True)
+        cal_out.write_text(
             json.dumps(result["exported_calibration"], indent=2) + "\n",
             encoding="utf-8",
         )
 
-    if args.json_out is not None:
-        args.json_out.parent.mkdir(parents=True, exist_ok=True)
-        args.json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 
-    if args.md_out is not None:
+    if md_out is not None:
         cmd_line = (
             f"python -B tools/run_live_scheduler_experiment.py --source {args.source} "
             f"--policies {','.join(policies)} --duration-s {args.duration_s:.1f} "
@@ -304,10 +322,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.flipper_port:
             cmd_line += f" --flipper-port {args.flipper_port}"
         md = render_experiment_markdown(result, command_line=cmd_line)
-        args.md_out.parent.mkdir(parents=True, exist_ok=True)
-        args.md_out.write_text(md, encoding="utf-8")
+        md_out.parent.mkdir(parents=True, exist_ok=True)
+        md_out.write_text(md, encoding="utf-8")
 
-    if args.json_out is None and args.md_out is None:
+    if json_out is None and md_out is None:
         compact = {k: v for k, v in result.items() if k != "runs_with_ledgers"}
         print(json.dumps(compact, indent=2))
     return 0 if result["rx_only_verified"] else 1

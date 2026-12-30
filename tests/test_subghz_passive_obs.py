@@ -522,6 +522,75 @@ class TestSubGhzPassiveLiveHarness(unittest.TestCase):
         self.assertEqual(model.modality_total_provenance("subghz"), "measured")
         self.assertEqual(model.modality_split_provenance("subghz"), "measured")
 
+    def test_official_143_output_parsing_filters_status_lines_and_extracts_pll_hz(self) -> None:
+        rx_lines = [
+            "subghz rx 433920000 0",
+            "Load_keystore keeloq_mfcodes \x1b[0;32mOK\x1b[0m",
+            "Load_keystore keeloq_mfcodes_user \x1b[0;33mAbsent\x1b[0m",
+            "Listening at frequency: 433919830 device: 0. Press CTRL+C to stop",
+            "",
+            "Packets received 0",
+            "",
+            ">: ",
+        ]
+        parsed_rx = self.sgtest.parse_flipper_subghz_output(
+            rx_lines,
+            band="ism_433",
+            freq_hz=433_920_000,
+            seq=1,
+            dwell_ms=350,
+            tick_ms=100,
+        )
+        self.assertTrue(parsed_rx["listening_detected"])
+        self.assertEqual(parsed_rx["reported_actual_hz"], 433_919_830)
+        self.assertEqual(parsed_rx["sample"].actual_hz, 433_919_830)
+        self.assertEqual(parsed_rx["packets_received"], 0)
+        self.assertEqual(parsed_rx["decoded_lines"], [])
+        self.assertFalse(parsed_rx["sample"].valid)
+
+        carrier_lines = [
+            "subghz rx_carrier 433920000 0",
+            "Receiving at frequency 433919830 Hz",
+            "Press CTRL+C to stop",
+            "RSSI: -97.0dbm",
+            "RSSI: -96.5dbm",
+            "",
+            ">: ",
+        ]
+        parsed_carrier = self.sgtest.parse_flipper_subghz_output(
+            carrier_lines,
+            band="ism_433",
+            freq_hz=433_920_000,
+            seq=2,
+            dwell_ms=400,
+            tick_ms=200,
+        )
+        self.assertTrue(parsed_carrier["listening_detected"])
+        self.assertEqual(parsed_carrier["reported_actual_hz"], 433_919_830)
+        self.assertEqual(parsed_carrier["sample"].actual_hz, 433_919_830)
+        self.assertTrue(parsed_carrier["sample"].valid)
+        self.assertEqual(parsed_carrier["rssi_samples_dbm"], [-97.0, -96.5])
+        self.assertEqual(parsed_carrier["decoded_lines"], [])
+
+        usage_lines = [
+            "subghz rx_carrier 433920000 0",
+            "Usage:",
+            "subghz <cmd> <args>",
+            "Cmd list:",
+            "\trx <frequency:in Hz> <device: 0 - CC1101_INT, 1 - CC1101_EXT>\t - Receive",
+            ">: ",
+        ]
+        parsed_usage = self.sgtest.parse_flipper_subghz_output(
+            usage_lines,
+            band="ism_433",
+            freq_hz=433_920_000,
+            seq=3,
+            dwell_ms=120,
+            tick_ms=300,
+        )
+        self.assertIsNotNone(parsed_usage["unsupported_reason"])
+        self.assertEqual(parsed_usage["decoded_lines"], [])
+
     def test_zero_inprocess_gpl_flipper_imports_gate_g5_clear(self) -> None:
         target = ROOT / "tools" / "run_subghz_passive_test.py"
         hits = self.prov_chk.scan_file_inprocess_flipper_imports(target)

@@ -98,7 +98,18 @@ _DECIMAL_INT_RE = re.compile(r"^[0-9]+$")
 _RSSI_LINE_RE = re.compile(r"\bRSSI\s*[:=]\s*([-+]?\d+(?:\.\d+)?)\s*(?:dBm)?", re.IGNORECASE)
 _LQI_LINE_RE = re.compile(r"\bLQI\s*[:=]\s*(\d+)", re.IGNORECASE)
 _LISTENING_RE = re.compile(
-    r"listening\s+at\s+frequency|press\s+ctrl\+c|rx\s+started|receiving\s+at",
+    r"listening\s+at\s+(?:frequency|\d+)|press\s+ctrl\+c|rx\s+started|receiving\s+at",
+    re.IGNORECASE,
+)
+_ACTUAL_FREQ_RE = re.compile(
+    r"(?:receiving\s+at\s+frequency|listening\s+at\s+frequency\s*:?|listening\s+at)\s+(\d{6,10})\b",
+    re.IGNORECASE,
+)
+_KEYSTORE_LINE_RE = re.compile(r"^load_keystore\b", re.IGNORECASE)
+_PACKETS_RECEIVED_RE = re.compile(r"^packets\s+received\s+(\d+)\b", re.IGNORECASE)
+_USAGE_HELP_LINE_RE = re.compile(
+    r"^(?:cmd\s+list:|debug\s+cmd:|chat\s+<|tx(?:_from_file|_carrier)?\s+<|"
+    r"rx(?:_raw|_carrier)?\s+<|decode_raw\s+<|encrypt_(?:keeloq|raw)\s+<)",
     re.IGNORECASE,
 )
 _UNSUPPORTED_SUBCMD_RE = re.compile(
@@ -255,6 +266,8 @@ def parse_flipper_subghz_output(
     fg_samples: list[subghz.SubGhzSampleRecord] = []
     listening_detected = False
     unsupported_reason: str | None = None
+    packets_received: int | None = None
+    reported_actual_hz: int | None = None
 
     for raw in lines:
         cleaned = fcli._strip_ansi(raw).strip()
@@ -262,11 +275,20 @@ def parse_flipper_subghz_output(
             continue
         if cleaned.lower().startswith("subghz "):
             continue
+        m_freq = _ACTUAL_FREQ_RE.search(cleaned)
+        if m_freq:
+            reported_actual_hz = int(m_freq.group(1), 10)
         if _LISTENING_RE.search(cleaned):
             listening_detected = True
             continue
         if _UNSUPPORTED_SUBCMD_RE.search(cleaned):
             unsupported_reason = cleaned
+            continue
+        if _KEYSTORE_LINE_RE.match(cleaned) or _USAGE_HELP_LINE_RE.match(cleaned):
+            continue
+        m_pkts = _PACKETS_RECEIVED_RE.match(cleaned)
+        if m_pkts:
+            packets_received = int(m_pkts.group(1), 10)
             continue
 
         # 1. Structured FGSUBGHZ sample line (if emitted by custom/future firmware).
@@ -281,7 +303,7 @@ def parse_flipper_subghz_output(
                 lqi_values.append(fg_rec.lqi)
             continue
 
-        # 2. Flipper CLI `subghz rx_carrier` RSSI lines (e.g. `RSSI: -98.50 dBm`).
+        # 2. Flipper CLI `subghz rx_carrier` RSSI lines (e.g. `RSSI: -98.50 dBm` or `RSSI: -97.0dbm`).
         m_rssi = _RSSI_LINE_RE.search(cleaned)
         if m_rssi:
             val = float(m_rssi.group(1))
@@ -295,7 +317,7 @@ def parse_flipper_subghz_output(
         # 3. Passive protocol decode output (e.g. `subghz rx` lines).
         decoded_lines.append(cleaned)
 
-    actual_hz = subghz._cc1101_pll_actual_hz(freq_hz)
+    actual_hz = reported_actual_hz if reported_actual_hz is not None else subghz._cc1101_pll_actual_hz(freq_hz)
     if fg_samples and fg_samples[-1].actual_hz > 0:
         actual_hz = fg_samples[-1].actual_hz
 
@@ -341,6 +363,8 @@ def parse_flipper_subghz_output(
         "rssi_samples_dbm": rssi_values,
         "lqi_samples": lqi_values,
         "decoded_lines": decoded_lines,
+        "packets_received": packets_received,
+        "reported_actual_hz": reported_actual_hz,
         "listening_detected": listening_detected,
         "unsupported_reason": unsupported_reason,
     }
@@ -1153,6 +1177,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument("--device", type=int, choices=(0, 1), default=0, help="CC1101 device: 0=internal, 1=external")
     ap.add_argument("--seed", type=int, default=20261230, help="Deterministic seed for --mock mode")
+    ap.add_argument("--out-dir", type=Path, default=None, help="Optional output directory for JSON and Markdown reports")
     ap.add_argument("--json-out", type=Path, default=None, help="Optional JSON report output path")
     ap.add_argument("--md-out", type=Path, default=None, help="Optional Markdown report output path")
     ap.add_argument(
@@ -1191,20 +1216,29 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
     )
 
+    json_out = args.json_out
+    md_out = args.md_out
+    if args.out_dir is not None:
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        if json_out is None:
+            json_out = args.out_dir / "subghz_passive_report.json"
+        if md_out is None:
+            md_out = args.out_dir / "subghz_passive_report.md"
+
     if args.calibration_out is not None:
         cal = build_subghz_calibration_dict(report)
         args.calibration_out.parent.mkdir(parents=True, exist_ok=True)
         args.calibration_out.write_text(json.dumps(cal, indent=2) + "\n", encoding="utf-8")
 
-    if args.json_out is not None:
-        args.json_out.parent.mkdir(parents=True, exist_ok=True)
-        args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    if args.md_out is not None:
-        args.md_out.parent.mkdir(parents=True, exist_ok=True)
-        args.md_out.write_text(render_markdown_summary(report), encoding="utf-8")
+    if md_out is not None:
+        md_out.parent.mkdir(parents=True, exist_ok=True)
+        md_out.write_text(render_markdown_summary(report), encoding="utf-8")
 
-    if args.json_out is None and args.md_out is None:
+    if json_out is None and md_out is None:
         print(json.dumps(report, indent=2))
     return 0 if (report["rx_only_guard_verified"] and report["idle_recovered"]) else 1
 
