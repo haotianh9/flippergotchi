@@ -959,6 +959,136 @@ class TestS3NativeUsbJtagHostTooling(unittest.TestCase):
             self.assertIsInstance(b["stats"], dict)
             self.assertIn("power_mean", b["stats"])
 
+    def test_phase_mode_fixed_vs_jitter_and_modulo_uniformity_diagnostics(self) -> None:
+        """Sprint 4: verify fixed aliasing vs jittered modulo 5/10/20 ms phase uniformity."""
+        # 1. Fixed cadence (~90 ms) aliases onto 1 single bin for 5/10/20 ms periods.
+        ser_fixed = cap.MockS3IqSerial(console="usb_jtag", inter_burst_gap_us=90_000)
+        res_fixed = cap.run_capture_session(
+            ser=ser_fixed,
+            transport="usb_jtag",
+            freq_mhz=2140,
+            samples=512,
+            bursts=40,
+            phase_mode="fixed",
+            compute_stats=False,
+        )
+        self.assertEqual(res_fixed["bursts_captured"], 40)
+        self.assertTrue(res_fixed["all_crc_ok"])
+        self.assertTrue(res_fixed["seq_contiguous"])
+        self.assertEqual(res_fixed["phase_mode"], "fixed")
+        self.assertIsNone(res_fixed["bursts"][0]["stats"])
+
+        pd_fixed = res_fixed["phase_diagnostics"]
+        self.assertEqual(pd_fixed["gap_us_distribution"]["sample_count"], 39)
+        self.assertEqual(pd_fixed["gap_us_distribution"]["std_us"], 0.0)
+        self.assertEqual(pd_fixed["overall_aliasing_risk"], "high")
+        for period_key in ("5000", "10000", "20000"):
+            h = pd_fixed["gap_mod_us"][period_key]
+            self.assertEqual(h["occupied_bins"], 1)
+            self.assertAlmostEqual(h["bin_occupancy"], 0.1, places=4)
+            self.assertAlmostEqual(h["uniformity_score"], 0.0, places=4)
+            self.assertEqual(h["aliasing_risk"], "high")
+
+        # 2. Seeded jitter [0, 20] ms spreads phase evenly across 5/10/20 ms modulo bins.
+        ser_jit1 = cap.MockS3IqSerial(console="usb_jtag", inter_burst_gap_us=90_000)
+        res_jit1 = cap.run_capture_session(
+            ser=ser_jit1,
+            transport="usb_jtag",
+            freq_mhz=2140,
+            samples=512,
+            bursts=40,
+            phase_mode="jitter",
+            jitter_min_ms=0.0,
+            jitter_max_ms=20.0,
+            jitter_seed=2026,
+            compute_stats=False,
+        )
+        self.assertEqual(res_jit1["bursts_captured"], 40)
+        self.assertEqual(res_jit1["chunks_executed"], 40)
+        self.assertTrue(res_jit1["all_crc_ok"])
+        self.assertTrue(res_jit1["seq_contiguous"])
+        self.assertEqual(res_jit1["phase_mode"], "jitter")
+        self.assertTrue(any(b["applied_jitter_ms"] > 0.0 for b in res_jit1["bursts"][1:]))
+
+        pd_jit = res_jit1["phase_diagnostics"]
+        self.assertEqual(pd_jit["gap_us_distribution"]["sample_count"], 39)
+        self.assertGreater(pd_jit["gap_us_distribution"]["std_us"], 3000.0)
+        self.assertEqual(pd_jit["overall_aliasing_risk"], "low")
+        for period_key in ("5000", "10000", "20000"):
+            h = pd_jit["gap_mod_us"][period_key]
+            self.assertGreaterEqual(h["occupied_bins"], 7)
+            self.assertGreaterEqual(h["bin_occupancy"], 0.7)
+            self.assertGreater(h["uniformity_score"], 0.85)
+            self.assertEqual(h["aliasing_risk"], "low")
+
+        # 3. Deterministic seed produces identical jittered gap_us sequence.
+        ser_jit2 = cap.MockS3IqSerial(console="usb_jtag", inter_burst_gap_us=90_000)
+        res_jit2 = cap.run_capture_session(
+            ser=ser_jit2,
+            transport="usb_jtag",
+            freq_mhz=2140,
+            samples=512,
+            bursts=40,
+            phase_mode="jitter",
+            jitter_min_ms=0.0,
+            jitter_max_ms=20.0,
+            jitter_seed=2026,
+            compute_stats=False,
+        )
+        self.assertEqual(
+            [b["gap_us"] for b in res_jit1["bursts"]],
+            [b["gap_us"] for b in res_jit2["bursts"]],
+        )
+
+        # 4. Timeout estimator scales up for jitter dwell and CLI accepts --phase-mode jitter.
+        t_fixed = cap.estimate_capture_timeout_s(100, 16380, 115200, transport="usb_jtag", phase_mode="fixed")
+        t_jit = cap.estimate_capture_timeout_s(
+            100, 16380, 115200, transport="usb_jtag", phase_mode="jitter", jitter_max_ms=20.0
+        )
+        self.assertGreater(t_jit, t_fixed)
+        self.assertEqual(
+            cap.main(
+                [
+                    "--dry-run",
+                    "--transport",
+                    "usb_jtag",
+                    "--bursts",
+                    "20",
+                    "--phase-mode",
+                    "jitter",
+                    "--jitter-min-ms",
+                    "1.0",
+                    "--jitter-max-ms",
+                    "19.0",
+                    "--jitter-seed",
+                    "7",
+                ]
+            ),
+            0,
+        )
+        self.assertEqual(
+            cap.main(
+                [
+                    "--mock",
+                    "--transport",
+                    "usb_jtag",
+                    "--samples",
+                    "512",
+                    "--bursts",
+                    "5",
+                    "--phase-mode",
+                    "jitter",
+                    "--jitter-min-ms",
+                    "2.0",
+                    "--jitter-max-ms",
+                    "18.0",
+                    "--jitter-seed",
+                    "9",
+                ]
+            ),
+            0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

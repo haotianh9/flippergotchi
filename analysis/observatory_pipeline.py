@@ -33,6 +33,7 @@ Implements the end-to-end 7-step observatory workflow:
 from __future__ import annotations
 
 import cmath
+import concurrent.futures
 import csv
 import dataclasses
 import datetime as dt
@@ -40,9 +41,12 @@ import io
 import json
 import math
 import os
+import queue
 import random
+import signal
 import statistics
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -68,6 +72,11 @@ HAS_NUMPY: bool = _np is not None
 
 SCHEMA_VERSION = "fg-observatory-v1"
 LIVE_STATUS_SCHEMA_VERSION = "fg-observatory-live-v1"
+SEGMENTS_INDEX_SCHEMA = "fg-observatory-segments-index-v1"
+SEGMENT_META_SCHEMA = "fg-observatory-segment-v1"
+SEGMENT_DECODE_SCHEMA = "fg-observatory-segment-decode-v1"
+LO_SHIFT_CLASSIFY_SCHEMA = "fg-lo-shift-classify-v1"
+COMPARE_RUNS_SCHEMA = "fg-observatory-compare-v1"
 HEAP_INT_MIN_FLOOR_BYTES = 60_000
 SUPPORTED_MAX_SAMPLES = s3cap.SAMPLES_MAX  # 16,380
 SUPPORTED_MIN_SAMPLES = s3cap.SAMPLES_MIN  # 256
@@ -80,6 +89,14 @@ DEFAULT_ESCALATE_BURSTS = 50
 DEFAULT_ESCALATE_ON = "pss"
 ALLOWED_ESCALATE_ON = ("pss", "pci", "snr", "none")
 ALLOWED_TARGET_MOTIONS = ("static_terrestrial", "moving_or_leo")
+ALLOWED_DECODE_MODES = ("inline", "async_process", "async_thread", "capture_only")
+DEFAULT_DECODE_MODE = "async_process"
+DEFAULT_DECODE_QUEUE_MAX = 16
+DEFAULT_DECODE_BACKPRESSURE_WAIT_S = 0.05
+DEFAULT_SEGMENT_BURSTS = 10
+ALLOWED_PHASE_MODES = s3cap.ALLOWED_PHASE_MODES
+ALLOWED_ENV_LABELS = ("indoor", "window", "outdoor")
+ALLOWED_ENCLOSURE_STATES = ("bare", "backpack")
 
 BAND_PRESETS: dict[str, dict[str, Any]] = {
     "eu_band1": {
@@ -208,6 +225,29 @@ class ObservatoryConfig:
     # Continuous multi-cycle observation options
     cycles: int = 1  # 1 = single cycle; 0 = continuous until KeyboardInterrupt
     interval_s: float = 0.0
+    # Decoupled acquisition/decode & bounded queue options (Sprint 4)
+    # None -> auto: async_process for live / multi-cycle / duration- or disk-bounded runs, inline for single-cycle offline.
+    decode_mode: str | None = None  # None|inline|async_process|async_thread|capture_only
+    decode_queue_max: int = DEFAULT_DECODE_QUEUE_MAX
+    decode_backpressure_wait_s: float = DEFAULT_DECODE_BACKPRESSURE_WAIT_S
+    decode_burn_ms: float = 0.0
+    # Segmented crash-safe long-run storage & budgets
+    duration_s: float | None = None
+    max_disk_mb: float | None = None
+    segment_bursts: int = DEFAULT_SEGMENT_BURSTS
+    write_legacy_captures: bool | None = None
+    # Sampling phase jitter control
+    phase_mode: str = s3cap.PHASE_MODE_FIXED  # fixed|jitter
+    jitter_min_ms: float = s3cap.DEFAULT_JITTER_MIN_MS
+    jitter_max_ms: float = s3cap.DEFAULT_JITTER_MAX_MS
+    jitter_seed: int | None = None
+    # Controlled RF experiment metadata (A1-A5)
+    experiment_id: str = ""
+    env_label: str | None = None  # indoor|window|outdoor
+    antenna_orientation: str = ""
+    gain_list: tuple[str | int, ...] = ()
+    center_shift_mhz: float = 0.0
+    enclosure_state: str | None = None  # bare|backpack
     spur_harmonic_base_mhz: float = DEFAULT_XTAL_HARMONIC_MHZ
     spur_tolerance_hz: float = 350_000.0
     dc_guard_hz: float = 200_000.0
@@ -362,6 +402,20 @@ def compute_sweep_centers(
     return [max(FREQ_MIN_MHZ, min(FREQ_MAX_MHZ, c)) for c in centers]
 
 
+def resolve_effective_decode_mode(cfg: ObservatoryConfig) -> str:
+    """Resolve explicit or default decode mode (``async_process`` for live, multi-cycle, or budget-bounded runs)."""
+    if cfg.decode_mode is not None:
+        return str(cfg.decode_mode)
+    if (
+        cfg.source == "live"
+        or int(cfg.cycles) != 1
+        or cfg.duration_s is not None
+        or cfg.max_disk_mb is not None
+    ):
+        return DEFAULT_DECODE_MODE
+    return "inline"
+
+
 def validate_config(cfg: ObservatoryConfig) -> dict[str, Any]:
     """Validate observatory configuration and return the resolved band plan."""
     if cfg.source not in ("mock", "replay", "live"):
@@ -402,6 +456,61 @@ def validate_config(cfg: ObservatoryConfig) -> dict[str, Any]:
         raise ValueError("continuous cycles=0 is not supported in replay mode")
     if cfg.interval_s < 0.0:
         raise ValueError(f"interval_s must be >= 0.0, got {cfg.interval_s}")
+    if cfg.decode_mode is not None and cfg.decode_mode not in ALLOWED_DECODE_MODES:
+        raise ValueError(
+            f"decode_mode must be in {ALLOWED_DECODE_MODES}, got {cfg.decode_mode!r}"
+        )
+    if int(cfg.decode_queue_max) < 1:
+        raise ValueError(f"decode_queue_max must be >= 1, got {cfg.decode_queue_max}")
+    if float(cfg.decode_backpressure_wait_s) < 0.0:
+        raise ValueError(
+            f"decode_backpressure_wait_s must be >= 0.0, got {cfg.decode_backpressure_wait_s}"
+        )
+    if float(cfg.decode_burn_ms) < 0.0:
+        raise ValueError(f"decode_burn_ms must be >= 0.0, got {cfg.decode_burn_ms}")
+    if cfg.duration_s is not None and float(cfg.duration_s) <= 0.0:
+        raise ValueError(f"duration_s must be > 0 when specified, got {cfg.duration_s}")
+    if cfg.max_disk_mb is not None and float(cfg.max_disk_mb) <= 0.0:
+        raise ValueError(f"max_disk_mb must be > 0 when specified, got {cfg.max_disk_mb}")
+    if not (s3cap.BURSTS_MIN <= int(cfg.segment_bursts) <= s3cap.BATCH_BURSTS_MAX):
+        raise ValueError(
+            f"segment_bursts {cfg.segment_bursts} out of range [{s3cap.BURSTS_MIN}, {s3cap.BATCH_BURSTS_MAX}]"
+        )
+    if cfg.phase_mode not in ALLOWED_PHASE_MODES:
+        raise ValueError(
+            f"phase_mode must be in {ALLOWED_PHASE_MODES}, got {cfg.phase_mode!r}"
+        )
+    if (
+        float(cfg.jitter_min_ms) < 0.0
+        or float(cfg.jitter_max_ms) < 0.0
+        or float(cfg.jitter_min_ms) > float(cfg.jitter_max_ms)
+        or float(cfg.jitter_max_ms) > 10_000.0
+    ):
+        raise ValueError(
+            f"invalid jitter bounds [{cfg.jitter_min_ms}, {cfg.jitter_max_ms}] ms"
+        )
+    if cfg.env_label is not None and cfg.env_label not in ALLOWED_ENV_LABELS:
+        raise ValueError(
+            f"env_label must be in {ALLOWED_ENV_LABELS}, got {cfg.env_label!r}"
+        )
+    if cfg.enclosure_state is not None and cfg.enclosure_state not in ALLOWED_ENCLOSURE_STATES:
+        raise ValueError(
+            f"enclosure_state must be in {ALLOWED_ENCLOSURE_STATES}, got {cfg.enclosure_state!r}"
+        )
+    for g_item in cfg.gain_list:
+        if isinstance(g_item, int):
+            if not (0 <= g_item <= s3cap.GAIN_MAX):
+                raise ValueError(f"gain_list entry {g_item} out of range [0, {s3cap.GAIN_MAX}]")
+        else:
+            gs = str(g_item).strip().lower()
+            if gs != "auto":
+                gv = int(gs, 10)
+                if not (0 <= gv <= s3cap.GAIN_MAX):
+                    raise ValueError(f"gain_list entry {gv} out of range [0, {s3cap.GAIN_MAX}]")
+    if abs(float(cfg.center_shift_mhz)) > 200.0:
+        raise ValueError(
+            f"center_shift_mhz {cfg.center_shift_mhz} out of supported range [-200, 200] MHz"
+        )
     if cfg.deadline_s is not None and cfg.deadline_s <= 0.0:
         raise ValueError(f"deadline_s must be > 0 when specified, got {cfg.deadline_s}")
     if cfg.max_candidates < 1:
@@ -670,9 +779,68 @@ def _atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> int:
+    """Atomically write binary bytes via sibling temporary file + ``os.replace``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.tmp.{os.getpid()}.{time.monotonic_ns()}"
+    try:
+        with tmp_path.open("wb") as fh:
+            fh.write(data)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        for attempt in range(4):
+            try:
+                os.replace(tmp_path, path)
+                return len(data)
+            except PermissionError:
+                if attempt >= 3:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+    except BaseException:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return len(data)
+
+
 def _atomic_write_json(path: Path, payload: Any) -> None:
     """Atomically persist JSON payload so concurrent UI readers never observe partial files."""
     _atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
+
+
+def _compute_dir_bytes(root: Path) -> int:
+    """Compute total persisted bytes under ``root``, ignoring active ``.tmp.`` staging files."""
+    if not root.exists():
+        return 0
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for fname in filenames:
+            if ".tmp." in fname:
+                continue
+            try:
+                total += (Path(dirpath) / fname).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def build_experiment_metadata(cfg: ObservatoryConfig) -> dict[str, Any]:
+    """Return normalized A1-A5 controlled RF experiment metadata dictionary."""
+    return {
+        "experiment_id": str(cfg.experiment_id or "").strip(),
+        "env_label": cfg.env_label,
+        "antenna_orientation": str(cfg.antenna_orientation or "").strip(),
+        "gain": cfg.gain,
+        "gain_list": list(cfg.gain_list),
+        "center_shift_mhz": round(float(cfg.center_shift_mhz), 4),
+        "enclosure_state": cfg.enclosure_state,
+    }
 
 
 def decompose_physical_cfo(
@@ -1204,6 +1372,7 @@ class ObservatorySource:
         bursts: int,
         stage: str,
         burst_index_offset: int = 0,
+        unpack_complex: bool = True,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Acquire ``bursts`` snapshots at ``freq_mhz``, returning ``(ok_bursts, failures)``."""
         ok_bursts: list[dict[str, Any]] = []
@@ -1211,6 +1380,17 @@ class ObservatorySource:
         for rel_idx in range(bursts):
             b_idx = burst_index_offset + rel_idx
             try:
+                rec = self.capture_single_burst(
+                    freq_mhz=freq_mhz,
+                    samples=samples,
+                    rate_msps=rate_msps,
+                    gain=gain,
+                    stage=stage,
+                    burst_index=b_idx,
+                    unpack_complex=unpack_complex,
+                )
+                ok_bursts.append(rec)
+            except TypeError:
                 rec = self.capture_single_burst(
                     freq_mhz=freq_mhz,
                     samples=samples,
@@ -1270,6 +1450,14 @@ class MockObservatoryBackend(ObservatorySource):
         self.stage_attempts: dict[str, int] = {"sweep": 0, "capture": 0}
         self.total_attempts = 0
         self.recovery_count = 0
+        if cfg.phase_mode == s3cap.PHASE_MODE_JITTER:
+            self._jitter_rng: Any = (
+                random.Random(cfg.jitter_seed)
+                if cfg.jitter_seed is not None
+                else random.Random(cfg.mock_seed + 4242)
+            )
+        else:
+            self._jitter_rng = None
 
     def _snapshot_state(self) -> dict[str, Any]:
         return {
@@ -1521,6 +1709,7 @@ class MockObservatoryBackend(ObservatorySource):
         gain: str | int,
         stage: str,
         burst_index: int = 0,
+        unpack_complex: bool = True,
     ) -> dict[str, Any]:
         self.total_attempts += 1
         self.stage_attempts[stage] = self.stage_attempts.get(stage, 0) + 1
@@ -1562,7 +1751,16 @@ class MockObservatoryBackend(ObservatorySource):
         seq = self.seq
         self.seq += 1
         cap_us = max(1, int(round(samples / float(rate_msps))))
-        gap_us = 0 if seq == 0 else int(self.cfg.mock_inter_burst_gap_us)
+        applied_jitter_ms = 0.0
+        if seq == 0:
+            gap_us = 0
+        else:
+            gap_us = int(self.cfg.mock_inter_burst_gap_us)
+            if self._jitter_rng is not None and stage == "capture":
+                applied_jitter_ms = float(
+                    self._jitter_rng.uniform(self.cfg.jitter_min_ms, self.cfg.jitter_max_ms)
+                )
+                gap_us += int(round(applied_jitter_ms * 1000.0))
         self.ts_us += gap_us + cap_us
 
         payload = self._synthesize_burst_samples(
@@ -1607,7 +1805,9 @@ class MockObservatoryBackend(ObservatorySource):
             "transport": "uart0",
         }
         try:
-            validated = s3cap.validate_iq8_burst(header, bytes(wire_payload), footer)
+            validated = s3cap.validate_iq8_burst(
+                header, bytes(wire_payload), footer, compute_stats=unpack_complex
+            )
         except s3cap.IqCaptureError as exc:
             raise ObservatoryCaptureFailure(
                 kind="crc_mismatch",
@@ -1620,10 +1820,11 @@ class MockObservatoryBackend(ObservatorySource):
         finally:
             self.rf_owner = "IDLE"
 
-        complex_samples = sdr.iq8_unpack(bytes(wire_payload), negate_q=True)
         validated["eta_capture"] = compute_eta_capture(cap_us, gap_us)
+        validated["applied_jitter_ms"] = round(applied_jitter_ms, 4)
         validated["iq8_bytes"] = bytes(wire_payload)
-        validated["complex_samples"] = complex_samples
+        if unpack_complex:
+            validated["complex_samples"] = sdr.iq8_unpack(bytes(wire_payload), negate_q=True)
         return validated
 
     def recover_idle(self) -> dict[str, Any]:
@@ -1710,15 +1911,31 @@ class ReplayObservatoryBackend(ObservatorySource):
         if data.get("schema_version") == SCHEMA_VERSION:
             self.is_observatory_bundle = True
             self.replay_device_meta = dict(data.get("initial_device_state") or {})
+            seen_sw: set[Path] = set()
             for sw in data.get("sweep", {}).get("points", []):
                 mf = sw.get("meta_file")
-                if mf and (base / mf).is_file():
-                    self._load_one_file(base / mf, self.sweep_by_freq)
+                if mf:
+                    cand_p = (base / mf).resolve()
+                    if cand_p.is_file() and cand_p not in seen_sw:
+                        seen_sw.add(cand_p)
+                        self._load_one_file(cand_p, self.sweep_by_freq)
+            seen_cap: set[Path] = set()
             for b in data.get("captures", {}).get("bursts", []):
                 mf = b.get("meta_file")
-                if mf and (base / mf).is_file():
-                    self._load_one_file(base / mf, self.capture_by_freq)
+                if mf:
+                    cand_p = (base / mf).resolve()
+                    if cand_p.is_file() and cand_p not in seen_cap:
+                        seen_cap.add(cand_p)
+                        self._load_one_file(cand_p, self.capture_by_freq)
+            # If interrupted or capture_only left bursts indexed in segments_index.json, load them too.
+            if not seen_cap and (base / "segments_index.json").is_file():
+                self._load_segments_index_file(base / "segments_index.json")
             return True
+
+        # Case 1b: segments_index.json produced by Sprint 4 segmented storage.
+        if data.get("schema_version") == SEGMENTS_INDEX_SCHEMA:
+            self.is_observatory_bundle = True
+            return self._load_segments_index_file(manifest_path)
 
         # Case 2: generic manifest listing `sweep_captures` / `captures` / `files`.
         found = False
@@ -1740,6 +1957,42 @@ class ReplayObservatoryBackend(ObservatorySource):
                             self._load_one_file(p, target_bucket)
         return found
 
+    def _load_segments_index_file(self, index_path: Path) -> bool:
+        try:
+            idx_doc = json.loads(index_path.read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        if not isinstance(idx_doc, dict):
+            return False
+        segs = idx_doc.get("segments")
+        if not isinstance(segs, list):
+            return False
+        base = index_path.parent
+        dev_file = base / "device_state.json"
+        if dev_file.is_file() and not self.replay_device_meta:
+            try:
+                dev_data = json.loads(dev_file.read_text(encoding="utf-8"))
+                self.replay_device_meta = dict(dev_data.get("initial") or {})
+            except Exception:
+                pass
+        seen: set[Path] = set()
+        for seg in segs:
+            if not isinstance(seg, dict):
+                continue
+            rel = seg.get("iq_meta_file") or seg.get("iq_file")
+            if not rel:
+                continue
+            cand_p = (base / str(rel)).resolve()
+            if cand_p.is_file() and cand_p not in seen:
+                seen.add(cand_p)
+                self._load_one_file(cand_p, self.capture_by_freq)
+        sweep_dir = base / "sweep"
+        if sweep_dir.is_dir() and not self.sweep_by_freq:
+            for jf in sorted(sweep_dir.glob("*.json")):
+                if self._is_iq_sidecar(jf):
+                    self._load_one_file(jf, self.sweep_by_freq)
+        return True
+
     def _load_sources(self) -> None:
         p = self.replay_path
         if p.is_file():
@@ -1752,15 +2005,21 @@ class ReplayObservatoryBackend(ObservatorySource):
             self._finalize_loaded_buckets()
             return
 
-        # Directory input: check for observatory bundle layout first.
+        # Directory input: check for observatory bundle layout first (summary or crash-safe segments_index).
         summary_file = p / "observatory_summary.json"
+        seg_index_file = p / "segments_index.json"
         if summary_file.is_file() and self._load_manifest_json(summary_file):
+            self._finalize_loaded_buckets()
+            return
+        if seg_index_file.is_file() and self._load_segments_index_file(seg_index_file):
+            self.is_observatory_bundle = True
             self._finalize_loaded_buckets()
             return
 
         sweep_dir = p / "sweep"
         cap_dir = p / "captures"
-        if sweep_dir.is_dir() or cap_dir.is_dir():
+        seg_dir = p / "segments"
+        if sweep_dir.is_dir() or cap_dir.is_dir() or seg_dir.is_dir():
             self.is_observatory_bundle = True
             dev_file = p / "device_state.json"
             if dev_file.is_file():
@@ -1773,7 +2032,11 @@ class ReplayObservatoryBackend(ObservatorySource):
                 for jf in sorted(sweep_dir.glob("*.json")):
                     if self._is_iq_sidecar(jf):
                         self._load_one_file(jf, self.sweep_by_freq)
-            if cap_dir.is_dir():
+            if seg_dir.is_dir():
+                for jf in sorted(seg_dir.glob("seg_*/segment_iq.json")):
+                    if self._is_iq_sidecar(jf):
+                        self._load_one_file(jf, self.capture_by_freq)
+            if cap_dir.is_dir() and not self.capture_by_freq:
                 for jf in sorted(cap_dir.glob("*.json")):
                     if self._is_iq_sidecar(jf):
                         self._load_one_file(jf, self.capture_by_freq)
@@ -1867,8 +2130,9 @@ class ReplayObservatoryBackend(ObservatorySource):
         bursts: int,
         stage: str,
         burst_index_offset: int = 0,
+        unpack_complex: bool = True,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        del samples, rate_msps, gain, burst_index_offset
+        del samples, rate_msps, gain, burst_index_offset, unpack_complex
         bucket = self.sweep_by_freq if stage == "sweep" else self.capture_by_freq
         items = bucket.get(int(freq_mhz), [])
         if not items:
@@ -2024,6 +2288,7 @@ class LiveObservatoryBackend(ObservatorySource):
         bursts: int,
         stage: str,
         burst_index_offset: int = 0,
+        unpack_complex: bool = True,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         ok_bursts: list[dict[str, Any]] = []
         failures: list[dict[str, Any]] = []
@@ -2037,11 +2302,17 @@ class LiveObservatoryBackend(ObservatorySource):
             else s3cap.DEFAULT_INIT_BAUD
         )
         eff_transport = s3cap.TRANSPORT_USB_JTAG if is_usb_jtag else s3cap.TRANSPORT_UART0
+        eff_phase_mode = self.cfg.phase_mode if stage == "capture" else s3cap.PHASE_MODE_FIXED
         eff_deadline = (
             float(self.cfg.deadline_s)
             if self.cfg.deadline_s is not None
             else s3cap.estimate_capture_timeout_s(
-                bursts, samples, eff_baud, transport=eff_transport
+                bursts,
+                samples,
+                eff_baud,
+                transport=eff_transport,
+                phase_mode=eff_phase_mode,
+                jitter_max_ms=self.cfg.jitter_max_ms if eff_phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
             )
         )
         self.last_deadline_s = eff_deadline
@@ -2053,14 +2324,20 @@ class LiveObservatoryBackend(ObservatorySource):
                 and self.client.current_baud != self.cfg.capture_baud
             ):
                 self.client.switch_to_capture_baud()
-            res = self.client.capture(
-                freq_mhz=freq_mhz,
-                samples=samples,
-                rate_msps=rate_msps,
-                gain=gain,
-                bursts=bursts,
-                deadline_s=eff_deadline,
-            )
+            capture_kwargs: dict[str, Any] = {
+                "freq_mhz": freq_mhz,
+                "samples": samples,
+                "rate_msps": rate_msps,
+                "gain": gain,
+                "bursts": bursts,
+                "deadline_s": eff_deadline,
+                "compute_stats": unpack_complex,
+                "phase_mode": eff_phase_mode,
+                "jitter_min_ms": self.cfg.jitter_min_ms,
+                "jitter_max_ms": self.cfg.jitter_max_ms,
+                "jitter_seed": self.cfg.jitter_seed,
+            }
+            res = self.client.capture(**capture_kwargs)
             raw = bytes(res["payload"])
             for b_idx, b in enumerate(res["bursts"]):
                 off = int(b["byte_offset"])
@@ -2069,7 +2346,8 @@ class LiveObservatoryBackend(ObservatorySource):
                 rec = dict(b)
                 rec["eta_capture"] = compute_eta_capture(int(b["capture_us"]), int(b["gap_us"]))
                 rec["iq8_bytes"] = chunk
-                rec["complex_samples"] = sdr.iq8_unpack(chunk, negate_q=True)
+                if unpack_complex:
+                    rec["complex_samples"] = sdr.iq8_unpack(chunk, negate_q=True)
                 rec["burst_index"] = burst_index_offset + b_idx
                 ok_bursts.append(rec)
         except (s3cap.IqCaptureError, TimeoutError, OSError, ValueError) as exc:
@@ -3521,6 +3799,79 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             )
         lines.append("")
 
+    # Section 4b: Sampling Phase-Coverage & Aliasing Diagnostics
+    phase_diag = summary.get("phase_diagnostics")
+    if isinstance(phase_diag, dict):
+        gdist = phase_diag.get("gap_us_distribution") or {}
+        gmod = phase_diag.get("gap_mod_us") or {}
+        lines.append("### Sampling Phase-Coverage & Aliasing Diagnostics")
+        lines.append("")
+        lines.append(
+            f"- Phase mode: `{phase_diag.get('phase_mode', 'fixed')}` "
+            f"(jitter `[{phase_diag.get('jitter_min_ms', 0.0):.2f}, {phase_diag.get('jitter_max_ms', 0.0):.2f}] ms`), "
+            f"overall aliasing risk: `{phase_diag.get('overall_aliasing_risk', 'insufficient_samples')}`."
+        )
+        lines.append(
+            f"- Empirical `gap_us` (`n={gdist.get('sample_count', 0)}`): "
+            f"min `{gdist.get('min_us', 0.0):.1f}`, median `{gdist.get('median_us', 0.0):.1f}`, "
+            f"p95 `{gdist.get('p95_us', 0.0):.1f}`, max `{gdist.get('max_us', 0.0):.1f}`, "
+            f"std `{gdist.get('std_us', 0.0):.1f}` us."
+        )
+        lines.append("")
+        if gmod:
+            lines.append("| Modulo Period | Samples | Occupied Bins | Bin Occupancy | $\\chi^2$ | p-value | Uniformity Score | Aliasing Risk |")
+            lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+            for p_key in sorted(gmod.keys(), key=lambda x: int(x)):
+                h = gmod[p_key]
+                lines.append(
+                    f"| `{int(h['period_us']):,} us` (`{h['period_ms']:.0f} ms`) | "
+                    f"`{h['sample_count']}` | `{h['occupied_bins']}/{h['num_bins']}` | "
+                    f"`{h['bin_occupancy']:.3f}` | `{h['chi2_stat']:.2f}` | "
+                    f"`{h['chi2_p_value']:.4f}` | `{h['uniformity_score']:.4f}` | `{h['aliasing_risk']}` |"
+                )
+            lines.append("")
+
+    # Section 4c: Decoupled Decode Queue, Segments & Long-Run Budgets
+    dp = summary.get("decode_pipeline")
+    seg_meta = summary.get("segmentation")
+    if isinstance(dp, dict) or isinstance(seg_meta, dict):
+        lines.append("### Decoupled Decode Queue, Segments & Long-Run Budgets")
+        lines.append("")
+        dp = dp or {}
+        seg_meta = seg_meta or {}
+        lines.append("| Metric | Value |")
+        lines.append("| --- | --- |")
+        lines.append(f"| Decode mode | `{dp.get('decode_mode', 'inline')}` (requested `{dp.get('decode_mode_requested', dp.get('decode_mode', 'inline'))}`) |")
+        lines.append(
+            f"| Bounded queue (`depth / high_water / max`) | "
+            f"`{dp.get('decode_queue_depth', 0)}` / `{dp.get('decode_queue_high_water', 0)}` / `{dp.get('decode_queue_max', 0)}` |"
+        )
+        lines.append(
+            f"| Segments (`queued / completed / deferred / waits`) | "
+            f"`{dp.get('decode_segments_queued', 0)}` / `{dp.get('decode_segments_completed', 0)}` / "
+            f"`{dp.get('decode_backpressure_deferred', 0)}` / `{dp.get('decode_backpressure_waits', 0)}` |"
+        )
+        lines.append(
+            f"| Indexed segments & disk | `{seg_meta.get('segments_count', 0)}` segment(s), "
+            f"`{seg_meta.get('disk_used_mb', 0.0):.3f} MB` "
+            f"(budget `{seg_meta.get('max_disk_mb')}` MB), elapsed `{seg_meta.get('elapsed_s', 0.0):.2f} s` "
+            f"(budget `{seg_meta.get('duration_s')}` s), stop reason `{seg_meta.get('budget_stop_reason') or 'none'}` |"
+        )
+        lines.append("")
+
+    exp_meta = summary.get("experiment_metadata")
+    if isinstance(exp_meta, dict) and any(
+        exp_meta.get(k) not in (None, "", [], 0.0)
+        for k in ("experiment_id", "env_label", "antenna_orientation", "gain_list", "center_shift_mhz", "enclosure_state")
+    ):
+        lines.append("### Controlled RF Experiment Metadata (A1-A5)")
+        lines.append("")
+        lines.append("| Field | Value |")
+        lines.append("| --- | --- |")
+        for k in ("experiment_id", "env_label", "antenna_orientation", "gain", "gain_list", "center_shift_mhz", "enclosure_state"):
+            lines.append(f"| `{k}` | `{exp_meta.get(k)}` |")
+        lines.append("")
+
     # Section 5: Per-Burst Signal Quality & WP3 Hardened LTE/NR Broadcast Decoding
     lines.append("## 5. Per-Burst Signal Quality & WP3 Hardened LTE/NR Broadcast Decoding")
     lines.append("")
@@ -3633,7 +3984,712 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
 
 
 # =====================================================================
-# End-to-end 7-step orchestrator (with adaptive escalation & live checkpoints)
+# Sprint 4: Crash-safe segmented storage & decoupled decode workers
+# =====================================================================
+
+
+def _worker_ignore_sigint() -> None:
+    """Ignore SIGINT inside decode worker subprocess so parent handles teardown cleanly."""
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except Exception:
+        pass
+
+
+def _worker_ping() -> int:
+    """Lightweight subprocess health check returning worker PID."""
+    return os.getpid()
+
+
+def _cpu_burn_ms(duration_ms: float) -> float:
+    """Deterministic CPU-bound loop for testing GIL/process isolation under load."""
+    ms = float(duration_ms)
+    if ms <= 0.0:
+        return 0.0
+    end = time.perf_counter() + (ms / 1000.0)
+    acc = 0.0
+    x = 1.0001
+    while time.perf_counter() < end:
+        for _ in range(512):
+            acc += math.sin(x) * math.cos(x)
+            x += 0.0003
+    return acc
+
+
+def _build_lightweight_burst_record(
+    burst: dict[str, Any],
+    *,
+    candidate_rank: int,
+    cycle_index: int,
+    status_tag: str,
+    segment_id: str,
+    segment_index: int,
+) -> dict[str, Any]:
+    """Build a schema-compatible burst analysis record without running cellular/DSP decode."""
+    disabled_rat = {
+        "status": status_tag,
+        "detected": False,
+        "pss_detected": False,
+        "sss_detected": False,
+        "mib_decoded": False,
+        "pci": None,
+        "tx_ports": None,
+        "num_tx_ports": None,
+        "pbch_equalizer": None,
+        "cfo_hz": None,
+        "cfo_ppm": None,
+        "apparent_cfo_hz": None,
+        "apparent_ppm": None,
+        "cfo_attribution": None,
+        "notches_applied": 0,
+        "spur_suppression_db": 0.0,
+        "pss_papr_db": 0.0,
+        "sss_score": 0.0,
+        "mib": None,
+    }
+    return {
+        "cycle_index": int(cycle_index),
+        "candidate_rank": int(candidate_rank),
+        "segment_id": segment_id,
+        "segment_index": int(segment_index),
+        "burst_index": int(burst.get("burst_index", 0)),
+        "seq": int(burst["seq"]),
+        "ts_us": int(burst["ts_us"]),
+        "burst_start_us": max(0, int(burst["ts_us"]) - int(burst["capture_us"])),
+        "freq_mhz": int(burst["freq_mhz"]),
+        "rate_msps": int(burst["rate_msps"]),
+        "samples": int(burst["samples"]),
+        "bytes": int(burst["bytes"]),
+        "gain_mode": str(burst["gain_mode"]),
+        "gain_code": int(burst["gain_code"]),
+        "capture_us": int(burst["capture_us"]),
+        "gap_us": int(burst["gap_us"]),
+        "eta_capture": float(burst.get("eta_capture", compute_eta_capture(int(burst["capture_us"]), int(burst["gap_us"])))),
+        "crc32": str(burst["crc32"]),
+        "crc_ok": bool(burst.get("crc_ok", True)),
+        "pll_in_window": bool(burst.get("pll_in_window", True)),
+        "clipped": int(burst.get("clipped", 0)),
+        "guard_ok": bool(burst.get("guard_ok", True)),
+        "transport": str(burst.get("transport", "")),
+        "iq_file": str(burst.get("iq_file", "")),
+        "meta_file": str(burst.get("meta_file", "")),
+        "notches_applied": 0,
+        "spur_suppression_db": 0.0,
+        "tx_ports": None,
+        "spur_mitigation": {
+            "dc_removed_mag": 0.0,
+            "notches_applied": 0,
+            "spurs_detected_count": 0,
+            "spur_suppression_db": 0.0,
+            "notched_spurs": [],
+        },
+        "spectrum": {
+            "peak_freq_hz": float(burst["freq_mhz"]) * 1e6,
+            "peak_db": 0.0,
+            "noise_floor_db": 0.0,
+            "snr_db": 0.0,
+            "segments": 0,
+        },
+        "iq_explorer": {
+            "dc_offset_mag": 0.0,
+            "rms_mag": 0.0,
+            "mean_power": 0.0,
+            "papr_db": 0.0,
+            "iq_gain_imbalance_db": 0.0,
+            "iq_quadrature_error_deg": 0.0,
+            "image_rejection_est_db": 0.0,
+        },
+        "noise_spur_clipping": {
+            "clipping_pct": 0.0,
+            "clipped_samples": int(burst.get("clipped", 0)),
+            "headroom_db": 0.0,
+            "dc_spur_prominence_db": 0.0,
+            "noise_floor_median_db": 0.0,
+            "spectral_flatness": 0.0,
+            "spur_count": 0,
+        },
+        "lte": dict(disabled_rat),
+        "nr": dict(disabled_rat),
+        "verdict": status_tag,
+    }
+
+
+def _persist_segment_raw(
+    bursts: Sequence[dict[str, Any]],
+    *,
+    bundle_dir: Path,
+    segment_index: int,
+    cycle_index: int,
+    candidate_rank: int,
+    freq_mhz: int,
+    nominal_freq_mhz: int,
+    burst_index_start: int,
+    source: str,
+    gain: str | int,
+    phase_mode: str,
+    decode_status: str,
+    experiment_metadata: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Atomically write one crash-safe raw IQ segment under ``segments/seg_NNNN/``.
+
+    Performs ONLY C-speed CRC32 concatenation and atomic file replacement so the
+    acquisition producer never blocks serial RX on Python DSP or unpacking.
+    """
+    seg_id = f"seg_{int(segment_index):04d}"
+    seg_rel_dir = f"segments/{seg_id}"
+    seg_dir = bundle_dir / "segments" / seg_id
+    seg_dir.mkdir(parents=True, exist_ok=True)
+
+    iq_path = seg_dir / "segment_iq.iq8"
+    iq_meta_path = seg_dir / "segment_iq.json"
+    seg_meta_path = seg_dir / "segment_meta.json"
+
+    raw_chunks: list[bytes] = []
+    sidecar_bursts: list[dict[str, Any]] = []
+    lightweight_refs: list[dict[str, Any]] = []
+    byte_offset = 0
+    cap_us_total = 0
+    gap_us_total = 0
+
+    for rel_idx, b in enumerate(bursts):
+        chunk = bytes(b["iq8_bytes"])
+        b_crc = str(b.get("crc32") or s3cap.crc32_hex(chunk)).lower()
+        cap_us = int(b["capture_us"])
+        gap_us = int(b["gap_us"])
+        cap_us_total += cap_us
+        gap_us_total += gap_us
+        b_idx = burst_index_start + rel_idx
+        rec_meta = {
+            "seq": int(b["seq"]),
+            "ts_us": int(b["ts_us"]),
+            "freq_mhz": int(b["freq_mhz"]),
+            "rate_msps": int(b["rate_msps"]),
+            "samples": int(b["samples"]),
+            "bytes": len(chunk),
+            "byte_offset": byte_offset,
+            "burst_idx": rel_idx,
+            "burst_index": b_idx,
+            "burst_total": len(bursts),
+            "gain_mode": str(b["gain_mode"]),
+            "gain_code": int(b["gain_code"]),
+            "iq_fmt": str(b.get("iq_fmt", "iq8_qneg")),
+            "clipped": int(b["clipped"]),
+            "pll_in_window": bool(b["pll_in_window"]),
+            "crc32": b_crc,
+            "crc_ok": bool(b.get("crc_ok", True)),
+            "capture_us": cap_us,
+            "gap_us": gap_us,
+            "eta_capture": compute_eta_capture(cap_us, gap_us),
+            "applied_jitter_ms": float(b.get("applied_jitter_ms", 0.0)),
+            "guard_ok": bool(b.get("guard_ok", True)),
+            "transport": str(b.get("transport", source)),
+        }
+        sidecar_bursts.append(rec_meta)
+        ref = dict(rec_meta)
+        ref["iq_file"] = f"{seg_rel_dir}/segment_iq.iq8"
+        ref["meta_file"] = f"{seg_rel_dir}/segment_iq.json"
+        lightweight_refs.append(ref)
+        raw_chunks.append(chunk)
+        byte_offset += len(chunk)
+
+    combined = b"".join(raw_chunks)
+    overall_crc = s3cap.crc32_hex(combined)
+    rate_msps = int(bursts[0]["rate_msps"]) if bursts else 16
+    samples_per_burst = int(bursts[0]["samples"]) if bursts else 0
+    timing = s3cap.compute_capture_timing(sidecar_bursts, rate_msps=rate_msps)
+    created_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    _atomic_write_bytes(iq_path, combined)
+
+    sidecar_doc = {
+        "schema_version": s3cap.SCHEMA_VERSION,
+        "observatory_schema": SCHEMA_VERSION,
+        "segment_id": seg_id,
+        "segment_index": int(segment_index),
+        "cycle_index": int(cycle_index),
+        "candidate_rank": int(candidate_rank),
+        "source": source,
+        "captured_at_utc": created_utc,
+        "iq_file": iq_path.name,
+        "iq_fmt": str(bursts[0].get("iq_fmt", "iq8_qneg")) if bursts else "iq8_qneg",
+        "freq_mhz": int(freq_mhz),
+        "nominal_freq_mhz": int(nominal_freq_mhz),
+        "rate_msps": rate_msps,
+        "samples_per_burst": samples_per_burst,
+        "bursts_requested": len(bursts),
+        "bursts_captured": len(bursts),
+        "total_samples": sum(int(x["samples"]) for x in sidecar_bursts),
+        "total_bytes": len(combined),
+        "payload_bytes": len(combined),
+        "overall_crc32": overall_crc,
+        "all_crc_ok": True,
+        "all_guard_ok": all(bool(x["guard_ok"]) for x in sidecar_bursts),
+        "eta_capture": timing["eta_capture"],
+        "timing": timing,
+        "phase_mode": phase_mode,
+        "gain": gain,
+        "experiment_metadata": experiment_metadata,
+        "bursts": sidecar_bursts,
+    }
+    _atomic_write_json(iq_meta_path, sidecar_doc)
+
+    seq_start = int(sidecar_bursts[0]["seq"]) if sidecar_bursts else 0
+    seq_end = int(sidecar_bursts[-1]["seq"]) if sidecar_bursts else 0
+    bytes_on_disk = _compute_dir_bytes(seg_dir)
+
+    seg_entry = {
+        "schema_version": SEGMENT_META_SCHEMA,
+        "segment_id": seg_id,
+        "segment_index": int(segment_index),
+        "segment_dir": seg_rel_dir,
+        "cycle_index": int(cycle_index),
+        "candidate_rank": int(candidate_rank),
+        "freq_mhz": int(freq_mhz),
+        "nominal_freq_mhz": int(nominal_freq_mhz),
+        "rate_msps": rate_msps,
+        "samples_per_burst": samples_per_burst,
+        "bursts_count": len(sidecar_bursts),
+        "burst_index_start": int(burst_index_start),
+        "seq_start": seq_start,
+        "seq_end": seq_end,
+        "capture_us_total": cap_us_total,
+        "gap_us_total": gap_us_total,
+        "eta_capture": timing["eta_capture"],
+        "gain": gain,
+        "phase_mode": phase_mode,
+        "iq_file": f"{seg_rel_dir}/segment_iq.iq8",
+        "iq_meta_file": f"{seg_rel_dir}/segment_iq.json",
+        "meta_file": f"{seg_rel_dir}/segment_meta.json",
+        "decode_file": f"{seg_rel_dir}/decode_result.json",
+        "decode_status": decode_status,
+        "overall_crc32": overall_crc,
+        "bytes_on_disk": bytes_on_disk,
+        "created_at_utc": created_utc,
+        "decoded_at_utc": None,
+        "lte_pci_detected": 0,
+        "lte_mib_decoded": 0,
+        "nr_pci_detected": 0,
+        "nr_mib_decoded": 0,
+        "experiment_metadata": experiment_metadata,
+    }
+    _atomic_write_json(seg_meta_path, seg_entry)
+    seg_entry["bytes_on_disk"] = _compute_dir_bytes(seg_dir)
+    return seg_entry, lightweight_refs
+
+
+def load_segments_index(bundle_dir: str | Path) -> dict[str, Any]:
+    """Load and return ``segments_index.json`` from a segmented observatory bundle."""
+    bdir = Path(bundle_dir)
+    idx_path = bdir if bdir.is_file() else (bdir / "segments_index.json")
+    if not idx_path.is_file():
+        raise FileNotFoundError(f"segments_index.json not found at {idx_path}")
+    return json.loads(idx_path.read_text(encoding="utf-8"))
+
+
+def _decode_segment_worker(task: dict[str, Any]) -> dict[str, Any]:
+    """Picklable top-level worker decoding one persisted IQ segment off the serial RX thread."""
+    t0 = time.monotonic()
+    seg_id = str(task["segment_id"])
+    seg_idx = int(task["segment_index"])
+    bundle_dir = Path(task["bundle_dir"])
+    iq_meta_path = Path(task["iq_meta_path"])
+    decode_result_path = Path(task["decode_result_path"])
+    dcfg = dict(task["decode_cfg"])
+
+    burn_ms = float(dcfg.get("decode_burn_ms", 0.0))
+    if burn_ms > 0.0:
+        _cpu_burn_ms(burn_ms)
+
+    isolated = load_iq8_bursts_isolated(iq_meta_path)
+    worker_cfg = ObservatoryConfig(
+        source=str(task["source"]),
+        fft_size=int(dcfg["fft_size"]),
+        max_cfo_hz=float(dcfg["max_cfo_hz"]),
+        decode_lte=bool(dcfg["decode_lte"]),
+        decode_nr=bool(dcfg["decode_nr"]),
+        decode_mib=bool(dcfg["decode_mib"]),
+        target_motion=str(dcfg["target_motion"]),
+        known_doppler_hz=dcfg.get("known_doppler_hz"),
+        carrier_center_offset_hz=float(dcfg.get("carrier_center_offset_hz", 0.0)),
+        carrier_center_uncertainty_hz=float(dcfg.get("carrier_center_uncertainty_hz", 0.0)),
+        doppler_uncertainty_hz=dcfg.get("doppler_uncertainty_hz"),
+        mock_use_numpy=dcfg.get("mock_use_numpy"),
+    )
+
+    candidate_rank = int(task["candidate_rank"])
+    cycle_index = int(task["cycle_index"])
+    burst_index_start = int(task["burst_index_start"])
+    write_legacy = bool(dcfg.get("write_legacy_captures", False))
+    write_npz = bool(dcfg.get("write_npz", False))
+    cycle_prefix = str(dcfg.get("cycle_prefix", ""))
+
+    analyses: list[dict[str, Any]] = []
+    for rel_idx, burst in enumerate(isolated):
+        b_idx = burst_index_start + rel_idx
+        burst["burst_index"] = b_idx
+        if write_legacy:
+            iq_rel, meta_rel = _persist_single_burst(
+                burst,
+                bundle_dir=bundle_dir,
+                subdir="captures",
+                stem=f"{cycle_prefix}cand_{candidate_rank:02d}_{int(burst['freq_mhz'])}mhz_b{b_idx:02d}_seq{int(burst['seq']):04d}",
+                source=str(task["source"]),
+                write_npz=write_npz,
+            )
+            burst["iq_file"] = iq_rel
+            burst["meta_file"] = meta_rel
+        else:
+            burst["iq_file"] = str(task["iq_file_rel"])
+            burst["meta_file"] = str(task["iq_meta_rel"])
+
+        analysis = analyze_single_burst(
+            burst,
+            worker_cfg,
+            candidate_rank=candidate_rank,
+            cycle_index=cycle_index,
+        )
+        analysis["segment_id"] = seg_id
+        analysis["segment_index"] = seg_idx
+        analyses.append(analysis)
+
+    elapsed_s = round(max(0.0, time.monotonic() - t0), 4)
+    decoded_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    decode_doc = {
+        "schema_version": SEGMENT_DECODE_SCHEMA,
+        "segment_id": seg_id,
+        "segment_index": seg_idx,
+        "cycle_index": cycle_index,
+        "candidate_rank": candidate_rank,
+        "freq_mhz": int(task["freq_mhz"]),
+        "decode_mode": str(task["decode_mode"]),
+        "worker_pid": os.getpid(),
+        "decoded_at_utc": decoded_utc,
+        "decode_elapsed_s": elapsed_s,
+        "bursts_decoded": len(analyses),
+        "lte_pci_detected": sum(1 for a in analyses if a["lte"]["detected"]),
+        "lte_mib_decoded": sum(1 for a in analyses if a["lte"]["mib_decoded"]),
+        "nr_pci_detected": sum(1 for a in analyses if a["nr"]["detected"]),
+        "nr_mib_decoded": sum(1 for a in analyses if a["nr"]["mib_decoded"]),
+        "bursts": analyses,
+    }
+    _atomic_write_json(decode_result_path, decode_doc)
+    return decode_doc
+
+
+class DecoupledSegmentDecoder:
+    """Bounded-queue, GIL-isolated decode consumer decoupling CPU DSP from serial RX.
+
+    Supports four explicit modes:
+    - ``async_process``: Dedicated ``ProcessPoolExecutor(max_workers=1)`` child
+      process fed from a bounded ``queue.Queue(maxsize=N)`` via one coordinator
+      thread (zero Python GIL contention with serial RX; clean fallback to
+      ``async_thread`` if subprocess spawning is unavailable).
+    - ``async_thread``: Dedicated single consumer thread draining bounded
+      ``queue.Queue(maxsize=N)``.
+    - ``inline``: Synchronous decode on the calling thread while still emitting
+      identical segment artifacts and queue metrics.
+    - ``capture_only``: Zero decode work; marks all segments ``capture_only``.
+    """
+
+    def __init__(
+        self,
+        *,
+        decode_mode: str = DEFAULT_DECODE_MODE,
+        queue_max: int = DEFAULT_DECODE_QUEUE_MAX,
+        backpressure_wait_s: float = DEFAULT_DECODE_BACKPRESSURE_WAIT_S,
+        on_segment_decoded: Callable[[str, dict[str, Any] | None, str | None], None] | None = None,
+        worker_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> None:
+        if decode_mode not in ALLOWED_DECODE_MODES:
+            raise ValueError(f"unsupported decode_mode: {decode_mode!r}")
+        if int(queue_max) < 1:
+            raise ValueError(f"queue_max must be >= 1, got {queue_max}")
+
+        self.decode_mode_requested = decode_mode
+        self.decode_mode = decode_mode
+        self.fallback_reason: str | None = None
+        self.queue_max = int(queue_max)
+        self.backpressure_wait_s = max(0.0, float(backpressure_wait_s))
+        self._on_segment_decoded = on_segment_decoded
+        self._worker_fn = worker_fn or _decode_segment_worker
+
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=self.queue_max)
+        self._queued_unpopped = 0
+        self._in_flight = False
+        self.queue_high_water = 0
+        self.segments_queued = 0
+        self.segments_completed = 0
+        self.segments_failed = 0
+        self.backpressure_waits = 0
+        self.backpressure_deferred = 0
+        self.worker_pids: set[int] = set()
+        self.results_by_segment: dict[str, dict[str, Any]] = {}
+        self.errors_by_segment: dict[str, str] = {}
+        self.deferred_segment_ids: list[str] = []
+        self._events: dict[str, threading.Event] = {}
+
+        self._pool: concurrent.futures.ProcessPoolExecutor | None = None
+        self._consumer_thread: threading.Thread | None = None
+        self._started = False
+        self._closed = False
+
+    def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        if self.decode_mode in ("inline", "capture_only"):
+            return
+
+        if self.decode_mode == "async_process":
+            if self._worker_fn is not _decode_segment_worker:
+                # Non-default test hook may be a local closure (unpicklable on Windows spawn).
+                try:
+                    import pickle
+
+                    pickle.dumps(self._worker_fn)
+                except Exception as exc:
+                    self.decode_mode = "async_thread"
+                    self.fallback_reason = f"custom_worker_unpicklable:{type(exc).__name__}"
+
+        if self.decode_mode == "async_process":
+            prev_pypath = os.environ.get("PYTHONPATH")
+            add_paths = [str(ANALYSIS_DIR), str(TOOLS_DIR)]
+            merged_parts = list(add_paths)
+            if prev_pypath:
+                for p in prev_pypath.split(os.pathsep):
+                    if p and p not in merged_parts:
+                        merged_parts.append(p)
+            os.environ["PYTHONPATH"] = os.pathsep.join(merged_parts)
+            try:
+                pool = concurrent.futures.ProcessPoolExecutor(
+                    max_workers=1,
+                    initializer=_worker_ignore_sigint,
+                )
+                warmup_pid = pool.submit(_worker_ping).result(timeout=20.0)
+                self._pool = pool
+                with self._lock:
+                    self.worker_pids.add(int(warmup_pid))
+            except Exception as exc:
+                try:
+                    if self._pool is not None:
+                        self._pool.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
+                self._pool = None
+                self.decode_mode = "async_thread"
+                self.fallback_reason = f"process_pool_unavailable:{type(exc).__name__}:{exc}"
+            finally:
+                if prev_pypath is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = prev_pypath
+
+        self._consumer_thread = threading.Thread(
+            target=self._consumer_loop,
+            name=f"fg-obs-decode-{self.decode_mode}",
+            daemon=True,
+        )
+        self._consumer_thread.start()
+
+    def _consumer_loop(self) -> None:
+        while True:
+            try:
+                item = self._queue.get(timeout=0.05)
+            except queue.Empty:
+                if self._stop_event.is_set():
+                    break
+                continue
+
+            if item is None:
+                self._queue.task_done()
+                break
+
+            seg_id = str(item["segment_id"])
+            with self._lock:
+                self._queued_unpopped = max(0, self._queued_unpopped - 1)
+                self._in_flight = True
+
+            res: dict[str, Any] | None = None
+            err_msg: str | None = None
+            try:
+                if self._pool is not None and self.decode_mode == "async_process":
+                    fut = self._pool.submit(self._worker_fn, item)
+                    res = fut.result()
+                else:
+                    res = self._worker_fn(item)
+            except Exception as exc:
+                err_msg = f"{type(exc).__name__}: {exc}"
+            finally:
+                with self._lock:
+                    self._in_flight = False
+                    if err_msg is None and res is not None:
+                        self.results_by_segment[seg_id] = res
+                        self.segments_completed += 1
+                        if "worker_pid" in res:
+                            self.worker_pids.add(int(res["worker_pid"]))
+                    else:
+                        self.errors_by_segment[seg_id] = err_msg or "unknown_decode_error"
+                        self.segments_failed += 1
+                    ev = self._events.get(seg_id)
+                if self._on_segment_decoded is not None:
+                    try:
+                        self._on_segment_decoded(seg_id, res, err_msg)
+                    except Exception:
+                        pass
+                if ev is not None:
+                    ev.set()
+                self._queue.task_done()
+
+    def submit(self, task: dict[str, Any]) -> str:
+        """Submit a compact segment decode task; returns ``queued``, ``completed``, ``deferred``, or ``capture_only``."""
+        if not self._started:
+            self.start()
+
+        seg_id = str(task["segment_id"])
+        task = dict(task)
+        task["decode_mode"] = self.decode_mode
+
+        if self.decode_mode == "capture_only":
+            return "capture_only"
+
+        ev = threading.Event()
+        with self._lock:
+            self._events[seg_id] = ev
+
+        if self.decode_mode == "inline":
+            with self._lock:
+                self.segments_queued += 1
+                self.queue_high_water = max(self.queue_high_water, 1)
+                self._in_flight = True
+            res: dict[str, Any] | None = None
+            err_msg: str | None = None
+            try:
+                res = self._worker_fn(task)
+            except Exception as exc:
+                err_msg = f"{type(exc).__name__}: {exc}"
+            finally:
+                with self._lock:
+                    self._in_flight = False
+                    if err_msg is None and res is not None:
+                        self.results_by_segment[seg_id] = res
+                        self.segments_completed += 1
+                        if "worker_pid" in res:
+                            self.worker_pids.add(int(res["worker_pid"]))
+                    else:
+                        self.errors_by_segment[seg_id] = err_msg or "unknown_decode_error"
+                        self.segments_failed += 1
+            if self._on_segment_decoded is not None:
+                self._on_segment_decoded(seg_id, res, err_msg)
+            ev.set()
+            return "completed" if err_msg is None else "failed"
+
+        # Asynchronous bounded queue (`async_process` or `async_thread`).
+        try:
+            self._queue.put_nowait(task)
+        except queue.Full:
+            with self._lock:
+                self.backpressure_waits += 1
+            try:
+                if self.backpressure_wait_s > 0.0:
+                    self._queue.put(task, timeout=self.backpressure_wait_s)
+                else:
+                    raise queue.Full
+            except queue.Full:
+                with self._lock:
+                    self.backpressure_deferred += 1
+                    self.deferred_segment_ids.append(seg_id)
+                ev.set()
+                return "deferred"
+
+        with self._lock:
+            self.segments_queued += 1
+            self._queued_unpopped += 1
+            depth = min(self.queue_max, max(self._queue.qsize(), self._queued_unpopped))
+            if depth > self.queue_high_water:
+                self.queue_high_water = depth
+        return "queued"
+
+    def wait_for_segments(self, segment_ids: Sequence[str], timeout_s: float | None = None) -> bool:
+        """Wait until all specified segment IDs complete decoding (used for adaptive escalation)."""
+        deadline = None if timeout_s is None else (time.monotonic() + float(timeout_s))
+        for seg_id in segment_ids:
+            with self._lock:
+                ev = self._events.get(seg_id)
+            if ev is None:
+                continue
+            rem = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if not ev.wait(timeout=rem):
+                return False
+        return True
+
+    def metrics_snapshot(self) -> dict[str, Any]:
+        """Return thread-safe observable queue & backpressure metrics."""
+        with self._lock:
+            depth = min(self.queue_max, max(self._queue.qsize(), self._queued_unpopped))
+            return {
+                "decode_mode": self.decode_mode,
+                "decode_mode_requested": self.decode_mode_requested,
+                "decode_fallback_reason": self.fallback_reason,
+                "decode_queue_max": self.queue_max,
+                "decode_queue_depth": depth,
+                "decode_queue_high_water": self.queue_high_water,
+                "decode_segments_queued": self.segments_queued,
+                "decode_segments_completed": self.segments_completed,
+                "decode_segments_failed": self.segments_failed,
+                "decode_backpressure_waits": self.backpressure_waits,
+                "decode_backpressure_deferred": self.backpressure_deferred,
+                "decode_in_flight": 1 if self._in_flight else 0,
+                "decode_worker_pids": sorted(self.worker_pids),
+            }
+
+    def drain_and_close(self, *, interrupted: bool = False) -> list[str]:
+        """Drain queued tasks cleanly (or cancel unstarted tasks on SIGINT) and shut down workers."""
+        if self._closed:
+            return []
+        self._closed = True
+        cancelled_ids: list[str] = []
+
+        if self._consumer_thread is not None:
+            if interrupted:
+                self._stop_event.set()
+                while True:
+                    try:
+                        pending = self._queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if pending is not None:
+                        sid = str(pending["segment_id"])
+                        cancelled_ids.append(sid)
+                        with self._lock:
+                            self._queued_unpopped = max(0, self._queued_unpopped - 1)
+                            ev = self._events.get(sid)
+                        if ev is not None:
+                            ev.set()
+                    self._queue.task_done()
+                self._consumer_thread.join(timeout=10.0)
+            else:
+                while True:
+                    try:
+                        self._queue.put(None, timeout=0.1)
+                        break
+                    except queue.Full:
+                        if not self._consumer_thread.is_alive():
+                            break
+                self._consumer_thread.join()
+
+        if self._pool is not None:
+            try:
+                self._pool.shutdown(wait=not interrupted, cancel_futures=interrupted)
+            except TypeError:
+                self._pool.shutdown(wait=not interrupted)
+            self._pool = None
+        return cancelled_ids
+
+
+# =====================================================================
+# End-to-end 7-step orchestrator (decoupled, segmented, budget-bounded)
 # =====================================================================
 
 
@@ -3667,13 +4723,29 @@ def run_observatory_pipeline(
     *,
     live_ser: Any = None,
     checkpoint_callback: Callable[[dict[str, Any]], None] | None = None,
+    decode_worker_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Execute the Automated Radio Observatory acquisition pipeline (single or multi-cycle)."""
+    """Execute the Automated Radio Observatory pipeline with decoupled decode & crash-safe segments."""
     band_plan = validate_config(cfg)
     started_dt = dt.datetime.now(dt.timezone.utc)
     started_utc = started_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    run_mono_start = time.monotonic()
     bundle_dir = _make_bundle_dir(cfg, band_plan["band"], started_dt)
     run_id = bundle_dir.name
+    experiment_meta = build_experiment_metadata(cfg)
+
+    eff_decode_mode = resolve_effective_decode_mode(cfg)
+    eff_legacy_captures = (
+        bool(cfg.write_legacy_captures)
+        if cfg.write_legacy_captures is not None
+        else (
+            cfg.cycles == 1
+            and cfg.duration_s is None
+            and cfg.max_disk_mb is None
+            and eff_decode_mode != "capture_only"
+            and not cfg.gain_list
+        )
+    )
 
     backend: ObservatorySource
     if cfg.source == "mock":
@@ -3698,12 +4770,21 @@ def run_observatory_pipeline(
         "filtered_spurs": [],
         "all_detections_count": 0,
     }
-    captured_burst_analyses: list[dict[str, Any]] = []
-    candidate_summaries: list[dict[str, Any]] = []
     cycle_records: list[dict[str, Any]] = []
     cycles_completed = 0
     current_cycle = 0
     checkpoint_seq = 0
+    segment_counter = 0
+    budget_stop_reason: str | None = None
+    interrupted = False
+
+    # Crash-safe segment ledger & candidate run registry (synchronized between producer & consumer).
+    state_lock = threading.RLock()
+    segments_order: list[str] = []
+    segments_by_id: dict[str, dict[str, Any]] = {}
+    segment_raw_refs: dict[str, list[dict[str, Any]]] = {}
+    candidate_runs: list[dict[str, Any]] = []
+
     panorama: dict[str, Any] = {
         "schema": "fg-sdr-panorama-v1",
         "center_freqs_hz": [],
@@ -3718,13 +4799,13 @@ def run_observatory_pipeline(
         "coverage_counts": [],
         "gaps_hz": [],
     }
-    interrupted = False
 
     artifacts = {
         "run_config": "run_config.json",
         "device_state": "device_state.json",
         "failures": "failures.json",
         "live_status": "live_status.json",
+        "segments_index": "segments_index.json",
         "summary_json": "observatory_summary.json",
         "report_md": "observatory_report.md",
         "spectrum_sweep_csv": "spectrum_sweep.csv",
@@ -3732,23 +4813,160 @@ def run_observatory_pipeline(
         "decode_summary_csv": "decode_summary.csv",
     }
 
-    def _compute_totals() -> dict[str, Any]:
-        total_cap_us = sum(int(b["capture_us"]) for b in captured_burst_analyses)
-        total_gap_us = sum(int(b["gap_us"]) for b in captured_burst_analyses)
-        eta_overall = compute_eta_capture(total_cap_us, total_gap_us)
-        lte_pci_cnt = sum(1 for b in captured_burst_analyses if b["lte"]["detected"])
-        lte_mib_cnt = sum(1 for b in captured_burst_analyses if b["lte"]["mib_decoded"])
-        nr_pci_cnt = sum(1 for b in captured_burst_analyses if b["nr"]["detected"])
-        nr_mib_cnt = sum(1 for b in captured_burst_analyses if b["nr"]["mib_decoded"])
-        no_dec_cnt = sum(1 for b in captured_burst_analyses if b["verdict"] == "no_decode")
-        total_notches = sum(int(b.get("notches_applied", 0)) for b in captured_burst_analyses)
-        max_supp = max(
-            (float(b.get("spur_suppression_db", 0.0)) for b in captured_burst_analyses),
-            default=0.0,
-        )
-        esc_cnt = sum(1 for c in candidate_summaries if c.get("escalation_triggered"))
+    def _elapsed_s() -> float:
+        return round(max(0.0, time.monotonic() - run_mono_start), 4)
+
+    def _build_segments_index_doc_locked() -> dict[str, Any]:
+        entries = [dict(segments_by_id[sid]) for sid in segments_order]
+        seg_decoded = sum(1 for e in entries if e.get("decode_status") == "completed")
+        seg_pending = sum(1 for e in entries if e.get("decode_status") == "pending")
+        seg_deferred = sum(1 for e in entries if e.get("decode_status") in ("deferred", "interrupted_pending"))
+        total_bursts = sum(int(e.get("bursts_count", 0)) for e in entries)
+        disk_bytes = _compute_dir_bytes(bundle_dir)
+        disk_mb = round(disk_bytes / (1024.0 * 1024.0), 4)
+        now_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         return {
-            "bursts_captured": len(captured_burst_analyses),
+            "schema_version": SEGMENTS_INDEX_SCHEMA,
+            "observatory_schema": SCHEMA_VERSION,
+            "run_id": run_id,
+            "source": cfg.source,
+            "band": band_plan["band"],
+            "band_label": band_plan["label"],
+            "decode_mode": decoder.decode_mode,
+            "phase_mode": cfg.phase_mode,
+            "jitter_min_ms": float(cfg.jitter_min_ms) if cfg.phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
+            "jitter_max_ms": float(cfg.jitter_max_ms) if cfg.phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
+            "segment_bursts": int(cfg.segment_bursts),
+            "started_at_utc": started_utc,
+            "updated_at_utc": now_utc,
+            "elapsed_s": _elapsed_s(),
+            "duration_s": cfg.duration_s,
+            "disk_used_bytes": disk_bytes,
+            "disk_used_mb": disk_mb,
+            "max_disk_mb": cfg.max_disk_mb,
+            "budget_stop_reason": budget_stop_reason,
+            "segments_count": len(entries),
+            "segments_decoded": seg_decoded,
+            "segments_pending": seg_pending,
+            "segments_deferred": seg_deferred,
+            "total_bursts": total_bursts,
+            "experiment_metadata": experiment_meta,
+            "segments": entries,
+        }
+
+    def _persist_segments_index_locked() -> dict[str, Any]:
+        doc = _build_segments_index_doc_locked()
+        _atomic_write_json(bundle_dir / "segments_index.json", doc)
+        return doc
+
+    def _on_segment_decoded(seg_id: str, res: dict[str, Any] | None, err_msg: str | None) -> None:
+        with state_lock:
+            entry = segments_by_id.get(seg_id)
+            if entry is not None:
+                if err_msg is None and res is not None:
+                    entry["decode_status"] = "completed"
+                    entry["decoded_at_utc"] = res.get("decoded_at_utc")
+                    entry["decode_elapsed_s"] = res.get("decode_elapsed_s")
+                    entry["worker_pid"] = res.get("worker_pid")
+                    entry["lte_pci_detected"] = int(res.get("lte_pci_detected", 0))
+                    entry["lte_mib_decoded"] = int(res.get("lte_mib_decoded", 0))
+                    entry["nr_pci_detected"] = int(res.get("nr_pci_detected", 0))
+                    entry["nr_mib_decoded"] = int(res.get("nr_mib_decoded", 0))
+                else:
+                    entry["decode_status"] = "failed"
+                    entry["decode_error"] = err_msg or "decode_failed"
+                seg_meta_p = bundle_dir / entry["meta_file"]
+                _atomic_write_json(seg_meta_p, entry)
+                entry["bytes_on_disk"] = _compute_dir_bytes(bundle_dir / entry["segment_dir"])
+                _persist_segments_index_locked()
+
+    decoder = DecoupledSegmentDecoder(
+        decode_mode=eff_decode_mode,
+        queue_max=cfg.decode_queue_max,
+        backpressure_wait_s=cfg.decode_backpressure_wait_s,
+        on_segment_decoded=_on_segment_decoded,
+        worker_fn=decode_worker_fn,
+    )
+
+    def _check_budgets(next_est_bytes: int = 0) -> str | None:
+        nonlocal budget_stop_reason
+        if budget_stop_reason is not None:
+            return budget_stop_reason
+        if cfg.duration_s is not None and (time.monotonic() - run_mono_start) >= float(cfg.duration_s):
+            budget_stop_reason = "duration_budget_reached"
+            return budget_stop_reason
+        if cfg.max_disk_mb is not None:
+            limit_bytes = int(float(cfg.max_disk_mb) * 1024.0 * 1024.0)
+            cur_bytes = _compute_dir_bytes(bundle_dir)
+            if cur_bytes >= limit_bytes or (len(segments_order) > 0 and (cur_bytes + next_est_bytes) > limit_bytes):
+                budget_stop_reason = "disk_budget_reached"
+                return budget_stop_reason
+        return None
+
+    def _collect_segment_bursts(seg_id: str) -> list[dict[str, Any]]:
+        with decoder._lock:
+            dec_res = decoder.results_by_segment.get(seg_id)
+        if dec_res is not None and isinstance(dec_res.get("bursts"), list):
+            return list(dec_res["bursts"])
+        with state_lock:
+            entry = dict(segments_by_id.get(seg_id) or {})
+            raw_refs = list(segment_raw_refs.get(seg_id) or [])
+        status_tag = str(entry.get("decode_status") or "pending")
+        if status_tag == "deferred":
+            status_tag = "deferred_decode"
+        return [
+            _build_lightweight_burst_record(
+                r,
+                candidate_rank=int(entry.get("candidate_rank", 0)),
+                cycle_index=int(entry.get("cycle_index", 1)),
+                status_tag=status_tag,
+                segment_id=seg_id,
+                segment_index=int(entry.get("segment_index", 0)),
+            )
+            for r in raw_refs
+        ]
+
+    def _assemble_captures() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        all_bursts: list[dict[str, Any]] = []
+        cand_sums: list[dict[str, Any]] = []
+        for cr in candidate_runs:
+            seg_ids: list[str] = list(cr["segment_ids"])
+            cand_bursts: list[dict[str, Any]] = []
+            for sid in seg_ids:
+                cand_bursts.extend(_collect_segment_bursts(sid))
+            all_bursts.extend(cand_bursts)
+            if cr.get("completed", False) or cand_bursts:
+                cand_obj = dict(cr["candidate"])
+                cand_obj["tune_freq_mhz"] = int(cr["freq_mhz"])
+                cand_sum = aggregate_candidate_statistics(
+                    cand_obj,
+                    cand_bursts,
+                    bursts_requested=int(cr["bursts_requested"]),
+                    burst_failures=int(cr["burst_failures"]),
+                    cfg=cfg,
+                    escalation=cr.get("escalation"),
+                    cycle_index=int(cr["cycle_index"]),
+                )
+                cand_sum["nominal_freq_mhz"] = int(cr["nominal_freq_mhz"])
+                cand_sum["gain"] = cr["gain"]
+                cand_sum["segment_ids"] = seg_ids
+                cand_sums.append(cand_sum)
+        return all_bursts, cand_sums
+
+    def _compute_totals(burst_list: Sequence[dict[str, Any]], cand_sums: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        total_cap_us = sum(int(b["capture_us"]) for b in burst_list)
+        total_gap_us = sum(int(b["gap_us"]) for b in burst_list)
+        eta_overall = compute_eta_capture(total_cap_us, total_gap_us)
+        lte_pci_cnt = sum(1 for b in burst_list if b["lte"]["detected"])
+        lte_mib_cnt = sum(1 for b in burst_list if b["lte"]["mib_decoded"])
+        nr_pci_cnt = sum(1 for b in burst_list if b["nr"]["detected"])
+        nr_mib_cnt = sum(1 for b in burst_list if b["nr"]["mib_decoded"])
+        no_dec_cnt = sum(1 for b in burst_list if b["verdict"] == "no_decode")
+        total_notches = sum(int(b.get("notches_applied", 0)) for b in burst_list)
+        max_supp = max((float(b.get("spur_suppression_db", 0.0)) for b in burst_list), default=0.0)
+        esc_cnt = sum(1 for c in cand_sums if c.get("escalation_triggered"))
+        return {
+            "bursts_captured": len(burst_list),
             "failures_count": len(failures),
             "total_capture_us": total_cap_us,
             "total_gap_us": total_gap_us,
@@ -3762,9 +4980,29 @@ def run_observatory_pipeline(
             "max_spur_suppression_db": round(max_supp, 2),
             "candidates_escalated": esc_cnt,
             "cycles_completed": cycles_completed,
+            "segments_count": len(segments_order),
         }
 
-    def _build_summary_doc(*, finished_utc_val: str | None, active_dev: dict[str, Any]) -> dict[str, Any]:
+    def _build_summary_doc(
+        *,
+        finished_utc_val: str | None,
+        active_dev: dict[str, Any],
+        burst_list: Sequence[dict[str, Any]] | None = None,
+        cand_sums: Sequence[dict[str, Any]] | None = None,
+        seg_index_doc: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if burst_list is None or cand_sums is None:
+            burst_list, cand_sums = _assemble_captures()
+        if seg_index_doc is None:
+            with state_lock:
+                seg_index_doc = _build_segments_index_doc_locked()
+        dp_metrics = decoder.metrics_snapshot()
+        phase_diag = s3cap.compute_phase_coverage_diagnostics(
+            burst_list,
+            phase_mode=cfg.phase_mode,
+            jitter_min_ms=cfg.jitter_min_ms if cfg.phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
+            jitter_max_ms=cfg.jitter_max_ms if cfg.phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
+        )
         pano_compact = {
             "start_freq_mhz": round(float(panorama["start_freq_hz"]) / 1e6, 4),
             "stop_freq_mhz": round(float(panorama["stop_freq_hz"]) / 1e6, 4),
@@ -3775,6 +5013,32 @@ def run_observatory_pipeline(
                 [round(a / 1e6, 4), round(b / 1e6, 4)] for a, b in panorama.get("gaps_hz", [])
             ],
         }
+        gain_sweep_summary: list[dict[str, Any]] = []
+        if cfg.gain_list:
+            by_gain: dict[str, list[dict[str, Any]]] = {}
+            for b in burst_list:
+                g_key = "auto" if str(b.get("gain_mode")) == "auto" else str(b.get("gain_code"))
+                by_gain.setdefault(g_key, []).append(b)
+            for g_item in cfg.gain_list:
+                g_key = str(g_item).strip().lower()
+                g_bursts = by_gain.get(g_key, [])
+                snrs = [float(b["spectrum"]["snr_db"]) for b in g_bursts if b["spectrum"]["segments"] > 0]
+                clips = [float(b["noise_spur_clipping"]["clipping_pct"]) for b in g_bursts]
+                gain_sweep_summary.append(
+                    {
+                        "gain": g_item,
+                        "bursts_captured": len(g_bursts),
+                        "mean_snr_db": round(statistics.fmean(snrs), 3) if snrs else None,
+                        "max_clipping_pct": round(max(clips), 5) if clips else 0.0,
+                        "lte_mib_decoded": sum(1 for b in g_bursts if b["lte"]["mib_decoded"]),
+                        "nr_mib_decoded": sum(1 for b in g_bursts if b["nr"]["mib_decoded"]),
+                    }
+                )
+
+        exp_doc = dict(experiment_meta)
+        if gain_sweep_summary:
+            exp_doc["gain_sweep"] = gain_sweep_summary
+
         return {
             "schema_version": SCHEMA_VERSION,
             "run_id": run_id,
@@ -3786,6 +5050,32 @@ def run_observatory_pipeline(
             "cycles_completed": int(cycles_completed),
             "interval_s": float(cfg.interval_s),
             "cycles": list(cycle_records),
+            "decode_mode": dp_metrics["decode_mode"],
+            "decode_queue_max": dp_metrics["decode_queue_max"],
+            "decode_queue_depth": dp_metrics["decode_queue_depth"],
+            "decode_queue_high_water": dp_metrics["decode_queue_high_water"],
+            "decode_segments_queued": dp_metrics["decode_segments_queued"],
+            "decode_segments_completed": dp_metrics["decode_segments_completed"],
+            "decode_backpressure_waits": dp_metrics["decode_backpressure_waits"],
+            "decode_backpressure_deferred": dp_metrics["decode_backpressure_deferred"],
+            "decode_pipeline": dp_metrics,
+            "phase_mode": cfg.phase_mode,
+            "phase_diagnostics": phase_diag,
+            "segmentation": {
+                "segments_index_file": "segments_index.json",
+                "segment_bursts": int(cfg.segment_bursts),
+                "segments_count": seg_index_doc["segments_count"],
+                "segments_decoded": seg_index_doc["segments_decoded"],
+                "segments_pending": seg_index_doc["segments_pending"],
+                "segments_deferred": seg_index_doc["segments_deferred"],
+                "elapsed_s": seg_index_doc["elapsed_s"],
+                "duration_s": cfg.duration_s,
+                "disk_used_bytes": seg_index_doc["disk_used_bytes"],
+                "disk_used_mb": seg_index_doc["disk_used_mb"],
+                "max_disk_mb": cfg.max_disk_mb,
+                "budget_stop_reason": budget_stop_reason,
+            },
+            "experiment_metadata": exp_doc,
             "band_plan": band_plan,
             "capability_check": capability_check,
             "initial_device_state": initial_device,
@@ -3798,10 +5088,10 @@ def run_observatory_pipeline(
             },
             "candidate_selection": candidate_selection,
             "captures": {
-                "candidates": candidate_summaries,
-                "bursts": captured_burst_analyses,
+                "candidates": list(cand_sums),
+                "bursts": list(burst_list),
             },
-            "totals": _compute_totals(),
+            "totals": _compute_totals(burst_list, cand_sums),
             "failures": failures,
             "artifacts": artifacts,
         }
@@ -3817,56 +5107,173 @@ def run_observatory_pipeline(
         active_dev: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         nonlocal checkpoint_seq
-        checkpoint_seq += 1
-        now_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        dev_ref = active_dev if active_dev is not None else (final_device or initial_device)
-        totals_now = _compute_totals()
-        live_doc: dict[str, Any] = {
-            "schema_version": LIVE_STATUS_SCHEMA_VERSION,
-            "observatory_schema": SCHEMA_VERSION,
-            "run_id": run_id,
-            "bundle_name": bundle_dir.name,
-            "source": cfg.source,
-            "band": band_plan["band"],
-            "band_label": band_plan["label"],
-            "status": status,
-            "phase": phase,
-            "last_event": last_event,
-            "started_at_utc": started_utc,
-            "updated_at_utc": now_utc,
-            "finished_at_utc": finished_utc_val,
-            "interrupted": interrupted,
-            "cycle_current": current_cycle,
-            "cycles_target": int(cfg.cycles),
-            "cycles_completed": int(cycles_completed),
-            "continuous": cfg.cycles == 0,
-            "interval_s": float(cfg.interval_s),
-            "checkpoint_seq": checkpoint_seq,
-            "current_candidate_freq_mhz": current_candidate_freq_mhz,
-            "sweep": {
-                "points_requested": len(band_plan.get("sweep_centers_mhz", [])),
-                "points_captured": len(sweep_points),
-                "selected_candidates_mhz": [
-                    int(c["tune_freq_mhz"]) for c in candidate_selection.get("selected", [])
-                ],
-                "filtered_spurs_count": len(candidate_selection.get("filtered_spurs", [])),
-            },
-            "totals": totals_now,
-            "device_state": {
-                "rf_owner": dev_ref.get("rf_owner"),
-                "armed": dev_ref.get("armed"),
-                "baud": dev_ref.get("baud"),
-                "heap_int_min": dev_ref.get("heap_int_min"),
-            },
-            "summary_file": "observatory_summary.json",
+        with state_lock:
+            checkpoint_seq += 1
+            now_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            dev_ref = active_dev if active_dev is not None else (final_device or initial_device)
+            burst_list, cand_sums = _assemble_captures()
+            totals_now = _compute_totals(burst_list, cand_sums)
+            dp_metrics = decoder.metrics_snapshot()
+            seg_doc = _build_segments_index_doc_locked()
+
+            live_doc: dict[str, Any] = {
+                "schema_version": LIVE_STATUS_SCHEMA_VERSION,
+                "observatory_schema": SCHEMA_VERSION,
+                "run_id": run_id,
+                "bundle_name": bundle_dir.name,
+                "source": cfg.source,
+                "band": band_plan["band"],
+                "band_label": band_plan["label"],
+                "status": status,
+                "phase": phase,
+                "last_event": last_event,
+                "started_at_utc": started_utc,
+                "updated_at_utc": now_utc,
+                "finished_at_utc": finished_utc_val,
+                "interrupted": interrupted,
+                "cycle_current": current_cycle,
+                "cycles_target": int(cfg.cycles),
+                "cycles_completed": int(cycles_completed),
+                "continuous": cfg.cycles == 0,
+                "interval_s": float(cfg.interval_s),
+                "checkpoint_seq": checkpoint_seq,
+                "current_candidate_freq_mhz": current_candidate_freq_mhz,
+                # Decoupled decode queue & backpressure observables
+                "decode_mode": dp_metrics["decode_mode"],
+                "decode_queue_max": dp_metrics["decode_queue_max"],
+                "decode_queue_depth": dp_metrics["decode_queue_depth"],
+                "decode_queue_high_water": dp_metrics["decode_queue_high_water"],
+                "decode_segments_queued": dp_metrics["decode_segments_queued"],
+                "decode_segments_completed": dp_metrics["decode_segments_completed"],
+                "decode_backpressure_waits": dp_metrics["decode_backpressure_waits"],
+                "decode_backpressure_deferred": dp_metrics["decode_backpressure_deferred"],
+                "decode_pipeline": dp_metrics,
+                # Phase jitter & long-run segment/budget observables
+                "phase_mode": cfg.phase_mode,
+                "jitter_min_ms": float(cfg.jitter_min_ms) if cfg.phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
+                "jitter_max_ms": float(cfg.jitter_max_ms) if cfg.phase_mode == s3cap.PHASE_MODE_JITTER else 0.0,
+                "segments_count": seg_doc["segments_count"],
+                "segments_decoded": seg_doc["segments_decoded"],
+                "segments_pending": seg_doc["segments_pending"],
+                "segments_deferred": seg_doc["segments_deferred"],
+                "segments_index_file": "segments_index.json",
+                "segment_bursts": int(cfg.segment_bursts),
+                "elapsed_s": seg_doc["elapsed_s"],
+                "duration_s": cfg.duration_s,
+                "disk_used_bytes": seg_doc["disk_used_bytes"],
+                "disk_used_mb": seg_doc["disk_used_mb"],
+                "max_disk_mb": cfg.max_disk_mb,
+                "budget_stop_reason": budget_stop_reason,
+                "experiment_metadata": experiment_meta,
+                "sweep": {
+                    "points_requested": len(band_plan.get("sweep_centers_mhz", [])),
+                    "points_captured": len(sweep_points),
+                    "selected_candidates_mhz": [
+                        int(c["tune_freq_mhz"]) for c in candidate_selection.get("selected", [])
+                    ],
+                    "filtered_spurs_count": len(candidate_selection.get("filtered_spurs", [])),
+                },
+                "totals": totals_now,
+                "device_state": {
+                    "rf_owner": dev_ref.get("rf_owner"),
+                    "armed": dev_ref.get("armed"),
+                    "baud": dev_ref.get("baud"),
+                    "heap_int_min": dev_ref.get("heap_int_min"),
+                },
+                "summary_file": "observatory_summary.json",
+            }
+            if write_summary:
+                summary_snap = _build_summary_doc(
+                    finished_utc_val=finished_utc_val,
+                    active_dev=dev_ref,
+                    burst_list=burst_list,
+                    cand_sums=cand_sums,
+                    seg_index_doc=seg_doc,
+                )
+                _atomic_write_json(bundle_dir / "observatory_summary.json", summary_snap)
+            _atomic_write_json(bundle_dir / "live_status.json", live_doc)
+            if checkpoint_callback is not None:
+                checkpoint_callback(dict(live_doc))
+            return live_doc
+
+    def _decode_cfg_payload(cycle_prefix: str) -> dict[str, Any]:
+        return {
+            "fft_size": int(cfg.fft_size),
+            "max_cfo_hz": float(cfg.max_cfo_hz),
+            "decode_lte": bool(cfg.decode_lte),
+            "decode_nr": bool(cfg.decode_nr),
+            "decode_mib": bool(cfg.decode_mib),
+            "target_motion": str(cfg.target_motion),
+            "known_doppler_hz": cfg.known_doppler_hz,
+            "carrier_center_offset_hz": float(cfg.carrier_center_offset_hz),
+            "carrier_center_uncertainty_hz": float(cfg.carrier_center_uncertainty_hz),
+            "doppler_uncertainty_hz": cfg.doppler_uncertainty_hz,
+            "mock_use_numpy": cfg.mock_use_numpy,
+            "write_npz": bool(cfg.write_npz),
+            "write_legacy_captures": bool(eff_legacy_captures),
+            "cycle_prefix": cycle_prefix,
+            "decode_burn_ms": float(cfg.decode_burn_ms),
         }
-        if write_summary:
-            summary_snap = _build_summary_doc(finished_utc_val=finished_utc_val, active_dev=dev_ref)
-            _atomic_write_json(bundle_dir / "observatory_summary.json", summary_snap)
-        _atomic_write_json(bundle_dir / "live_status.json", live_doc)
-        if checkpoint_callback is not None:
-            checkpoint_callback(dict(live_doc))
-        return live_doc
+
+    def _persist_and_enqueue_segment(
+        bursts: Sequence[dict[str, Any]],
+        *,
+        cycle_idx: int,
+        cycle_prefix: str,
+        candidate_rank: int,
+        freq_mhz: int,
+        nominal_freq_mhz: int,
+        burst_index_start: int,
+        cur_gain: str | int,
+    ) -> str:
+        nonlocal segment_counter
+        segment_counter += 1
+        init_status = "capture_only" if decoder.decode_mode == "capture_only" else "pending"
+        seg_entry, light_refs = _persist_segment_raw(
+            bursts,
+            bundle_dir=bundle_dir,
+            segment_index=segment_counter,
+            cycle_index=cycle_idx,
+            candidate_rank=candidate_rank,
+            freq_mhz=freq_mhz,
+            nominal_freq_mhz=nominal_freq_mhz,
+            burst_index_start=burst_index_start,
+            source=cfg.source,
+            gain=cur_gain,
+            phase_mode=cfg.phase_mode,
+            decode_status=init_status,
+            experiment_metadata=experiment_meta,
+        )
+        seg_id = seg_entry["segment_id"]
+        with state_lock:
+            segments_order.append(seg_id)
+            segments_by_id[seg_id] = seg_entry
+            segment_raw_refs[seg_id] = light_refs
+            _persist_segments_index_locked()
+
+        task = {
+            "bundle_dir": str(bundle_dir),
+            "segment_id": seg_id,
+            "segment_index": int(seg_entry["segment_index"]),
+            "iq_meta_path": str(bundle_dir / seg_entry["iq_meta_file"]),
+            "decode_result_path": str(bundle_dir / seg_entry["decode_file"]),
+            "iq_file_rel": seg_entry["iq_file"],
+            "iq_meta_rel": seg_entry["iq_meta_file"],
+            "candidate_rank": int(candidate_rank),
+            "cycle_index": int(cycle_idx),
+            "freq_mhz": int(freq_mhz),
+            "burst_index_start": int(burst_index_start),
+            "source": cfg.source,
+            "decode_mode": decoder.decode_mode,
+            "decode_cfg": _decode_cfg_payload(cycle_prefix),
+        }
+        submit_state = decoder.submit(task)
+        if submit_state == "deferred":
+            with state_lock:
+                segments_by_id[seg_id]["decode_status"] = "deferred"
+                _atomic_write_json(bundle_dir / seg_entry["meta_file"], segments_by_id[seg_id])
+                _persist_segments_index_locked()
+        return seg_id
 
     try:
         # Step 1: Device & capability check.
@@ -3876,6 +5283,11 @@ def run_observatory_pipeline(
             raise ObservatoryError(
                 "Step 1 capability check failed: " + "; ".join(capability_check["errors"])
             )
+
+        # Start decoupled decode consumer BEFORE live RF/USB acquisition begins.
+        decoder.start()
+        with state_lock:
+            _persist_segments_index_locked()
 
         _write_live_checkpoint(
             status="running",
@@ -3898,11 +5310,17 @@ def run_observatory_pipeline(
         else:
             sweep_centers = list(band_plan["sweep_centers_mhz"])
 
-        # Multi-cycle observation loop (cycles=1 runs once; cycles=0 runs until KeyboardInterrupt).
+        effective_gains: list[str | int] = list(cfg.gain_list) if cfg.gain_list else [cfg.gain]
+        shift_mhz_int = int(round(cfg.center_shift_mhz)) if abs(float(cfg.center_shift_mhz)) >= 0.5 else 0
+        producer_unpack = eff_decode_mode == "inline"
+
+        # Multi-cycle observation loop (cycles=1 runs once; cycles=0 runs until budget/KeyboardInterrupt).
         while cfg.cycles == 0 or current_cycle < cfg.cycles:
+            if _check_budgets() is not None:
+                break
             current_cycle += 1
             cyc_started_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            cyc_bursts_start = len(captured_burst_analyses)
+            cyc_seg_start_idx = len(segments_order)
             cyc_fails_start = len(failures)
             cycle_prefix = "" if current_cycle == 1 else f"c{current_cycle:03d}_"
 
@@ -3910,6 +5328,8 @@ def run_observatory_pipeline(
             cycle_sweep_points: list[dict[str, Any]] = []
             cycle_sweep_captures_for_pano: list[dict[str, Any]] = []
             for sw_idx, f_mhz in enumerate(sweep_centers):
+                if _check_budgets(cfg.sweep_samples * 2 + 2048) is not None:
+                    break
                 ok_sw, sw_fails = backend.capture_batch(
                     freq_mhz=f_mhz,
                     samples=cfg.sweep_samples,
@@ -3917,20 +5337,26 @@ def run_observatory_pipeline(
                     gain=cfg.gain,
                     bursts=1,
                     stage="sweep",
+                    unpack_complex=True,
                 )
                 failures.extend(sw_fails)
                 if not ok_sw:
                     continue
 
                 first_b = ok_sw[0]
+                if "complex_samples" not in first_b:
+                    first_b["complex_samples"] = sdr.iq8_unpack(bytes(first_b["iq8_bytes"]), negate_q=True)
                 fs_hz = float(first_b["rate_msps"]) * 1e6
                 fc_hz = float(f_mhz) * 1e6
                 per_burst_psds: list[list[float]] = []
                 freqs_axis: list[float] = []
                 for sb in ok_sw:
-                    eff_fft = min(cfg.fft_size, 1 << (max(64, len(sb["complex_samples"])).bit_length() - 1))
+                    sb_samples = sb.get("complex_samples")
+                    if sb_samples is None:
+                        sb_samples = sdr.iq8_unpack(bytes(sb["iq8_bytes"]), negate_q=True)
+                    eff_fft = min(cfg.fft_size, 1 << (max(64, len(sb_samples)).bit_length() - 1))
                     sp = sdr.compute_spectrum(
-                        sb["complex_samples"],
+                        sb_samples,
                         fs_hz,
                         fft_size=eff_fft,
                         window="hann",
@@ -4061,146 +5487,240 @@ def run_observatory_pipeline(
                 active_dev=initial_device,
             )
 
-            # Step 4 & Step 5: Batched IQ capture (with adaptive escalation) + WP3 decoding.
+            # Step 4 & Step 5: Segmented acquisition producer -> bounded queue -> decoupled decode consumer.
             is_replay = isinstance(backend, ReplayObservatoryBackend)
             for cand in candidate_selection["selected"]:
-                f_mhz = int(cand["tune_freq_mhz"])
+                if _check_budgets() is not None:
+                    break
+                nominal_f_mhz = int(cand["tune_freq_mhz"])
+                f_mhz = max(FREQ_MIN_MHZ, min(FREQ_MAX_MHZ, nominal_f_mhz + shift_mhz_int))
                 rank = int(cand["rank"])
 
-                ok_init, init_fails = backend.capture_batch(
-                    freq_mhz=f_mhz,
-                    samples=cfg.capture_samples,
-                    rate_msps=cfg.rate_msps,
-                    gain=cfg.gain,
-                    bursts=cfg.bursts_per_candidate,
-                    stage="capture",
-                    burst_index_offset=0,
-                )
-                failures.extend(init_fails)
+                for cur_gain in effective_gains:
+                    if _check_budgets() is not None:
+                        break
+                    cand_run: dict[str, Any] = {
+                        "cycle_index": current_cycle,
+                        "candidate": dict(cand),
+                        "nominal_freq_mhz": nominal_f_mhz,
+                        "freq_mhz": f_mhz,
+                        "gain": cur_gain,
+                        "segment_ids": [],
+                        "bursts_requested": 0,
+                        "burst_failures": 0,
+                        "escalation": None,
+                        "completed": False,
+                    }
+                    candidate_runs.append(cand_run)
 
-                initial_analyses: list[dict[str, Any]] = []
-                for b_idx, burst in enumerate(ok_init):
-                    burst["burst_index"] = b_idx
-                    iq_rel, meta_rel = _persist_single_burst(
-                        burst,
-                        bundle_dir=bundle_dir,
-                        subdir="captures",
-                        stem=f"{cycle_prefix}cand_{rank:02d}_{f_mhz}mhz_b{b_idx:02d}_seq{int(burst['seq']):04d}",
-                        source=cfg.source,
-                        write_npz=cfg.write_npz,
-                    )
-                    burst["iq_file"] = iq_rel
-                    burst["meta_file"] = meta_rel
-                    analysis = analyze_single_burst(
-                        burst, cfg, candidate_rank=rank, cycle_index=current_cycle
-                    )
-                    initial_analyses.append(analysis)
-                    captured_burst_analyses.append(analysis)
+                    init_seg_ids: list[str] = []
+                    init_bursts_ok = 0
+                    init_fails_cnt = 0
 
-                # Adaptive burst escalation on candidate signal hit.
-                initial_req = (
-                    len(ok_init) + len(init_fails)
-                    if is_replay
-                    else cfg.bursts_per_candidate
-                )
-                extra_req = 0
-                extra_fails: list[dict[str, Any]] = []
-                extra_analyses: list[dict[str, Any]] = []
-
-                if is_replay:
-                    esc_triggered = False
-                    esc_reason = "replay_source_fixed_archive"
-                elif cfg.escalate_on == "none":
-                    esc_triggered = False
-                    esc_reason = "escalation_disabled"
-                elif cfg.escalate_bursts <= cfg.bursts_per_candidate:
-                    esc_triggered = False
-                    esc_reason = "target_bursts_already_met"
-                else:
-                    esc_triggered, esc_reason = _evaluate_escalation(
-                        initial_analyses, cand, cfg
-                    )
-                    if esc_triggered:
-                        extra_req = cfg.escalate_bursts - cfg.bursts_per_candidate
-                        ok_extra, extra_fails = backend.capture_batch(
-                            freq_mhz=f_mhz,
+                    if is_replay:
+                        ok_all, rep_fails = backend.capture_batch(
+                            freq_mhz=nominal_f_mhz,
                             samples=cfg.capture_samples,
                             rate_msps=cfg.rate_msps,
-                            gain=cfg.gain,
-                            bursts=extra_req,
+                            gain=cur_gain,
+                            bursts=cfg.bursts_per_candidate,
                             stage="capture",
-                            burst_index_offset=len(ok_init),
+                            burst_index_offset=0,
+                            unpack_complex=producer_unpack,
                         )
-                        failures.extend(extra_fails)
-                        for rel_i, burst in enumerate(ok_extra):
-                            b_idx = len(ok_init) + rel_i
-                            burst["burst_index"] = b_idx
-                            iq_rel, meta_rel = _persist_single_burst(
-                                burst,
-                                bundle_dir=bundle_dir,
-                                subdir="captures",
-                                stem=f"{cycle_prefix}cand_{rank:02d}_{f_mhz}mhz_b{b_idx:02d}_seq{int(burst['seq']):04d}",
-                                source=cfg.source,
-                                write_npz=cfg.write_npz,
+                        failures.extend(rep_fails)
+                        init_fails_cnt += len(rep_fails)
+                        cand_run["bursts_requested"] += len(ok_all) + len(rep_fails)
+                        cand_run["burst_failures"] += len(rep_fails)
+                        seg_step = max(1, int(cfg.segment_bursts))
+                        for offset in range(0, len(ok_all), seg_step):
+                            chunk_b = ok_all[offset : offset + seg_step]
+                            est_bytes = sum(int(x["bytes"]) for x in chunk_b) + 4096
+                            if _check_budgets(est_bytes) is not None:
+                                break
+                            sid = _persist_and_enqueue_segment(
+                                chunk_b,
+                                cycle_idx=current_cycle,
+                                cycle_prefix=cycle_prefix,
+                                candidate_rank=rank,
+                                freq_mhz=int(chunk_b[0]["freq_mhz"]),
+                                nominal_freq_mhz=nominal_f_mhz,
+                                burst_index_start=offset,
+                                cur_gain=cur_gain,
                             )
-                            burst["iq_file"] = iq_rel
-                            burst["meta_file"] = meta_rel
-                            analysis = analyze_single_burst(
-                                burst, cfg, candidate_rank=rank, cycle_index=current_cycle
+                            init_seg_ids.append(sid)
+                            cand_run["segment_ids"].append(sid)
+                            init_bursts_ok += len(chunk_b)
+                            _write_live_checkpoint(
+                                status="running",
+                                phase="segment_captured",
+                                last_event=f"segment_{sid}_{f_mhz}mhz_queued",
+                                current_candidate_freq_mhz=f_mhz,
+                                write_summary=False,
+                                active_dev=initial_device,
                             )
-                            extra_analyses.append(analysis)
-                            captured_burst_analyses.append(analysis)
+                    else:
+                        rem_init = int(cfg.bursts_per_candidate)
+                        b_offset = 0
+                        while rem_init > 0:
+                            chunk_n = min(rem_init, int(cfg.segment_bursts))
+                            est_bytes = chunk_n * int(cfg.capture_samples) * 2 + 4096
+                            if _check_budgets(est_bytes) is not None:
+                                break
+                            ok_chunk, chunk_fails = backend.capture_batch(
+                                freq_mhz=f_mhz,
+                                samples=cfg.capture_samples,
+                                rate_msps=cfg.rate_msps,
+                                gain=cur_gain,
+                                bursts=chunk_n,
+                                stage="capture",
+                                burst_index_offset=b_offset,
+                                unpack_complex=producer_unpack,
+                            )
+                            failures.extend(chunk_fails)
+                            cand_run["bursts_requested"] += chunk_n
+                            cand_run["burst_failures"] += len(chunk_fails)
+                            init_fails_cnt += len(chunk_fails)
+                            if ok_chunk:
+                                sid = _persist_and_enqueue_segment(
+                                    ok_chunk,
+                                    cycle_idx=current_cycle,
+                                    cycle_prefix=cycle_prefix,
+                                    candidate_rank=rank,
+                                    freq_mhz=f_mhz,
+                                    nominal_freq_mhz=nominal_f_mhz,
+                                    burst_index_start=b_offset,
+                                    cur_gain=cur_gain,
+                                )
+                                init_seg_ids.append(sid)
+                                cand_run["segment_ids"].append(sid)
+                                init_bursts_ok += len(ok_chunk)
+                                b_offset += len(ok_chunk)
+                                _write_live_checkpoint(
+                                    status="running",
+                                    phase="segment_captured",
+                                    last_event=f"segment_{sid}_{f_mhz}mhz_queued",
+                                    current_candidate_freq_mhz=f_mhz,
+                                    write_summary=False,
+                                    active_dev=initial_device,
+                                )
+                            rem_init -= chunk_n
 
-                cand_analyses = initial_analyses + extra_analyses
-                esc_info = {
-                    "policy": cfg.escalate_on,
-                    "target_bursts": int(cfg.escalate_bursts),
-                    "triggered": esc_triggered,
-                    "reason": esc_reason,
-                    "initial_bursts_requested": int(initial_req),
-                    "initial_bursts_captured": len(initial_analyses),
-                    "escalated_bursts_requested": int(extra_req),
-                    "escalated_bursts_captured": len(extra_analyses),
-                    "total_bursts_requested": int(initial_req + extra_req),
-                    "total_bursts_captured": len(cand_analyses),
-                }
-                cand_summary = aggregate_candidate_statistics(
-                    cand,
-                    cand_analyses,
-                    bursts_requested=initial_req + extra_req,
-                    burst_failures=len(init_fails) + len(extra_fails),
-                    cfg=cfg,
-                    escalation=esc_info,
-                    cycle_index=current_cycle,
-                )
-                candidate_summaries.append(cand_summary)
+                    # Adaptive burst escalation on candidate signal hit.
+                    initial_req = cand_run["bursts_requested"]
+                    extra_req = 0
+                    extra_bursts_ok = 0
 
-                # Atomic live checkpoint immediately after every candidate batch.
-                _write_waterfall_timeline_csv(
-                    bundle_dir / "waterfall_timeline.csv", captured_burst_analyses
-                )
-                _write_decode_summary_csv(
-                    bundle_dir / "decode_summary.csv", captured_burst_analyses
-                )
-                _atomic_write_json(
-                    bundle_dir / "failures.json",
-                    {
-                        "schema_version": SCHEMA_VERSION,
-                        "count": len(failures),
-                        "failures": failures,
-                    },
-                )
-                _write_live_checkpoint(
-                    status="running",
-                    phase="candidate_capture",
-                    last_event=f"cycle_{current_cycle}_candidate_{f_mhz}mhz_complete",
-                    current_candidate_freq_mhz=f_mhz,
-                    write_summary=True,
-                    active_dev=initial_device,
-                )
+                    if is_replay:
+                        esc_triggered = False
+                        esc_reason = "replay_source_fixed_archive"
+                    elif budget_stop_reason is not None:
+                        esc_triggered = False
+                        esc_reason = f"stopped:{budget_stop_reason}"
+                    elif eff_decode_mode == "capture_only":
+                        esc_triggered = False
+                        esc_reason = "capture_only_mode"
+                    elif cfg.escalate_on == "none":
+                        esc_triggered = False
+                        esc_reason = "escalation_disabled"
+                    elif cfg.escalate_bursts <= cfg.bursts_per_candidate:
+                        esc_triggered = False
+                        esc_reason = "target_bursts_already_met"
+                    else:
+                        # Await ONLY this candidate's initial segment(s) while S3 is IDLE between commands.
+                        decoder.wait_for_segments(init_seg_ids)
+                        initial_analyses: list[dict[str, Any]] = []
+                        for sid in init_seg_ids:
+                            initial_analyses.extend(_collect_segment_bursts(sid))
+                        esc_triggered, esc_reason = _evaluate_escalation(
+                            initial_analyses, cand, cfg
+                        )
+                        if esc_triggered:
+                            rem_extra = cfg.escalate_bursts - cfg.bursts_per_candidate
+                            b_offset = init_bursts_ok
+                            while rem_extra > 0:
+                                chunk_n = min(rem_extra, int(cfg.segment_bursts))
+                                est_bytes = chunk_n * int(cfg.capture_samples) * 2 + 4096
+                                if _check_budgets(est_bytes) is not None:
+                                    break
+                                ok_extra, extra_fails = backend.capture_batch(
+                                    freq_mhz=f_mhz,
+                                    samples=cfg.capture_samples,
+                                    rate_msps=cfg.rate_msps,
+                                    gain=cur_gain,
+                                    bursts=chunk_n,
+                                    stage="capture",
+                                    burst_index_offset=b_offset,
+                                    unpack_complex=producer_unpack,
+                                )
+                                failures.extend(extra_fails)
+                                extra_req += chunk_n
+                                cand_run["bursts_requested"] += chunk_n
+                                cand_run["burst_failures"] += len(extra_fails)
+                                if ok_extra:
+                                    sid = _persist_and_enqueue_segment(
+                                        ok_extra,
+                                        cycle_idx=current_cycle,
+                                        cycle_prefix=cycle_prefix,
+                                        candidate_rank=rank,
+                                        freq_mhz=f_mhz,
+                                        nominal_freq_mhz=nominal_f_mhz,
+                                        burst_index_start=b_offset,
+                                        cur_gain=cur_gain,
+                                    )
+                                    cand_run["segment_ids"].append(sid)
+                                    extra_bursts_ok += len(ok_extra)
+                                    b_offset += len(ok_extra)
+                                    _write_live_checkpoint(
+                                        status="running",
+                                        phase="segment_captured",
+                                        last_event=f"segment_{sid}_{f_mhz}mhz_escalated_queued",
+                                        current_candidate_freq_mhz=f_mhz,
+                                        write_summary=False,
+                                        active_dev=initial_device,
+                                    )
+                                rem_extra -= chunk_n
+
+                    cand_run["escalation"] = {
+                        "policy": cfg.escalate_on,
+                        "target_bursts": int(cfg.escalate_bursts),
+                        "triggered": esc_triggered,
+                        "reason": esc_reason,
+                        "initial_bursts_requested": int(initial_req),
+                        "initial_bursts_captured": int(init_bursts_ok),
+                        "escalated_bursts_requested": int(extra_req),
+                        "escalated_bursts_captured": int(extra_bursts_ok),
+                        "total_bursts_requested": int(initial_req + extra_req),
+                        "total_bursts_captured": int(init_bursts_ok + extra_bursts_ok),
+                    }
+                    cand_run["completed"] = True
+
+                    # Atomic live checkpoint after every candidate batch.
+                    bursts_now, _ = _assemble_captures()
+                    _write_waterfall_timeline_csv(bundle_dir / "waterfall_timeline.csv", bursts_now)
+                    _write_decode_summary_csv(bundle_dir / "decode_summary.csv", bursts_now)
+                    _atomic_write_json(
+                        bundle_dir / "failures.json",
+                        {
+                            "schema_version": SCHEMA_VERSION,
+                            "count": len(failures),
+                            "failures": failures,
+                        },
+                    )
+                    _write_live_checkpoint(
+                        status="running",
+                        phase="candidate_capture",
+                        last_event=f"cycle_{current_cycle}_candidate_{f_mhz}mhz_complete",
+                        current_candidate_freq_mhz=f_mhz,
+                        write_summary=True,
+                        active_dev=initial_device,
+                    )
 
             cycles_completed += 1
-            cyc_bursts = captured_burst_analyses[cyc_bursts_start:]
+            cyc_seg_ids = segments_order[cyc_seg_start_idx:]
+            cyc_bursts: list[dict[str, Any]] = []
+            for sid in cyc_seg_ids:
+                cyc_bursts.extend(_collect_segment_bursts(sid))
             cyc_finished_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             cycle_records.append(
                 {
@@ -4211,6 +5731,7 @@ def run_observatory_pipeline(
                     "selected_candidates_mhz": [
                         int(c["tune_freq_mhz"]) for c in candidate_selection.get("selected", [])
                     ],
+                    "segments_captured": len(cyc_seg_ids),
                     "bursts_captured": len(cyc_bursts),
                     "lte_mib_decoded": sum(1 for b in cyc_bursts if b["lte"]["mib_decoded"]),
                     "nr_mib_decoded": sum(1 for b in cyc_bursts if b["nr"]["mib_decoded"]),
@@ -4225,16 +5746,26 @@ def run_observatory_pipeline(
                 active_dev=initial_device,
             )
 
+            if _check_budgets() is not None:
+                break
+
             more_cycles = (cfg.cycles == 0) or (current_cycle < cfg.cycles)
             if more_cycles and cfg.interval_s > 0.0:
+                sleep_s = float(cfg.interval_s)
+                if cfg.duration_s is not None:
+                    rem_dur = float(cfg.duration_s) - (time.monotonic() - run_mono_start)
+                    if rem_dur <= 0.0:
+                        budget_stop_reason = "duration_budget_reached"
+                        break
+                    sleep_s = min(sleep_s, rem_dur)
                 _write_live_checkpoint(
                     status="sleeping",
                     phase="interval_wait",
-                    last_event=f"waiting_{cfg.interval_s:.2f}s_before_cycle_{current_cycle + 1}",
+                    last_event=f"waiting_{sleep_s:.2f}s_before_cycle_{current_cycle + 1}",
                     write_summary=False,
                     active_dev=initial_device,
                 )
-                _sleep_interruptible(cfg.interval_s)
+                _sleep_interruptible(sleep_s)
 
     except KeyboardInterrupt:
         interrupted = True
@@ -4252,6 +5783,7 @@ def run_observatory_pipeline(
             }
         )
     finally:
+        # Priority 1: Immediately restore S3 radio hardware to IDLE / disarmed / 115200 baud.
         final_device = backend.finalize()
         if interrupted and failures:
             failures[-1]["device_state_after_recovery"] = {
@@ -4259,9 +5791,36 @@ def run_observatory_pipeline(
                 "armed": final_device.get("armed"),
                 "baud": final_device.get("baud"),
             }
+        # Priority 2: Drain queued decodes cleanly (or cancel unstarted tasks on SIGINT) and shut down workers.
+        cancelled_ids = decoder.drain_and_close(interrupted=interrupted)
+        if cancelled_ids:
+            with state_lock:
+                for sid in cancelled_ids:
+                    if sid in segments_by_id and segments_by_id[sid].get("decode_status") == "pending":
+                        segments_by_id[sid]["decode_status"] = "interrupted_pending"
+                        _atomic_write_json(bundle_dir / segments_by_id[sid]["meta_file"], segments_by_id[sid])
+                _persist_segments_index_locked()
+
+    # Recompute final assembled burst analyses & cycle decode counts after async queue drain.
+    captured_burst_analyses, candidate_summaries = _assemble_captures()
+    for cr_rec in cycle_records:
+        c_idx = int(cr_rec["cycle_index"])
+        c_bursts = [b for b in captured_burst_analyses if int(b.get("cycle_index", 1)) == c_idx]
+        cr_rec["bursts_captured"] = len(c_bursts)
+        cr_rec["lte_mib_decoded"] = sum(1 for b in c_bursts if b["lte"]["mib_decoded"])
+        cr_rec["nr_mib_decoded"] = sum(1 for b in c_bursts if b["nr"]["mib_decoded"])
+
+    with state_lock:
+        final_seg_index = _persist_segments_index_locked()
 
     finished_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    summary = _build_summary_doc(finished_utc_val=finished_utc, active_dev=final_device)
+    summary = _build_summary_doc(
+        finished_utc_val=finished_utc,
+        active_dev=final_device,
+        burst_list=captured_burst_analyses,
+        cand_sums=candidate_summaries,
+        seg_index_doc=final_seg_index,
+    )
 
     # Step 6 & 7: Atomically persist run config, device state, failures, CSVs, summary, live status, and report.
     run_config_doc = {
@@ -4271,6 +5830,7 @@ def run_observatory_pipeline(
         "finished_at_utc": finished_utc,
         "config": cfg.to_serializable_dict(),
         "band_plan": band_plan,
+        "experiment_metadata": experiment_meta,
     }
     _atomic_write_json(bundle_dir / "run_config.json", run_config_doc)
     _atomic_write_json(
@@ -4310,3 +5870,685 @@ def run_observatory_pipeline(
         "bundle_dir": str(bundle_dir),
         "summary": summary,
     }
+
+
+# =====================================================================
+# Sprint 4: A4 LO-Shift External-vs-Spur Classifier & A1-A5 Comparator
+# =====================================================================
+
+
+def _extract_baseband_spectrum(
+    capture_input: Any,
+    *,
+    default_fs_hz: float = 16_000_000.0,
+    fft_size: int = 1024,
+    use_numpy: bool | None = None,
+) -> dict[str, Any]:
+    """Normalize diverse capture inputs into a baseband Welch PSD dictionary."""
+    # Case 1: Path or string path to capture file or bundle directory.
+    if isinstance(capture_input, (str, Path)):
+        p = Path(capture_input)
+        bursts: list[dict[str, Any]] = []
+        if p.is_dir():
+            idx_p = p / "segments_index.json"
+            if idx_p.is_file():
+                idx_doc = json.loads(idx_p.read_text(encoding="utf-8"))
+                for seg in idx_doc.get("segments", []):
+                    rel = seg.get("iq_meta_file")
+                    if rel and (p / rel).is_file():
+                        bursts.extend(load_iq8_bursts_isolated(p / rel))
+            if not bursts:
+                for sub in ("captures", "sweep"):
+                    sd = p / sub
+                    if sd.is_dir():
+                        for jf in sorted(sd.glob("*.json")):
+                            if jf.with_suffix(".iq8").is_file():
+                                bursts.extend(load_iq8_bursts_isolated(jf))
+                        if bursts:
+                            break
+            if not bursts:
+                for jf in sorted(p.glob("*.json")):
+                    if jf.with_suffix(".iq8").is_file():
+                        bursts.extend(load_iq8_bursts_isolated(jf))
+        else:
+            bursts = load_iq8_bursts_isolated(p)
+        if not bursts:
+            raise ValueError(f"no IQ bursts found in capture input: {p}")
+        fs_hz = float(bursts[0]["rate_msps"]) * 1e6
+        freq_mhz = float(bursts[0].get("freq_mhz", 0.0))
+        eff_fft = min(fft_size, 1 << (max(64, min(len(b["complex_samples"]) for b in bursts)).bit_length() - 1))
+        psds: list[list[float]] = []
+        freqs_bb: list[float] = []
+        for b in bursts:
+            sp = sdr.compute_spectrum(
+                b["complex_samples"],
+                fs_hz,
+                fft_size=eff_fft,
+                window="hann",
+                center_freq_hz=0.0,
+                remove_dc=True,
+                use_numpy=use_numpy,
+            )
+            freqs_bb = sp["freqs_hz"]
+            psds.append(sp["psd_linear"])
+        avg_lin = [sum(row[k] for row in psds) / float(len(psds)) for k in range(len(freqs_bb))]
+        avg_db = [10.0 * math.log10(max(v, 1e-18)) for v in avg_lin]
+        return {
+            "freqs_bb_hz": freqs_bb,
+            "psd_db": avg_db,
+            "psd_linear": avg_lin,
+            "sample_rate_hz": fs_hz,
+            "fft_size": eff_fft,
+            "freq_mhz": freq_mhz,
+            "bursts_averaged": len(bursts),
+        }
+
+    # Case 2: Precomputed spectrum or burst dict.
+    if isinstance(capture_input, dict):
+        if "freqs_hz" in capture_input and ("psd_db" in capture_input or "psd_linear" in capture_input):
+            freqs_raw = [float(f) for f in capture_input["freqs_hz"]]
+            center_hz = float(
+                capture_input.get("center_freq_hz")
+                or (float(capture_input["freq_mhz"]) * 1e6 if capture_input.get("freq_mhz") else 0.0)
+            )
+            # If freqs look like RF (> sample_rate_hz), shift to baseband around center_hz.
+            fs_hz = float(capture_input.get("sample_rate_hz", default_fs_hz))
+            if center_hz > 0.0 and freqs_raw and abs(freqs_raw[len(freqs_raw) // 2] - center_hz) < fs_hz:
+                freqs_bb = [f - center_hz for f in freqs_raw]
+            else:
+                freqs_bb = freqs_raw
+            if "psd_db" in capture_input:
+                psd_db = [float(v) for v in capture_input["psd_db"]]
+                psd_lin = [10.0 ** (v / 10.0) for v in psd_db]
+            else:
+                psd_lin = [float(v) for v in capture_input["psd_linear"]]
+                psd_db = [10.0 * math.log10(max(v, 1e-18)) for v in psd_lin]
+            return {
+                "freqs_bb_hz": freqs_bb,
+                "psd_db": psd_db,
+                "psd_linear": psd_lin,
+                "sample_rate_hz": fs_hz,
+                "fft_size": len(freqs_bb),
+                "freq_mhz": round(center_hz / 1e6, 4) if center_hz > 0.0 else None,
+                "bursts_averaged": 1,
+            }
+        fs_hz = float(
+            capture_input.get("sample_rate_hz")
+            or (float(capture_input["rate_msps"]) * 1e6 if "rate_msps" in capture_input else default_fs_hz)
+        )
+        freq_mhz = float(capture_input["freq_mhz"]) if "freq_mhz" in capture_input else None
+        if "complex_samples" in capture_input:
+            samples = list(capture_input["complex_samples"])
+        elif "samples" in capture_input and isinstance(capture_input["samples"], (list, tuple)):
+            samples = list(capture_input["samples"])
+        elif "iq8_bytes" in capture_input:
+            samples = sdr.iq8_unpack(bytes(capture_input["iq8_bytes"]), negate_q=True)
+        else:
+            raise ValueError("capture dict must contain 'complex_samples', 'samples', 'iq8_bytes', or 'freqs_hz'")
+        eff_fft = min(fft_size, 1 << (max(64, len(samples)).bit_length() - 1))
+        sp = sdr.compute_spectrum(
+            samples,
+            fs_hz,
+            fft_size=eff_fft,
+            window="hann",
+            center_freq_hz=0.0,
+            remove_dc=True,
+            use_numpy=use_numpy,
+        )
+        return {
+            "freqs_bb_hz": sp["freqs_hz"],
+            "psd_db": sp["psd_db"],
+            "psd_linear": sp["psd_linear"],
+            "sample_rate_hz": fs_hz,
+            "fft_size": eff_fft,
+            "freq_mhz": freq_mhz,
+            "bursts_averaged": 1,
+        }
+
+    # Case 3: Raw IQ8 bytes or sequence of complex samples.
+    if isinstance(capture_input, (bytes, bytearray)):
+        samples = sdr.iq8_unpack(bytes(capture_input), negate_q=True)
+    else:
+        samples = list(capture_input)
+    if len(samples) < 64:
+        raise ValueError(f"need at least 64 complex samples for LO-shift classification, got {len(samples)}")
+    eff_fft = min(fft_size, 1 << (max(64, len(samples)).bit_length() - 1))
+    sp = sdr.compute_spectrum(
+        samples,
+        float(default_fs_hz),
+        fft_size=eff_fft,
+        window="hann",
+        center_freq_hz=0.0,
+        remove_dc=True,
+        use_numpy=use_numpy,
+    )
+    return {
+        "freqs_bb_hz": sp["freqs_hz"],
+        "psd_db": sp["psd_db"],
+        "psd_linear": sp["psd_linear"],
+        "sample_rate_hz": float(default_fs_hz),
+        "fft_size": eff_fft,
+        "freq_mhz": None,
+        "bursts_averaged": 1,
+    }
+
+
+def _find_baseband_peaks(
+    freqs_bb_hz: Sequence[float],
+    psd_db: Sequence[float],
+    *,
+    min_prominence_db: float,
+    dc_guard_hz: float,
+    min_sep_hz: float,
+    max_peaks: int,
+) -> tuple[float, list[dict[str, float]]]:
+    """Detect local baseband spectral peaks with parabolic sub-bin frequency refinement."""
+    n = len(psd_db)
+    if n < 8:
+        return 0.0, []
+    noise_floor = float(statistics.median(psd_db))
+    bin_hz = abs(float(freqs_bb_hz[1]) - float(freqs_bb_hz[0])) if n > 1 else 1.0
+    threshold = noise_floor + float(min_prominence_db)
+
+    raw_peaks: list[dict[str, float]] = []
+    for k in range(1, n - 1):
+        y0 = float(psd_db[k])
+        if y0 < threshold:
+            continue
+        ym = float(psd_db[k - 1])
+        yp = float(psd_db[k + 1])
+        if y0 < ym or y0 < yp:
+            continue
+        denom = ym - 2.0 * y0 + yp
+        delta = 0.5 * (ym - yp) / denom if abs(denom) > 1e-12 else 0.0
+        delta = max(-0.5, min(0.5, delta))
+        f_ref = float(freqs_bb_hz[k]) + delta * bin_hz
+        if abs(f_ref) < dc_guard_hz:
+            continue
+        raw_peaks.append(
+            {
+                "freq_bb_hz": f_ref,
+                "peak_db": y0,
+                "snr_db": y0 - noise_floor,
+            }
+        )
+
+    raw_peaks.sort(key=lambda item: item["snr_db"], reverse=True)
+    merged: list[dict[str, float]] = []
+    for pk in raw_peaks:
+        if all(abs(pk["freq_bb_hz"] - kept["freq_bb_hz"]) >= min_sep_hz for kept in merged):
+            merged.append(pk)
+            if len(merged) >= max_peaks:
+                break
+    return noise_floor, merged
+
+
+def classify_external_vs_spur_by_lo_shift(
+    capture_a: Any,
+    capture_b: Any,
+    delta_f_mhz: float,
+    *,
+    sample_rate_hz: float = 16_000_000.0,
+    fft_size: int = 1024,
+    min_prominence_db: float = 8.0,
+    freq_tol_hz: float | None = None,
+    dc_guard_hz: float | None = None,
+    max_peaks: int = 16,
+    use_numpy: bool | None = None,
+) -> dict[str, Any]:
+    """Experiment A4 classifier separating external RF signals from fixed internal baseband spurs.
+
+    When receiver center frequency shifts by ``+delta_f_mhz`` (capture B vs capture A):
+    - An **external RF carrier** at true frequency $f_{\\text{sig}}$ moves in baseband by
+      $-\\Delta f_{\\text{LO}}$: $f_{\\text{bb},B} \\approx f_{\\text{bb},A} - \\Delta f_{\\text{LO}}$.
+    - A **fixed internal baseband spur** stays stationary in baseband:
+      $f_{\\text{bb},B} \\approx f_{\\text{bb},A}$ (0 Hz shift).
+    - A mirrored image / inverted-Q signal shifts by $+\\Delta f_{\\text{LO}}$ and is
+      flagged explicitly as ``image_or_inverted_lo_shift``.
+    """
+    df_mhz = float(delta_f_mhz)
+    if abs(df_mhz) < 1e-6:
+        raise ValueError("delta_f_mhz must be non-zero for LO-shift classification")
+    df_hz = df_mhz * 1e6
+
+    spec_a = _extract_baseband_spectrum(
+        capture_a, default_fs_hz=sample_rate_hz, fft_size=fft_size, use_numpy=use_numpy
+    )
+    spec_b = _extract_baseband_spectrum(
+        capture_b, default_fs_hz=sample_rate_hz, fft_size=fft_size, use_numpy=use_numpy
+    )
+
+    fs_hz = float(spec_a["sample_rate_hz"])
+    bin_hz = fs_hz / float(max(1, int(spec_a["fft_size"])))
+    tol_hz = float(freq_tol_hz) if freq_tol_hz is not None else max(3.5 * bin_hz, 150_000.0)
+    eff_dc_guard = float(dc_guard_hz) if dc_guard_hz is not None else max(2.5 * bin_hz, 50_000.0)
+    min_sep = max(3.0 * bin_hz, 0.5 * tol_hz)
+
+    floor_a, peaks_a = _find_baseband_peaks(
+        spec_a["freqs_bb_hz"],
+        spec_a["psd_db"],
+        min_prominence_db=min_prominence_db,
+        dc_guard_hz=eff_dc_guard,
+        min_sep_hz=min_sep,
+        max_peaks=max_peaks,
+    )
+    floor_b, peaks_b = _find_baseband_peaks(
+        spec_b["freqs_bb_hz"],
+        spec_b["psd_db"],
+        min_prominence_db=max(4.0, min_prominence_db - 2.0),
+        dc_guard_hz=eff_dc_guard,
+        min_sep_hz=min_sep,
+        max_peaks=max_peaks * 2,
+    )
+
+    def _nearest_b(target_hz: float) -> tuple[dict[str, float] | None, float | None]:
+        best: dict[str, float] | None = None
+        best_err: float | None = None
+        for pb in peaks_b:
+            err = abs(pb["freq_bb_hz"] - target_hz)
+            if err <= tol_hz and (best_err is None or err < best_err):
+                best = pb
+                best_err = err
+        return best, best_err
+
+    nyquist_usable = 0.48 * fs_hz
+    features: list[dict[str, Any]] = []
+    counts: dict[str, int] = {
+        "total_peaks_a": len(peaks_a),
+        "external_rf": 0,
+        "internal_baseband_spur": 0,
+        "image_or_inverted_lo_shift": 0,
+        "ambiguous_both_present": 0,
+        "out_of_band_after_shift": 0,
+        "unmatched_or_transient": 0,
+    }
+
+    for pa in peaks_a:
+        f_a = pa["freq_bb_hz"]
+        exp_ext = f_a - df_hz
+        exp_spur = f_a
+        exp_img = f_a + df_hz
+        ext_in_band = abs(exp_ext) <= nyquist_usable
+
+        m_ext, err_ext = _nearest_b(exp_ext) if ext_in_band else (None, None)
+        m_spur, err_spur = _nearest_b(exp_spur)
+        m_img, err_img = _nearest_b(exp_img) if abs(exp_img) <= nyquist_usable else (None, None)
+
+        if m_ext is not None and m_spur is None:
+            cls = "external_rf"
+            matched_b = m_ext
+            obs_shift = m_ext["freq_bb_hz"] - f_a
+            shift_err = obs_shift - (-df_hz)
+            rationale = (
+                f"Baseband peak shifted {obs_shift / 1e3:+.1f} kHz (expected {-df_hz / 1e3:+.1f} kHz "
+                f"for LO shift {df_mhz:+.3f} MHz; error {abs(shift_err) / 1e3:.1f} kHz <= tol {tol_hz / 1e3:.1f} kHz)."
+            )
+        elif m_spur is not None and m_ext is None:
+            cls = "internal_baseband_spur"
+            matched_b = m_spur
+            obs_shift = m_spur["freq_bb_hz"] - f_a
+            shift_err = obs_shift
+            rationale = (
+                f"Baseband peak remained stationary ({obs_shift / 1e3:+.1f} kHz shift; expected 0 kHz "
+                f"for internal baseband spur while LO shifted {df_mhz:+.3f} MHz)."
+            )
+        elif m_ext is not None and m_spur is not None:
+            cls = "ambiguous_both_present"
+            matched_b = m_ext if (err_ext or 0.0) <= (err_spur or 0.0) else m_spur
+            obs_shift = matched_b["freq_bb_hz"] - f_a
+            shift_err = min(err_ext or 0.0, err_spur or 0.0)
+            rationale = (
+                f"Peaks observed in capture B at both external-shifted ({m_ext['freq_bb_hz'] / 1e3:+.1f} kHz) "
+                f"and stationary ({m_spur['freq_bb_hz'] / 1e3:+.1f} kHz) offsets."
+            )
+        elif m_img is not None:
+            cls = "image_or_inverted_lo_shift"
+            matched_b = m_img
+            obs_shift = m_img["freq_bb_hz"] - f_a
+            shift_err = obs_shift - df_hz
+            rationale = (
+                f"Baseband peak shifted in opposite direction ({obs_shift / 1e3:+.1f} kHz vs expected "
+                f"{-df_hz / 1e3:+.1f} kHz), consistent with image/inverted IQ sign."
+            )
+        elif not ext_in_band:
+            cls = "out_of_band_after_shift"
+            matched_b = None
+            obs_shift = None
+            shift_err = None
+            rationale = (
+                f"Expected shifted frequency ({exp_ext / 1e6:+.3f} MHz) lies outside capture B passband "
+                f"(+/-{nyquist_usable / 1e6:.2f} MHz)."
+            )
+        else:
+            cls = "unmatched_or_transient"
+            matched_b = None
+            obs_shift = None
+            shift_err = None
+            rationale = "Peak present in capture A but absent in capture B at both external-shifted and stationary offsets."
+
+        counts[cls] += 1
+        features.append(
+            {
+                "peak_a_bb_hz": round(f_a, 2),
+                "peak_a_bb_mhz": round(f_a / 1e6, 6),
+                "peak_a_snr_db": round(pa["snr_db"], 3),
+                "expected_external_bb_hz": round(exp_ext, 2),
+                "expected_shift_hz": round(-df_hz, 2),
+                "matched_b_bb_hz": round(matched_b["freq_bb_hz"], 2) if matched_b is not None else None,
+                "matched_b_snr_db": round(matched_b["snr_db"], 3) if matched_b is not None else None,
+                "observed_shift_hz": round(obs_shift, 2) if obs_shift is not None else None,
+                "shift_error_hz": round(shift_err, 2) if shift_err is not None else None,
+                "classification": cls,
+                "rationale": rationale,
+            }
+        )
+
+    ext_list = [f for f in features if f["classification"] == "external_rf"]
+    spur_list = [f for f in features if f["classification"] == "internal_baseband_spur"]
+    other_list = [f for f in features if f["classification"] not in ("external_rf", "internal_baseband_spur")]
+
+    if ext_list and spur_list:
+        dominant = "mixed_external_and_spur"
+    elif ext_list:
+        dominant = "external_rf"
+    elif spur_list:
+        dominant = "internal_baseband_spur"
+    elif other_list:
+        dominant = other_list[0]["classification"]
+    else:
+        dominant = "no_peaks_detected"
+
+    return {
+        "schema_version": LO_SHIFT_CLASSIFY_SCHEMA,
+        "delta_f_mhz": round(df_mhz, 6),
+        "delta_f_hz": round(df_hz, 2),
+        "sample_rate_hz": fs_hz,
+        "fft_size": int(spec_a["fft_size"]),
+        "bin_hz": round(bin_hz, 2),
+        "freq_tol_hz": round(tol_hz, 2),
+        "capture_a_freq_mhz": spec_a.get("freq_mhz"),
+        "capture_b_freq_mhz": spec_b.get("freq_mhz"),
+        "noise_floor_a_db": round(floor_a, 3),
+        "noise_floor_b_db": round(floor_b, 3),
+        "features": features,
+        "external_signals": ext_list,
+        "internal_spurs": spur_list,
+        "other_features": other_list,
+        "counts": counts,
+        "dominant_classification": dominant,
+    }
+
+
+def _load_run_for_comparison(run_path: Path) -> dict[str, Any]:
+    """Load an observatory bundle directory or summary JSON into a normalized comparison record."""
+    p = Path(run_path)
+    if p.is_file():
+        bdir = p.parent
+        summary = json.loads(p.read_text(encoding="utf-8"))
+    elif p.is_dir():
+        bdir = p
+        sum_p = bdir / "observatory_summary.json"
+        if sum_p.is_file():
+            summary = json.loads(sum_p.read_text(encoding="utf-8"))
+        elif (bdir / "segments_index.json").is_file():
+            idx = json.loads((bdir / "segments_index.json").read_text(encoding="utf-8"))
+            summary = {
+                "run_id": idx.get("run_id", bdir.name),
+                "source": idx.get("source", "unknown"),
+                "band_plan": {"band": idx.get("band", ""), "label": idx.get("band_label", "")},
+                "decode_mode": idx.get("decode_mode", "unknown"),
+                "phase_mode": idx.get("phase_mode", "fixed"),
+                "experiment_metadata": idx.get("experiment_metadata") or {},
+                "segmentation": idx,
+                "totals": {"bursts_captured": idx.get("total_bursts", 0), "failures_count": 0},
+                "captures": {"candidates": [], "bursts": []},
+                "candidate_selection": {"noise_floor_db": None, "selected": [], "filtered_spurs": []},
+            }
+        else:
+            raise FileNotFoundError(f"neither observatory_summary.json nor segments_index.json found in {bdir}")
+    else:
+        raise FileNotFoundError(f"run path does not exist: {p}")
+
+    exp = dict(summary.get("experiment_metadata") or {})
+    totals = dict(summary.get("totals") or {})
+    dp = dict(summary.get("decode_pipeline") or {})
+    seg = dict(summary.get("segmentation") or {})
+    phase = dict(summary.get("phase_diagnostics") or {})
+    gmod_20 = (phase.get("gap_mod_us") or {}).get("20000") or {}
+    cands = list((summary.get("captures") or {}).get("candidates") or [])
+    bursts = list((summary.get("captures") or {}).get("bursts") or [])
+    sel = dict(summary.get("candidate_selection") or {})
+
+    snrs = [float(b["spectrum"]["snr_db"]) for b in bursts if isinstance(b.get("spectrum"), dict) and b["spectrum"].get("segments", 0) > 0]
+    dcs = [float(b["iq_explorer"]["dc_offset_mag"]) for b in bursts if isinstance(b.get("iq_explorer"), dict)]
+    clips = [float(b["noise_spur_clipping"]["clipping_pct"]) for b in bursts if isinstance(b.get("noise_spur_clipping"), dict)]
+
+    return {
+        "bundle_dir": bdir,
+        "run_id": str(summary.get("run_id") or bdir.name),
+        "dir_name": bdir.name,
+        "source": str(summary.get("source") or "unknown"),
+        "band": str((summary.get("band_plan") or {}).get("band") or ""),
+        "experiment_id": str(exp.get("experiment_id") or ""),
+        "env_label": exp.get("env_label"),
+        "antenna_orientation": str(exp.get("antenna_orientation") or ""),
+        "gain": exp.get("gain", "auto"),
+        "gain_list": list(exp.get("gain_list") or []),
+        "center_shift_mhz": float(exp.get("center_shift_mhz") or 0.0),
+        "enclosure_state": exp.get("enclosure_state"),
+        "decode_mode": str(dp.get("decode_mode") or summary.get("decode_mode") or "unknown"),
+        "decode_queue_high_water": int(dp.get("decode_queue_high_water", summary.get("decode_queue_high_water", 0))),
+        "decode_backpressure_waits": int(dp.get("decode_backpressure_waits", summary.get("decode_backpressure_waits", 0))),
+        "decode_backpressure_deferred": int(dp.get("decode_backpressure_deferred", summary.get("decode_backpressure_deferred", 0))),
+        "phase_mode": str(phase.get("phase_mode") or summary.get("phase_mode") or "fixed"),
+        "phase_uniformity_20ms": gmod_20.get("uniformity_score"),
+        "phase_occupancy_20ms": gmod_20.get("bin_occupancy"),
+        "phase_aliasing_risk": phase.get("overall_aliasing_risk"),
+        "segments_count": int(seg.get("segments_count", totals.get("segments_count", 0))),
+        "disk_used_mb": float(seg.get("disk_used_mb", 0.0)),
+        "elapsed_s": float(seg.get("elapsed_s", 0.0)),
+        "sweep_noise_floor_db": sel.get("noise_floor_db"),
+        "selected_candidates_mhz": [int(c["tune_freq_mhz"]) for c in (sel.get("selected") or [])],
+        "captured_freqs_mhz": sorted({int(c["freq_mhz"]) for c in cands} | {int(b["freq_mhz"]) for b in bursts}),
+        "filtered_spurs_count": len(sel.get("filtered_spurs") or []),
+        "bursts_captured": int(totals.get("bursts_captured", len(bursts))),
+        "failures_count": int(totals.get("failures_count", 0)),
+        "eta_capture_overall": float(totals.get("eta_capture_overall", 0.0)),
+        "mean_snr_db": round(statistics.fmean(snrs), 3) if snrs else None,
+        "max_snr_db": round(max(snrs), 3) if snrs else None,
+        "mean_dc_offset_mag": round(statistics.fmean(dcs), 3) if dcs else None,
+        "max_clipping_pct": round(max(clips), 5) if clips else 0.0,
+        "lte_pci_detected": int(totals.get("lte_pci_detected", 0)),
+        "lte_mib_decoded": int(totals.get("lte_mib_decoded", 0)),
+        "nr_pci_detected": int(totals.get("nr_pci_detected", 0)),
+        "nr_mib_decoded": int(totals.get("nr_mib_decoded", 0)),
+    }
+
+
+def compare_observatory_runs(
+    run_dirs: Sequence[str | Path],
+    *,
+    out_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Compare controlled RF experiment runs (A1-A5) and emit JSON + Markdown tables."""
+    if not run_dirs:
+        raise ValueError("compare_observatory_runs requires at least one run directory")
+
+    loaded = [_load_run_for_comparison(Path(d)) for d in run_dirs]
+    base = loaded[0]
+
+    # Identify which A1-A5 controlled dimensions vary across the compared runs.
+    varied_axes: list[str] = []
+    if len({r["env_label"] for r in loaded if r["env_label"] is not None}) >= 2:
+        varied_axes.append("A1_location_env_label")
+    if len({r["antenna_orientation"] for r in loaded if r["antenna_orientation"]}) >= 2:
+        varied_axes.append("A2_antenna_orientation")
+    if len({(str(r["gain"]), tuple(str(x) for x in r["gain_list"])) for r in loaded}) >= 2 or any(r["gain_list"] for r in loaded):
+        varied_axes.append("A3_gain_sweep")
+    if len({r["center_shift_mhz"] for r in loaded}) >= 2:
+        varied_axes.append("A4_center_shift_lo")
+    if len({r["enclosure_state"] for r in loaded if r["enclosure_state"] is not None}) >= 2:
+        varied_axes.append("A5_enclosure_state")
+    if len({r["phase_mode"] for r in loaded}) >= 2:
+        varied_axes.append("phase_mode")
+    if len({r["decode_mode"] for r in loaded}) >= 2:
+        varied_axes.append("decode_mode")
+
+    rows_json: list[dict[str, Any]] = []
+    deltas: list[dict[str, Any]] = []
+    for r in loaded:
+        rec = {k: v for k, v in r.items() if k != "bundle_dir"}
+        rows_json.append(rec)
+
+        def _delta(a: float | None, b: float | None) -> float | None:
+            if a is None or b is None:
+                return None
+            return round(float(a) - float(b), 4)
+
+        deltas.append(
+            {
+                "run_id": r["run_id"],
+                "baseline_run_id": base["run_id"],
+                "delta_mean_snr_db": _delta(r["mean_snr_db"], base["mean_snr_db"]),
+                "delta_noise_floor_db": _delta(r["sweep_noise_floor_db"], base["sweep_noise_floor_db"]),
+                "delta_lte_mib": r["lte_mib_decoded"] - base["lte_mib_decoded"],
+                "delta_nr_mib": r["nr_mib_decoded"] - base["nr_mib_decoded"],
+                "delta_phase_uniformity_20ms": _delta(r["phase_uniformity_20ms"], base["phase_uniformity_20ms"]),
+                "delta_failures": r["failures_count"] - base["failures_count"],
+            }
+        )
+
+    # Automatic A4 LO-shift classification when runs differ in center_shift_mhz.
+    lo_shift_comparisons: list[dict[str, Any]] = []
+    if len(loaded) >= 2 and "A4_center_shift_lo" in varied_axes:
+        ref = loaded[0]
+        for other in loaded[1:]:
+            df_mhz = float(other["center_shift_mhz"]) - float(ref["center_shift_mhz"])
+            if abs(df_mhz) >= 1e-3:
+                try:
+                    cls = classify_external_vs_spur_by_lo_shift(
+                        ref["bundle_dir"],
+                        other["bundle_dir"],
+                        df_mhz,
+                    )
+                    lo_shift_comparisons.append(
+                        {
+                            "run_a": ref["run_id"],
+                            "run_b": other["run_id"],
+                            "delta_f_mhz": round(df_mhz, 4),
+                            "classification": cls,
+                        }
+                    )
+                except Exception as exc:
+                    lo_shift_comparisons.append(
+                        {
+                            "run_a": ref["run_id"],
+                            "run_b": other["run_id"],
+                            "delta_f_mhz": round(df_mhz, 4),
+                            "error": str(exc),
+                        }
+                    )
+
+    # Render concise self-contained Markdown comparison report.
+    md_lines: list[str] = []
+    md_lines.append("# Controlled RF Experiment Cross-Run Comparison (A1-A5)")
+    md_lines.append("")
+    axes_s = ", ".join(f"`{a}`" for a in varied_axes) if varied_axes else "`none_detected`"
+    md_lines.append(
+        f"Compared `{len(rows_json)}` observatory run(s) against baseline `{base['run_id']}`. "
+        f"Detected varying experiment factor(s): {axes_s}."
+    )
+    md_lines.append("")
+    md_lines.append("## 1. Run-by-Run RF, Decode, Phase & Queue Summary")
+    md_lines.append("")
+    md_lines.append(
+        "| Run ID | Experiment | Env | Orientation | Enclosure | Gain | Shift (MHz) | Phase / U20ms | Decode / Q-HW / Def | Bursts (Fail) | Mean SNR (dB) | Floor (dB) | LTE PCI/MIB | NR PCI/MIB |"
+    )
+    md_lines.append(
+        "| --- | --- | --- | --- | --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: |"
+    )
+    for r in rows_json:
+        gain_s = ",".join(str(x) for x in r["gain_list"]) if r["gain_list"] else str(r["gain"])
+        u20 = "n/a" if r["phase_uniformity_20ms"] is None else f"{r['phase_uniformity_20ms']:.3f}"
+        snr_s = "n/a" if r["mean_snr_db"] is None else f"{r['mean_snr_db']:.2f}"
+        flr_s = "n/a" if r["sweep_noise_floor_db"] is None else f"{r['sweep_noise_floor_db']:.2f}"
+        md_lines.append(
+            f"| `{r['run_id']}` | `{r['experiment_id'] or '-'}` | `{r['env_label'] or '-'}` | "
+            f"`{r['antenna_orientation'] or '-'}` | `{r['enclosure_state'] or '-'}` | `{gain_s}` | "
+            f"`{r['center_shift_mhz']:+.2f}` | `{r['phase_mode']}` / `{u20}` | "
+            f"`{r['decode_mode']}` / `{r['decode_queue_high_water']}` / `{r['decode_backpressure_deferred']}` | "
+            f"`{r['bursts_captured']}` (`{r['failures_count']}`) | `{snr_s}` | `{flr_s}` | "
+            f"`{r['lte_pci_detected']}/{r['lte_mib_decoded']}` | `{r['nr_pci_detected']}/{r['nr_mib_decoded']}` |"
+        )
+    md_lines.append("")
+
+    md_lines.append("## 2. Deltas vs Baseline")
+    md_lines.append("")
+    md_lines.append("| Run ID | $\\Delta$ Mean SNR (dB) | $\\Delta$ Floor (dB) | $\\Delta$ LTE MIB | $\\Delta$ NR MIB | $\\Delta$ Phase U20ms | $\\Delta$ Failures |")
+    md_lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for d in deltas:
+        dsnr = "n/a" if d["delta_mean_snr_db"] is None else f"{d['delta_mean_snr_db']:+.2f}"
+        dflr = "n/a" if d["delta_noise_floor_db"] is None else f"{d['delta_noise_floor_db']:+.2f}"
+        du20 = "n/a" if d["delta_phase_uniformity_20ms"] is None else f"{d['delta_phase_uniformity_20ms']:+.3f}"
+        md_lines.append(
+            f"| `{d['run_id']}` | `{dsnr}` | `{dflr}` | `{d['delta_lte_mib']:+d}` | "
+            f"`{d['delta_nr_mib']:+d}` | `{du20}` | `{d['delta_failures']:+d}` |"
+        )
+    md_lines.append("")
+
+    if lo_shift_comparisons:
+        md_lines.append("## 3. Experiment A4 LO-Shift External-vs-Spur Classification")
+        md_lines.append("")
+        for item in lo_shift_comparisons:
+            md_lines.append(
+                f"### `{item['run_a']}` -> `{item['run_b']}` ($\\Delta f_{{\\text{{LO}}}} = {item['delta_f_mhz']:+.3f}$ MHz)"
+            )
+            md_lines.append("")
+            if "error" in item:
+                md_lines.append(f"Classification skipped: `{item['error']}`.")
+                md_lines.append("")
+                continue
+            cls = item["classification"]
+            md_lines.append(
+                f"Dominant classification: `{cls['dominant_classification']}` "
+                f"(external=`{cls['counts']['external_rf']}`, "
+                f"internal_spur=`{cls['counts']['internal_baseband_spur']}`, "
+                f"total_peaks_a=`{cls['counts']['total_peaks_a']}`)."
+            )
+            md_lines.append("")
+            if cls["features"]:
+                md_lines.append("| Peak A BB (MHz) | SNR A (dB) | Observed Shift (kHz) | Expected Ext Shift (kHz) | Classification |")
+                md_lines.append("| ---: | ---: | ---: | ---: | --- |")
+                for f in cls["features"]:
+                    obs_s = "n/a" if f["observed_shift_hz"] is None else f"{f['observed_shift_hz'] / 1e3:+.1f}"
+                    md_lines.append(
+                        f"| `{f['peak_a_bb_mhz']:+.4f}` | `{f['peak_a_snr_db']:.2f}` | `{obs_s}` | "
+                        f"`{f['expected_shift_hz'] / 1e3:+.1f}` | `{f['classification']}` |"
+                    )
+                md_lines.append("")
+
+    markdown = "\n".join(md_lines)
+    result_doc = {
+        "schema_version": COMPARE_RUNS_SCHEMA,
+        "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "runs_count": len(rows_json),
+        "baseline_run_id": base["run_id"],
+        "varied_axes": varied_axes,
+        "runs": rows_json,
+        "deltas_vs_baseline": deltas,
+        "lo_shift_comparisons": lo_shift_comparisons,
+        "markdown": markdown,
+    }
+
+    if out_dir is not None:
+        out_p = Path(out_dir)
+        out_p.mkdir(parents=True, exist_ok=True)
+        json_doc = {k: v for k, v in result_doc.items() if k != "markdown"}
+        _atomic_write_json(out_p / "comparison_summary.json", json_doc)
+        _atomic_write_text(out_p / "comparison_report.md", markdown)
+        result_doc["written_files"] = {
+            "json": str(out_p / "comparison_summary.json"),
+            "markdown": str(out_p / "comparison_report.md"),
+        }
+
+    return result_doc
