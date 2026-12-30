@@ -341,5 +341,192 @@ class TestSubGhzParserAndSyntheticSweeps(unittest.TestCase):
         self.assertTrue(res["selftest_ok"])
 
 
+class TestSubGhzPassiveLiveHarness(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if str(ROOT / "tools") not in sys.path:
+            sys.path.insert(0, str(ROOT / "tools"))
+        import check_source_provenance as prov_chk
+        import flipper_serial_cli as fcli
+        import multiprotocol_scheduler as mp
+        import run_subghz_passive_test as sgtest
+
+        cls.sgtest = sgtest
+        cls.fcli = fcli
+        cls.mp = mp
+        cls.prov_chk = prov_chk
+
+    def test_rx_only_command_allowlist_and_tx_rejection(self) -> None:
+        allowed = (
+            "subghz rx 433920000",
+            "subghz rx 433920000 0",
+            "subghz rx_carrier 868350000 0",
+            "subghz rx_raw 403000000 1",
+            "subghz rx_carrier 436500000 0",
+            "device_info",
+            "uptime",
+            "subghz help",
+        )
+        for cmd in allowed:
+            self.assertTrue(
+                self.sgtest.is_allowed_passive_subghz_command(cmd),
+                f"expected allowlisted passive command: {cmd!r}",
+            )
+
+        forbidden = (
+            "",
+            "tx",
+            "subghz tx 000000 433920000 400 10",
+            "subghz tx_carrier 433920000 0",
+            "subghz tx_from_file /ext/subghz/test.sub",
+            "subghz chat 433920000 0",
+            "chat",
+            "subghz transmit 433920000",
+            "subghz rx 433920000; subghz tx 000000 433920000 400 1",
+            "subghz rx 433920000\nsubghz tx 000000 433920000",
+            "subghz rx 315000000 0",  # outside the 4 passive observation bands
+            "subghz rx 433920000 2",  # invalid device selector
+            "storage remove /ext/foo",
+        )
+        for cmd in forbidden:
+            self.assertFalse(
+                self.sgtest.is_allowed_passive_subghz_command(cmd),
+                f"expected forbidden command rejected: {cmd!r}",
+            )
+            with self.assertRaises(self.sgtest.SubGhzRxOnlyViolationError):
+                self.sgtest.validate_passive_subghz_command(cmd)
+
+        # Ensure transport refuses forbidden TX before writing any bytes to serial.
+        mock_ser = self.sgtest.MockFlipperSubGhzSerial()
+        client = self.fcli.FlipperSerialClient("mock", serial_factory=lambda *_a, **_kw: mock_ser)
+        client.start()
+        try:
+            transport = self.sgtest.RxOnlyFlipperSubGhzTransport(client, poll_interval_s=0.0)
+            with self.assertRaises(self.sgtest.SubGhzRxOnlyViolationError):
+                transport.send_readonly("subghz tx 123456 433920000 400 5")
+            with self.assertRaises(self.sgtest.SubGhzRxOnlyViolationError):
+                transport.run_passive_rx("tx_carrier", 433_920_000, dwell_s=0.1)
+            self.assertFalse(mock_ser.tx_violation_seen)
+            self.assertEqual(mock_ser.commands_received, [])
+        finally:
+            client.stop()
+
+    def test_mock_four_band_sweep_repeatability_and_calibration_export(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fg_subghz_mock_") as tmp:
+            jout = Path(tmp) / "subghz_mock.json"
+            mout = Path(tmp) / "subghz_mock.md"
+            cout = Path(tmp) / "subghz_cal.json"
+            rc = self.sgtest.main([
+                "--mock",
+                "--repeats", "3",
+                "--points-per-band", "3",
+                "--dwell-ms", "100",
+                "--seed", "20261230",
+                "--json-out", str(jout),
+                "--md-out", str(mout),
+                "--calibration-out", str(cout),
+            ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(jout.is_file())
+            self.assertTrue(mout.is_file())
+            self.assertTrue(cout.is_file())
+
+            report = json.loads(jout.read_text(encoding="utf-8"))
+            self.assertTrue(report["simulated"])
+            self.assertTrue(report["rx_only"])
+            self.assertTrue(report["rx_only_guard_verified"])
+            self.assertTrue(report["idle_recovered"])
+            self.assertFalse(report["mock_tx_violation_seen"])
+            self.assertEqual(report["mock_ctrl_c_count"], 36)
+            self.assertEqual(
+                set(report["bands"].keys()),
+                {"radiosonde_400", "ism_433", "amateur_sat_435", "ism_868_eu"},
+            )
+            self.assertIn(433_920_000, report["bands"]["ism_433"]["probe_frequencies_hz"])
+            self.assertIn(868_350_000, report["bands"]["ism_868_eu"]["probe_frequencies_hz"])
+
+            ts = report["timing_summary"]
+            self.assertEqual(ts["total_probes"], 36)
+            self.assertGreater(ts["median_total_elapsed_s"], ts["median_actual_dwell_s"])
+            self.assertGreater(ts["median_teardown_s"], 0.0)
+            self.assertAlmostEqual(ts["median_overhead_s"], 0.014, delta=0.002)
+
+            for bname, bdata in report["bands"].items():
+                rep = bdata["repeatability"]
+                self.assertEqual(rep["sweeps"], 3, bname)
+                self.assertEqual(rep["mean_valid_bin_fraction"], 1.0, bname)
+                self.assertLessEqual(rep["pooled_bin_rssi_std_db"], 1.5, bname)
+
+            # Calibration JSON loads cleanly via HardwareResourceModel.from_calibration_json().
+            model = self.mp.HardwareResourceModel.from_calibration_json(cout)
+            self.assertEqual(model.modality_total_provenance("subghz"), "modeled")
+            self.assertEqual(model.modality_split_provenance("subghz"), "modeled")
+            cal_raw = json.loads(cout.read_text(encoding="utf-8"))
+            self.assertTrue(cal_raw["simulated"])
+            self.assertAlmostEqual(cal_raw["modalities"]["subghz"]["measured_overhead_s"], 0.014, delta=0.002)
+
+            md_text = mout.read_text(encoding="utf-8")
+            self.assertIn("SIMULATED (--mock)", md_text)
+            self.assertIn("ism_433", md_text)
+            self.assertIn("ism_868_eu", md_text)
+
+    def test_rx_carrier_debug_off_automatic_fallback_to_passive_rx(self) -> None:
+        report = self.sgtest.run_subghz_passive_test(
+            mock=True,
+            bands=("ism_433",),
+            repeats=2,
+            points_per_band=3,
+            dwell_ms=80,
+            cli_mode="auto",
+            mock_rx_carrier_supported=False,
+        )
+        self.assertTrue(report["rx_carrier_fallback_triggered"])
+        self.assertEqual(report["effective_cli_mode"], "rx")
+        self.assertTrue(report["rx_only_guard_verified"])
+        self.assertTrue(report["idle_recovered"])
+        # Protocol-only `subghz rx` does not fabricate RSSI samples when none are emitted.
+        self.assertEqual(report["bands"]["ism_433"]["repeatability"]["mean_valid_bin_fraction"], 0.0)
+        self.assertGreater(report["bands"]["ism_433"]["decoded_protocol_lines"], 0)
+
+    def test_live_path_calibration_export_uses_measured_provenance(self) -> None:
+        sim_clock = self.sgtest._SimulatedClock()
+        fake_hw = self.sgtest.MockFlipperSubGhzSerial(
+            seed=99,
+            simulated_tune_s=0.011,
+            simulated_teardown_s=0.007,
+            clock_advance_fn=sim_clock.advance,
+        )
+        report = self.sgtest.run_subghz_passive_test(
+            port="COM5",
+            mock=False,
+            bands=("ism_433", "ism_868_eu"),
+            repeats=2,
+            points_per_band=2,
+            dwell_ms=100,
+            serial_factory=lambda *_a, **_kw: fake_hw,
+            clock_fn=sim_clock.now,
+            sleep_fn=sim_clock.advance,
+        )
+        self.assertFalse(report["simulated"])
+        self.assertTrue(report["rx_only_guard_verified"])
+        self.assertTrue(report["idle_recovered"])
+
+        cal = self.sgtest.build_subghz_calibration_dict(report)
+        self.assertFalse(cal["simulated"])
+        sg_cal = cal["modalities"]["subghz"]
+        self.assertEqual(sg_cal["total_overhead_provenance"], "measured")
+        self.assertEqual(sg_cal["split_provenance"], "measured")
+        self.assertAlmostEqual(sg_cal["measured_overhead_s"], 0.018, delta=0.002)
+
+        model = self.mp.HardwareResourceModel.from_calibration_dict(cal)
+        self.assertEqual(model.modality_total_provenance("subghz"), "measured")
+        self.assertEqual(model.modality_split_provenance("subghz"), "measured")
+
+    def test_zero_inprocess_gpl_flipper_imports_gate_g5_clear(self) -> None:
+        target = ROOT / "tools" / "run_subghz_passive_test.py"
+        hits = self.prov_chk.scan_file_inprocess_flipper_imports(target)
+        self.assertEqual(hits, [], f"unexpected in-process flipper imports: {hits}")
+
+
 if __name__ == "__main__":
     unittest.main()
