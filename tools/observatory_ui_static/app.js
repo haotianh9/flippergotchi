@@ -25,6 +25,8 @@ const state = {
   sky: null,
   selectedPassId: null,
   customTleActive: false,
+  activeDecodeJobId: null,
+  decodeJobPollTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -188,18 +190,48 @@ async function fetchLiveStatus() {
   return live;
 }
 
+function fmtDurationS(sec) {
+  if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return "n/a";
+  const total = Math.max(0, Math.round(Number(sec)));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h${String(m).padStart(2, "0")}m${String(s).padStart(2, "0")}s`;
+  if (m > 0) return `${m}m${String(s).padStart(2, "0")}s`;
+  return `${s}s`;
+}
+
+function renderUiDecodeQueueBadge(queue) {
+  const qBadge = $("badge-decode-queue");
+  if (!qBadge || !queue) return;
+  const pend = queue.pending_count ?? 0;
+  const maxP = queue.max_pending ?? 8;
+  const act = queue.active_count ?? 0;
+  const rej = queue.jobs_rejected_429 ?? 0;
+  qBadge.textContent = `UI Q: ${pend}/${maxP}` + (act ? " (RUN)" : "") + (rej ? ` 429:${rej}` : "");
+  if (rej > 0) qBadge.className = "badge badge-err";
+  else if (act > 0 || pend > 0) qBadge.className = "badge badge-warn";
+  else qBadge.className = "badge badge-muted";
+}
+
 function renderLiveStatus(live) {
   const badge = $("badge-live");
   const banner = $("live-acquisition-banner");
   const dot = $("live-banner-dot");
   const title = $("live-banner-title");
   const detail = $("live-banner-detail");
+  const metricsEl = $("live-banner-metrics");
   const openBtn = $("btn-live-open");
+
+  if (live && live.ui_decode_queue) {
+    renderUiDecodeQueueBadge(live.ui_decode_queue);
+  }
 
   if (!live || !live.latest) {
     badge.className = "badge badge-muted";
     badge.textContent = "LIVE: IDLE";
     banner.classList.add("hidden");
+    if (metricsEl) metricsEl.classList.add("hidden");
     return;
   }
 
@@ -239,6 +271,67 @@ function renderLiveStatus(live) {
   ].filter(Boolean);
   detail.textContent = parts.join(" | ");
 
+  if (metricsEl) {
+    const chips = [];
+    const segCnt = latest.segment_count ?? latest.segments_count ?? 0;
+    if (latest.is_segmented || segCnt > 0 || latest.decode_mode || latest.phase_mode) {
+      chips.push(
+        `<span class="live-chip"><strong>SEGMENTS</strong> ${escHtml(segCnt)} ` +
+        `(done ${escHtml(latest.decode_segments_completed ?? latest.segments_decoded ?? 0)}, ` +
+        `pend ${escHtml(latest.segments_pending ?? 0)})</span>`
+      );
+      if (latest.elapsed_s !== null && latest.elapsed_s !== undefined) {
+        const durStr = latest.duration_budget_s
+          ? ` / ${fmtDurationS(latest.duration_budget_s)}`
+          : "";
+        chips.push(`<span class="live-chip"><strong>RUNTIME</strong> ${escHtml(fmtDurationS(latest.elapsed_s) + durStr)}</span>`);
+      }
+      if (latest.disk_used_mb !== null && latest.disk_used_mb !== undefined) {
+        const budStr = latest.disk_budget_mb
+          ? ` / ${fmtNum(latest.disk_budget_mb, 1)} MB (${fmtNum(latest.disk_usage_pct, 1)}%)`
+          : " MB";
+        const warnCls = (latest.disk_usage_pct ?? 0) >= 85 ? " warn" : "";
+        chips.push(`<span class="live-chip${warnCls}"><strong>DISK</strong> ${fmtNum(latest.disk_used_mb, 2)}${escHtml(budStr)}</span>`);
+      }
+      if (latest.decode_mode) {
+        chips.push(`<span class="live-chip ok"><strong>DECODE</strong> ${escHtml(latest.decode_mode)}</span>`);
+      }
+      const qMax = latest.decode_queue_max ? `/${latest.decode_queue_max}` : "";
+      const qDepth = latest.decode_queue_depth ?? 0;
+      const qHwm = latest.decode_queue_high_water ?? 0;
+      const bpWaits = latest.decode_backpressure_waits ?? 0;
+      const bpDef = latest.decode_backpressure_deferred ?? 0;
+      const qWarn = (bpWaits > 0 || bpDef > 0) ? " warn" : "";
+      chips.push(
+        `<span class="live-chip${qWarn}"><strong>QUEUE</strong> depth=${escHtml(qDepth)}${escHtml(qMax)} ` +
+        `hwm=${escHtml(qHwm)} done=${escHtml(latest.decode_segments_completed ?? 0)}` +
+        (bpWaits || bpDef ? ` bp=${bpWaits}w/${bpDef}d` : "") +
+        `</span>`
+      );
+      if (latest.phase_mode) {
+        const jitInfo = (latest.jitter_min_ms !== null && latest.jitter_min_ms !== undefined && latest.jitter_max_ms !== null && latest.jitter_max_ms !== undefined)
+          ? ` (${fmtNum(latest.jitter_min_ms, 0)}-${fmtNum(latest.jitter_max_ms, 0)}ms)`
+          : "";
+        chips.push(`<span class="live-chip"><strong>PHASE</strong> ${escHtml(latest.phase_mode + jitInfo)}</span>`);
+      }
+    }
+    if (live.ui_decode_queue) {
+      const uq = live.ui_decode_queue;
+      chips.push(
+        `<span class="live-chip"><strong>UI DECODE Q</strong> ${escHtml(uq.pending_count)}/${escHtml(uq.max_pending)} ` +
+        `(workers=${escHtml(uq.max_workers)}, done=${escHtml(uq.jobs_completed)}` +
+        (uq.jobs_rejected_429 ? `, 429=${escHtml(uq.jobs_rejected_429)}` : "") +
+        `)</span>`
+      );
+    }
+    if (chips.length) {
+      metricsEl.innerHTML = chips.join("");
+      metricsEl.classList.remove("hidden");
+    } else {
+      metricsEl.classList.add("hidden");
+    }
+  }
+
   if (latest.matched_session_id) {
     openBtn.dataset.sid = latest.matched_session_id;
     openBtn.classList.remove("hidden");
@@ -266,6 +359,9 @@ async function loadHealthAndSessions(refreshDisk = false) {
     ? `LOCALHOST ${health.host}:${health.port}`
     : `${health.host}:${health.port}`;
   $("badge-dsp").textContent = `DSP: sdr + WP3 cellular (${health.has_numpy ? "NumPy" : "stdlib"})`;
+  if (health.decode_queue) {
+    renderUiDecodeQueueBadge(health.decode_queue);
+  }
   state.liveStatus = liveResp;
   renderLiveStatus(liveResp);
 
@@ -878,7 +974,46 @@ function drawHistogramCanvas(canvasId, edges, counts, color, xLabel) {
   ctx.fillText(xLabel, pad.l + pw / 2 - 42, h - 2);
 }
 
-/* ==================== TAB 4: CELLULAR (WP3 HARDENED + CFO DECOMPOSITION) ==================== */
+/* ==================== TAB 4: CELLULAR (WP3 HARDENED + ASYNC JOB QUEUE + DISK REUSE) ==================== */
+
+function setCellJobStatus(msg, isWarn = false) {
+  const el = $("cell-job-status");
+  if (!el) return;
+  if (!msg) {
+    el.classList.add("hidden");
+    return;
+  }
+  el.textContent = msg;
+  el.className = `cfo-note-banner${isWarn ? " confounded" : ""}`;
+  el.classList.remove("hidden");
+}
+
+async function pollDecodeJob(jobId) {
+  const deadline = Date.now() + 180000;
+  while (Date.now() < deadline) {
+    if (state.activeDecodeJobId !== jobId) return null;
+    const doc = await apiJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+    if (doc.queue) renderUiDecodeQueueBadge(doc.queue);
+    const st = doc.status;
+    if (st === "completed") {
+      setCellJobStatus(
+        `Async decode job ${jobId} completed in ${fmtNum(doc.job && doc.job.elapsed_ms, 1)} ms ` +
+        `(UI queue: ${doc.queue.pending_count}/${doc.queue.max_pending}, max_workers=${doc.queue.max_workers}).`,
+        false
+      );
+      return doc.job ? doc.job.result : null;
+    }
+    if (st === "failed") {
+      throw new Error((doc.job && doc.job.error) || `Decode job ${jobId} failed`);
+    }
+    setCellJobStatus(
+      `Async decode job ${jobId} is ${st} (single-worker queue: pending=${doc.queue.pending_count}/${doc.queue.max_pending}, active=${doc.queue.active_count})...`,
+      false
+    );
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`Timed out waiting for async decode job ${jobId}`);
+}
 
 async function loadCellular(forcePost) {
   if (!state.activeSessionId) return;
@@ -891,13 +1026,14 @@ async function loadCellular(forcePost) {
 
   const btn = $("btn-cell-decode");
   btn.disabled = true;
-  btn.textContent = forcePost ? "Decoding..." : "Loading...";
+  btn.textContent = forcePost ? "Queuing Decode..." : "Loading...";
   try {
     let data;
     const base = `/api/session/${encodeURIComponent(state.activeSessionId)}/cellular`;
     if (forcePost) {
-      data = await apiJson(base, {
+      const resp = await fetch(`${base}?async=1`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           standard,
           max_cfo_hz: maxCfo,
@@ -907,7 +1043,32 @@ async function loadCellular(forcePost) {
           target_motion: targetMotion,
         }),
       });
+      const payload = await resp.json();
+      if (payload.queue) renderUiDecodeQueueBadge(payload.queue);
+      if (resp.status === 429) {
+        setCellJobStatus(
+          `Decode queue busy (HTTP 429): ${payload.error || "max pending reached"}. Retry after active job completes.`,
+          true
+        );
+        throw new Error(payload.error || "Decode queue full (HTTP 429)");
+      }
+      if (!resp.ok) {
+        throw new Error(payload.error || `HTTP ${resp.status}`);
+      }
+      if (resp.status === 202 && payload.job_id) {
+        state.activeDecodeJobId = payload.job_id;
+        btn.textContent = `Running ${payload.job_id}...`;
+        setCellJobStatus(
+          `Accepted async job ${payload.job_id} (HTTP 202, queue ${payload.queue.pending_count}/${payload.queue.max_pending})...`,
+          false
+        );
+        data = await pollDecodeJob(payload.job_id);
+        if (!data) return;
+      } else {
+        data = payload;
+      }
     } else {
+      setCellJobStatus("");
       const params = new URLSearchParams({
         standard,
         max_cfo_hz: String(maxCfo),
@@ -917,6 +1078,15 @@ async function loadCellular(forcePost) {
         target_motion: targetMotion,
       });
       data = await apiJson(`${base}?${params.toString()}`);
+      if (data.reused_from_disk) {
+        setCellJobStatus(
+          `Zero-CPU disk reuse: loaded pre-decoded cellular summary from ${data.predecoded_source || "disk"} ` +
+          `(${fmtNum(data.elapsed_ms, 2)} ms` +
+          (data.partial_predecoded ? `, ${data.pending_segments} segment(s) still decoding` : "") +
+          `).`,
+          false
+        );
+      }
     }
     state.cellular = data;
     renderCellular(data);
@@ -944,6 +1114,7 @@ function renderCellular(data) {
   const cfoDecomp = data.cfo_decomposition || {};
 
   const banner = $("cell-verdict-banner");
+  const diskTag = data.reused_from_disk ? " [reused from disk, 0 DSP CPU]" : "";
   if (data.verdict === "decoded") {
     banner.className = "continuity-banner ok";
     const consStr = cons && cons.consensus_locked
@@ -951,13 +1122,13 @@ function renderCellular(data) {
       : "Single-burst / unlocked consensus";
     banner.textContent =
       `Decoded ${s.decoded_bursts}/${s.burst_count} burst(s): ${(s.unique_pcis || []).join(", ")} | ` +
-      `${consStr} | no_indoor_decode on ${s.no_decode_bursts} burst(s) (${fmtNum(data.elapsed_ms, 1)} ms).`;
+      `${consStr} | no_indoor_decode on ${s.no_decode_bursts} burst(s) (${fmtNum(data.elapsed_ms, 1)} ms)${diskTag}.`;
   } else {
     banner.className = "continuity-banner warn";
     banner.textContent =
       `Honest Verdict: no_indoor_decode across all ${s.burst_count} burst(s) ` +
       `(${data.parameters.decimator.toUpperCase()}, notches=${s.total_notches_applied ?? 0}, ` +
-      `+/-${fmtNum(data.parameters.max_cfo_hz / 1000, 1)} kHz CFO search, ${fmtNum(data.elapsed_ms, 1)} ms).`;
+      `+/-${fmtNum(data.parameters.max_cfo_hz / 1000, 1)} kHz CFO search, ${fmtNum(data.elapsed_ms, 1)} ms)${diskTag}.`;
   }
 
   const cfoBanner = $("cell-cfo-attribution-note");
@@ -1087,9 +1258,30 @@ function renderSky(data) {
   const selected = passes.find((p) => p.pass_id === state.selectedPassId) || passes[0] || null;
   if (selected) state.selectedPassId = selected.pass_id;
 
+  const stale = data.tle_staleness || null;
+  const staleBanner = $("sky-staleness-banner");
+  if (staleBanner) {
+    if (stale) {
+      const cls = stale.status === "fresh" ? "ok" : (stale.status === "aging" ? "warn" : "err");
+      staleBanner.className = `continuity-banner ${cls}`;
+      staleBanner.textContent =
+        `TLE Staleness Guard [${String(stale.status || "unknown").toUpperCase()} | ` +
+        `max age ${fmtNum(stale.max_age_hours, 1)} h; fresh=${stale.counts?.fresh ?? 0}, ` +
+        `aging=${stale.counts?.aging ?? 0}, stale=${stale.counts?.stale ?? 0}]: ${stale.guidance || ""}`;
+      staleBanner.classList.remove("hidden");
+    } else {
+      staleBanner.classList.add("hidden");
+    }
+  }
+
   renderKpis("sky-kpis", [
     { label: "Observer", value: `${obs.name || "Custom"}`, sub: `${fmtNum(obs.lat, 4)} N, ${fmtNum(obs.lon, 4)} E (${obs.alt_m} m)` },
     { label: "Catalog Satellites", value: String((data.catalog || []).length), sub: data.propagator },
+    {
+      label: "TLE Freshness",
+      value: stale ? String(stale.status || "unknown").toUpperCase() : "n/a",
+      sub: stale ? `Max age ${fmtNum(stale.max_age_hours, 1)} h (<24h fresh, >72h stale)` : "",
+    },
     { label: "Predicted Passes", value: String(data.pass_count || 0), sub: `Next ${data.hours} h (El >= ${data.min_elevation_deg} deg)` },
     {
       label: "Selected Max El",
@@ -1103,14 +1295,28 @@ function renderSky(data) {
     },
   ]);
 
+  if (selected && selected.track && selected.track.length >= 3) {
+    const sampleIdx = Math.max(1, Math.floor(selected.track.length / 4));
+    const pt = selected.track[sampleIdx];
+    if ($("attr-freq-mhz") && !$("attr-freq-mhz").dataset.userEdited) {
+      $("attr-freq-mhz").value = fmtNum(selected.freq_mhz, 3, "137.100");
+    }
+    if ($("attr-obs-time") && !$("attr-obs-time").dataset.userEdited) {
+      $("attr-obs-time").value = pt.t_utc;
+    }
+  }
+
   drawSkyplotSvg(data.current_positions || [], selected);
   drawDopplerCanvas(selected);
 
   const tbody = $("table-sky-passes").querySelector("tbody");
   tbody.innerHTML = passes.length
     ? passes
-        .map(
-          (p) =>
+        .map((p) => {
+          const stStatus = p.tle_staleness_status || (p.tle_staleness && p.tle_staleness.status) || "unknown";
+          const stBadgeCls = stStatus === "fresh" ? "badge-ok" : (stStatus === "aging" ? "badge-warn" : "badge-err");
+          const stAge = p.tle_age_hours !== null && p.tle_age_hours !== undefined ? `${fmtNum(p.tle_age_hours, 1)}h` : "";
+          return (
             `<tr class="clickable-row ${selected && p.pass_id === selected.pass_id ? "selected-row" : ""}" data-pass-id="${escHtml(p.pass_id)}">` +
             `<td>${escHtml(p.satellite)}</td>` +
             `<td>${escHtml(p.band_label)} (${fmtNum(p.freq_mhz, 3)})</td>` +
@@ -1119,17 +1325,69 @@ function renderSky(data) {
             `<td>${escHtml(p.los_utc.slice(11, 19))} (${fmtNum(p.los_az_deg, 0)}&deg;)</td>` +
             `<td>${fmtNum(p.duration_s, 0)}</td>` +
             `<td>${fmtNum(p.max_elevation_deg, 1)}</td>` +
-            `<td>${fmtNum(p.doppler_span_hz / 1000, 2)}</td></tr>`
-        )
+            `<td>${fmtNum(p.doppler_span_hz / 1000, 2)}</td>` +
+            `<td><span class="badge ${stBadgeCls}">${escHtml(stStatus.toUpperCase())} ${escHtml(stAge)}</span></td></tr>`
+          );
+        })
         .join("")
-    : `<tr><td colspan="8" class="muted">No passes above ${data.min_elevation_deg} deg in selected window.</td></tr>`;
+    : `<tr><td colspan="9" class="muted">No passes above ${data.min_elevation_deg} deg in selected window.</td></tr>`;
 
   tbody.querySelectorAll("tr[data-pass-id]").forEach((tr) => {
     tr.addEventListener("click", () => {
       state.selectedPassId = tr.dataset.passId;
+      if ($("attr-freq-mhz")) delete $("attr-freq-mhz").dataset.userEdited;
+      if ($("attr-obs-time")) delete $("attr-obs-time").dataset.userEdited;
       renderSky(state.sky);
     });
   });
+}
+
+async function runSkySignalAttribution() {
+  const resultEl = $("sky-attribute-result");
+  const freqMhz = Number($("attr-freq-mhz").value);
+  const cfoHz = Number($("attr-cfo-hz").value);
+  const obsTime = ($("attr-obs-time").value || "").trim();
+  const rateRaw = ($("attr-doppler-rate").value || "").trim();
+  const rxUnc = Number($("attr-xtal-unc").value);
+  const lat = Number($("sky-lat").value);
+  const lon = Number($("sky-lon").value);
+  const alt = Number($("sky-alt").value);
+  const propagator = ($("sky-propagator") && $("sky-propagator").value) || "sgp4";
+
+  const payload = {
+    observed_freq_mhz: freqMhz,
+    observed_cfo_hz: cfoHz,
+    obs_time_utc: obsTime || null,
+    rx_xtal_uncertainty_hz: rxUnc,
+    lat,
+    lon,
+    alt_m: alt,
+    propagator,
+  };
+  if (rateRaw !== "") {
+    payload.observed_doppler_rate_hz_s = Number(rateRaw);
+  }
+  if (state.sky && Array.isArray(state.sky.passes) && state.sky.passes.length) {
+    payload.passes = state.sky.passes;
+  }
+
+  try {
+    const res = await apiJson("/api/sky/attribute", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    resultEl.classList.remove("hidden", "confounded");
+    if (!res.attributed) {
+      resultEl.classList.add("confounded");
+    }
+    const badge = res.attributed ? `ATTRIBUTED (${res.confidence})` : `REJECTED / FAIL-CLOSED (${res.verdict})`;
+    const warnStr = (res.warnings && res.warnings.length) ? ` | Warnings: ${res.warnings.join("; ")}` : "";
+    resultEl.textContent = `[${badge}] ${res.explanation || ""}${warnStr}`;
+  } catch (err) {
+    resultEl.classList.remove("hidden");
+    resultEl.classList.add("confounded");
+    resultEl.textContent = `Attribution check error: ${err.message}`;
+  }
 }
 
 function drawSkyplotSvg(currentPositions, passObj) {
@@ -1291,6 +1549,9 @@ function renderSessionsList() {
             : `${s.band || "Walk / Telemetry"} | ${s.source}`;
           const extraBadges = [];
           if (s.is_live) extraBadges.push(`<span class="badge badge-ok">LIVE: ${escHtml(s.live_state || "active")}</span>`);
+          if (s.is_segmented) extraBadges.push(`<span class="badge badge-info">SEG ${escHtml(s.segment_count ?? s.segments_count ?? 0)}</span>`);
+          if (s.decode_mode) extraBadges.push(`<span class="badge badge-muted">${escHtml(s.decode_mode)}</span>`);
+          if (s.phase_mode) extraBadges.push(`<span class="badge badge-muted">phase:${escHtml(s.phase_mode)}</span>`);
           if (s.has_decoded_cells === true) extraBadges.push(`<span class="badge badge-info">DECODED (${s.decoded_bursts || 1})</span>`);
           const tags = (s.tags || [])
             .map((t) => `<span class="badge badge-muted">${escHtml(t)}</span>`)
@@ -1337,6 +1598,7 @@ async function loadOverview() {
 
   if (ov.has_walk_telemetry && ov.walk_telemetry) {
     $("insp-iq-section").classList.add("hidden");
+    if ($("insp-segments-section")) $("insp-segments-section").classList.add("hidden");
     $("insp-walk-section").classList.remove("hidden");
     const wt = ov.walk_telemetry;
     const rel = wt.reliability || {};
@@ -1385,12 +1647,59 @@ async function loadOverview() {
     $("insp-walk-section").classList.add("hidden");
     $("insp-iq-section").classList.remove("hidden");
     const tm = ov.timing || {};
-    renderKpis("insp-kpis", [
+    const seg = ov.segmented_run || null;
+    const kpiItems = [
       { label: "Bursts", value: String(ov.burst_count || 0), sub: tm.has_discontinuities ? "Discontinuous" : "Continuous" },
       { label: "Sample Rate", value: `${fmtNum((ov.sample_rate_hz || 0) / 1e6, 2)} MS/s`, sub: `Center ${fmtNum((ov.center_freq_hz || 0) / 1e6, 2)} MHz` },
       { label: "Capture / Gap", value: `${fmtNum((tm.total_capture_us || 0) / 1000, 2)} / ${fmtNum((tm.total_gap_us || 0) / 1000, 2)} ms`, sub: `eta = ${fmtNum((tm.capture_duty_cycle || 0) * 100, 2)}%` },
       { label: "Source", value: ov.kind, sub: ov.source },
-    ]);
+    ];
+    if (seg && seg.is_segmented) {
+      kpiItems.push(
+        {
+          label: "Segments",
+          value: `${seg.segment_count} (${seg.decode_segments_completed} done)`,
+          sub: `decode=${seg.decode_mode || "n/a"} | phase=${seg.phase_mode || "n/a"}`,
+        },
+        {
+          label: "Disk / Runtime",
+          value: seg.disk_used_mb !== null && seg.disk_used_mb !== undefined
+            ? `${fmtNum(seg.disk_used_mb, 2)} MB` + (seg.disk_budget_mb ? ` / ${fmtNum(seg.disk_budget_mb, 1)} MB` : "")
+            : "n/a",
+          sub: `Runtime ${fmtDurationS(seg.elapsed_s)}` + (seg.duration_budget_s ? ` / ${fmtDurationS(seg.duration_budget_s)}` : ""),
+        },
+        {
+          label: "Decode Queue",
+          value: `depth ${seg.decode_queue_depth}` + (seg.decode_queue_max ? `/${seg.decode_queue_max}` : ""),
+          sub: `HWM ${seg.decode_queue_high_water} | bp ${seg.decode_backpressure_waits}w/${seg.decode_backpressure_deferred}d`,
+        }
+      );
+    }
+    renderKpis("insp-kpis", kpiItems);
+
+    const segSec = $("insp-segments-section");
+    if (segSec) {
+      if (seg && seg.is_segmented && Array.isArray(seg.segments) && seg.segments.length) {
+        segSec.classList.remove("hidden");
+        const sBody = $("table-insp-segments").querySelector("tbody");
+        sBody.innerHTML = seg.segments
+          .map((item) => {
+            const okCls = item.decode_status === "completed" ? "badge-ok" : "badge-warn";
+            return (
+              `<tr><td>${escHtml(item.segment_id)}</td>` +
+              `<td>${item.freq_mhz !== null && item.freq_mhz !== undefined ? fmtNum(item.freq_mhz, 1) : "—"}</td>` +
+              `<td>${item.bursts_count ?? 0}</td>` +
+              `<td><span class="badge ${okCls}">${escHtml(item.decode_status)}</span></td>` +
+              `<td>${item.lte_pci_detected ?? 0}/${item.lte_mib_decoded ?? 0}</td>` +
+              `<td>${item.nr_pci_detected ?? 0}/${item.nr_mib_decoded ?? 0}</td>` +
+              `<td>${fmtNum((item.bytes_on_disk || 0) / 1024, 1)}</td></tr>`
+            );
+          })
+          .join("");
+      } else {
+        segSec.classList.add("hidden");
+      }
+    }
     const bBody = $("table-insp-bursts").querySelector("tbody");
     bBody.innerHTML = (ov.bursts || [])
       .map(
@@ -1485,6 +1794,13 @@ function initEvents() {
   $("btn-sky-clear-tle").addEventListener("click", () => {
     $("sky-custom-tle").value = "";
     loadSky(false);
+  });
+  if ($("btn-sky-attribute")) {
+    $("btn-sky-attribute").addEventListener("click", () => runSkySignalAttribution());
+  }
+  ["attr-freq-mhz", "attr-obs-time"].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener("input", () => { el.dataset.userEdited = "1"; });
   });
 
   $("btn-sessions-rescan").addEventListener("click", async () => {

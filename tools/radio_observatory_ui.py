@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime as dt
 import hashlib
 import json
@@ -42,7 +43,7 @@ import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ANALYSIS_DIR = REPO_ROOT / "analysis"
@@ -65,6 +66,10 @@ SCHEMA_VERSION = "fg-observatory-ui-v1"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+DEFAULT_DECODE_MAX_WORKERS = 1
+DEFAULT_DECODE_MAX_PENDING = 8
+DEFAULT_JOB_HISTORY_LIMIT = 64
 
 SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 ALLOWED_WINDOWS = frozenset({"hann", "hamming", "blackman", "rect"})
@@ -106,6 +111,275 @@ class PathTraversalError(ValueError):
 
 class SessionNotFoundError(KeyError):
     """Raised when a valid session identifier is not present in the catalog."""
+
+
+class JobNotFoundError(KeyError):
+    """Raised when a background decode job identifier is not found."""
+
+
+class DecodeQueueFullError(RuntimeError):
+    """Raised when the bounded UI cellular decode queue rejects excess requests (HTTP 429)."""
+
+    def __init__(self, message: str, *, metrics: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.metrics = dict(metrics)
+
+
+class BoundedDecodeJobQueue:
+    """Single-worker bounded background queue serializing UI cellular decodes.
+
+    Guarantees ``max_workers=1`` so UI requests never spawn concurrent CPU decode
+    storms that starve live USB IQ capture. Rejects requests beyond
+    ``max_pending`` with ``DecodeQueueFullError`` (HTTP 429) while exposing
+    observable queue depth, high-water, completion, and rejection metrics.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_pending: int = DEFAULT_DECODE_MAX_PENDING,
+        history_limit: int = DEFAULT_JOB_HISTORY_LIMIT,
+    ) -> None:
+        if max_pending < 1:
+            raise ValueError(f"max_pending must be >= 1, got {max_pending}")
+        self.max_workers = DEFAULT_DECODE_MAX_WORKERS
+        self.max_pending = int(max_pending)
+        self.history_limit = max(int(history_limit), self.max_pending + 8)
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._pending: collections.deque[str] = collections.deque()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._running_job_id: str | None = None
+        self._active_now: int = 0
+        self._max_concurrent_observed: int = 0
+        self._high_water_pending: int = 0
+        self._jobs_submitted: int = 0
+        self._jobs_completed: int = 0
+        self._jobs_failed: int = 0
+        self._jobs_rejected_429: int = 0
+        self._next_seq: int = 0
+        self._stopped: bool = False
+        self._worker = threading.Thread(
+            target=self._worker_loop,
+            name="fg-ui-decode-worker",
+            daemon=True,
+        )
+        self._worker.start()
+
+    def _metrics_locked(self) -> dict[str, Any]:
+        return {
+            "max_workers": self.max_workers,
+            "max_pending": self.max_pending,
+            "pending_count": len(self._pending),
+            "active_count": self._active_now,
+            "high_water_pending": self._high_water_pending,
+            "jobs_submitted": self._jobs_submitted,
+            "jobs_completed": self._jobs_completed,
+            "jobs_failed": self._jobs_failed,
+            "jobs_rejected_429": self._jobs_rejected_429,
+            "max_concurrent_observed": self._max_concurrent_observed,
+            "current_job_id": self._running_job_id,
+        }
+
+    def get_metrics(self) -> dict[str, Any]:
+        with self._lock:
+            return self._metrics_locked()
+
+    def _public_job_locked(self, job: dict[str, Any], *, include_result: bool) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "job_id": job["job_id"],
+            "session_id": job["session_id"],
+            "mode": job["mode"],
+            "status": job["status"],
+            "params": dict(job["params"]),
+            "created_at_utc": job["created_at_utc"],
+            "started_at_utc": job["started_at_utc"],
+            "finished_at_utc": job["finished_at_utc"],
+            "elapsed_ms": job["elapsed_ms"],
+            "error": job["error"],
+            "error_type": job["error_type"],
+        }
+        res = job.get("result")
+        if isinstance(res, dict):
+            summary = res.get("summary") if isinstance(res.get("summary"), dict) else {}
+            out["result_summary"] = {
+                "verdict": res.get("verdict"),
+                "burst_count": summary.get("burst_count"),
+                "decoded_bursts": summary.get("decoded_bursts"),
+                "unique_pcis": summary.get("unique_pcis"),
+                "reused_from_disk": bool(res.get("reused_from_disk", False)),
+                "elapsed_ms": res.get("elapsed_ms"),
+            }
+        else:
+            out["result_summary"] = None
+        if include_result:
+            out["result"] = res
+        return out
+
+    def _prune_history_locked(self) -> None:
+        if len(self._jobs) <= self.history_limit:
+            return
+        removable = [
+            jid
+            for jid, job in self._jobs.items()
+            if job["status"] in ("completed", "failed")
+        ]
+        excess = len(self._jobs) - self.history_limit
+        for jid in removable[:excess]:
+            self._jobs.pop(jid, None)
+
+    def submit(
+        self,
+        *,
+        session_id: str,
+        params: dict[str, Any],
+        fn: Callable[[], dict[str, Any]],
+        mode: str = "async",
+    ) -> tuple[dict[str, Any], threading.Event]:
+        """Enqueue a decode job or raise ``DecodeQueueFullError`` if bounded queue is full."""
+        now_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._lock:
+            if self._stopped:
+                raise RuntimeError("decode job queue is stopped")
+            if len(self._pending) >= self.max_pending:
+                self._jobs_rejected_429 += 1
+                metrics = self._metrics_locked()
+                raise DecodeQueueFullError(
+                    f"cellular decode queue full ({metrics['pending_count']}/{self.max_pending} pending, "
+                    f"active={metrics['active_count']}); retry after current decode completes",
+                    metrics=metrics,
+                )
+            self._next_seq += 1
+            job_id = f"decode-{self._next_seq:05d}"
+            done_event = threading.Event()
+            job: dict[str, Any] = {
+                "job_id": job_id,
+                "session_id": session_id,
+                "mode": mode,
+                "status": "queued",
+                "params": dict(params),
+                "created_at_utc": now_utc,
+                "started_at_utc": None,
+                "finished_at_utc": None,
+                "elapsed_ms": None,
+                "result": None,
+                "error": None,
+                "error_type": None,
+                "_exc": None,
+                "_fn": fn,
+                "_done": done_event,
+            }
+            self._jobs[job_id] = job
+            self._pending.append(job_id)
+            self._jobs_submitted += 1
+            if len(self._pending) > self._high_water_pending:
+                self._high_water_pending = len(self._pending)
+            self._prune_history_locked()
+            snapshot = self._public_job_locked(job, include_result=False)
+            self._cond.notify()
+            return snapshot, done_event
+
+    def run_sync(
+        self,
+        *,
+        session_id: str,
+        params: dict[str, Any],
+        fn: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Run a decode synchronously through the same single bounded worker queue."""
+        snap, done_event = self.submit(session_id=session_id, params=params, fn=fn, mode="sync")
+        done_event.wait()
+        with self._lock:
+            job = self._jobs.get(snap["job_id"])
+            if job is None:
+                raise RuntimeError(f"completed decode job {snap['job_id']} evicted unexpectedly")
+            if job["_exc"] is not None:
+                raise job["_exc"]
+            return job["result"]
+
+    def get_job(self, raw_job_id: str) -> dict[str, Any]:
+        jid = validate_session_id(raw_job_id)
+        with self._lock:
+            job = self._jobs.get(jid)
+            if job is None:
+                raise JobNotFoundError(f"decode job not found: {jid}")
+            return {
+                "schema": "fg-observatory-job-v1",
+                "job_id": jid,
+                "status": job["status"],
+                "job": self._public_job_locked(job, include_result=True),
+                "queue": self._metrics_locked(),
+            }
+
+    def list_jobs(self, *, limit: int = 32) -> dict[str, Any]:
+        cap = max(1, min(128, int(limit)))
+        with self._lock:
+            all_jobs = list(self._jobs.values())
+            all_jobs.reverse()
+            items = [self._public_job_locked(j, include_result=False) for j in all_jobs[:cap]]
+            return {
+                "schema": "fg-observatory-jobs-v1",
+                "job_count": len(self._jobs),
+                "jobs": items,
+                "queue": self._metrics_locked(),
+            }
+
+    def _worker_loop(self) -> None:
+        while True:
+            with self._lock:
+                while not self._pending and not self._stopped:
+                    self._cond.wait(timeout=0.5)
+                if self._stopped and not self._pending:
+                    return
+                if not self._pending:
+                    continue
+                job_id = self._pending.popleft()
+                job = self._jobs.get(job_id)
+                if job is None:
+                    continue
+                self._running_job_id = job_id
+                self._active_now += 1
+                if self._active_now > self._max_concurrent_observed:
+                    self._max_concurrent_observed = self._active_now
+                job["status"] = "running"
+                job["started_at_utc"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                fn = job["_fn"]
+                done_event: threading.Event = job["_done"]
+
+            t0 = time.monotonic()
+            res: dict[str, Any] | None = None
+            err: BaseException | None = None
+            try:
+                res = fn()
+            except BaseException as exc:
+                err = exc
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            fin_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            with self._lock:
+                self._active_now = max(0, self._active_now - 1)
+                self._running_job_id = None
+                job["finished_at_utc"] = fin_utc
+                job["elapsed_ms"] = elapsed_ms
+                job["_fn"] = None
+                if err is None:
+                    job["status"] = "completed"
+                    job["result"] = res
+                    self._jobs_completed += 1
+                else:
+                    job["status"] = "failed"
+                    job["error"] = str(err)
+                    job["error_type"] = type(err).__name__
+                    job["_exc"] = err
+                    self._jobs_failed += 1
+                done_event.set()
+
+    def close(self) -> None:
+        with self._lock:
+            self._stopped = True
+            self._cond.notify_all()
+        if self._worker.is_alive():
+            self._worker.join(timeout=2.0)
 
 
 def validate_bind_host(host: str, *, allow_remote: bool = False) -> str:
@@ -711,7 +985,31 @@ def _load_iq8_session_from_disk(
     )
     rel_display = iq_path.relative_to(allowed_root.resolve()).as_posix()
     has_gaps = any(b["gap_us"] > 0 for b in bursts[1:]) if len(bursts) > 1 else False
-    return {
+
+    predecoded_cellular: dict[str, Any] | None = None
+    if isinstance(meta.get("cellular_summary"), dict):
+        predecoded_cellular = {
+            "sources": [meta_path.relative_to(allowed_root.resolve()).as_posix()] if meta_path else [rel_display],
+            "bursts": list(meta["cellular_summary"].get("bursts") or []),
+            "predecoded_summary": meta["cellular_summary"],
+            "partial": False,
+            "pending_segments": 0,
+            "completed_segments": 1,
+        }
+    else:
+        sib_cell = iq_path.parent / f"{iq_path.stem}_cellular_summary.json"
+        sib_doc = _safe_read_json(sib_cell) if sib_cell.is_file() else None
+        if isinstance(sib_doc, dict) and isinstance(sib_doc.get("bursts"), list):
+            predecoded_cellular = {
+                "sources": [sib_cell.resolve().relative_to(allowed_root.resolve()).as_posix()],
+                "bursts": list(sib_doc.get("bursts") or []),
+                "predecoded_summary": sib_doc,
+                "partial": False,
+                "pending_segments": 0,
+                "completed_segments": 1,
+            }
+
+    out_sess: dict[str, Any] = {
         "id": session_id,
         "title": f"IQ8 Capture: {iq_path.stem} ({len(bursts)} burst{'s' if len(bursts) != 1 else ''})",
         "kind": "iq_capture",
@@ -730,6 +1028,9 @@ def _load_iq8_session_from_disk(
         "metadata": meta,
         "tags": ["iq8", "multi-burst" if len(bursts) > 1 else "single-burst"] + (["gaps"] if has_gaps else []),
     }
+    if predecoded_cellular is not None:
+        out_sess["predecoded_cellular"] = predecoded_cellular
+    return out_sess
 
 
 def _load_walk_or_telemetry_bundle(
@@ -1019,6 +1320,1206 @@ def _safe_read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _safe_read_json_any(path: Path) -> Any:
+    """Read a JSON object or array defensively."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _parse_iso_utc(raw: Any) -> dt.datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    norm = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = dt.datetime.fromisoformat(norm)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def _as_optional_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_optional_int(val: Any) -> int | None:
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_segment_file(bundle_dir: Path, seg_dir: Path | None, rel_ref: Any) -> Path | None:
+    """Resolve a segment-relative or bundle-relative file strictly inside ``bundle_dir``."""
+    if not rel_ref or not isinstance(rel_ref, str):
+        return None
+    ref = rel_ref.strip()
+    if not ref:
+        return None
+    # Try bundle-relative first (e.g., "segments/seg_0001/segment_iq.json").
+    try:
+        cand = resolve_confined_path(bundle_dir, ref)
+        if cand.is_file():
+            return cand
+    except PathTraversalError:
+        return None
+    # Then try segment-dir-relative (e.g., "segment_iq.json").
+    if seg_dir is not None:
+        try:
+            cand2 = resolve_confined_path(seg_dir, ref)
+            if cand2.is_file() and cand2.is_relative_to(bundle_dir.resolve()):
+                return cand2
+        except PathTraversalError:
+            return None
+    return None
+
+
+_NON_IQ_JSON_NAMES = frozenset({
+    "live_status.json",
+    "observatory_summary.json",
+    "segments_index.json",
+    "segment_meta.json",
+    "decode_result.json",
+    "segment_decode.json",
+    "cellular_summary.json",
+    "segment_summary.json",
+    "run_config.json",
+    "device_state.json",
+    "failures.json",
+    "walk_manifest.json",
+    "run_info.json",
+    "manifest.json",
+    "summary.json",
+})
+
+
+def _inspect_segmented_bundle(
+    bundle_dir: Path,
+    allowed_root: Path,
+    *,
+    summary_data: dict[str, Any] | None = None,
+    live_raw: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Inspect a Sprint 4 segmented long-run observatory bundle (``segments_index.json`` + ``segments/seg_NNNN/``)."""
+    bdir = bundle_dir.resolve()
+    idx_path = bdir / "segments_index.json"
+    segs_root = bdir / "segments"
+    cfg_path = bdir / "run_config.json"
+
+    idx_raw = _safe_read_json_any(idx_path) if idx_path.is_file() else None
+    idx_doc: dict[str, Any] = idx_raw if isinstance(idx_raw, dict) else {}
+    idx_list: list[dict[str, Any]] = []
+    if isinstance(idx_raw, list):
+        idx_list = [x for x in idx_raw if isinstance(x, dict)]
+    elif isinstance(idx_doc.get("segments"), list):
+        idx_list = [x for x in idx_doc["segments"] if isinstance(x, dict)]
+
+    cfg_doc = _safe_read_json(cfg_path) or {}
+    cfg_inner = cfg_doc.get("config") if isinstance(cfg_doc.get("config"), dict) else cfg_doc
+    sum_doc = summary_data if isinstance(summary_data, dict) else {}
+    live_doc = live_raw if isinstance(live_raw, dict) else {}
+    decode_pipe = (
+        live_doc.get("decode_pipeline")
+        if isinstance(live_doc.get("decode_pipeline"), dict)
+        else (
+            live_doc.get("decode_queue")
+            if isinstance(live_doc.get("decode_queue"), dict)
+            else (
+                sum_doc.get("decode_pipeline")
+                if isinstance(sum_doc.get("decode_pipeline"), dict)
+                else {}
+            )
+        )
+    )
+    budget_doc = (
+        live_doc.get("budget")
+        if isinstance(live_doc.get("budget"), dict)
+        else (live_doc.get("storage") if isinstance(live_doc.get("storage"), dict) else {})
+    )
+
+    on_disk_seg_dirs: list[Path] = []
+    if segs_root.is_dir():
+        for child in sorted(segs_root.iterdir(), key=lambda p: p.name.lower()):
+            if child.is_dir() and child.name.startswith("seg_"):
+                c_res = child.resolve()
+                if c_res.is_relative_to(bdir):
+                    on_disk_seg_dirs.append(c_res)
+
+    is_segmented = idx_path.is_file() or bool(on_disk_seg_dirs)
+
+    # Merge indexed segments with any on-disk segments/seg_NNNN/ directories.
+    segments: list[dict[str, Any]] = []
+    seen_seg_dirs: set[Path] = set()
+    latest_mtime_ns = _stat_fingerprint(idx_path)[0]
+
+    def _collect_iq_sidecars(sdir: Path, explicit_ref: Any = None) -> list[Path]:
+        found: list[Path] = []
+        seen_p: set[Path] = set()
+        if explicit_ref:
+            p_exp = _resolve_segment_file(bdir, sdir, explicit_ref)
+            if p_exp is not None:
+                found.append(p_exp)
+                seen_p.add(p_exp)
+        for cand_name in ("segment_iq.json",):
+            cp = sdir / cand_name
+            if cp.is_file() and cp.resolve() not in seen_p:
+                found.append(cp.resolve())
+                seen_p.add(cp.resolve())
+        for sub in (sdir / "captures", sdir, sdir / "sweep"):
+            if not sub.is_dir():
+                continue
+            for jf in sorted(sub.glob("*.json"), key=lambda p: p.name.lower()):
+                if jf.name in _NON_IQ_JSON_NAMES:
+                    continue
+                jf_res = jf.resolve()
+                if jf_res in seen_p or not jf_res.is_relative_to(bdir):
+                    continue
+                meta_j = _safe_read_json(jf_res)
+                if not meta_j:
+                    continue
+                iq_rel = meta_j.get("iq_file") or jf_res.with_suffix(".iq8").name
+                try:
+                    iq_p = resolve_confined_path(jf_res.parent, str(iq_rel))
+                except PathTraversalError:
+                    continue
+                if iq_p.is_file():
+                    found.append(jf_res)
+                    seen_p.add(jf_res)
+            if found and sub == (sdir / "captures"):
+                break
+        return found
+
+    def _find_decode_file(sdir: Path | None, explicit_ref: Any = None) -> Path | None:
+        if explicit_ref:
+            p_exp = _resolve_segment_file(bdir, sdir, explicit_ref)
+            if p_exp is not None:
+                return p_exp
+        if sdir is not None:
+            for fn in (
+                "decode_result.json",
+                "cellular_summary.json",
+                "segment_decode.json",
+                "segment_summary.json",
+                "observatory_summary.json",
+            ):
+                cand = sdir / fn
+                if cand.is_file():
+                    return cand.resolve()
+        return None
+
+    for seq_i, item in enumerate(idx_list):
+        seg_id = str(item.get("segment_id") or f"seg_{seq_i + 1:04d}")
+        seg_dir_ref = item.get("segment_dir") or item.get("dir") or item.get("path") or f"segments/{seg_id}"
+        seg_dir_path: Path | None = None
+        if isinstance(seg_dir_ref, str) and seg_dir_ref.strip():
+            try:
+                cand_d = resolve_confined_path(bdir, seg_dir_ref.strip())
+                if cand_d.is_dir():
+                    seg_dir_path = cand_d
+                    seen_seg_dirs.add(cand_d)
+            except PathTraversalError:
+                seg_dir_path = None
+        if seg_dir_path is None:
+            cand_d2 = segs_root / seg_id
+            if cand_d2.is_dir() and cand_d2.resolve().is_relative_to(bdir):
+                seg_dir_path = cand_d2.resolve()
+                seen_seg_dirs.add(seg_dir_path)
+
+        iq_sidecars = _collect_iq_sidecars(seg_dir_path, item.get("iq_meta_file")) if seg_dir_path else []
+        if not iq_sidecars and item.get("iq_meta_file"):
+            p_single = _resolve_segment_file(bdir, seg_dir_path, item.get("iq_meta_file"))
+            if p_single is not None:
+                iq_sidecars = [p_single]
+        dec_path = _find_decode_file(seg_dir_path, item.get("decode_file"))
+
+        for fp in iq_sidecars:
+            latest_mtime_ns = max(latest_mtime_ns, _stat_fingerprint(fp)[0])
+        if dec_path is not None:
+            latest_mtime_ns = max(latest_mtime_ns, _stat_fingerprint(dec_path)[0])
+
+        inline_decode = None
+        if isinstance(item.get("cellular_summary"), dict):
+            inline_decode = item["cellular_summary"]
+        elif isinstance(item.get("decode_result"), dict):
+            inline_decode = item["decode_result"]
+        elif isinstance(item.get("bursts"), list):
+            inline_decode = {"segment_id": seg_id, "bursts": item["bursts"]}
+
+        dec_status = str(item.get("decode_status") or ("completed" if (dec_path or inline_decode) else "pending")).lower()
+        seg_bytes = _as_optional_int(item.get("bytes_on_disk"))
+        if seg_bytes is None and seg_dir_path is not None:
+            seg_bytes = sum(f.stat().st_size for f in seg_dir_path.rglob("*") if f.is_file())
+        bursts_cnt = _as_optional_int(item.get("bursts_count"))
+        if bursts_cnt is None:
+            bursts_cnt = _as_optional_int(item.get("burst_count"))
+        if bursts_cnt is None:
+            bursts_cnt = 0
+            for sc in iq_sidecars:
+                m = _safe_read_json(sc) or {}
+                bm = m.get("bursts")
+                bursts_cnt += len(bm) if isinstance(bm, list) and bm else 1
+
+        rel_dir = (
+            seg_dir_path.relative_to(bdir).as_posix()
+            if seg_dir_path is not None
+            else str(seg_dir_ref)
+        )
+        segments.append({
+            "segment_id": seg_id,
+            "segment_index": _as_optional_int(item.get("segment_index")) or (seq_i + 1),
+            "segment_dir": rel_dir,
+            "cycle_index": _as_optional_int(item.get("cycle_index")) or 1,
+            "freq_mhz": _as_optional_float(item.get("freq_mhz")),
+            "rate_msps": _as_optional_int(item.get("rate_msps")),
+            "bursts_count": int(bursts_cnt),
+            "decode_status": dec_status,
+            "bytes_on_disk": int(seg_bytes or 0),
+            "lte_pci_detected": int(item.get("lte_pci_detected") or 0),
+            "lte_mib_decoded": int(item.get("lte_mib_decoded") or 0),
+            "nr_pci_detected": int(item.get("nr_pci_detected") or 0),
+            "nr_mib_decoded": int(item.get("nr_mib_decoded") or 0),
+            "created_at_utc": item.get("created_at_utc"),
+            "decoded_at_utc": item.get("decoded_at_utc"),
+            "has_predecoded": bool(dec_path is not None or inline_decode is not None),
+            "_iq_sidecars": iq_sidecars,
+            "_decode_path": dec_path,
+            "_inline_decode": inline_decode,
+        })
+
+    # Include any unindexed on-disk segments/seg_NNNN/ directories (e.g., mid-crash recovery).
+    for sdir in on_disk_seg_dirs:
+        if sdir in seen_seg_dirs:
+            continue
+        seg_id = sdir.name
+        smeta = _safe_read_json(sdir / "segment_meta.json") or {}
+        iq_sidecars = _collect_iq_sidecars(sdir, smeta.get("iq_meta_file"))
+        dec_path = _find_decode_file(sdir, smeta.get("decode_file"))
+        for fp in iq_sidecars:
+            latest_mtime_ns = max(latest_mtime_ns, _stat_fingerprint(fp)[0])
+        if dec_path is not None:
+            latest_mtime_ns = max(latest_mtime_ns, _stat_fingerprint(dec_path)[0])
+        seg_bytes = sum(f.stat().st_size for f in sdir.rglob("*") if f.is_file())
+        bursts_cnt = _as_optional_int(smeta.get("bursts_count"))
+        if bursts_cnt is None:
+            bursts_cnt = 0
+            for sc in iq_sidecars:
+                m = _safe_read_json(sc) or {}
+                bm = m.get("bursts")
+                bursts_cnt += len(bm) if isinstance(bm, list) and bm else 1
+        dec_doc = _safe_read_json(dec_path) if dec_path is not None else None
+        dec_status = str(smeta.get("decode_status") or ("completed" if dec_path is not None else "pending")).lower()
+        segments.append({
+            "segment_id": seg_id,
+            "segment_index": _as_optional_int(smeta.get("segment_index")) or (len(segments) + 1),
+            "segment_dir": sdir.relative_to(bdir).as_posix(),
+            "cycle_index": _as_optional_int(smeta.get("cycle_index")) or 1,
+            "freq_mhz": _as_optional_float(smeta.get("freq_mhz")),
+            "rate_msps": _as_optional_int(smeta.get("rate_msps")),
+            "bursts_count": int(bursts_cnt),
+            "decode_status": dec_status,
+            "bytes_on_disk": int(seg_bytes),
+            "lte_pci_detected": int((dec_doc or smeta).get("lte_pci_detected") or 0),
+            "lte_mib_decoded": int((dec_doc or smeta).get("lte_mib_decoded") or 0),
+            "nr_pci_detected": int((dec_doc or smeta).get("nr_pci_detected") or 0),
+            "nr_mib_decoded": int((dec_doc or smeta).get("nr_mib_decoded") or 0),
+            "created_at_utc": smeta.get("created_at_utc"),
+            "decoded_at_utc": (dec_doc or smeta).get("decoded_at_utc"),
+            "has_predecoded": dec_path is not None,
+            "_iq_sidecars": iq_sidecars,
+            "_decode_path": dec_path,
+            "_inline_decode": None,
+        })
+
+    seg_count_derived = len(segments)
+    seg_decoded_derived = sum(1 for s in segments if s["decode_status"] in ("completed", "decoded", "done", "ok"))
+    seg_deferred_derived = sum(1 for s in segments if s["decode_status"] in ("deferred", "skipped", "capture_only"))
+    seg_pending_derived = max(0, seg_count_derived - seg_decoded_derived - seg_deferred_derived)
+
+    segments_count = _as_optional_int(
+        _first_not_none(
+            live_doc, "segments_count", "segment_count",
+            default=_first_not_none(
+                idx_doc, "segments_count", "segment_count",
+                default=_first_not_none(sum_doc, "segments_count", "segment_count", default=None),
+            ),
+        )
+    )
+    if segments_count is None:
+        segments_count = seg_count_derived
+    else:
+        segments_count = max(segments_count, seg_count_derived)
+
+    segments_decoded = _as_optional_int(
+        _first_not_none(
+            live_doc, "segments_decoded", "decode_segments_completed",
+            default=_first_not_none(
+                decode_pipe, "decode_segments_completed", "segments_completed",
+                default=_first_not_none(idx_doc, "segments_decoded", default=None),
+            ),
+        )
+    )
+    if segments_decoded is None:
+        segments_decoded = seg_decoded_derived
+
+    segments_deferred = _as_optional_int(
+        _first_not_none(
+            live_doc, "segments_deferred", "decode_backpressure_deferred",
+            default=_first_not_none(
+                decode_pipe, "decode_backpressure_deferred",
+                default=_first_not_none(idx_doc, "segments_deferred", default=None),
+            ),
+        )
+    )
+    if segments_deferred is None:
+        segments_deferred = seg_deferred_derived
+
+    segments_pending = _as_optional_int(
+        _first_not_none(
+            live_doc, "segments_pending",
+            default=_first_not_none(idx_doc, "segments_pending", default=None),
+        )
+    )
+    if segments_pending is None:
+        segments_pending = seg_pending_derived
+
+    total_bursts = _as_optional_int(_first_not_none(idx_doc, "total_bursts", default=None))
+    if total_bursts is None:
+        total_bursts = sum(int(s["bursts_count"]) for s in segments)
+
+    disk_used_bytes = _as_optional_int(
+        _first_not_none(
+            live_doc, "disk_used_bytes", "disk_bytes",
+            default=_first_not_none(
+                budget_doc, "disk_used_bytes", "disk_bytes",
+                default=_first_not_none(idx_doc, "disk_used_bytes", "disk_bytes", default=None),
+            ),
+        )
+    )
+    disk_used_mb = _as_optional_float(
+        _first_not_none(
+            live_doc, "disk_used_mb",
+            default=_first_not_none(
+                budget_doc, "disk_used_mb",
+                default=_first_not_none(idx_doc, "disk_used_mb", default=None),
+            ),
+        )
+    )
+    if disk_used_bytes is None and disk_used_mb is not None:
+        disk_used_bytes = int(round(disk_used_mb * 1024.0 * 1024.0))
+    elif disk_used_bytes is None and is_segmented:
+        disk_used_bytes = sum(int(s["bytes_on_disk"]) for s in segments)
+        if disk_used_bytes == 0:
+            try:
+                disk_used_bytes = sum(f.stat().st_size for f in bdir.rglob("*") if f.is_file())
+            except OSError:
+                disk_used_bytes = 0
+    if disk_used_mb is None and disk_used_bytes is not None:
+        disk_used_mb = round(disk_used_bytes / (1024.0 * 1024.0), 4)
+
+    max_disk_mb = _as_optional_float(
+        _first_not_none(
+            live_doc, "max_disk_mb", "disk_budget_mb",
+            default=_first_not_none(
+                budget_doc, "max_disk_mb", "disk_budget_mb",
+                default=_first_not_none(
+                    idx_doc, "max_disk_mb", "disk_budget_mb",
+                    default=_first_not_none(cfg_inner, "max_disk_mb", "disk_budget_mb", default=None),
+                ),
+            ),
+        )
+    )
+    disk_usage_pct = (
+        round((float(disk_used_mb) / float(max_disk_mb)) * 100.0, 2)
+        if (disk_used_mb is not None and max_disk_mb is not None and max_disk_mb > 0.0)
+        else None
+    )
+
+    elapsed_s = _as_optional_float(
+        _first_not_none(
+            live_doc, "elapsed_s", "elapsed_runtime_s",
+            default=_first_not_none(
+                budget_doc, "elapsed_s",
+                default=_first_not_none(
+                    idx_doc, "elapsed_s", "elapsed_runtime_s",
+                    default=_first_not_none(sum_doc, "elapsed_s", default=None),
+                ),
+            ),
+        )
+    )
+    if elapsed_s is None:
+        t_start = _parse_iso_utc(_first_not_none(live_doc, "started_at_utc", default=sum_doc.get("started_at_utc")))
+        t_end = _parse_iso_utc(
+            _first_not_none(
+                live_doc, "finished_at_utc", "updated_at_utc",
+                default=_first_not_none(sum_doc, "finished_at_utc", default=None),
+            )
+        )
+        if t_start is not None and t_end is not None and t_end >= t_start:
+            elapsed_s = round((t_end - t_start).total_seconds(), 2)
+
+    duration_s = _as_optional_float(
+        _first_not_none(
+            live_doc, "duration_s", "duration_budget_s",
+            default=_first_not_none(
+                budget_doc, "duration_s",
+                default=_first_not_none(
+                    idx_doc, "duration_s", "duration_budget_s",
+                    default=_first_not_none(cfg_inner, "duration_s", default=None),
+                ),
+            ),
+        )
+    )
+
+    decode_mode = _first_not_none(
+        live_doc, "decode_mode",
+        default=_first_not_none(
+            decode_pipe, "decode_mode",
+            default=_first_not_none(
+                idx_doc, "decode_mode",
+                default=_first_not_none(cfg_inner, "decode_mode", default=None),
+            ),
+        ),
+    )
+    decode_queue_max = _as_optional_int(
+        _first_not_none(
+            live_doc, "decode_queue_max",
+            default=_first_not_none(
+                decode_pipe, "decode_queue_max", "queue_max",
+                default=_first_not_none(cfg_inner, "decode_queue_max", default=None),
+            ),
+        )
+    )
+    decode_queue_depth = _as_optional_int(
+        _first_not_none(
+            live_doc, "decode_queue_depth",
+            default=_first_not_none(decode_pipe, "decode_queue_depth", "queue_depth", default=None),
+        )
+    )
+    if decode_queue_depth is None:
+        decode_queue_depth = segments_pending if is_segmented else 0
+
+    decode_queue_high_water = _as_optional_int(
+        _first_not_none(
+            live_doc, "decode_queue_high_water",
+            default=_first_not_none(decode_pipe, "decode_queue_high_water", "high_water", default=None),
+        )
+    )
+    if decode_queue_high_water is None:
+        decode_queue_high_water = decode_queue_depth
+
+    decode_segments_queued = _as_optional_int(
+        _first_not_none(
+            live_doc, "decode_segments_queued",
+            default=_first_not_none(decode_pipe, "decode_segments_queued", default=None),
+        )
+    )
+    if decode_segments_queued is None:
+        decode_segments_queued = segments_count
+
+    decode_segments_completed = _as_optional_int(
+        _first_not_none(
+            live_doc, "decode_segments_completed",
+            default=_first_not_none(decode_pipe, "decode_segments_completed", default=None),
+        )
+    )
+    if decode_segments_completed is None:
+        decode_segments_completed = segments_decoded
+
+    decode_backpressure_waits = _as_optional_int(
+        _first_not_none(
+            live_doc, "decode_backpressure_waits",
+            default=_first_not_none(decode_pipe, "decode_backpressure_waits", default=0),
+        )
+    ) or 0
+    decode_backpressure_deferred = _as_optional_int(
+        _first_not_none(
+            live_doc, "decode_backpressure_deferred",
+            default=_first_not_none(decode_pipe, "decode_backpressure_deferred", default=segments_deferred),
+        )
+    ) or 0
+
+    phase_mode = _first_not_none(
+        live_doc, "phase_mode",
+        default=_first_not_none(
+            idx_doc, "phase_mode",
+            default=_first_not_none(
+                sum_doc, "phase_mode",
+                default=_first_not_none(cfg_inner, "phase_mode", default=None),
+            ),
+        ),
+    )
+    jitter_min_ms = _as_optional_float(
+        _first_not_none(live_doc, "jitter_min_ms", default=_first_not_none(cfg_inner, "jitter_min_ms", default=None))
+    )
+    jitter_max_ms = _as_optional_float(
+        _first_not_none(live_doc, "jitter_max_ms", default=_first_not_none(cfg_inner, "jitter_max_ms", default=None))
+    )
+    budget_stop_reason = _first_not_none(
+        live_doc, "budget_stop_reason",
+        default=_first_not_none(idx_doc, "budget_stop_reason", default=sum_doc.get("budget_stop_reason")),
+    )
+    exp_meta = _first_not_none(
+        live_doc, "experiment_metadata",
+        default=_first_not_none(idx_doc, "experiment_metadata", default=sum_doc.get("experiment_metadata")),
+    )
+
+    return {
+        "is_segmented": is_segmented,
+        "index_file": "segments_index.json" if idx_path.is_file() else None,
+        "index_doc": idx_doc,
+        "segment_count": int(segments_count),
+        "segments_count": int(segments_count),
+        "segments_decoded": int(segments_decoded),
+        "segments_pending": int(segments_pending),
+        "segments_deferred": int(segments_deferred),
+        "total_bursts": int(total_bursts),
+        "elapsed_s": round(elapsed_s, 2) if elapsed_s is not None else None,
+        "duration_s": round(duration_s, 2) if duration_s is not None else None,
+        "duration_budget_s": round(duration_s, 2) if duration_s is not None else None,
+        "disk_used_bytes": disk_used_bytes,
+        "disk_used_mb": round(disk_used_mb, 4) if disk_used_mb is not None else None,
+        "max_disk_mb": round(max_disk_mb, 3) if max_disk_mb is not None else None,
+        "disk_budget_mb": round(max_disk_mb, 3) if max_disk_mb is not None else None,
+        "disk_usage_pct": disk_usage_pct,
+        "budget_stop_reason": budget_stop_reason,
+        "decode_mode": str(decode_mode) if decode_mode is not None else None,
+        "decode_queue_max": decode_queue_max,
+        "decode_queue_depth": int(decode_queue_depth),
+        "decode_queue_high_water": int(decode_queue_high_water),
+        "decode_segments_queued": int(decode_segments_queued),
+        "decode_segments_completed": int(decode_segments_completed),
+        "decode_backpressure_waits": int(decode_backpressure_waits),
+        "decode_backpressure_deferred": int(decode_backpressure_deferred),
+        "phase_mode": str(phase_mode) if phase_mode is not None else None,
+        "jitter_min_ms": jitter_min_ms,
+        "jitter_max_ms": jitter_max_ms,
+        "experiment_metadata": exp_meta if isinstance(exp_meta, dict) else None,
+        "segments": segments,
+        "latest_mtime_ns": latest_mtime_ns,
+    }
+
+
+def _public_segmented_summary(seg_info: dict[str, Any]) -> dict[str, Any]:
+    """Strip internal path objects from ``_inspect_segmented_bundle`` for JSON serialization."""
+    pub_segs = [
+        {k: v for k, v in s.items() if not k.startswith("_")}
+        for s in seg_info.get("segments", [])
+    ]
+    return {
+        "is_segmented": bool(seg_info["is_segmented"]),
+        "index_file": seg_info["index_file"],
+        "segment_count": seg_info["segment_count"],
+        "segments_count": seg_info["segments_count"],
+        "segments_decoded": seg_info["segments_decoded"],
+        "segments_pending": seg_info["segments_pending"],
+        "segments_deferred": seg_info["segments_deferred"],
+        "total_bursts": seg_info["total_bursts"],
+        "elapsed_s": seg_info["elapsed_s"],
+        "duration_s": seg_info["duration_s"],
+        "duration_budget_s": seg_info["duration_budget_s"],
+        "disk_used_bytes": seg_info["disk_used_bytes"],
+        "disk_used_mb": seg_info["disk_used_mb"],
+        "max_disk_mb": seg_info["max_disk_mb"],
+        "disk_budget_mb": seg_info["disk_budget_mb"],
+        "disk_usage_pct": seg_info["disk_usage_pct"],
+        "budget_stop_reason": seg_info["budget_stop_reason"],
+        "decode_mode": seg_info["decode_mode"],
+        "decode_queue_max": seg_info["decode_queue_max"],
+        "decode_queue_depth": seg_info["decode_queue_depth"],
+        "decode_queue_high_water": seg_info["decode_queue_high_water"],
+        "decode_segments_queued": seg_info["decode_segments_queued"],
+        "decode_segments_completed": seg_info["decode_segments_completed"],
+        "decode_backpressure_waits": seg_info["decode_backpressure_waits"],
+        "decode_backpressure_deferred": seg_info["decode_backpressure_deferred"],
+        "phase_mode": seg_info["phase_mode"],
+        "jitter_min_ms": seg_info["jitter_min_ms"],
+        "jitter_max_ms": seg_info["jitter_max_ms"],
+        "experiment_metadata": seg_info["experiment_metadata"],
+        "segments": pub_segs,
+    }
+
+
+def _collect_predecoded_cellular_from_bundle(
+    bdir: Path,
+    allowed_root: Path,
+    summary_data: dict[str, Any],
+    seg_info: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Collect pre-decoded per-burst cellular records from disk (segments / summary / cellular_summary)."""
+    sources: list[str] = []
+    pre_bursts: list[dict[str, Any]] = []
+    pending_segments = 0
+    completed_segments = 0
+
+    def _rel(p: Path) -> str:
+        try:
+            return p.resolve().relative_to(allowed_root.resolve()).as_posix()
+        except ValueError:
+            return p.name
+
+    # 1. Segmented bundle decode_result.json / cellular_summary.json / inline segment decodes.
+    if seg_info.get("is_segmented"):
+        for seg in seg_info.get("segments", []):
+            seg_id = seg["segment_id"]
+            dec_path: Path | None = seg.get("_decode_path")
+            inline_dec = seg.get("_inline_decode")
+            dec_doc = _safe_read_json(dec_path) if dec_path is not None else inline_dec
+            if isinstance(dec_doc, dict):
+                seg_bursts = dec_doc.get("bursts")
+                if not isinstance(seg_bursts, list) and isinstance(dec_doc.get("captures"), dict):
+                    seg_bursts = dec_doc["captures"].get("bursts")
+                if isinstance(seg_bursts, list):
+                    completed_segments += 1
+                    sources.append(_rel(dec_path) if dec_path is not None else f"segments_index.json:{seg_id}")
+                    for br in seg_bursts:
+                        if isinstance(br, dict):
+                            bc = dict(br)
+                            bc.setdefault("segment_id", seg_id)
+                            pre_bursts.append(bc)
+                    continue
+            if seg.get("decode_status") not in ("completed", "decoded", "done", "ok"):
+                pending_segments += 1
+        if pre_bursts:
+            return {
+                "sources": sources,
+                "bursts": pre_bursts,
+                "predecoded_summary": None,
+                "partial": pending_segments > 0,
+                "pending_segments": pending_segments,
+                "completed_segments": completed_segments,
+            }
+
+    # 2. Bundle-level cellular_summary.json.
+    cell_sum_path = bdir / "cellular_summary.json"
+    if cell_sum_path.is_file():
+        cs_doc = _safe_read_json(cell_sum_path)
+        if isinstance(cs_doc, dict) and isinstance(cs_doc.get("bursts"), list) and cs_doc["bursts"]:
+            return {
+                "sources": [_rel(cell_sum_path)],
+                "bursts": [dict(b) for b in cs_doc["bursts"] if isinstance(b, dict)],
+                "predecoded_summary": cs_doc,
+                "partial": False,
+                "pending_segments": 0,
+                "completed_segments": 1,
+            }
+
+    # 3. observatory_summary.json -> cellular_summary or captures.bursts.
+    if isinstance(summary_data.get("cellular_summary"), dict):
+        cs_inline = summary_data["cellular_summary"]
+        if isinstance(cs_inline.get("bursts"), list) and cs_inline["bursts"]:
+            return {
+                "sources": [_rel(bdir / "observatory_summary.json")],
+                "bursts": [dict(b) for b in cs_inline["bursts"] if isinstance(b, dict)],
+                "predecoded_summary": cs_inline,
+                "partial": False,
+                "pending_segments": 0,
+                "completed_segments": 1,
+            }
+
+    caps = summary_data.get("captures") if isinstance(summary_data.get("captures"), dict) else {}
+    cap_bursts = caps.get("bursts")
+    if isinstance(cap_bursts, list) and cap_bursts:
+        valid_bursts = [
+            dict(b)
+            for b in cap_bursts
+            if isinstance(b, dict) and (isinstance(b.get("lte"), dict) or isinstance(b.get("nr"), dict) or "verdict" in b)
+        ]
+        if valid_bursts:
+            return {
+                "sources": [_rel(bdir / "observatory_summary.json")],
+                "bursts": valid_bursts,
+                "predecoded_summary": None,
+                "partial": False,
+                "pending_segments": 0,
+                "completed_segments": 1,
+            }
+
+    return None
+
+
+def _normalize_predecoded_rat_entry(
+    raw: dict[str, Any] | None,
+    *,
+    rat: str,
+    fc_mhz: float,
+    burst_notches: int,
+    burst_spur_supp_db: float,
+    target_motion: str,
+    carrier_center_offset_hz: float,
+    doppler_hz: float,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Normalize a pre-decoded LTE/NR burst entry into UI format + consensus observation dict."""
+    if not isinstance(raw, dict):
+        return None, None
+    detected = bool(raw.get("detected", False))
+    mib_decoded = bool(raw.get("mib_decoded", False))
+    pss_detected = bool(raw.get("pss_detected", detected))
+    sss_detected = bool(raw.get("sss_detected", detected))
+    cfo_raw = raw.get("cfo_hz_aligned") if (rat == "nr" and raw.get("cfo_hz_aligned") is not None) else raw.get("cfo_hz")
+    if cfo_raw is None:
+        cfo_raw = raw.get("apparent_cfo_hz")
+    cfo_val = float(cfo_raw) if (detected and cfo_raw is not None) else None
+    decomp = build_cfo_decomposition(
+        cfo_val,
+        fc_mhz,
+        carrier_center_offset_hz=carrier_center_offset_hz,
+        doppler_hz=doppler_hz,
+        target_motion=target_motion,
+    )
+    mib = raw.get("mib") if isinstance(raw.get("mib"), dict) else {}
+    sfn = mib.get("sfn") if "sfn" in mib else raw.get("sfn")
+    notches = int(_first_not_none(raw, "notches_applied", default=burst_notches) or 0)
+    supp_db = round(float(_first_not_none(raw, "spur_suppression_db", default=burst_spur_supp_db) or 0.0), 2)
+
+    if rat == "lte":
+        dl_bw = mib.get("dl_bw_mhz") if "dl_bw_mhz" in mib else raw.get("dl_bw_mhz")
+        ports = _first_not_none(raw, "num_tx_ports", "tx_ports", default=mib.get("num_tx_ports"))
+        verdict = (
+            "lte_mib_decoded"
+            if mib_decoded
+            else ("lte_cell_detected" if detected else "no_indoor_decode")
+        )
+        ui_entry = {
+            "detected": detected,
+            "pss_detected": pss_detected,
+            "sss_detected": sss_detected,
+            "mib_decoded": mib_decoded,
+            "pci": raw.get("pci"),
+            "nid1": raw.get("nid1"),
+            "nid2": raw.get("nid2"),
+            "subframe": raw.get("subframe"),
+            "sfn": sfn,
+            "dl_bw_mhz": dl_bw,
+            "num_tx_ports": ports,
+            "tx_ports": ports,
+            "pbch_equalizer": raw.get("pbch_equalizer"),
+            "notches_applied": notches,
+            "spur_suppression_db": supp_db,
+            "cfo_hz": float(cfo_raw or 0.0),
+            "apparent_cfo_hz": decomp["apparent_cfo_hz"],
+            "apparent_ppm": decomp["apparent_ppm"],
+            "xtal_ppm": decomp["estimated_rx_xtal_ppm"],
+            "cfo_decomposition": decomp,
+            "rx_xtal_vs_center_vs_doppler": decomp["rx_xtal_vs_center_vs_doppler"],
+            "pss_papr_db": float(raw.get("pss_papr_db") or 0.0),
+            "pss_corr_mag": float(raw.get("pss_corr_mag") or 0.0),
+            "sss_score": float(raw.get("sss_score") or 0.0),
+            "verdict": verdict,
+        }
+        lte_mib_norm: dict[str, Any] | None = None
+        if mib_decoded:
+            lte_mib_norm = dict(mib) if mib else {}
+            if sfn is not None:
+                lte_mib_norm.setdefault("sfn", int(sfn))
+            lte_mib_norm.setdefault("dl_bw_mhz", float(dl_bw) if dl_bw is not None else 10.0)
+            lte_mib_norm.setdefault("num_tx_ports", ports)
+            lte_mib_norm.setdefault("phich_duration", 0)
+            lte_mib_norm.setdefault("phich_resource", 0)
+        cons_obs = {
+            "detected": detected,
+            "mib_decoded": mib_decoded,
+            "pci": raw.get("pci"),
+            "cfo_hz": float(cfo_raw or 0.0),
+            "num_tx_ports": ports,
+            "mib": lte_mib_norm,
+        }
+        return ui_entry, cons_obs
+
+    scs_khz = mib.get("scs_common_khz") if "scs_common_khz" in mib else raw.get("scs_common_khz")
+    verdict = (
+        "nr_mib_decoded"
+        if mib_decoded
+        else ("nr_cell_detected" if detected else "no_indoor_decode")
+    )
+    ui_entry = {
+        "detected": detected,
+        "pss_detected": pss_detected,
+        "sss_detected": sss_detected,
+        "mib_decoded": mib_decoded,
+        "pci": raw.get("pci"),
+        "nid1": raw.get("nid1"),
+        "nid2": raw.get("nid2"),
+        "sfn": sfn,
+        "scs_common_khz": scs_khz,
+        "tx_ports": None,
+        "pbch_equalizer": raw.get("pbch_equalizer"),
+        "notches_applied": notches,
+        "spur_suppression_db": supp_db,
+        "cfo_hz": float(cfo_raw or 0.0),
+        "apparent_cfo_hz": decomp["apparent_cfo_hz"],
+        "apparent_ppm": decomp["apparent_ppm"],
+        "xtal_ppm": decomp["estimated_rx_xtal_ppm"],
+        "cfo_decomposition": decomp,
+        "rx_xtal_vs_center_vs_doppler": decomp["rx_xtal_vs_center_vs_doppler"],
+        "pss_papr_db": float(raw.get("pss_papr_db") or 0.0),
+        "pss_corr_mag": float(raw.get("pss_corr_mag") or 0.0),
+        "sss_score": float(raw.get("sss_score") or 0.0),
+        "verdict": verdict,
+    }
+    nr_mib_norm: dict[str, Any] | None = None
+    if mib_decoded:
+        nr_mib_norm = dict(mib) if mib else {}
+        if sfn is not None:
+            nr_mib_norm.setdefault("sfn", int(sfn))
+        nr_mib_norm.setdefault("scs_common_khz", int(scs_khz) if scs_khz is not None else 15)
+        nr_mib_norm.setdefault("ssb_subcarrier_offset", 0)
+        nr_mib_norm.setdefault("dmrs_type_a_pos", 2)
+        nr_mib_norm.setdefault("pdcch_cfg_sib1", 0)
+    cons_obs = {
+        "detected": detected,
+        "mib_decoded": mib_decoded,
+        "pci": raw.get("pci"),
+        "cfo_hz": float(cfo_raw or 0.0),
+        "cfo_hz_aligned": float(cfo_raw or 0.0),
+        "mib": nr_mib_norm,
+    }
+    return ui_entry, cons_obs
+
+
+def _build_cellular_from_predecoded(
+    sess: dict[str, Any],
+    predecoded: dict[str, Any],
+    *,
+    standard: str,
+    max_cfo_hz: float,
+    decimator: str,
+    remove_dc: bool,
+    notch_spurs: bool,
+    target_motion: str,
+    carrier_center_offset_hz: float,
+    doppler_hz: float,
+) -> dict[str, Any] | None:
+    """Construct a full ``fg-observatory-cellular-v2`` response from pre-decoded disk records (0 DSP CPU)."""
+    raw_bursts = predecoded.get("bursts")
+    if not isinstance(raw_bursts, list) or not raw_bursts:
+        return None
+
+    t_start = time.monotonic()
+    rows: list[dict[str, Any]] = []
+    decoded_cfos_hz: list[float] = []
+    decoded_xtal_ppms: list[float] = []
+    unique_pcis: list[str] = []
+    tx_ports_set: set[int] = set()
+    total_notches = 0
+    max_spur_supp_db = 0.0
+
+    lte_raw_obs: list[dict[str, Any]] = []
+    lte_obs_freqs_mhz: list[float] = []
+    nr_raw_obs: list[dict[str, Any]] = []
+    nr_obs_freqs_mhz: list[float] = []
+
+    sess_fc_mhz = (float(sess["center_freq_hz"]) / 1e6) if sess.get("center_freq_hz") else 0.0
+
+    for b_idx, br in enumerate(raw_bursts):
+        if not isinstance(br, dict):
+            continue
+        fc_mhz = float(
+            _first_not_none(
+                br, "center_freq_mhz", "freq_mhz",
+                default=(float(br["center_freq_hz"]) / 1e6 if br.get("center_freq_hz") else sess_fc_mhz),
+            )
+            or 0.0
+        )
+        spec_d = br.get("spectrum") if isinstance(br.get("spectrum"), dict) else {}
+        iqe_d = br.get("iq_explorer") if isinstance(br.get("iq_explorer"), dict) else {}
+        nsc_d = br.get("noise_spur_clipping") if isinstance(br.get("noise_spur_clipping"), dict) else {}
+        spur_d = br.get("spur_mitigation") if isinstance(br.get("spur_mitigation"), dict) else {}
+
+        burst_notches = int(_first_not_none(br, "notches_applied", default=spur_d.get("notches_applied", 0)) or 0)
+        burst_spur_supp_db = float(
+            _first_not_none(br, "spur_suppression_db", default=spur_d.get("spur_suppression_db", 0.0)) or 0.0
+        )
+        burst_dc_removed = float(
+            _first_not_none(br, "dc_removed_mag", default=spur_d.get("dc_removed_mag", 0.0)) or 0.0
+        )
+        total_notches += burst_notches
+        if burst_spur_supp_db > max_spur_supp_db:
+            max_spur_supp_db = burst_spur_supp_db
+
+        raw_lte = br.get("lte") if isinstance(br.get("lte"), dict) else None
+        raw_nr = br.get("nr") if isinstance(br.get("nr"), dict) else None
+        # Also handle compact flat cellular_summary rows (standard/pci/sfn/cfo_hz without nested lte/nr).
+        if raw_lte is None and raw_nr is None and br.get("standard") in ("LTE", "NR"):
+            flat_det = br.get("pci") is not None
+            flat_mib = str(br.get("mib_status", "")).upper().startswith("CRC") or "mib" in str(br.get("verdict", ""))
+            flat_obj = {
+                "detected": flat_det,
+                "pss_detected": flat_det or str(br.get("pss_status", "")).upper() in ("OK", "PASS"),
+                "sss_detected": flat_det,
+                "mib_decoded": flat_mib,
+                "pci": br.get("pci"),
+                "sfn": br.get("sfn"),
+                "dl_bw_mhz": br.get("bw_mhz"),
+                "scs_common_khz": br.get("scs_common_khz"),
+                "tx_ports": br.get("tx_ports"),
+                "pbch_equalizer": br.get("pbch_equalizer"),
+                "cfo_hz": _first_not_none(br, "apparent_cfo_hz", "cfo_hz", default=0.0),
+            }
+            if br["standard"] == "LTE":
+                raw_lte = flat_obj
+            else:
+                raw_nr = flat_obj
+
+        lte_res: dict[str, Any] | None = None
+        nr_res: dict[str, Any] | None = None
+        if standard in ("both", "lte") and raw_lte is not None:
+            lte_res, l_obs = _normalize_predecoded_rat_entry(
+                raw_lte,
+                rat="lte",
+                fc_mhz=fc_mhz,
+                burst_notches=burst_notches,
+                burst_spur_supp_db=burst_spur_supp_db,
+                target_motion=target_motion,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+            )
+            if l_obs is not None:
+                lte_raw_obs.append(l_obs)
+                if fc_mhz > 0.0:
+                    lte_obs_freqs_mhz.append(fc_mhz)
+        if standard in ("both", "nr") and raw_nr is not None:
+            nr_res, n_obs = _normalize_predecoded_rat_entry(
+                raw_nr,
+                rat="nr",
+                fc_mhz=fc_mhz,
+                burst_notches=burst_notches,
+                burst_spur_supp_db=burst_spur_supp_db,
+                target_motion=target_motion,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+            )
+            if n_obs is not None:
+                nr_raw_obs.append(n_obs)
+                if fc_mhz > 0.0:
+                    nr_obs_freqs_mhz.append(fc_mhz)
+
+        chosen_std = "none"
+        chosen: dict[str, Any] | None = None
+        if lte_res and lte_res["mib_decoded"]:
+            chosen_std, chosen = "LTE", lte_res
+        elif nr_res and nr_res["mib_decoded"]:
+            chosen_std, chosen = "NR", nr_res
+        elif lte_res and lte_res["detected"]:
+            chosen_std, chosen = "LTE", lte_res
+        elif nr_res and nr_res["detected"]:
+            chosen_std, chosen = "NR", nr_res
+
+        if chosen is not None:
+            verdict = chosen["verdict"]
+            pci = chosen["pci"]
+            sfn = chosen["sfn"]
+            bw_mhz = chosen.get("dl_bw_mhz") if chosen_std == "LTE" else None
+            tx_ports = chosen.get("tx_ports")
+            pbch_eq = chosen.get("pbch_equalizer")
+            cfo_hz = chosen["cfo_hz"]
+            apparent_cfo_hz = chosen.get("apparent_cfo_hz")
+            apparent_ppm = chosen.get("apparent_ppm")
+            xtal_ppm = chosen.get("xtal_ppm")
+            cfo_decomp = chosen["cfo_decomposition"]
+            pss_status = "OK"
+            sss_status = f"OK ({chosen['sss_score']:.2f})"
+            mib_status = "CRC OK" if chosen["mib_decoded"] else "NO MIB"
+            tag = f"{chosen_std} PCI {pci}"
+            if tag not in unique_pcis:
+                unique_pcis.append(tag)
+            if tx_ports is not None:
+                tx_ports_set.add(int(tx_ports))
+            if apparent_cfo_hz is not None:
+                decoded_cfos_hz.append(float(apparent_cfo_hz))
+            if xtal_ppm is not None:
+                decoded_xtal_ppms.append(float(xtal_ppm))
+        else:
+            verdict = "no_indoor_decode"
+            pci = None
+            sfn = None
+            bw_mhz = None
+            tx_ports = None
+            pbch_eq = None
+            ref = lte_res or nr_res or {}
+            cfo_hz = ref.get("cfo_hz")
+            apparent_cfo_hz = None
+            apparent_ppm = None
+            xtal_ppm = None
+            cfo_decomp = build_cfo_decomposition(
+                None,
+                fc_mhz,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+                target_motion=target_motion,
+            )
+            pss_status = "PASS" if ref.get("pss_detected") else "MISS"
+            sss_status = f"{float(ref.get('sss_score') or 0.0):.2f}"
+            mib_status = "NONE"
+
+        row_item: dict[str, Any] = {
+            "burst_index": b_idx,
+            "seq": int(br.get("seq", b_idx)),
+            "ts_us": int(br.get("ts_us", 0)),
+            "capture_us": int(br.get("capture_us", 0)),
+            "gap_us": int(br.get("gap_us", 0)),
+            "sample_count": int(_first_not_none(br, "sample_count", "samples", default=0) or 0),
+            "center_freq_mhz": round(fc_mhz, 3),
+            "spectrum_snr_db": round(float(_first_not_none(br, "spectrum_snr_db", default=spec_d.get("snr_db", 0.0)) or 0.0), 2),
+            "dc_offset_mag": round(float(_first_not_none(br, "dc_offset_mag", default=iqe_d.get("dc_offset_mag", 0.0)) or 0.0), 2),
+            "dc_removed_mag": round(burst_dc_removed, 4),
+            "clipping_pct": round(float(_first_not_none(br, "clipping_pct", default=nsc_d.get("clipping_pct", 0.0)) or 0.0), 4),
+            "notches_applied": burst_notches,
+            "spur_suppression_db": round(burst_spur_supp_db, 2),
+            "standard": chosen_std,
+            "pci": pci,
+            "sfn": sfn,
+            "bw_mhz": bw_mhz,
+            "tx_ports": tx_ports,
+            "pbch_equalizer": pbch_eq,
+            "scs_common_khz": (nr_res.get("scs_common_khz") if chosen_std == "NR" and nr_res else None),
+            "cfo_hz": cfo_hz,
+            "apparent_cfo_hz": apparent_cfo_hz,
+            "apparent_ppm": apparent_ppm,
+            "xtal_ppm": xtal_ppm,
+            "cfo_decomposition": cfo_decomp,
+            "rx_xtal_vs_center_vs_doppler": cfo_decomp["rx_xtal_vs_center_vs_doppler"],
+            "pss_status": pss_status,
+            "sss_status": sss_status,
+            "mib_status": mib_status,
+            "verdict": verdict,
+            "lte": lte_res,
+            "nr": nr_res,
+        }
+        if br.get("segment_id"):
+            row_item["segment_id"] = str(br["segment_id"])
+        rows.append(row_item)
+
+    if not rows:
+        return None
+
+    lte_fc_ref = float(statistics.median(lte_obs_freqs_mhz)) if lte_obs_freqs_mhz else (sess_fc_mhz if sess_fc_mhz > 0 else 1.0)
+    nr_fc_ref = float(statistics.median(nr_obs_freqs_mhz)) if nr_obs_freqs_mhz else (sess_fc_mhz if sess_fc_mhz > 0 else 1.0)
+    lte_consensus = (
+        cell_stress.combine_multiburst_observations(lte_raw_obs, carrier_freq_mhz=lte_fc_ref, rat="lte")
+        if lte_raw_obs
+        else None
+    )
+    nr_consensus = (
+        cell_stress.combine_multiburst_observations(nr_raw_obs, carrier_freq_mhz=nr_fc_ref, rat="nr")
+        if nr_raw_obs
+        else None
+    )
+    primary_consensus: dict[str, Any] | None = None
+    for cand_cons in (lte_consensus, nr_consensus):
+        if cand_cons is None:
+            continue
+        if primary_consensus is None:
+            primary_consensus = cand_cons
+        elif cand_cons.get("consensus_mib_valid") and not primary_consensus.get("consensus_mib_valid"):
+            primary_consensus = cand_cons
+        elif cand_cons.get("consensus_locked") and not primary_consensus.get("consensus_locked"):
+            primary_consensus = cand_cons
+        elif cand_cons.get("detected_bursts", 0) > primary_consensus.get("detected_bursts", 0):
+            primary_consensus = cand_cons
+
+    median_app_cfo = (
+        float(primary_consensus["cfo_trimmed_median_hz"])
+        if (primary_consensus and primary_consensus.get("cfo_trimmed_median_hz") is not None)
+        else (float(statistics.median(decoded_cfos_hz)) if decoded_cfos_hz else None)
+    )
+    summary_fc_mhz = (
+        float(primary_consensus["carrier_freq_mhz"])
+        if (primary_consensus and primary_consensus.get("carrier_freq_mhz") and sess_fc_mhz > 0)
+        else (sess_fc_mhz if sess_fc_mhz > 0 else (rows[0]["center_freq_mhz"] if rows else 0.0))
+    )
+    session_cfo_decomp = build_cfo_decomposition(
+        median_app_cfo,
+        summary_fc_mhz,
+        carrier_center_offset_hz=carrier_center_offset_hz,
+        doppler_hz=doppler_hz,
+        target_motion=target_motion,
+    )
+
+    decoded_count = sum(1 for r in rows if r["verdict"] != "no_indoor_decode")
+    no_decode_count = len(rows) - decoded_count
+    elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 2)
+    overall_verdict = "decoded" if decoded_count > 0 else "no_indoor_decode"
+    cons_mib = (primary_consensus or {}).get("consensus_mib") or {}
+    sources_list = list(predecoded.get("sources") or [])
+
+    partial_flag = bool(predecoded.get("partial", False)) or (len(sess.get("bursts") or []) > len(rows))
+    return {
+        "schema": "fg-observatory-cellular-v2",
+        "decoder_backend": "analysis/cellular_decoder_stress.py",
+        "session_id": sess["id"],
+        "iq_available": True,
+        "reused_from_disk": True,
+        "predecoded_source": ", ".join(sources_list[:4]) + (f" (+{len(sources_list) - 4} more)" if len(sources_list) > 4 else ""),
+        "predecoded_sources": sources_list,
+        "partial_predecoded": partial_flag,
+        "pending_segments": int(predecoded.get("pending_segments", 0)),
+        "completed_segments": int(predecoded.get("completed_segments", 0)),
+        "parameters": {
+            "standard": standard,
+            "max_cfo_hz": float(max_cfo_hz),
+            "decimator": decimator,
+            "remove_dc": bool(remove_dc),
+            "notch_spurs": bool(notch_spurs),
+            "target_motion": target_motion,
+            "carrier_center_offset_hz": float(carrier_center_offset_hz),
+            "doppler_hz": float(doppler_hz),
+        },
+        "verdict": overall_verdict,
+        "elapsed_ms": elapsed_ms,
+        "rerun_triggered": False,
+        "honesty_note": (
+            "Reused pre-decoded WP3 cellular results directly from disk without spawning host DSP CPU load. "
+            "Use 'Run On-Demand Decode' (POST /api/session/<id>/cellular?async=1) to force a fresh decode "
+            "through the bounded single-worker background queue."
+        ),
+        "consensus": {
+            "lte": lte_consensus,
+            "nr": nr_consensus,
+            "primary": primary_consensus,
+        },
+        "cfo_decomposition": session_cfo_decomp,
+        "rx_xtal_vs_center_vs_doppler": session_cfo_decomp["rx_xtal_vs_center_vs_doppler"],
+        "summary": {
+            "burst_count": len(rows),
+            "decoded_bursts": decoded_count,
+            "no_decode_bursts": no_decode_count,
+            "unique_pcis": unique_pcis,
+            "tx_ports_detected": sorted(tx_ports_set),
+            "total_notches_applied": total_notches,
+            "max_spur_suppression_db": round(max_spur_supp_db, 2),
+            "median_apparent_cfo_hz": session_cfo_decomp["apparent_cfo_hz"],
+            "median_apparent_ppm": session_cfo_decomp["apparent_ppm"],
+            "median_xtal_ppm": (
+                round(float(statistics.median(decoded_xtal_ppms)), 3)
+                if decoded_xtal_ppms
+                else session_cfo_decomp["estimated_rx_xtal_ppm"]
+            ),
+            "xtal_attribution_valid": session_cfo_decomp["xtal_attribution_valid"],
+            "rx_xtal_vs_center_vs_doppler": session_cfo_decomp["rx_xtal_vs_center_vs_doppler"],
+            "consensus_locked": bool((primary_consensus or {}).get("consensus_locked", False)),
+            "consensus_pci": (primary_consensus or {}).get("consensus_pci"),
+            "consensus_rat": (primary_consensus or {}).get("rat"),
+            "consensus_mib_valid": bool((primary_consensus or {}).get("consensus_mib_valid", False)),
+            "consensus_tx_ports": cons_mib.get("num_tx_ports"),
+        },
+        "bursts": rows,
+    }
+
+
 def _infer_band_label(center_freq_hz: float | None, explicit_band: str | None = None) -> str:
     """Return a normalized human-readable band label for search/filtering."""
     if explicit_band and str(explicit_band).strip():
@@ -1059,8 +2560,9 @@ def _normalize_live_status_record(
     allowed_root: Path,
     *,
     matched_session_id: str | None = None,
+    seg_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Normalize a ``live_status.json`` document from ``auto_radio_observatory.py`` (including ``fg-observatory-live-v1``)."""
+    """Normalize a ``live_status.json`` (or segmented ``segments_index.json``) record from ``auto_radio_observatory.py``."""
     try:
         st = status_path.stat()
         mtime_dt = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc)
@@ -1075,27 +2577,52 @@ def _normalize_live_status_record(
     except ValueError:
         rel_path = status_path.name
 
+    if seg_info is None and status_path.parent.is_dir():
+        bdir = status_path.parent
+        if (bdir / "segments_index.json").is_file() or (bdir / "segments").is_dir() or (bdir / "run_config.json").is_file():
+            seg_info = _inspect_segmented_bundle(bdir, allowed_root, live_raw=payload)
+
     raw_state = str(
         _first_not_none(payload, "state", "status", "phase", default="unknown")
     ).strip().lower()
+    if raw_state == "unknown" and status_path.name == "segments_index.json":
+        raw_state = "completed" if payload.get("budget_stop_reason") else "segmented"
     active_flag = payload.get("active")
     is_active = bool(active_flag) if isinstance(active_flag, bool) else (raw_state in ACTIVE_LIVE_STATES)
 
     totals = payload.get("totals") if isinstance(payload.get("totals"), dict) else {}
     band_plan = payload.get("band_plan") if isinstance(payload.get("band_plan"), dict) else {}
     device_state = payload.get("device_state") if isinstance(payload.get("device_state"), dict) else {}
+    decode_pipe = (
+        payload.get("decode_pipeline")
+        if isinstance(payload.get("decode_pipeline"), dict)
+        else (payload.get("decode_queue") if isinstance(payload.get("decode_queue"), dict) else {})
+    )
     band_val = (
         payload.get("band")
         or payload.get("band_label")
         or band_plan.get("label")
         or band_plan.get("band")
+        or (seg_info.get("index_doc", {}).get("band_label") if seg_info else "")
+        or (seg_info.get("index_doc", {}).get("band") if seg_info else "")
         or ""
     )
-    bursts_cap = _first_not_none(payload, "bursts_captured", default=_first_not_none(totals, "bursts_captured", default=0))
+    bursts_cap = _first_not_none(
+        payload, "bursts_captured", "total_bursts",
+        default=_first_not_none(
+            totals, "bursts_captured",
+            default=(seg_info["total_bursts"] if seg_info else 0),
+        ),
+    )
     lte_mib = _first_not_none(payload, "lte_mib_decoded", default=_first_not_none(totals, "lte_mib_decoded", default=0))
     nr_mib = _first_not_none(payload, "nr_mib_decoded", default=_first_not_none(totals, "nr_mib_decoded", default=0))
     lte_pci = _first_not_none(payload, "lte_pci_detected", default=_first_not_none(totals, "lte_pci_detected", default=0))
     nr_pci = _first_not_none(payload, "nr_pci_detected", default=_first_not_none(totals, "nr_pci_detected", default=0))
+    if seg_info and seg_info.get("segments") and not (lte_pci or nr_pci or lte_mib or nr_mib):
+        lte_pci = sum(int(s.get("lte_pci_detected") or 0) for s in seg_info["segments"])
+        lte_mib = sum(int(s.get("lte_mib_decoded") or 0) for s in seg_info["segments"])
+        nr_pci = sum(int(s.get("nr_pci_detected") or 0) for s in seg_info["segments"])
+        nr_mib = sum(int(s.get("nr_mib_decoded") or 0) for s in seg_info["segments"])
     failures_cnt = _first_not_none(payload, "failures_count", default=_first_not_none(totals, "failures_count", default=0))
     decoded_bursts = payload.get("decoded_bursts")
     if decoded_bursts is None:
@@ -1110,8 +2637,189 @@ def _normalize_live_status_record(
     baud_val = _first_not_none(
         payload, "baud", default=_first_not_none(device_state, "baud", default=None)
     )
-    msg_val = str(_first_not_none(payload, "message", "last_event", default="") or "")
-    last_event_val = str(_first_not_none(payload, "last_event", "message", default="") or "")
+    msg_val = str(_first_not_none(payload, "message", "last_event", "budget_stop_reason", default="") or "")
+    last_event_val = str(_first_not_none(payload, "last_event", "message", "budget_stop_reason", default="") or "")
+
+    # Segmented long-run, disk budget, bounded decode queue & phase mode telemetry.
+    is_segmented = bool(
+        (seg_info and seg_info.get("is_segmented"))
+        or payload.get("segments_index_file")
+        or _as_optional_int(_first_not_none(payload, "segments_count", "segment_count", default=None))
+    )
+    seg_count = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "segments_count", "segment_count",
+                default=(seg_info["segment_count"] if seg_info else 0),
+            )
+        )
+        or 0
+    )
+    seg_decoded = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "segments_decoded", "decode_segments_completed",
+                default=_first_not_none(
+                    decode_pipe, "decode_segments_completed",
+                    default=(seg_info["segments_decoded"] if seg_info else 0),
+                ),
+            )
+        )
+        or 0
+    )
+    seg_pending = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "segments_pending",
+                default=(seg_info["segments_pending"] if seg_info else 0),
+            )
+        )
+        or 0
+    )
+    seg_deferred = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "segments_deferred", "decode_backpressure_deferred",
+                default=_first_not_none(
+                    decode_pipe, "decode_backpressure_deferred",
+                    default=(seg_info["segments_deferred"] if seg_info else 0),
+                ),
+            )
+        )
+        or 0
+    )
+    decode_mode = _first_not_none(
+        payload, "decode_mode",
+        default=_first_not_none(
+            decode_pipe, "decode_mode",
+            default=(seg_info["decode_mode"] if seg_info else None),
+        ),
+    )
+    decode_queue_max = _as_optional_int(
+        _first_not_none(
+            payload, "decode_queue_max",
+            default=_first_not_none(
+                decode_pipe, "decode_queue_max",
+                default=(seg_info["decode_queue_max"] if seg_info else None),
+            ),
+        )
+    )
+    decode_queue_depth = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "decode_queue_depth",
+                default=_first_not_none(
+                    decode_pipe, "decode_queue_depth",
+                    default=(seg_info["decode_queue_depth"] if seg_info else 0),
+                ),
+            )
+        )
+        or 0
+    )
+    decode_queue_high_water = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "decode_queue_high_water",
+                default=_first_not_none(
+                    decode_pipe, "decode_queue_high_water",
+                    default=(seg_info["decode_queue_high_water"] if seg_info else decode_queue_depth),
+                ),
+            )
+        )
+        or 0
+    )
+    decode_segments_queued = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "decode_segments_queued",
+                default=_first_not_none(
+                    decode_pipe, "decode_segments_queued",
+                    default=(seg_info["decode_segments_queued"] if seg_info else seg_count),
+                ),
+            )
+        )
+        or 0
+    )
+    decode_segments_completed = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "decode_segments_completed",
+                default=_first_not_none(
+                    decode_pipe, "decode_segments_completed",
+                    default=(seg_info["decode_segments_completed"] if seg_info else seg_decoded),
+                ),
+            )
+        )
+        or 0
+    )
+    decode_bp_waits = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "decode_backpressure_waits",
+                default=_first_not_none(
+                    decode_pipe, "decode_backpressure_waits",
+                    default=(seg_info["decode_backpressure_waits"] if seg_info else 0),
+                ),
+            )
+        )
+        or 0
+    )
+    decode_bp_deferred = int(
+        _as_optional_int(
+            _first_not_none(
+                payload, "decode_backpressure_deferred",
+                default=_first_not_none(
+                    decode_pipe, "decode_backpressure_deferred",
+                    default=(seg_info["decode_backpressure_deferred"] if seg_info else seg_deferred),
+                ),
+            )
+        )
+        or 0
+    )
+    phase_mode = _first_not_none(
+        payload, "phase_mode",
+        default=(seg_info["phase_mode"] if seg_info else None),
+    )
+    jitter_min_ms = _as_optional_float(
+        _first_not_none(payload, "jitter_min_ms", default=(seg_info["jitter_min_ms"] if seg_info else None))
+    )
+    jitter_max_ms = _as_optional_float(
+        _first_not_none(payload, "jitter_max_ms", default=(seg_info["jitter_max_ms"] if seg_info else None))
+    )
+
+    elapsed_s = _as_optional_float(
+        _first_not_none(payload, "elapsed_s", "elapsed_runtime_s", default=(seg_info["elapsed_s"] if seg_info else None))
+    )
+    if elapsed_s is None:
+        t_s = _parse_iso_utc(payload.get("started_at_utc"))
+        t_e = _parse_iso_utc(_first_not_none(payload, "finished_at_utc", "updated_at_utc", default=None))
+        if t_s is not None and t_e is not None and t_e >= t_s:
+            elapsed_s = round((t_e - t_s).total_seconds(), 2)
+    duration_s = _as_optional_float(
+        _first_not_none(payload, "duration_s", "duration_budget_s", default=(seg_info["duration_s"] if seg_info else None))
+    )
+    disk_used_bytes = _as_optional_int(
+        _first_not_none(payload, "disk_used_bytes", "disk_bytes", default=(seg_info["disk_used_bytes"] if seg_info else None))
+    )
+    disk_used_mb = _as_optional_float(
+        _first_not_none(payload, "disk_used_mb", default=(seg_info["disk_used_mb"] if seg_info else None))
+    )
+    if disk_used_mb is None and disk_used_bytes is not None:
+        disk_used_mb = round(disk_used_bytes / (1024.0 * 1024.0), 4)
+    max_disk_mb = _as_optional_float(
+        _first_not_none(payload, "max_disk_mb", "disk_budget_mb", default=(seg_info["max_disk_mb"] if seg_info else None))
+    )
+    disk_usage_pct = (
+        round((float(disk_used_mb) / float(max_disk_mb)) * 100.0, 2)
+        if (disk_used_mb is not None and max_disk_mb is not None and max_disk_mb > 0.0)
+        else (seg_info["disk_usage_pct"] if seg_info else None)
+    )
+    budget_stop_reason = _first_not_none(
+        payload, "budget_stop_reason", default=(seg_info["budget_stop_reason"] if seg_info else None)
+    )
+    exp_meta = _first_not_none(
+        payload, "experiment_metadata", default=(seg_info["experiment_metadata"] if seg_info else None)
+    )
 
     return {
         "schema_version": payload.get("schema_version"),
@@ -1136,6 +2844,33 @@ def _normalize_live_status_record(
         "baud": baud_val,
         "message": msg_val,
         "last_event": last_event_val,
+        "is_segmented": is_segmented,
+        "segment_count": seg_count,
+        "segments_count": seg_count,
+        "segments_decoded": seg_decoded,
+        "segments_pending": seg_pending,
+        "segments_deferred": seg_deferred,
+        "elapsed_s": round(elapsed_s, 2) if elapsed_s is not None else None,
+        "duration_s": round(duration_s, 2) if duration_s is not None else None,
+        "duration_budget_s": round(duration_s, 2) if duration_s is not None else None,
+        "disk_used_bytes": disk_used_bytes,
+        "disk_used_mb": round(disk_used_mb, 4) if disk_used_mb is not None else None,
+        "max_disk_mb": round(max_disk_mb, 3) if max_disk_mb is not None else None,
+        "disk_budget_mb": round(max_disk_mb, 3) if max_disk_mb is not None else None,
+        "disk_usage_pct": disk_usage_pct,
+        "budget_stop_reason": budget_stop_reason,
+        "decode_mode": str(decode_mode) if decode_mode is not None else None,
+        "decode_queue_max": decode_queue_max,
+        "decode_queue_depth": decode_queue_depth,
+        "decode_queue_high_water": decode_queue_high_water,
+        "decode_segments_queued": decode_segments_queued,
+        "decode_segments_completed": decode_segments_completed,
+        "decode_backpressure_waits": decode_bp_waits,
+        "decode_backpressure_deferred": decode_bp_deferred,
+        "phase_mode": str(phase_mode) if phase_mode is not None else None,
+        "jitter_min_ms": jitter_min_ms,
+        "jitter_max_ms": jitter_max_ms,
+        "experiment_metadata": exp_meta if isinstance(exp_meta, dict) else None,
         "updated_at_utc": str(_first_not_none(payload, "updated_at_utc", "timestamp_utc", default=mtime_utc) or mtime_utc),
         "mtime_utc": mtime_utc,
         "age_s": age_s,
@@ -1150,66 +2885,115 @@ def _load_observatory_run_bundle(
     bundle_dir: Path,
     allowed_root: Path,
 ) -> dict[str, Any]:
-    """Load an ``auto_radio_observatory.py`` run bundle with strictly isolated per-burst IQ8s."""
+    """Load an ``auto_radio_observatory.py`` run bundle (flat or Sprint 4 segmented) with isolated per-burst IQ8s."""
     bdir = bundle_dir.resolve()
     if not bdir.is_relative_to(allowed_root.resolve()):
         raise PathTraversalError("observatory bundle path escapes allowed root")
 
     summary_data = _safe_read_json(bdir / "observatory_summary.json") or {}
     live_raw = _safe_read_json(bdir / "live_status.json")
+    seg_info = _inspect_segmented_bundle(bdir, allowed_root, summary_data=summary_data, live_raw=live_raw)
     live_norm = (
-        _normalize_live_status_record(live_raw, bdir / "live_status.json", allowed_root, matched_session_id=session_id)
+        _normalize_live_status_record(
+            live_raw, bdir / "live_status.json", allowed_root, matched_session_id=session_id, seg_info=seg_info
+        )
         if live_raw is not None
-        else None
+        else (
+            _normalize_live_status_record(
+                seg_info["index_doc"],
+                bdir / "segments_index.json",
+                allowed_root,
+                matched_session_id=session_id,
+                seg_info=seg_info,
+            )
+            if (seg_info["is_segmented"] and (bdir / "segments_index.json").is_file())
+            else None
+        )
     )
 
-    # Load isolated IQ8 bursts from captures/ first (falling back to sweep/ when no captures yet).
+    # Load isolated IQ8 bursts from segments/ (when segmented) or captures/ -> sweep/.
     bursts: list[dict[str, Any]] = []
-    for sub_name in ("captures", "sweep"):
-        sub_dir = bdir / sub_name
-        if not sub_dir.is_dir():
-            continue
-        sidecars = sorted(sub_dir.glob("*.json"), key=lambda p: p.name.lower())
-        for sc in sidecars:
-            meta = _safe_read_json(sc)
-            if not meta:
+    if seg_info["is_segmented"]:
+        for seg in seg_info["segments"]:
+            seg_id = seg["segment_id"]
+            for sc in seg.get("_iq_sidecars", []):
+                try:
+                    loaded_single = _load_iq8_session_from_disk(session_id, sc, allowed_root)
+                except Exception:
+                    continue
+                for b in loaded_single.get("bursts", []):
+                    b_copy = dict(b)
+                    b_copy["bundle_stage"] = "segment"
+                    b_copy["segment_id"] = seg_id
+                    b_copy["source_file"] = sc.relative_to(bdir).as_posix()
+                    bursts.append(b_copy)
+
+    if not bursts:
+        for sub_name in ("captures", "sweep"):
+            sub_dir = bdir / sub_name
+            if not sub_dir.is_dir():
                 continue
-            iq_rel = meta.get("iq_file") or sc.with_suffix(".iq8").name
-            try:
-                iq_p = resolve_confined_path(sc.parent, str(iq_rel))
-            except PathTraversalError:
-                continue
-            if not iq_p.is_file():
-                continue
-            try:
-                loaded_single = _load_iq8_session_from_disk(session_id, sc, allowed_root)
-            except Exception:
-                continue
-            for b in loaded_single.get("bursts", []):
-                b_copy = dict(b)
-                b_copy["bundle_stage"] = sub_name
-                b_copy["source_file"] = sc.name
-                bursts.append(b_copy)
-        if bursts:
-            break
+            sidecars = sorted(sub_dir.glob("*.json"), key=lambda p: p.name.lower())
+            for sc in sidecars:
+                meta = _safe_read_json(sc)
+                if not meta:
+                    continue
+                iq_rel = meta.get("iq_file") or sc.with_suffix(".iq8").name
+                try:
+                    iq_p = resolve_confined_path(sc.parent, str(iq_rel))
+                except PathTraversalError:
+                    continue
+                if not iq_p.is_file():
+                    continue
+                try:
+                    loaded_single = _load_iq8_session_from_disk(session_id, sc, allowed_root)
+                except Exception:
+                    continue
+                for b in loaded_single.get("bursts", []):
+                    b_copy = dict(b)
+                    b_copy["bundle_stage"] = sub_name
+                    b_copy["source_file"] = sc.name
+                    bursts.append(b_copy)
+            if bursts:
+                break
 
     bursts.sort(key=lambda b: (int(b.get("ts_us", 0)), int(b.get("seq", 0))))
     for idx, b in enumerate(bursts):
         if idx == 0 and b.get("gap_us") is None:
             b["gap_us"] = 0
 
+    predecoded_cellular = _collect_predecoded_cellular_from_bundle(bdir, allowed_root, summary_data, seg_info)
+
     band_plan = summary_data.get("band_plan") if isinstance(summary_data.get("band_plan"), dict) else {}
     totals = summary_data.get("totals") if isinstance(summary_data.get("totals"), dict) else {}
-    source_name = str(summary_data.get("source") or (live_norm["source"] if live_norm else "observatory"))
+    idx_doc = seg_info.get("index_doc") if isinstance(seg_info.get("index_doc"), dict) else {}
+    source_name = str(
+        summary_data.get("source")
+        or (live_norm["source"] if live_norm else None)
+        or idx_doc.get("source")
+        or "observatory"
+    )
     band_label = str(
         band_plan.get("label")
         or band_plan.get("band")
         or (live_norm["band"] if live_norm and live_norm["band"] else "")
+        or idx_doc.get("band_label")
+        or idx_doc.get("band")
+        or ""
     )
     fs0 = bursts[0]["sample_rate_hz"] if bursts else None
     fc0 = bursts[0]["center_freq_hz"] if bursts else None
+    if fc0 is None and seg_info["segments"] and seg_info["segments"][0].get("freq_mhz"):
+        fc0 = float(seg_info["segments"][0]["freq_mhz"]) * 1e6
+    if fs0 is None and seg_info["segments"] and seg_info["segments"][0].get("rate_msps"):
+        fs0 = float(seg_info["segments"][0]["rate_msps"]) * 1e6
     band_label = _infer_band_label(fc0, band_label or None)
-    run_id = str(summary_data.get("run_id") or (live_norm["run_id"] if live_norm else bdir.name))
+    run_id = str(
+        summary_data.get("run_id")
+        or (live_norm["run_id"] if live_norm else None)
+        or idx_doc.get("run_id")
+        or bdir.name
+    )
     live_state = live_norm["state"] if live_norm else ("completed" if summary_data else "unknown")
     is_live = bool(live_norm and live_norm["active"])
 
@@ -1217,6 +3001,11 @@ def _load_observatory_run_bundle(
     nr_det = int(totals.get("nr_pci_detected", 0) or 0)
     lte_mib = int(totals.get("lte_mib_decoded", 0) or 0)
     nr_mib = int(totals.get("nr_mib_decoded", 0) or 0)
+    if not (lte_det or nr_det) and live_norm:
+        lte_det = int(live_norm.get("lte_pci_detected", 0) or 0)
+        lte_mib = int(live_norm.get("lte_mib_decoded", 0) or 0)
+        nr_det = int(live_norm.get("nr_pci_detected", 0) or 0)
+        nr_mib = int(live_norm.get("nr_mib_decoded", 0) or 0)
     decoded_total = lte_det + nr_det
     if decoded_total == 0 and live_norm:
         decoded_total = int(live_norm.get("decoded_bursts", 0) or 0)
@@ -1231,6 +3020,14 @@ def _load_observatory_run_bundle(
     tags = ["observatory", source_name]
     if band_plan.get("band"):
         tags.append(str(band_plan["band"]))
+    elif idx_doc.get("band"):
+        tags.append(str(idx_doc["band"]))
+    if seg_info["is_segmented"]:
+        tags.append("segmented")
+    if seg_info["decode_mode"]:
+        tags.append(f"decode:{seg_info['decode_mode']}")
+    if seg_info["phase_mode"]:
+        tags.append(f"phase:{seg_info['phase_mode']}")
     if is_live:
         tags.append("live")
     if decoded_total > 0:
@@ -1240,14 +3037,26 @@ def _load_observatory_run_bundle(
     if any(int(b.get("gap_us", 0)) > 0 for b in bursts[1:]):
         tags.append("gaps")
 
-    return {
+    seg_pub = _public_segmented_summary(seg_info)
+    seg_desc = (
+        f", {seg_pub['segment_count']} segment(s), decode_mode={seg_pub['decode_mode'] or 'n/a'}, "
+        f"phase_mode={seg_pub['phase_mode'] or 'n/a'}"
+        if seg_pub["is_segmented"]
+        else ""
+    )
+    out_bundle: dict[str, Any] = {
         "id": session_id,
-        "title": f"Observatory Run: {run_id} ({band_label}, {len(bursts)} burst{'s' if len(bursts) != 1 else ''})",
+        "title": (
+            f"Observatory Run: {run_id} ({band_label}, "
+            f"{seg_pub['segment_count']} seg / {len(bursts)} burst{'s' if len(bursts) != 1 else ''})"
+            if seg_pub["is_segmented"]
+            else f"Observatory Run: {run_id} ({band_label}, {len(bursts)} burst{'s' if len(bursts) != 1 else ''})"
+        ),
         "kind": "observatory_run",
         "source": rel_display,
         "description": (
-            f"Automated Radio Observatory run ({source_name}, {band_label}, state={live_state}, "
-            f"{len(bursts)} captured burst(s), LTE PCI/MIB={lte_det}/{lte_mib}, NR PCI/MIB={nr_det}/{nr_mib})."
+            f"Automated Radio Observatory run ({source_name}, {band_label}, state={live_state}"
+            f"{seg_desc}, {len(bursts)} captured burst(s), LTE PCI/MIB={lte_det}/{lte_mib}, NR PCI/MIB={nr_det}/{nr_mib})."
         ),
         "sample_rate_hz": fs0,
         "center_freq_hz": fc0,
@@ -1255,20 +3064,28 @@ def _load_observatory_run_bundle(
         "has_walk_telemetry": False,
         "bursts": bursts,
         "metadata": {
-            "schema": summary_data.get("schema_version") or "fg-observatory-v1",
+            "schema": summary_data.get("schema_version") or idx_doc.get("schema_version") or "fg-observatory-v1",
             "run_id": run_id,
             "source_mode": source_name,
             "band": band_label,
-            "band_key": band_plan.get("band", ""),
+            "band_key": band_plan.get("band") or idx_doc.get("band") or "",
             "live_state": live_state,
             "is_live": is_live,
+            "is_segmented": seg_pub["is_segmented"],
+            "segment_count": seg_pub["segment_count"],
+            "decode_mode": seg_pub["decode_mode"],
+            "phase_mode": seg_pub["phase_mode"],
             "totals": totals,
             "decoded_bursts": decoded_total,
         },
         "observatory_summary": summary_data,
         "live_status": live_norm,
+        "segmented_run": seg_pub if seg_pub["is_segmented"] else None,
         "tags": tags,
     }
+    if predecoded_cellular is not None:
+        out_bundle["predecoded_cellular"] = predecoded_cellular
+    return out_bundle
 
 
 # =====================================================================
@@ -1285,6 +3102,7 @@ class ObservatoryStore:
         sessions_dirs: Sequence[Path] = (),
         include_example_session: bool = True,
         include_demos: bool = True,
+        decode_max_pending: int = DEFAULT_DECODE_MAX_PENDING,
     ) -> None:
         self._lock = threading.RLock()
         # Keep resolved paths even if not yet created so live observatory runs can populate them later.
@@ -1296,7 +3114,20 @@ class ObservatoryStore:
         self._loaded_cache: dict[str, dict[str, Any]] = {}
         self._cellular_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._decoded_status_cache: dict[str, tuple[bool, int, list[str]]] = {}
+        self._decode_queue = BoundedDecodeJobQueue(max_pending=decode_max_pending)
         self.refresh_catalog()
+
+    def close(self) -> None:
+        self._decode_queue.close()
+
+    def get_decode_queue_metrics(self) -> dict[str, Any]:
+        return self._decode_queue.get_metrics()
+
+    def get_job(self, raw_job_id: str) -> dict[str, Any]:
+        return self._decode_queue.get_job(raw_job_id)
+
+    def list_jobs(self, *, limit: int = 32) -> dict[str, Any]:
+        return self._decode_queue.list_jobs(limit=limit)
 
     def allowed_roots(self) -> list[Path]:
         roots = [d for d in self.sessions_dirs if d.is_dir()]
@@ -1468,9 +3299,19 @@ class ObservatoryStore:
             return False
         if (d / "observatory_summary.json").is_file():
             return True
+        if (d / "segments_index.json").is_file():
+            return True
+        segs_dir = d / "segments"
+        if segs_dir.is_dir():
+            try:
+                if any(c.is_dir() and c.name.startswith("seg_") for c in segs_dir.iterdir()):
+                    return True
+            except OSError:
+                pass
         if (d / "live_status.json").is_file() and (
             (d / "captures").is_dir()
             or (d / "sweep").is_dir()
+            or (d / "segments").is_dir()
             or (d / "run_config.json").is_file()
         ):
             return True
@@ -1518,27 +3359,60 @@ class ObservatoryStore:
                 sid = self._unique_id(base_name, entries)
                 sum_p = cur_res / "observatory_summary.json"
                 live_p = cur_res / "live_status.json"
+                seg_idx_p = cur_res / "segments_index.json"
                 sum_data = _safe_read_json(sum_p) or {}
                 live_data = _safe_read_json(live_p)
+                seg_info = _inspect_segmented_bundle(
+                    cur_res, root_res, summary_data=sum_data, live_raw=live_data
+                )
                 live_norm = (
-                    _normalize_live_status_record(live_data, live_p, root_res, matched_session_id=sid)
+                    _normalize_live_status_record(
+                        live_data, live_p, root_res, matched_session_id=sid, seg_info=seg_info
+                    )
                     if live_data is not None
-                    else None
+                    else (
+                        _normalize_live_status_record(
+                            seg_info["index_doc"],
+                            seg_idx_p,
+                            root_res,
+                            matched_session_id=sid,
+                            seg_info=seg_info,
+                        )
+                        if (seg_info["is_segmented"] and seg_idx_p.is_file())
+                        else None
+                    )
                 )
                 cap_dir = cur_res / "captures"
                 sw_dir = cur_res / "sweep"
                 cap_jsons = sorted(cap_dir.glob("*.json")) if cap_dir.is_dir() else []
                 sw_jsons = sorted(sw_dir.glob("*.json")) if sw_dir.is_dir() else []
                 active_jsons = cap_jsons or sw_jsons
-                bcnt = len(active_jsons)
-                first_meta = _safe_read_json(active_jsons[0]) if active_jsons else None
+                if seg_info["is_segmented"]:
+                    seg_iq_sidecars = [
+                        sc for s in seg_info["segments"] for sc in s.get("_iq_sidecars", [])
+                    ]
+                    bcnt = int(seg_info["total_bursts"]) or len(seg_iq_sidecars) or len(active_jsons)
+                    first_meta = (
+                        _safe_read_json(seg_iq_sidecars[0])
+                        if seg_iq_sidecars
+                        else (_safe_read_json(active_jsons[0]) if active_jsons else None)
+                    )
+                else:
+                    seg_iq_sidecars = []
+                    bcnt = len(active_jsons)
+                    first_meta = _safe_read_json(active_jsons[0]) if active_jsons else None
+
                 fs = (
                     float(
                         first_meta.get("sample_rate_hz")
                         or (float(first_meta["rate_msps"]) * 1e6 if "rate_msps" in first_meta else sdr.DEFAULT_S3_RATE_HZ)
                     )
                     if first_meta
-                    else None
+                    else (
+                        float(seg_info["segments"][0]["rate_msps"]) * 1e6
+                        if (seg_info["segments"] and seg_info["segments"][0].get("rate_msps"))
+                        else None
+                    )
                 )
                 fc = (
                     float(
@@ -1546,30 +3420,61 @@ class ObservatoryStore:
                         or (float(first_meta["freq_mhz"]) * 1e6 if "freq_mhz" in first_meta else 0.0)
                     )
                     if first_meta
-                    else None
+                    else (
+                        float(seg_info["segments"][0]["freq_mhz"]) * 1e6
+                        if (seg_info["segments"] and seg_info["segments"][0].get("freq_mhz"))
+                        else None
+                    )
                 )
                 band_plan = sum_data.get("band_plan") if isinstance(sum_data.get("band_plan"), dict) else {}
                 totals = sum_data.get("totals") if isinstance(sum_data.get("totals"), dict) else {}
+                idx_doc = seg_info.get("index_doc") if isinstance(seg_info.get("index_doc"), dict) else {}
                 band_lbl = _infer_band_label(
                     fc,
                     str(
                         band_plan.get("label")
                         or band_plan.get("band")
                         or (live_norm["band"] if live_norm else "")
+                        or idx_doc.get("band_label")
+                        or idx_doc.get("band")
+                        or ""
                     )
                     or None,
                 )
-                run_id = str(sum_data.get("run_id") or (live_norm["run_id"] if live_norm else cur_res.name))
+                run_id = str(
+                    sum_data.get("run_id")
+                    or (live_norm["run_id"] if live_norm else None)
+                    or idx_doc.get("run_id")
+                    or cur_res.name
+                )
                 is_live = bool(live_norm and live_norm["active"])
                 live_state = live_norm["state"] if live_norm else ("completed" if sum_data else "unknown")
                 dec_cnt = int(totals.get("lte_pci_detected", 0) or 0) + int(totals.get("nr_pci_detected", 0) or 0)
                 if dec_cnt == 0 and live_norm:
                     dec_cnt = int(live_norm.get("decoded_bursts", 0) or 0)
-                has_dec: bool | None = (dec_cnt > 0) if (totals or live_norm) else None
-                source_mode = str(sum_data.get("source") or (live_norm["source"] if live_norm else "observatory"))
+                if dec_cnt == 0 and seg_info["segments"]:
+                    dec_cnt = sum(
+                        int(s.get("lte_pci_detected") or 0) + int(s.get("nr_pci_detected") or 0)
+                        for s in seg_info["segments"]
+                    )
+                has_dec: bool | None = (dec_cnt > 0) if (totals or live_norm or seg_info["is_segmented"]) else None
+                source_mode = str(
+                    sum_data.get("source")
+                    or (live_norm["source"] if live_norm else None)
+                    or idx_doc.get("source")
+                    or "observatory"
+                )
                 tags = ["observatory", source_mode]
                 if band_plan.get("band"):
                     tags.append(str(band_plan["band"]))
+                elif idx_doc.get("band"):
+                    tags.append(str(idx_doc["band"]))
+                if seg_info["is_segmented"]:
+                    tags.append("segmented")
+                if seg_info["decode_mode"]:
+                    tags.append(f"decode:{seg_info['decode_mode']}")
+                if seg_info["phase_mode"]:
+                    tags.append(f"phase:{seg_info['phase_mode']}")
                 if is_live:
                     tags.append("live")
                 if dec_cnt > 0:
@@ -1577,7 +3482,12 @@ class ObservatoryStore:
                 if bcnt > 1:
                     tags.append("multi-burst")
                 latest_mtime_ns = max(
-                    [_stat_fingerprint(sum_p)[0], _stat_fingerprint(live_p)[0]]
+                    [
+                        _stat_fingerprint(sum_p)[0],
+                        _stat_fingerprint(live_p)[0],
+                        _stat_fingerprint(seg_idx_p)[0],
+                        int(seg_info.get("latest_mtime_ns", 0)),
+                    ]
                     + [_stat_fingerprint(p)[0] for p in active_jsons[-3:]],
                     default=0,
                 )
@@ -1586,9 +3496,14 @@ class ObservatoryStore:
                     if latest_mtime_ns > 0
                     else ""
                 )
+                has_iq_flag = bool(seg_iq_sidecars or active_jsons)
                 entries[sid] = {
                     "id": sid,
-                    "title": f"Observatory Run: {run_id} ({band_lbl}, {bcnt} burst{'s' if bcnt != 1 else ''})",
+                    "title": (
+                        f"Observatory Run: {run_id} ({band_lbl}, {seg_info['segment_count']} seg / {bcnt} burst{'s' if bcnt != 1 else ''})"
+                        if seg_info["is_segmented"]
+                        else f"Observatory Run: {run_id} ({band_lbl}, {bcnt} burst{'s' if bcnt != 1 else ''})"
+                    ),
                     "kind": "observatory_run",
                     "source": rel if rel != "." else cur_res.name,
                     "run_id": run_id,
@@ -1596,13 +3511,35 @@ class ObservatoryStore:
                     "sample_rate_hz": fs,
                     "center_freq_hz": fc,
                     "band": band_lbl,
-                    "has_iq": bcnt > 0,
+                    "has_iq": has_iq_flag,
                     "has_walk_telemetry": False,
                     "has_gaps": bcnt > 1,
                     "has_decoded_cells": has_dec,
                     "decoded_bursts": dec_cnt,
                     "is_live": is_live,
                     "live_state": live_state,
+                    "is_segmented": seg_info["is_segmented"],
+                    "segment_count": seg_info["segment_count"],
+                    "segments_count": seg_info["segments_count"],
+                    "segments_decoded": seg_info["segments_decoded"],
+                    "segments_pending": seg_info["segments_pending"],
+                    "elapsed_s": seg_info["elapsed_s"],
+                    "duration_s": seg_info["duration_s"],
+                    "duration_budget_s": seg_info["duration_budget_s"],
+                    "disk_used_bytes": seg_info["disk_used_bytes"],
+                    "disk_used_mb": seg_info["disk_used_mb"],
+                    "max_disk_mb": seg_info["max_disk_mb"],
+                    "disk_budget_mb": seg_info["disk_budget_mb"],
+                    "disk_usage_pct": seg_info["disk_usage_pct"],
+                    "decode_mode": seg_info["decode_mode"],
+                    "decode_queue_max": seg_info["decode_queue_max"],
+                    "decode_queue_depth": seg_info["decode_queue_depth"],
+                    "decode_queue_high_water": seg_info["decode_queue_high_water"],
+                    "decode_segments_queued": seg_info["decode_segments_queued"],
+                    "decode_segments_completed": seg_info["decode_segments_completed"],
+                    "decode_backpressure_waits": seg_info["decode_backpressure_waits"],
+                    "decode_backpressure_deferred": seg_info["decode_backpressure_deferred"],
+                    "phase_mode": seg_info["phase_mode"],
                     "updated_at_utc": updated_utc,
                     "tags": tags,
                     "_loader": lambda _sid=sid, _d=cur_res, _r=root_res: _load_observatory_run_bundle(
@@ -1613,6 +3550,9 @@ class ObservatoryStore:
                     "obs",
                     _stat_fingerprint(sum_p),
                     _stat_fingerprint(live_p),
+                    _stat_fingerprint(seg_idx_p),
+                    seg_info["segment_count"],
+                    seg_info["segments_decoded"],
                     len(cap_jsons),
                     len(sw_jsons),
                     latest_mtime_ns,
@@ -1917,8 +3857,10 @@ class ObservatoryStore:
                 if not cur_res.is_relative_to(root_res):
                     return
                 cand = cur_res / "live_status.json"
-                if cand.is_file():
-                    c_res = cand.resolve()
+                seg_cand = cur_res / "segments_index.json"
+                status_file = cand if cand.is_file() else (seg_cand if seg_cand.is_file() else None)
+                if status_file is not None:
+                    c_res = status_file.resolve()
                     if c_res.is_relative_to(root_res) and c_res not in seen_paths:
                         seen_paths.add(c_res)
                         payload = _safe_read_json(c_res)
@@ -1935,7 +3877,7 @@ class ObservatoryStore:
                 except OSError:
                     return
                 for child in children:
-                    if child.is_dir() and not child.name.startswith(".") and child.name not in ("captures", "sweep", "flippergotchi"):
+                    if child.is_dir() and not child.name.startswith(".") and child.name not in ("captures", "sweep", "segments", "flippergotchi"):
                         _walk(child, depth + 1)
 
             _walk(root_res, 0)
@@ -1956,6 +3898,7 @@ class ObservatoryStore:
             "state": overall_state,
             "run_count": len(runs),
             "session_count": len(entries_snapshot),
+            "ui_decode_queue": self.get_decode_queue_metrics(),
             "latest": latest,
             "runs": runs,
         }
@@ -2039,6 +3982,8 @@ class ObservatoryStore:
             out["walk_telemetry"] = sess["walk_telemetry"]
         if "live_status" in sess and sess["live_status"] is not None:
             out["live_status"] = sess["live_status"]
+        if sess.get("segmented_run") is not None:
+            out["segmented_run"] = sess["segmented_run"]
         if "observatory_summary" in sess and sess["observatory_summary"]:
             out["observatory_summary"] = {
                 "run_id": sess["observatory_summary"].get("run_id"),
@@ -2518,21 +4463,14 @@ class ObservatoryStore:
     # -----------------------------------------------------------------
     # Tab 5: Cellular Broadcast Decode (WP3 hardened LTE + 5G NR + consensus + CFO decomposition)
     # -----------------------------------------------------------------
-    def get_cellular(
+    def _validate_cellular_params(
         self,
-        raw_session_id: str,
         *,
-        standard: str = "both",
-        max_cfo_hz: float = 60_000.0,
-        decimator: str = "fir",
-        remove_dc: bool = True,
-        notch_spurs: bool = True,
-        target_motion: str = "static_terrestrial",
-        carrier_center_offset_hz: float = 0.0,
-        doppler_hz: float = 0.0,
-        force_rerun: bool = False,
-    ) -> dict[str, Any]:
-        sess = self.get_session(raw_session_id)
+        standard: str,
+        max_cfo_hz: float,
+        decimator: str,
+        target_motion: str,
+    ) -> tuple[str, str, str]:
         std_clean = standard.lower()
         dec_clean = decimator.lower()
         motion_clean = target_motion.strip().lower()
@@ -2546,60 +4484,107 @@ class ObservatoryStore:
             )
         if not (0.0 <= max_cfo_hz <= 120_000.0):
             raise ValueError(f"max_cfo_hz out of range [0, 120000]: {max_cfo_hz}")
+        return std_clean, dec_clean, motion_clean
 
-        if not sess["has_iq"] or not sess.get("bursts"):
-            return {
-                "schema": "fg-observatory-cellular-v2",
-                "decoder_backend": "analysis/cellular_decoder_stress.py",
-                "session_id": sess["id"],
-                "iq_available": False,
-                "session_kind": sess["kind"],
-                "verdict": "not_applicable_telemetry_only",
-                "reason": "Telemetry / Walk Survey session has no raw IQ8 baseband bursts for LTE/NR decoding.",
-                "bursts": [],
-                "consensus": {"lte": None, "nr": None, "primary": None},
-                "cfo_decomposition": build_cfo_decomposition(
-                    None,
-                    0.0,
-                    carrier_center_offset_hz=carrier_center_offset_hz,
-                    doppler_hz=doppler_hz,
-                    target_motion=motion_clean,
-                ),
-                "rx_xtal_vs_center_vs_doppler": "No IQ bursts available.",
-                "summary": {
-                    "burst_count": 0,
-                    "decoded_bursts": 0,
-                    "no_decode_bursts": 0,
-                    "unique_pcis": [],
-                    "tx_ports_detected": [],
-                    "total_notches_applied": 0,
-                    "max_spur_suppression_db": 0.0,
-                    "median_apparent_cfo_hz": None,
-                    "median_apparent_ppm": None,
-                    "median_xtal_ppm": None,
-                    "consensus_locked": False,
-                    "consensus_pci": None,
-                    "consensus_rat": None,
-                    "consensus_mib_valid": False,
-                },
-            }
+    def _cellular_not_applicable_doc(
+        self,
+        sess: dict[str, Any],
+        *,
+        motion_clean: str,
+        carrier_center_offset_hz: float,
+        doppler_hz: float,
+    ) -> dict[str, Any]:
+        return {
+            "schema": "fg-observatory-cellular-v2",
+            "decoder_backend": "analysis/cellular_decoder_stress.py",
+            "session_id": sess["id"],
+            "iq_available": False,
+            "reused_from_disk": False,
+            "session_kind": sess["kind"],
+            "verdict": "not_applicable_telemetry_only",
+            "reason": "Telemetry / Walk Survey session has no raw IQ8 baseband bursts for LTE/NR decoding.",
+            "bursts": [],
+            "consensus": {"lte": None, "nr": None, "primary": None},
+            "cfo_decomposition": build_cfo_decomposition(
+                None,
+                0.0,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+                target_motion=motion_clean,
+            ),
+            "rx_xtal_vs_center_vs_doppler": "No IQ bursts available.",
+            "summary": {
+                "burst_count": 0,
+                "decoded_bursts": 0,
+                "no_decode_bursts": 0,
+                "unique_pcis": [],
+                "tx_ports_detected": [],
+                "total_notches_applied": 0,
+                "max_spur_suppression_db": 0.0,
+                "median_apparent_cfo_hz": None,
+                "median_apparent_ppm": None,
+                "median_xtal_ppm": None,
+                "consensus_locked": False,
+                "consensus_pci": None,
+                "consensus_rat": None,
+                "consensus_mib_valid": False,
+            },
+        }
 
-        cache_key = (
-            sess["id"],
-            std_clean,
-            round(float(max_cfo_hz), 1),
-            dec_clean,
-            bool(remove_dc),
-            bool(notch_spurs),
-            motion_clean,
-            round(float(carrier_center_offset_hz), 1),
-            round(float(doppler_hz), 1),
+    def _try_reuse_predecoded_cellular(
+        self,
+        sess: dict[str, Any],
+        *,
+        std_clean: str,
+        max_cfo_hz: float,
+        dec_clean: str,
+        remove_dc: bool,
+        notch_spurs: bool,
+        motion_clean: str,
+        carrier_center_offset_hz: float,
+        doppler_hz: float,
+    ) -> dict[str, Any] | None:
+        predecoded = sess.get("predecoded_cellular")
+        if not isinstance(predecoded, dict):
+            return None
+        # Only reuse standard WP3 pre-decoded disk records when caller uses compatible WP3 defaults.
+        if dec_clean != "fir" or not remove_dc or not notch_spurs or abs(float(max_cfo_hz) - 60_000.0) > 1.0:
+            return None
+        return _build_cellular_from_predecoded(
+            sess,
+            predecoded,
+            standard=std_clean,
+            max_cfo_hz=max_cfo_hz,
+            decimator=dec_clean,
+            remove_dc=remove_dc,
+            notch_spurs=notch_spurs,
+            target_motion=motion_clean,
+            carrier_center_offset_hz=carrier_center_offset_hz,
+            doppler_hz=doppler_hz,
         )
-        if not force_rerun:
-            with self._lock:
-                cached = self._cellular_cache.get(cache_key)
-                if cached is not None:
-                    return cached
+
+    def _compute_cellular_uncached(
+        self,
+        sess: dict[str, Any],
+        *,
+        cache_key: tuple[Any, ...],
+        std_clean: str,
+        max_cfo_hz: float,
+        dec_clean: str,
+        remove_dc: bool,
+        notch_spurs: bool,
+        motion_clean: str,
+        carrier_center_offset_hz: float,
+        doppler_hz: float,
+        force_rerun: bool,
+    ) -> dict[str, Any]:
+        if not sess["has_iq"] or not sess.get("bursts"):
+            return self._cellular_not_applicable_doc(
+                sess,
+                motion_clean=motion_clean,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+            )
 
         t_start = time.monotonic()
         rows: list[dict[str, Any]] = []
@@ -2970,6 +4955,8 @@ class ObservatoryStore:
             "decoder_backend": "analysis/cellular_decoder_stress.py",
             "session_id": sess["id"],
             "iq_available": True,
+            "reused_from_disk": False,
+            "predecoded_source": None,
             "parameters": {
                 "standard": std_clean,
                 "max_cfo_hz": float(max_cfo_hz),
@@ -3025,6 +5012,193 @@ class ObservatoryStore:
             self._cellular_cache[cache_key] = result
             self._decoded_status_cache[sess["id"]] = (decoded_count > 0, decoded_count, list(unique_pcis))
         return result
+
+    def get_cellular(
+        self,
+        raw_session_id: str,
+        *,
+        standard: str = "both",
+        max_cfo_hz: float = 60_000.0,
+        decimator: str = "fir",
+        remove_dc: bool = True,
+        notch_spurs: bool = True,
+        target_motion: str = "static_terrestrial",
+        carrier_center_offset_hz: float = 0.0,
+        doppler_hz: float = 0.0,
+        force_rerun: bool = False,
+    ) -> dict[str, Any]:
+        sess = self.get_session(raw_session_id)
+        std_clean, dec_clean, motion_clean = self._validate_cellular_params(
+            standard=standard,
+            max_cfo_hz=max_cfo_hz,
+            decimator=decimator,
+            target_motion=target_motion,
+        )
+        cache_key = (
+            sess["id"],
+            std_clean,
+            round(float(max_cfo_hz), 1),
+            dec_clean,
+            bool(remove_dc),
+            bool(notch_spurs),
+            motion_clean,
+            round(float(carrier_center_offset_hz), 1),
+            round(float(doppler_hz), 1),
+        )
+        if not force_rerun:
+            with self._lock:
+                cached = self._cellular_cache.get(cache_key)
+                if cached is not None:
+                    return cached
+            predecoded_res = self._try_reuse_predecoded_cellular(
+                sess,
+                std_clean=std_clean,
+                max_cfo_hz=max_cfo_hz,
+                dec_clean=dec_clean,
+                remove_dc=remove_dc,
+                notch_spurs=notch_spurs,
+                motion_clean=motion_clean,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+            )
+            if predecoded_res is not None:
+                dec_cnt = int(predecoded_res["summary"]["decoded_bursts"])
+                with self._lock:
+                    self._cellular_cache[cache_key] = predecoded_res
+                    self._decoded_status_cache[sess["id"]] = (
+                        dec_cnt > 0,
+                        dec_cnt,
+                        list(predecoded_res["summary"]["unique_pcis"]),
+                    )
+                return predecoded_res
+
+        if not sess["has_iq"] or not sess.get("bursts"):
+            return self._cellular_not_applicable_doc(
+                sess,
+                motion_clean=motion_clean,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+            )
+
+        params_dict = {
+            "standard": std_clean,
+            "max_cfo_hz": float(max_cfo_hz),
+            "decimator": dec_clean,
+            "remove_dc": bool(remove_dc),
+            "notch_spurs": bool(notch_spurs),
+            "target_motion": motion_clean,
+            "carrier_center_offset_hz": float(carrier_center_offset_hz),
+            "doppler_hz": float(doppler_hz),
+            "force_rerun": bool(force_rerun),
+        }
+        return self._decode_queue.run_sync(
+            session_id=sess["id"],
+            params=params_dict,
+            fn=lambda: self._compute_cellular_uncached(
+                sess,
+                cache_key=cache_key,
+                std_clean=std_clean,
+                max_cfo_hz=max_cfo_hz,
+                dec_clean=dec_clean,
+                remove_dc=remove_dc,
+                notch_spurs=notch_spurs,
+                motion_clean=motion_clean,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+                force_rerun=force_rerun,
+            ),
+        )
+
+    def submit_cellular_job(
+        self,
+        raw_session_id: str,
+        *,
+        standard: str = "both",
+        max_cfo_hz: float = 60_000.0,
+        decimator: str = "fir",
+        remove_dc: bool = True,
+        notch_spurs: bool = True,
+        target_motion: str = "static_terrestrial",
+        carrier_center_offset_hz: float = 0.0,
+        doppler_hz: float = 0.0,
+        force_rerun: bool = True,
+    ) -> dict[str, Any]:
+        """Enqueue a non-blocking cellular decode job onto the single-worker bounded queue (HTTP 202)."""
+        sess = self.get_session(raw_session_id)
+        std_clean, dec_clean, motion_clean = self._validate_cellular_params(
+            standard=standard,
+            max_cfo_hz=max_cfo_hz,
+            decimator=decimator,
+            target_motion=target_motion,
+        )
+        cache_key = (
+            sess["id"],
+            std_clean,
+            round(float(max_cfo_hz), 1),
+            dec_clean,
+            bool(remove_dc),
+            bool(notch_spurs),
+            motion_clean,
+            round(float(carrier_center_offset_hz), 1),
+            round(float(doppler_hz), 1),
+        )
+        params_dict = {
+            "standard": std_clean,
+            "max_cfo_hz": float(max_cfo_hz),
+            "decimator": dec_clean,
+            "remove_dc": bool(remove_dc),
+            "notch_spurs": bool(notch_spurs),
+            "target_motion": motion_clean,
+            "carrier_center_offset_hz": float(carrier_center_offset_hz),
+            "doppler_hz": float(doppler_hz),
+            "force_rerun": bool(force_rerun),
+        }
+
+        def _job_runner() -> dict[str, Any]:
+            if not force_rerun:
+                predecoded_res = self._try_reuse_predecoded_cellular(
+                    sess,
+                    std_clean=std_clean,
+                    max_cfo_hz=max_cfo_hz,
+                    dec_clean=dec_clean,
+                    remove_dc=remove_dc,
+                    notch_spurs=notch_spurs,
+                    motion_clean=motion_clean,
+                    carrier_center_offset_hz=carrier_center_offset_hz,
+                    doppler_hz=doppler_hz,
+                )
+                if predecoded_res is not None:
+                    return predecoded_res
+            return self._compute_cellular_uncached(
+                sess,
+                cache_key=cache_key,
+                std_clean=std_clean,
+                max_cfo_hz=max_cfo_hz,
+                dec_clean=dec_clean,
+                remove_dc=remove_dc,
+                notch_spurs=notch_spurs,
+                motion_clean=motion_clean,
+                carrier_center_offset_hz=carrier_center_offset_hz,
+                doppler_hz=doppler_hz,
+                force_rerun=force_rerun,
+            )
+
+        snap, _ = self._decode_queue.submit(
+            session_id=sess["id"],
+            params=params_dict,
+            fn=_job_runner,
+            mode="async",
+        )
+        return {
+            "schema": "fg-observatory-job-v1",
+            "accepted": True,
+            "job_id": snap["job_id"],
+            "status": snap["status"],
+            "session_id": sess["id"],
+            "job_url": f"/api/jobs/{snap['job_id']}",
+            "job": snap,
+            "queue": self._decode_queue.get_metrics(),
+        }
 
 
 # =====================================================================
@@ -3084,6 +5258,12 @@ class RadioObservatoryServer(ThreadingHTTPServer):
         self.quiet = quiet
         super().__init__(server_address, handler_cls)
 
+    def server_close(self) -> None:
+        try:
+            self.store.close()
+        finally:
+            super().server_close()
+
 
 class RadioObservatoryHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -3098,6 +5278,8 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
         status: int,
         payload: bytes,
         content_type: str,
+        *,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -3110,12 +5292,21 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'",
         )
+        if extra_headers:
+            for hk, hv in extra_headers.items():
+                self.send_header(hk, hv)
         self.end_headers()
         self.wfile.write(payload)
 
-    def _send_json(self, status: int, data: Any) -> None:
+    def _send_json(
+        self,
+        status: int,
+        data: Any,
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         body = (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8")
-        self._send_bytes(status, body, "application/json; charset=utf-8")
+        self._send_bytes(status, body, "application/json; charset=utf-8", extra_headers=extra_headers)
 
     def _read_json_body(self) -> dict[str, Any]:
         raw_len = self.headers.get("Content-Length", "0")
@@ -3220,6 +5411,135 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
         )
         self._send_json(HTTPStatus.OK, res)
 
+    def _handle_sky_attribute(self, query: dict[str, list[str]], body: dict[str, Any] | None = None) -> None:
+        b = body or {}
+        obs_freq_default = _as_optional_float(b.get("observed_freq_mhz"))
+        obs_freq = _parse_float_param(query, "observed_freq_mhz", obs_freq_default, lo=1.0, hi=100_000.0)
+        if obs_freq is None:
+            raise ValueError("observed_freq_mhz is required")
+
+        obs_cfo_default = _as_optional_float(b.get("observed_cfo_hz"))
+        obs_cfo = _parse_float_param(query, "observed_cfo_hz", obs_cfo_default, lo=-5_000_000.0, hi=5_000_000.0)
+
+        obs_rate_default = _as_optional_float(b.get("observed_doppler_rate_hz_s"))
+        obs_rate = _parse_float_param(query, "observed_doppler_rate_hz_s", obs_rate_default, lo=-50_000.0, hi=50_000.0)
+
+        rx_unc_default = _as_optional_float(b.get("rx_xtal_uncertainty_hz"))
+        if rx_unc_default is None:
+            rx_unc_default = sky.DEFAULT_RX_XTAL_UNCERTAINTY_HZ
+        rx_unc = _parse_float_param(query, "rx_xtal_uncertainty_hz", rx_unc_default, lo=0.0, hi=1_000_000.0)
+        assert rx_unc is not None
+
+        band_tol_default = _as_optional_float(b.get("band_tolerance_mhz"))
+        if band_tol_default is None:
+            band_tol_default = sky.DEFAULT_BAND_TOLERANCE_MHZ
+        band_tol = _parse_float_param(query, "band_tolerance_mhz", band_tol_default, lo=0.001, hi=50.0)
+        assert band_tol is not None
+
+        min_el_default = _as_optional_float(b.get("min_elevation_deg"))
+        if min_el_default is None:
+            min_el_default = 0.0
+        min_el = _parse_float_param(query, "min_elevation_deg", min_el_default, lo=0.0, hi=89.0)
+        assert min_el is not None
+
+        req_rate = (
+            bool(b["require_doppler_rate"])
+            if "require_doppler_rate" in b
+            else _parse_bool_param(query, "require_doppler_rate", False)
+        )
+        rej_stale = (
+            bool(b["reject_stale_tle"])
+            if "reject_stale_tle" in b
+            else _parse_bool_param(query, "reject_stale_tle", False)
+        )
+
+        obs_time_raw = b.get("obs_time_utc") or (query.get("obs_time_utc", [""])[0] or "").strip() or None
+        observations = b.get("observations")
+        if observations is not None and not isinstance(observations, list):
+            raise ValueError("observations must be a JSON array")
+
+        passes_input = b.get("passes")
+        if passes_input is not None:
+            if not isinstance(passes_input, list):
+                raise ValueError("passes must be a JSON array")
+            passes_list = passes_input
+            propagator_used = str(b.get("propagator") or "caller_supplied")
+            tle_staleness = None
+        else:
+            obs_lat = _parse_float_param(
+                query, "lat", _as_optional_float(b.get("lat")) if b.get("lat") is not None else sky.DEFAULT_OBSERVER_LAT,
+                lo=-90.0, hi=90.0,
+            )
+            obs_lon = _parse_float_param(
+                query, "lon", _as_optional_float(b.get("lon")) if b.get("lon") is not None else sky.DEFAULT_OBSERVER_LON,
+                lo=-180.0, hi=180.0,
+            )
+            alt_m = _parse_float_param(
+                query, "alt_m", _as_optional_float(b.get("alt_m")) if b.get("alt_m") is not None else sky.DEFAULT_OBSERVER_ALT_M,
+                lo=-500.0, hi=100_000.0,
+            )
+            freq_override = _parse_float_param(
+                query, "freq_mhz", _as_optional_float(b.get("freq_mhz")), lo=1.0, hi=100_000.0
+            )
+            prop_mode = str(b.get("propagator") or (query.get("propagator", ["sgp4"])[0] or "sgp4")).strip().lower()
+            if prop_mode not in ALLOWED_SKY_PROPAGATORS:
+                raise ValueError(
+                    f"unsupported propagator {prop_mode!r}; expected one of {sorted(ALLOWED_SKY_PROPAGATORS)}"
+                )
+            sat_filter = str(b.get("sat") or (query.get("sat", [""])[0] or "")).strip()
+            if b.get("tle_text"):
+                sats = sky.parse_tle_text(
+                    str(b["tle_text"]),
+                    default_freq_mhz=freq_override if freq_override is not None else obs_freq,
+                    verify_checksum=bool(b.get("verify_checksum", True)),
+                )
+            else:
+                sats = sky.get_builtin_catalog()
+                if sat_filter:
+                    low = sat_filter.lower()
+                    sats = [s for s in sats if low in s.name.lower() or low == str(s.norad_id)]
+                    if not sats:
+                        raise ValueError(f"no catalog satellite matches {sat_filter!r}")
+
+            ref_t = sky._parse_utc_timestamp(obs_time_raw) if obs_time_raw is not None else (
+                sky._parse_utc_timestamp(observations[0].get("obs_time_utc"))
+                if (observations and isinstance(observations[0], dict) and observations[0].get("obs_time_utc"))
+                else sky.ensure_utc(None)
+            )
+            assert obs_lat is not None and obs_lon is not None and alt_m is not None
+            pred = sky.predict_passes(
+                sats,
+                obs_lat=obs_lat,
+                obs_lon=obs_lon,
+                alt_m=alt_m,
+                start_utc=ref_t - dt.timedelta(hours=1.0),
+                hours=2.0,
+                min_elevation_deg=0.0,
+                freq_mhz_override=freq_override,
+                propagator=prop_mode,
+            )
+            passes_list = pred["passes"]
+            propagator_used = pred["propagator"]
+            tle_staleness = pred.get("tle_staleness")
+
+        res = sky.attribute_signal_to_pass(
+            obs_freq,
+            obs_cfo,
+            obs_time_raw,
+            passes_list,
+            rx_xtal_uncertainty_hz=rx_unc,
+            observed_doppler_rate_hz_s=obs_rate,
+            observations=observations,
+            band_tolerance_mhz=band_tol,
+            min_elevation_deg=min_el,
+            require_doppler_rate=req_rate,
+            reject_stale_tle=rej_stale,
+        )
+        res["propagator"] = propagator_used
+        if tle_staleness is not None:
+            res["tle_staleness"] = tle_staleness
+        self._send_json(HTTPStatus.OK, res)
+
     def _dispatch(self, method: str) -> None:
         raw_url = self.path
         parsed = urllib.parse.urlsplit(raw_url)
@@ -3274,8 +5594,26 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
                         "cellular_decoder_backend": "analysis/cellular_decoder_stress.py",
                         "ephemeris_backend": "analysis/sky_ephemeris.py",
                         "session_count": len(store.list_sessions(auto_refresh=True)),
+                        "decode_queue": store.get_decode_queue_metrics(),
                     },
                 )
+                return
+
+            # Background cellular decode jobs API (single-worker bounded queue).
+            if raw_path == "/api/jobs" and method == "GET":
+                lim_v = int(_parse_float_param(query, "limit", 32.0, lo=1.0, hi=128.0) or 32)
+                self._send_json(HTTPStatus.OK, store.list_jobs(limit=lim_v))
+                return
+
+            if raw_path.startswith("/api/jobs/") and method == "GET":
+                raw_jid = raw_path[len("/api/jobs/"):]
+                if not raw_jid or "/" in raw_jid:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "malformed job endpoint path", "status": 400},
+                    )
+                    return
+                self._send_json(HTTPStatus.OK, store.get_job(raw_jid))
                 return
 
             # Live continuous acquisition status API.
@@ -3339,6 +5677,11 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
             if raw_path == "/api/sky/passes" and method in ("GET", "POST"):
                 body = self._read_json_body() if method == "POST" else None
                 self._handle_sky_passes(query, body=body)
+                return
+
+            if raw_path == "/api/sky/attribute" and method in ("GET", "POST"):
+                body = self._read_json_body() if method == "POST" else None
+                self._handle_sky_attribute(query, body=body)
                 return
 
             # Session-scoped REST API: /api/session/<id>/<endpoint>
@@ -3427,7 +5770,27 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
                         query, "doppler_hz", dopp_default, lo=-500_000.0, hi=500_000.0
                     )
                     force = (method == "POST") or _parse_bool_param(query, "run", False)
+                    async_mode = (
+                        bool(body["async"])
+                        if "async" in body
+                        else _parse_bool_param(query, "async", False)
+                    )
                     assert max_cfo is not None and center_off is not None and dopp_hz is not None
+                    if method == "POST" and async_mode:
+                        job_resp = store.submit_cellular_job(
+                            sid,
+                            standard=std_v,
+                            max_cfo_hz=max_cfo,
+                            decimator=dec_v,
+                            remove_dc=rm_dc,
+                            notch_spurs=notch_sp,
+                            target_motion=motion_v,
+                            carrier_center_offset_hz=center_off,
+                            doppler_hz=dopp_hz,
+                            force_rerun=True,
+                        )
+                        self._send_json(HTTPStatus.ACCEPTED, job_resp)
+                        return
                     self._send_json(
                         HTTPStatus.OK,
                         store.get_cellular(
@@ -3452,8 +5815,19 @@ class RadioObservatoryHandler(BaseHTTPRequestHandler):
 
         except PathTraversalError as exc:
             self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc), "status": 403})
-        except SessionNotFoundError as exc:
+        except (SessionNotFoundError, JobNotFoundError) as exc:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc), "status": 404})
+        except DecodeQueueFullError as exc:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {
+                    "error": str(exc),
+                    "code": "decode_queue_full",
+                    "status": 429,
+                    "queue": exc.metrics,
+                },
+                extra_headers={"Retry-After": "2"},
+            )
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc), "status": 400})
         except Exception as exc:  # pragma: no cover - defensive 500 handler
@@ -3476,6 +5850,7 @@ def create_server(
     sessions_dirs: Sequence[Path] = (),
     include_example_session: bool = True,
     include_demos: bool = True,
+    decode_max_pending: int = DEFAULT_DECODE_MAX_PENDING,
     allow_remote: bool = False,
     quiet: bool = False,
 ) -> RadioObservatoryServer:
@@ -3485,6 +5860,7 @@ def create_server(
         sessions_dirs=sessions_dirs,
         include_example_session=include_example_session,
         include_demos=include_demos,
+        decode_max_pending=decode_max_pending,
     )
     return RadioObservatoryServer(
         (safe_host, int(port)),
@@ -3511,6 +5887,20 @@ def run_self_check(sessions_dirs: Sequence[Path] = ()) -> dict[str, Any]:
 
     def _get(path: str) -> tuple[int, bytes]:
         req = urllib.request.Request(base_url + path, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=120.0) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read()
+
+    def _post_json(path: str, payload: dict[str, Any]) -> tuple[int, bytes]:
+        raw_body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            base_url + path,
+            data=raw_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         try:
             with urllib.request.urlopen(req, timeout=120.0) as resp:
                 return resp.status, resp.read()
@@ -3632,14 +6022,101 @@ def run_self_check(sessions_dirs: Sequence[Path] = ()) -> dict[str, Any]:
             "ok": st_q == 200 and "demo-lte-2tx-sfbc-spur" in q_ids and "demo-spur-indoor-nodecode" not in q_ids,
         }
 
-        st_sky, raw_sky = _get("/api/sky/passes?hours=12&min_el=5&freq_mhz=137.1&propagator=sgp4")
+        st_sky, raw_sky = _get("/api/sky/passes?hours=12&min_el=5&freq_mhz=137.1&propagator=sgp4&start_utc=2026-12-27T00:00:00Z")
         sky_doc = json.loads(raw_sky.decode("utf-8"))
         checks["sky"] = {
             "status": st_sky,
             "observer": sky_doc.get("observer"),
             "propagator": sky_doc.get("propagator"),
             "pass_count": sky_doc.get("pass_count"),
-            "ok": st_sky == 200 and sky_doc.get("pass_count", 0) >= 1 and sky_doc.get("propagator") == "sgp4_wgs72_cleanroom",
+            "tle_staleness_status": (sky_doc.get("tle_staleness") or {}).get("status"),
+            "ok": (
+                st_sky == 200
+                and sky_doc.get("pass_count", 0) >= 1
+                and sky_doc.get("propagator") == "sgp4_wgs72_cleanroom"
+                and (sky_doc.get("tle_staleness") or {}).get("status") == "fresh"
+            ),
+        }
+
+        # Verify async cellular decode job queue (202 -> /api/jobs/<id> -> completed) & /api/jobs.
+        st_job_sub, raw_job_sub = _post_json(
+            "/api/session/demo-nr-band7-single/cellular?async=1",
+            {"standard": "nr", "max_cfo_hz": 60000, "decimator": "fir", "remove_dc": True},
+        )
+        job_sub = json.loads(raw_job_sub.decode("utf-8"))
+        job_id = job_sub.get("job_id")
+        final_job_doc: dict[str, Any] = {}
+        if st_job_sub == 202 and job_id:
+            deadline = time.monotonic() + 60.0
+            while time.monotonic() < deadline:
+                st_poll, raw_poll = _get(f"/api/jobs/{job_id}")
+                if st_poll == 200:
+                    final_job_doc = json.loads(raw_poll.decode("utf-8"))
+                    if final_job_doc.get("status") in ("completed", "failed"):
+                        break
+                time.sleep(0.05)
+        st_jobs_list, raw_jobs_list = _get("/api/jobs")
+        jobs_list_doc = json.loads(raw_jobs_list.decode("utf-8"))
+        checks["async_cellular_job_queue"] = {
+            "submit_status": st_job_sub,
+            "job_id": job_id,
+            "final_status": final_job_doc.get("status"),
+            "jobs_list_status": st_jobs_list,
+            "max_workers": (jobs_list_doc.get("queue") or {}).get("max_workers"),
+            "max_pending": (jobs_list_doc.get("queue") or {}).get("max_pending"),
+            "max_concurrent_observed": (jobs_list_doc.get("queue") or {}).get("max_concurrent_observed"),
+            "ok": (
+                st_job_sub == 202
+                and final_job_doc.get("status") == "completed"
+                and (final_job_doc.get("job") or {}).get("result", {}).get("verdict") == "decoded"
+                and st_jobs_list == 200
+                and (jobs_list_doc.get("queue") or {}).get("max_workers") == 1
+                and (jobs_list_doc.get("queue") or {}).get("max_concurrent_observed", 0) <= 1
+            ),
+        }
+
+        # Verify fail-closed satellite signal attribution API (positive pass match vs terrestrial rejection).
+        attr_ok = False
+        if sky_doc.get("passes"):
+            p0 = sky_doc["passes"][0]
+            tr = p0["track"]
+            mid_i = max(1, len(tr) // 4)
+            pt = tr[mid_i]
+            dt_s = max(1.0, float(tr[mid_i + 1]["t_offset_s"]) - float(tr[mid_i - 1]["t_offset_s"]))
+            rate_hz_s = (float(tr[mid_i + 1]["doppler_hz"]) - float(tr[mid_i - 1]["doppler_hz"])) / dt_s
+            st_ap, raw_ap = _post_json(
+                "/api/sky/attribute",
+                {
+                    "observed_freq_mhz": p0["freq_mhz"],
+                    "observed_cfo_hz": pt["doppler_hz"],
+                    "obs_time_utc": pt["t_utc"],
+                    "observed_doppler_rate_hz_s": rate_hz_s,
+                    "rx_xtal_uncertainty_hz": 1500.0,
+                    "passes": [p0],
+                },
+            )
+            st_at, raw_at = _post_json(
+                "/api/sky/attribute",
+                {
+                    "observed_freq_mhz": p0["freq_mhz"],
+                    "observed_cfo_hz": pt["doppler_hz"],
+                    "obs_time_utc": pt["t_utc"],
+                    "observed_doppler_rate_hz_s": 0.0,
+                    "rx_xtal_uncertainty_hz": 1500.0,
+                    "passes": [p0],
+                },
+            )
+            ap_doc = json.loads(raw_ap.decode("utf-8"))
+            at_doc = json.loads(raw_at.decode("utf-8"))
+            attr_ok = (
+                st_ap == 200
+                and ap_doc.get("attributed") is True
+                and st_at == 200
+                and at_doc.get("attributed") is False
+                and at_doc.get("verdict") == "rejected_terrestrial_zero_doppler_rate"
+            )
+        checks["sky_signal_attribution"] = {
+            "ok": attr_ok,
         }
 
         st_trav, _ = _get("/api/session/..%2F..%2FLICENSE/overview")
