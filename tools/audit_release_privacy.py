@@ -896,9 +896,23 @@ def scan_blob_categories_fast(
     return true_cats, benign_cats
 
 
-def _read_all_history_blobs(repo: Path) -> list[tuple[str, bytes]]:
-    """Single-pass read-only load of all reachable blobs via git rev-list + cat-file."""
-    objects = _git(repo, "rev-list", "--objects", "--all").splitlines()
+def _detect_git_repo(repo: Path) -> tuple[bool, bool]:
+    """Return (is_git_repo, is_bare_repo) without mutating repository state."""
+    if (repo / ".git").exists():
+        return True, False
+    if (repo / "HEAD").is_file() and (repo / "objects").is_dir():
+        try:
+            is_bare = _git(repo, "rev-parse", "--is-bare-repository").strip() == b"true"
+            return True, is_bare
+        except subprocess.CalledProcessError:
+            return False, False
+    return False, False
+
+
+def _read_blobs_by_oid(repo: Path, oid_paths: list[tuple[bytes, str]]) -> list[tuple[str, bytes]]:
+    """Read blob payloads for (oid_bytes, rel_path) pairs in a single git cat-file pass."""
+    if not oid_paths:
+        return []
     proc = subprocess.Popen(
         ["git", "cat-file", "--batch"],
         cwd=repo,
@@ -909,8 +923,7 @@ def _read_all_history_blobs(repo: Path) -> list[tuple[str, bytes]]:
     assert proc.stdin is not None and proc.stdout is not None
     records: list[tuple[str, bytes]] = []
     try:
-        for record in objects:
-            oid, _, path_b = record.partition(b" ")
+        for oid, rel_path in oid_paths:
             proc.stdin.write(oid + b"\n")
             proc.stdin.flush()
             header = proc.stdout.readline().split()
@@ -921,7 +934,7 @@ def _read_all_history_blobs(repo: Path) -> list[tuple[str, bytes]]:
             if len(payload) != size or proc.stdout.read(1) != b"\n":
                 raise RuntimeError("git object read incomplete")
             if objtype == b"blob":
-                records.append((path_b.decode("utf-8", "replace"), payload))
+                records.append((rel_path, payload))
     finally:
         proc.stdin.close()
         proc.stdout.close()
@@ -932,18 +945,109 @@ def _read_all_history_blobs(repo: Path) -> list[tuple[str, bytes]]:
     return records
 
 
+def _read_tree_blobs(repo: Path, ref: str) -> tuple[str, str, list[tuple[str, bytes]]]:
+    """Read all committed blobs from a single Git ref tree (works on bare and non-bare repos)."""
+    try:
+        commit_oid = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").decode("ascii").strip()
+        tree_oid = _git(repo, "rev-parse", "--verify", f"{ref}^{{tree}}").decode("ascii").strip()
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"unable to resolve git ref: {ref}") from exc
+    raw_tree = _git(repo, "ls-tree", "-r", "-z", commit_oid)
+    oid_paths: list[tuple[bytes, str]] = []
+    for entry in raw_tree.split(b"\0"):
+        if not entry:
+            continue
+        meta, _, path_b = entry.partition(b"\t")
+        parts = meta.split()
+        if len(parts) != 3 or parts[1] != b"blob":
+            continue
+        oid_paths.append((parts[2], path_b.decode("utf-8", "surrogateescape")))
+    return commit_oid, tree_oid, _read_blobs_by_oid(repo, oid_paths)
+
+
+def _audit_blob_entries(
+    entries: list[tuple[str, bytes]],
+    *,
+    seeds: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Audit a collection of (rel_path, raw_bytes) tree entries without echoing secrets."""
+    path_candidates: list[dict[str, str]] = []
+    true_sensitive: list[dict[str, Any]] = []
+    benign: list[dict[str, Any]] = []
+    metadata_results: list[dict[str, Any]] = []
+    encoding_counts: collections.Counter[str] = collections.Counter()
+
+    for rel, raw in entries:
+        if any(part in SKIP_DIRS for part in Path(rel).parts):
+            continue
+        cat = classify_path(rel)
+        if cat:
+            path_candidates.append({"path": rel, "category": cat})
+        asset = inspect_asset_metadata(rel, raw)
+        if asset is not None:
+            metadata_results.append(asset)
+        text, enc = decode_text_bytes(raw)
+        encoding_counts[enc] += 1
+        if text is None:
+            continue
+        for item in scan_text_content(rel, text, correlated_seeds=seeds):
+            if item["classification"] == "true_sensitive":
+                true_sensitive.append(item)
+            else:
+                benign.append(item)
+
+    meta_true_sensitive = [m for m in metadata_results if m["classification"] == "true_sensitive"]
+    tree_summary = {
+        "tracked_files": len(entries),
+        "encoding_counts": dict(encoding_counts),
+        "path_candidates": path_candidates,
+        "true_sensitive_count": len(true_sensitive),
+        "true_sensitive_findings": true_sensitive,
+        "benign_false_positive_count": len(benign),
+        "benign_by_category": dict(collections.Counter(x["category"] for x in benign)),
+    }
+    meta_summary = {
+        "assets_inspected": len(metadata_results),
+        "true_sensitive_count": len(meta_true_sensitive),
+        "assets": metadata_results,
+    }
+    return tree_summary, meta_summary
+
+
+def _read_all_history_blobs(repo: Path, *, refs: list[str] | None = None) -> list[tuple[str, bytes]]:
+    """Single-pass read-only load of reachable blobs via git rev-list + cat-file."""
+    rev_args = ["rev-list", "--objects", *(refs if refs else ["--all"])]
+    objects = _git(repo, *rev_args).splitlines()
+    oid_paths: list[tuple[bytes, str]] = []
+    for record in objects:
+        oid, _, path_b = record.partition(b" ")
+        oid_paths.append((oid, path_b.decode("utf-8", "replace")))
+    return _read_blobs_by_oid(repo, oid_paths)
+
+
 def audit_repository(
     repo: Path,
     *,
     include_history: bool = False,
     extra_private_terms_file: Path | None = None,
+    refs: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Run complete read-only privacy, metadata, and optional git-history audit."""
+    """Run complete read-only privacy, metadata, multi-ref, and optional git-history audit."""
     repo = repo.resolve()
-    is_git = (repo / ".git").exists()
+    ref_list = [r for r in (refs or []) if r]
+    is_git, is_bare = _detect_git_repo(repo)
+    if ref_list and not is_git:
+        raise RuntimeError("--refs requires a Git repository")
+
     if is_git:
-        git_head = _git(repo, "rev-parse", "HEAD").decode("ascii").strip()
-        tracked = _paths_from_nul(_git(repo, "ls-files", "-z"))
+        try:
+            git_head = _git(repo, "rev-parse", "HEAD").decode("ascii").strip()
+        except subprocess.CalledProcessError:
+            if ref_list:
+                git_head = _git(repo, "rev-parse", "--verify", f"{ref_list[0]}^{{commit}}").decode("ascii").strip()
+            else:
+                raise
+        tracked = [] if is_bare else _paths_from_nul(_git(repo, "ls-files", "-z"))
     else:
         git_head = "not-a-git-repo"
         tracked = sorted(
@@ -960,45 +1064,47 @@ def audit_repository(
             raise RuntimeError("--history requires a Git repository")
         if _git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true":
             raise RuntimeError("full clone required for --history")
-        blob_records = _read_all_history_blobs(repo)
+        blob_records = _read_all_history_blobs(repo, refs=ref_list or None)
         seeds = extract_historical_seeds(blob_records, extra_private_terms=extra_terms)
     elif extra_terms:
         seeds = extract_historical_seeds([], extra_private_terms=extra_terms)
 
-    current_path_candidates: list[dict[str, str]] = []
-    current_true_sensitive: list[dict[str, Any]] = []
-    current_benign: list[dict[str, Any]] = []
-    metadata_results: list[dict[str, Any]] = []
-    encoding_counts: collections.Counter[str] = collections.Counter()
+    if is_bare:
+        primary_ref = ref_list[0] if ref_list else "HEAD"
+        _, _, head_entries = _read_tree_blobs(repo, primary_ref)
+        current_tree_summary, metadata_audit_summary = _audit_blob_entries(head_entries, seeds=seeds)
+    else:
+        current_path_candidates: list[dict[str, str]] = []
+        current_true_sensitive: list[dict[str, Any]] = []
+        current_benign: list[dict[str, Any]] = []
+        metadata_results: list[dict[str, Any]] = []
+        encoding_counts: collections.Counter[str] = collections.Counter()
 
-    for rel in tracked:
-        if any(part in SKIP_DIRS for part in Path(rel).parts):
-            continue
-        cat = classify_path(rel)
-        if cat:
-            current_path_candidates.append({"path": rel, "category": cat})
-        fpath = repo / rel
-        if not fpath.is_file() or fpath.is_symlink():
-            continue
-        raw = fpath.read_bytes()
-        asset = inspect_asset_metadata(rel, raw)
-        if asset is not None:
-            metadata_results.append(asset)
-        text, enc = decode_text_bytes(raw)
-        encoding_counts[enc] += 1
-        if text is None:
-            continue
-        for item in scan_text_content(rel, text, correlated_seeds=seeds):
-            if item["classification"] == "true_sensitive":
-                current_true_sensitive.append(item)
-            else:
-                current_benign.append(item)
+        for rel in tracked:
+            if any(part in SKIP_DIRS for part in Path(rel).parts):
+                continue
+            cat = classify_path(rel)
+            if cat:
+                current_path_candidates.append({"path": rel, "category": cat})
+            fpath = repo / rel
+            if not fpath.is_file() or fpath.is_symlink():
+                continue
+            raw = fpath.read_bytes()
+            asset = inspect_asset_metadata(rel, raw)
+            if asset is not None:
+                metadata_results.append(asset)
+            text, enc = decode_text_bytes(raw)
+            encoding_counts[enc] += 1
+            if text is None:
+                continue
+            for item in scan_text_content(rel, text, correlated_seeds=seeds):
+                if item["classification"] == "true_sensitive":
+                    current_true_sensitive.append(item)
+                else:
+                    current_benign.append(item)
 
-    meta_true_sensitive = [m for m in metadata_results if m["classification"] == "true_sensitive"]
-    report: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
-        "git_head": git_head,
-        "current_tree": {
+        meta_true_sensitive = [m for m in metadata_results if m["classification"] == "true_sensitive"]
+        current_tree_summary = {
             "tracked_files": len(tracked),
             "encoding_counts": dict(encoding_counts),
             "path_candidates": current_path_candidates,
@@ -1006,13 +1112,51 @@ def audit_repository(
             "true_sensitive_findings": current_true_sensitive,
             "benign_false_positive_count": len(current_benign),
             "benign_by_category": dict(collections.Counter(x["category"] for x in current_benign)),
-        },
-        "metadata_audit": {
+        }
+        metadata_audit_summary = {
             "assets_inspected": len(metadata_results),
             "true_sensitive_count": len(meta_true_sensitive),
             "assets": metadata_results,
-        },
+        }
+
+    report: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "git_head": git_head,
+        "current_tree": current_tree_summary,
+        "metadata_audit": metadata_audit_summary,
     }
+
+    refs_has_sensitive = False
+    if ref_list:
+        per_ref: dict[str, Any] = {}
+        total_ref_paths = 0
+        total_ref_true = 0
+        total_ref_meta = 0
+        for ref_name in ref_list:
+            commit_oid, tree_oid, ref_entries = _read_tree_blobs(repo, ref_name)
+            ref_tree, ref_meta = _audit_blob_entries(ref_entries, seeds=seeds)
+            total_ref_paths += len(ref_tree["path_candidates"])
+            total_ref_true += ref_tree["true_sensitive_count"]
+            total_ref_meta += ref_meta["true_sensitive_count"]
+            per_ref[ref_name] = {
+                "commit": commit_oid,
+                "tree": tree_oid,
+                "tracked_files": ref_tree["tracked_files"],
+                "path_candidates": ref_tree["path_candidates"],
+                "true_sensitive_count": ref_tree["true_sensitive_count"],
+                "true_sensitive_findings": ref_tree["true_sensitive_findings"],
+                "benign_false_positive_count": ref_tree["benign_false_positive_count"],
+                "metadata_assets_inspected": ref_meta["assets_inspected"],
+                "metadata_true_sensitive_count": ref_meta["true_sensitive_count"],
+            }
+        refs_has_sensitive = bool(total_ref_paths or total_ref_true or total_ref_meta)
+        report["refs_audit"] = {
+            "refs_checked": ref_list,
+            "total_path_candidates": total_ref_paths,
+            "total_true_sensitive": total_ref_true,
+            "total_metadata_true_sensitive": total_ref_meta,
+            "refs": per_ref,
+        }
 
     history_has_sensitive = False
     if include_history and seeds is not None:
@@ -1025,8 +1169,9 @@ def audit_repository(
             if not r["ref"].startswith(("refs/heads/", "refs/remotes/", "refs/tags/"))
         ]
 
+        log_scope = ref_list if ref_list else ["--all"]
         # Historical paths
-        hist_paths = _paths_from_nul(_git(repo, "log", "--all", "--format=", "--name-only", "--no-renames", "-z"))
+        hist_paths = _paths_from_nul(_git(repo, "log", *log_scope, "--format=", "--name-only", "--no-renames", "-z"))
         hist_path_cands = [
             {"path": p, "category": c} for p in hist_paths if (c := classify_path(p))
         ]
@@ -1078,7 +1223,7 @@ def audit_repository(
                     hist_benign_by_cat[c] += 1
 
         # Commit messages and author metadata (never serialize personal email local-parts!)
-        log_raw = _git(repo, "log", "--all", "--format=%H%x1f%cs%x1f%an%x1f%ae%x1f%B%x1e").decode(
+        log_raw = _git(repo, "log", *log_scope, "--format=%H%x1f%cs%x1f%an%x1f%ae%x1f%B%x1e").decode(
             "utf-8", "replace"
         )
         commit_count = 0
@@ -1121,6 +1266,7 @@ def audit_repository(
             or non_placeholder_email_commits
         )
         report["git_history"] = {
+            "audited_refs": ref_list if ref_list else ["--all"],
             "commit_count": commit_count,
             "ref_count": len(refs_info),
             "nonstandard_refs": nonstandard_refs,
@@ -1152,18 +1298,28 @@ def audit_repository(
         }
 
     current_has_sensitive = bool(
-        current_path_candidates or current_true_sensitive or meta_true_sensitive
+        current_tree_summary["path_candidates"]
+        or current_tree_summary["true_sensitive_count"]
+        or metadata_audit_summary["true_sensitive_count"]
+        or refs_has_sensitive
     )
     report["go_no_go"] = (
         "NO-GO" if (current_has_sensitive or history_has_sensitive or not include_history) else "CANDIDATE-CLEAN"
     )
     report["go_no_go_reasons"] = []
-    if current_path_candidates:
-        report["go_no_go_reasons"].append(f"{len(current_path_candidates)} sensitive path(s) in current tree")
-    if current_true_sensitive:
-        report["go_no_go_reasons"].append(f"{len(current_true_sensitive)} true-sensitive content finding(s) in current tree")
-    if meta_true_sensitive:
-        report["go_no_go_reasons"].append(f"{len(meta_true_sensitive)} binary/media metadata finding(s) in current tree")
+    if current_tree_summary["path_candidates"]:
+        report["go_no_go_reasons"].append(f"{len(current_tree_summary['path_candidates'])} sensitive path(s) in current tree")
+    if current_tree_summary["true_sensitive_count"]:
+        report["go_no_go_reasons"].append(f"{current_tree_summary['true_sensitive_count']} true-sensitive content finding(s) in current tree")
+    if metadata_audit_summary["true_sensitive_count"]:
+        report["go_no_go_reasons"].append(f"{metadata_audit_summary['true_sensitive_count']} binary/media metadata finding(s) in current tree")
+    if refs_has_sensitive:
+        ra = report["refs_audit"]
+        report["go_no_go_reasons"].append(
+            f"multi-ref audit found {ra['total_path_candidates']} sensitive path(s), "
+            f"{ra['total_true_sensitive']} content finding(s), and "
+            f"{ra['total_metadata_true_sensitive']} metadata finding(s) across {len(ref_list)} ref(s)"
+        )
     if not include_history:
         report["go_no_go_reasons"].append("git history not scanned in this invocation (pass --history)")
     elif history_has_sensitive:
@@ -1175,10 +1331,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=ROOT, help="Repository or directory root to audit (read-only)")
     ap.add_argument("--history", action="store_true", help="Audit all reachable Git history objects, refs, and commit messages")
+    ap.add_argument(
+        "--refs",
+        nargs="+",
+        default=None,
+        help="Optional Git refs (branches/tags) to audit across their trees and, with --history, scoped reachable history",
+    )
     ap.add_argument("--extra-private-terms-file", type=Path, default=None, help="Optional local untracked file of extra private terms (one per line, never logged)")
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path (use an ignored local path)")
-    ap.add_argument("--fail-on-current-sensitive", action="store_true", help="Exit 1 if current tree has any true_sensitive finding")
-    ap.add_argument("--fail-on-any-sensitive", action="store_true", help="Exit 1 if current tree or history has any true_sensitive finding")
+    ap.add_argument("--fail-on-current-sensitive", action="store_true", help="Exit 1 if current tree (or any --refs tree) has any true_sensitive finding")
+    ap.add_argument("--fail-on-any-sensitive", action="store_true", help="Exit 1 if current tree, --refs, or history has any true_sensitive finding")
     return ap.parse_args(argv)
 
 
@@ -1188,6 +1350,7 @@ def main(argv: list[str] | None = None) -> int:
         args.root,
         include_history=args.history,
         extra_private_terms_file=args.extra_private_terms_file,
+        refs=args.refs,
     )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -1209,9 +1372,30 @@ def main(argv: list[str] | None = None) -> int:
         "metadata_assets_inspected": report["metadata_audit"]["assets_inspected"],
         "metadata_true_sensitive": report["metadata_audit"]["true_sensitive_count"],
     }
+    if "refs_audit" in report:
+        ra = report["refs_audit"]
+        summary["refs_audit"] = {
+            "refs_checked": ra["refs_checked"],
+            "total_path_candidates": ra["total_path_candidates"],
+            "total_true_sensitive": ra["total_true_sensitive"],
+            "total_metadata_true_sensitive": ra["total_metadata_true_sensitive"],
+            "per_ref": {
+                rname: {
+                    "commit": info["commit"][:12],
+                    "tree": info["tree"],
+                    "tracked_files": info["tracked_files"],
+                    "path_candidates": len(info["path_candidates"]),
+                    "true_sensitive": info["true_sensitive_count"],
+                    "metadata_assets_inspected": info["metadata_assets_inspected"],
+                    "metadata_true_sensitive": info["metadata_true_sensitive_count"],
+                }
+                for rname, info in ra["refs"].items()
+            },
+        }
     if "git_history" in report:
         gh = report["git_history"]
         summary["history"] = {
+            "audited_refs": gh["audited_refs"],
             "commits": gh["commit_count"],
             "refs": gh["ref_count"],
             "nonstandard_refs": len(gh["nonstandard_refs"]),
@@ -1230,6 +1414,13 @@ def main(argv: list[str] | None = None) -> int:
         + report["current_tree"]["true_sensitive_count"]
         + report["metadata_audit"]["true_sensitive_count"]
     )
+    if "refs_audit" in report:
+        ra = report["refs_audit"]
+        cur_bad += (
+            ra["total_path_candidates"]
+            + ra["total_true_sensitive"]
+            + ra["total_metadata_true_sensitive"]
+        )
     if args.fail_on_current_sensitive and cur_bad > 0:
         return 1
     if args.fail_on_any_sensitive and report["go_no_go"] != "CANDIDATE-CLEAN":
