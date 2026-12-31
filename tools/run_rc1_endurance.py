@@ -261,9 +261,11 @@ def parse_endurance_line(line: str) -> tuple[str, dict[str, Any]] | None:
             "boot_reason",
             "cd0c",
             "cd0c_last",
+            "console",
             "fw",
             "profile",
             "git_commit",
+            "iq_tx",
             "owner",
             "rf_owner",
             "step",
@@ -653,6 +655,7 @@ def evaluate_endurance_events(
     boot_ids: set[str] = set()
     fw_versions: set[str] = set()
     profiles: set[str] = set()
+    consoles: set[str] = set()
 
     heap_frees: list[int] = []
     heap_frees_non_teardown: list[int] = []
@@ -792,6 +795,8 @@ def evaluate_endurance_events(
                 fw_versions.add(str(fields["fw"]))
             if fields.get("profile"):
                 profiles.add(str(fields["profile"]))
+            if fields.get("console"):
+                consoles.add(str(fields["console"]))
             if fields.get("uptime_ms") is not None:
                 cur_u = int(fields["uptime_ms"])
                 if uptime_ms_samples and cur_u < uptime_ms_samples[-1]:
@@ -820,6 +825,8 @@ def evaluate_endurance_events(
             owner = str(fields.get("owner", fields.get("rf_owner", "")))
             if owner:
                 rf_owners_seen.append(owner)
+            if fields.get("console"):
+                consoles.add(str(fields["console"]))
             if fields.get("uptime_ms") is not None:
                 cur_u = int(fields["uptime_ms"])
                 if uptime_ms_samples and cur_u < uptime_ms_samples[-1]:
@@ -1409,6 +1416,8 @@ def evaluate_endurance_events(
         ev.identity["fw_version"] = sorted(fw_versions)[0]
     if not ev.identity.get("profile") and profiles:
         ev.identity["profile"] = sorted(profiles)[0]
+    if not ev.identity.get("console") and consoles:
+        ev.identity["console"] = sorted(consoles)[0]
     ev.identity["boot_ids"] = sorted(boot_ids)
     ev.identity.setdefault("git_commit", str((start_meta or {}).get("git_commit") or get_git_commit()))
 
@@ -1537,6 +1546,8 @@ def render_markdown_report(ev: EnduranceEvaluation) -> str:
         f"| Profile | `{ev.identity.get('profile', 'unknown')}` |",
         f"| Boot ID(s) | `{', '.join(ev.identity.get('boot_ids', [])) or 'none'}` |",
     ]
+    if ev.identity.get("console"):
+        lines.append(f"| Console | `{ev.identity['console']}` |")
     for label, key in (
         ("S3 Firmware SHA-256", "s3_firmware_sha256"),
         ("Flipper FAP SHA-256", "fap_sha256"),
@@ -1665,6 +1676,7 @@ def _drain_and_probe_serial(
 
     max_attempts = max(1, 1 + int(uinfo_retries))
     uinfo_ok = False
+    uinfo_console: str | None = None
     attempts_used = 0
     for attempt in range(1, max_attempts + 1):
         attempts_used = attempt
@@ -1676,8 +1688,14 @@ def _drain_and_probe_serial(
             io_clock_fn=io_clock_fn,
             settle_s=settle_s,
         )
-        if any(line.startswith("UINFO ") or line == "UINFO" for line in got):
-            uinfo_ok = True
+        for line in got:
+            if line.startswith("UINFO ") or line == "UINFO":
+                uinfo_ok = True
+                parsed_u = parse_endurance_line(line)
+                if parsed_u is not None and parsed_u[1].get("console"):
+                    uinfo_console = str(parsed_u[1]["console"])
+                break
+        if uinfo_ok:
             break
         if attempt < max_attempts and drain_wait_s > 0.0:
             sleep_fn(min(0.05, drain_wait_s))
@@ -1686,6 +1704,7 @@ def _drain_and_probe_serial(
         "uinfo_ok": uinfo_ok,
         "uinfo_attempts": attempts_used,
         "drained_lines_count": len(drained_lines),
+        "uinfo_console": uinfo_console,
     }
 
 
@@ -1783,21 +1802,21 @@ def run_endurance_on_serial(
     complete = False
 
     with raw_path.open("w", encoding="utf-8") as fh:
-        _emit(
-            fh,
-            {
-                "kind": "session_start",
-                "ts_utc": datetime.now(timezone.utc).isoformat(),
-                "mono_s": 0.0,
-                "mode": mode,
-                "target_duration_s": duration_s,
-                "min_transitions": min_transitions,
-                "git_commit": git_commit,
-                "bridge_uinfo_ok": bridge_init["uinfo_ok"],
-                "bridge_uinfo_attempts": bridge_init["uinfo_attempts"],
-                "bridge_drained_lines": bridge_init["drained_lines_count"],
-            },
-        )
+        session_start_evt: dict[str, Any] = {
+            "kind": "session_start",
+            "ts_utc": datetime.now(timezone.utc).isoformat(),
+            "mono_s": 0.0,
+            "mode": mode,
+            "target_duration_s": duration_s,
+            "min_transitions": min_transitions,
+            "git_commit": git_commit,
+            "bridge_uinfo_ok": bridge_init["uinfo_ok"],
+            "bridge_uinfo_attempts": bridge_init["uinfo_attempts"],
+            "bridge_drained_lines": bridge_init["drained_lines_count"],
+        }
+        if bridge_init.get("uinfo_console"):
+            session_start_evt["console"] = bridge_init["uinfo_console"]
+        _emit(fh, session_start_evt)
 
         try:
             # Always start cleanly disarmed in both modes.
@@ -1985,16 +2004,52 @@ def _default_wifi_peer_hook(host: str, port: int, proto: str) -> Callable[[], st
     return _run
 
 
-def _open_serial_with_retry(port: str, baud: int, timeout: float = 0.25) -> Any:
-    import serial  # type: ignore[import-untyped]
+def _open_serial_with_retry(
+    port: str,
+    baud: int,
+    timeout: float = 0.25,
+    *,
+    direct: bool = False,
+    serial_module: Any = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> Any:
+    """Open a serial port with retries.
 
+    When ``direct=True`` (e.g. ``--direct-port COM12`` ESP32-S3 Native USB
+    ``303A:1001`` or UART0), delegates to ``s3_iq_capture.open_s3_serial`` so
+    ``rtscts=False, dsrdtr=False, dtr=False, rts=False`` are configured before
+    ``open()`` with a 512 KiB Windows RX buffer, avoiding chip reset and
+    ``usbser.sys`` stalls. Flipper dual-CDC bridge opens keep ``direct=False``.
+    """
     last_exc: Exception | None = None
+    if direct:
+        import s3_iq_capture as s3_cap  # noqa: E402
+
+        for _ in range(10):
+            try:
+                if serial_module is not None:
+                    return s3_cap.open_s3_serial(
+                        port,
+                        baudrate=baud,
+                        timeout_s=timeout,
+                        serial_module=serial_module,
+                    )
+                return s3_cap.open_s3_serial(port, baudrate=baud, timeout_s=timeout)
+            except Exception as exc:  # pragma: no cover - Windows USB CDC settle
+                last_exc = exc
+                sleep_fn(0.25)
+        assert last_exc is not None
+        raise last_exc
+
+    if serial_module is None:
+        import serial as serial_module  # type: ignore[import-untyped]
+
     for _ in range(10):
         try:
-            return serial.Serial(port, baud, timeout=timeout)
+            return serial_module.Serial(port, baud, timeout=timeout)
         except Exception as exc:  # pragma: no cover - Windows CDC1 settle
             last_exc = exc
-            time.sleep(0.25)
+            sleep_fn(0.25)
     assert last_exc is not None
     raise last_exc
 
@@ -2015,7 +2070,7 @@ def run_live_endurance(
 ) -> EnduranceEvaluation:
     """Open direct S3 serial or Flipper dual-CDC bridge and run endurance."""
     if direct_port:
-        ser = _open_serial_with_retry(direct_port, baud, timeout=0.25)
+        ser = _open_serial_with_retry(direct_port, baud, timeout=0.25, direct=True)
         try:
             return run_endurance_on_serial(
                 ser,
@@ -2080,7 +2135,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--duration-s", type=float, default=FULL_QUALIFICATION_DURATION_S, help="Target duration in seconds (default: 3600)")
     ap.add_argument("--min-transitions", type=int, default=DEFAULT_MIN_TRANSITIONS, help="Minimum valid cross-service transitions (default: 100)")
     ap.add_argument("--port", default=None, help="Flipper Zero control port (e.g. COM5)")
-    ap.add_argument("--direct-port", default=None, help="Direct S3 UART port (e.g. COM6)")
+    ap.add_argument(
+        "--direct-port",
+        default=None,
+        help="Direct S3 serial port (e.g. COM12 Native USB or COM6 UART0; reset-safe open)",
+    )
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--ble-peer", action="store_true", help="Run host BLE GATT peer hook during mixed BLE GATT cycles")
     ap.add_argument("--wifi-peer", action="store_true", help="Run host Wi-Fi SoftAP peer hook during mixed SoftAP cycles")

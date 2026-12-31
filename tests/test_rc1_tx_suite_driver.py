@@ -807,6 +807,174 @@ class TestRc1TxSuiteDriver(unittest.TestCase):
                 self.assertTrue(fail_state["stopped"])
                 self.assertFalse(ad3.is_advertising())
 
+    def test_direct_port_uses_reset_safe_open_s3_serial_for_rx_only_and_rollback(self) -> None:
+        """--direct-port uses s3_iq_capture.open_s3_serial (dtr=False, rts=False) for rx_only and rollback checks."""
+        import s3_iq_capture as s3_cap  # noqa: E402
+
+        events: list[tuple[str, object]] = []
+        fail_once = {"remaining": 1}
+
+        class _ResetSafeFakeSerial:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                if args or kwargs:
+                    raise AssertionError(f"direct open must construct Serial() closed without args: {args} {kwargs}")
+                self.is_open = False
+                events.append(("init", None))
+
+            def __setattr__(self, name: str, value: object) -> None:
+                if name in ("port", "baudrate", "timeout", "rtscts", "dsrdtr", "dtr", "rts"):
+                    events.append((f"set:{name}", value))
+                super().__setattr__(name, value)
+
+            def open(self) -> None:
+                if fail_once["remaining"] > 0:
+                    fail_once["remaining"] -= 1
+                    events.append(("open_fail", getattr(self, "port", None)))
+                    raise OSError("transient busy")
+                events.append(("open", getattr(self, "port", None)))
+                self.is_open = True
+
+            def set_buffer_size(self, rx_size: int = 4096, tx_size: int | None = None) -> None:
+                events.append(("set_buffer_size", (rx_size, tx_size)))
+
+            def close(self) -> None:
+                self.is_open = False
+
+        class _ResetSafeFakeSerialModule:
+            Serial = _ResetSafeFakeSerial
+
+        sleeps: list[float] = []
+        ser = rc1._open_serial_with_retry(
+            "COM12",
+            baud=115200,
+            timeout=0.2,
+            direct=True,
+            serial_module=_ResetSafeFakeSerialModule,
+            sleep_fn=sleeps.append,
+        )
+        self.assertTrue(ser.is_open)
+        self.assertEqual(sleeps, [0.25])
+        open_idx = max(i for i, ev_item in enumerate(events) if ev_item[0] == "open")
+        last_init_idx = max(i for i, ev_item in enumerate(events[:open_idx]) if ev_item[0] == "init")
+        before_open = dict(ev_item for ev_item in events[last_init_idx:open_idx] if ev_item[0].startswith("set:"))
+        self.assertEqual(before_open["set:port"], "COM12")
+        self.assertEqual(before_open["set:baudrate"], 115200)
+        self.assertEqual(before_open["set:timeout"], 0.2)
+        self.assertIs(before_open["set:rtscts"], False)
+        self.assertIs(before_open["set:dsrdtr"], False)
+        self.assertIs(before_open["set:dtr"], False)
+        self.assertIs(before_open["set:rts"], False)
+        self.assertIn(("set_buffer_size", (524288, 8192)), events[open_idx + 1 :])
+
+        # Flipper CDC1 bridge path (direct=False default) stays backwards-compatible.
+        bridge_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+        class _BridgeFakeSerial:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                bridge_calls.append((args, kwargs))
+
+        class _BridgeFakeSerialModule:
+            Serial = _BridgeFakeSerial
+
+        bser = rc1._open_serial_with_retry(
+            "COM6",
+            baud=115200,
+            timeout=0.2,
+            serial_module=_BridgeFakeSerialModule,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertIsInstance(bser, _BridgeFakeSerial)
+        self.assertEqual(bridge_calls, [((), {"port": "COM6", "baudrate": 115200, "timeout": 0.2})])
+
+        # 1. Live --direct-port COM12 rx_only fail-closed check via open_s3_serial
+        open_calls_rx: list[tuple[tuple[object, ...], dict[str, object]]] = []
+        sim_rx = rc1.FakeRadioSerial(profile="rx_only", fw_version="unified-rc1-2", console="usb_jtag")
+
+        def _fake_open_rx(*args: object, **kwargs: object) -> rc1.FakeRadioSerial:
+            open_calls_rx.append((args, kwargs))
+            return sim_rx
+
+        with mock.patch.object(s3_cap, "open_s3_serial", side_effect=_fake_open_rx):
+            lines_rx = rc1.run_live(
+                flipper_port=None,
+                direct_port="COM12",
+                s2_port=None,
+                baud=115200,
+                expected_profile="rx_only",
+            )
+        self.assertEqual(open_calls_rx, [(("COM12",), {"baudrate": 115200, "timeout_s": 0.2})])
+        self.assertTrue(sim_rx.closed)
+        ev_rx = rc1.evaluate_rc1_session(
+            rc1.parse_rc1_transcript(lines_rx),
+            expected_profile="rx_only",
+            require_fault_selftest=True,
+        )
+        self.assertTrue(ev_rx.passed, ev_rx.failures)
+        self.assertEqual(ev_rx.summary["console"], "usb_jtag")
+        self.assertEqual(ev_rx.summary["tx_admitted_count"], 0)
+        self.assertTrue(ev_rx.checks["fault_selftest_ok"])
+        self.assertTrue(ev_rx.checks["rf_uncertain_clear"])
+
+        # 2. Live --direct-port COM12 post-rollback public_unified check via open_s3_serial
+        open_calls_pub: list[tuple[tuple[object, ...], dict[str, object]]] = []
+        sim_pub = rc1.FakeRadioSerial(profile="public_unified", fw_version="unified-rc1-2", console="usb_jtag")
+
+        def _fake_open_pub(*args: object, **kwargs: object) -> rc1.FakeRadioSerial:
+            open_calls_pub.append((args, kwargs))
+            return sim_pub
+
+        with mock.patch.object(s3_cap, "open_s3_serial", side_effect=_fake_open_pub):
+            lines_pub = rc1.run_live(
+                flipper_port=None,
+                direct_port="COM12",
+                s2_port=None,
+                baud=115200,
+                expected_profile="public_unified",
+            )
+        self.assertEqual(open_calls_pub, [(("COM12",), {"baudrate": 115200, "timeout_s": 0.2})])
+        self.assertTrue(sim_pub.closed)
+        ev_pub = rc1.evaluate_rc1_session(
+            rc1.parse_rc1_transcript(lines_pub),
+            expected_profile="public_unified",
+            require_fault_selftest=True,
+        )
+        self.assertTrue(ev_pub.passed, ev_pub.failures)
+        self.assertEqual(ev_pub.summary["console"], "usb_jtag")
+        self.assertTrue(ev_pub.checks["fault_selftest_ok"])
+        self.assertTrue(ev_pub.checks["rf_uncertain_clear"])
+
+        # 3. Live Flipper dual-CDC bridge path (without custom serial_opener) keeps direct=False.
+        class _FakeSt:
+            def send_and_wait_prompt(self, _cmd: str) -> str:
+                return "OK"
+
+            def stop(self) -> None:
+                pass
+
+        sim_br = rc1.FakeRadioSerial(profile="public_unified", fw_version="unified-rc1-2")
+        br_open_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+        def _record_br_open(*args: object, **kwargs: object) -> rc1.FakeRadioSerial:
+            br_open_calls.append((args, kwargs))
+            return sim_br
+
+        with mock.patch.object(rc1, "_open_serial_with_retry", side_effect=_record_br_open):
+            lines_br = rc1.run_live(
+                flipper_port="COM5",
+                direct_port=None,
+                s2_port=None,
+                baud=115200,
+                storage_opener=lambda _p: _FakeSt(),
+                reopen_fn=lambda: _FakeSt(),
+                cdc1_wait_fn=lambda: "COM6",
+                sleep_fn=lambda _s: None,
+            )
+        self.assertEqual(br_open_calls, [(("COM6",), {"baud": 115200})])
+        self.assertFalse(br_open_calls[0][1].get("direct", False))
+        self.assertTrue(sim_br.closed)
+        ev_br = rc1.evaluate_rc1_session(rc1.parse_rc1_transcript(lines_br), require_fault_selftest=True)
+        self.assertTrue(ev_br.passed, ev_br.failures)
+
 
 if __name__ == "__main__":
     unittest.main()

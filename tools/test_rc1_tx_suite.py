@@ -181,7 +181,9 @@ def parse_rc1_line(line: str) -> tuple[str, dict[str, Any]] | None:
             "boot_reason",
             "cd0c",
             "cd0c_last",
+            "console",
             "fw",
+            "iq_tx",
             "profile",
             "owner",
             "rf_owner",
@@ -271,12 +273,14 @@ class FakeRadioSerial:
         ble_window_started: threading.Event | None = None,
         ble_window_done: threading.Event | None = None,
         ble_cli_peripheral_adapter: Any = None,
+        console: str | None = None,
         clock_fn: Callable[[], float] | None = None,
     ) -> None:
         self.profile = profile
         self.fw_version = fw_version
         self.boot_id = boot_id
         self.boot_reason = boot_reason
+        self.console = console
         self.heap_int_free = heap_int_free
         self.heap_int_min = heap_int_min
         self.heap_int_largest = heap_int_largest
@@ -478,11 +482,18 @@ class FakeRadioSerial:
             if self._uinfo_misses_remaining > 0:
                 self._uinfo_misses_remaining -= 1
                 return
+            console_bits = (
+                f" sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=16380 rates=80,40,16"
+                f" gain_max=82 baud=115200 iq_tx={self.console} console={self.console}"
+                f" usb_jtag={1 if self.console == 'usb_jtag' else 0}"
+                if self.console
+                else ""
+            )
             self._emit(
                 f"UINFO fw={self.fw_version} profile={self.profile} target=esp32s3 idf=v6.1.1 "
                 f"rx_only={1 - self.lab_tx} lab_tx={self.lab_tx} sdr_tx={self.sdr_tx} "
                 f"auto_tx={self.auto_tx} ble=1 gatt={self.lab_tx} wifi_ap={self.lab_tx} "
-                f"espnow={self.lab_tx} boot_reason={self.boot_reason} boot_id={self.boot_id} "
+                f"espnow={self.lab_tx}{console_bits} boot_reason={self.boot_reason} boot_id={self.boot_id} "
                 f"uptime_ms={self._uptime_ms()} stage={self.stage} "
                 f"rf_uncertain={1 if self.rf_uncertain else 0} teardown_faults={self.teardown_faults} "
                 f"prev_fault_svc={self.prev_fault_svc} prev_fault_stage={self.prev_fault_stage} "
@@ -516,6 +527,11 @@ class FakeRadioSerial:
 
         if cmd == "USTATUS":
             g = self._guard_flag(cmd)
+            console_bits = (
+                f" console={self.console} iq_tx={self.console} usb_jtag={1 if self.console == 'usb_jtag' else 0}"
+                if self.console
+                else ""
+            )
             self._emit(
                 f"USTATUS owner={self.rf_owner} lease_id={self.lease_id} total_leases={self.total_leases} "
                 f"wifi_leases={self.wifi_leases} sdr_leases={self.sdr_leases} ble_leases={self.ble_leases} "
@@ -526,7 +542,7 @@ class FakeRadioSerial:
                 f"rf_uncertain={1 if self.rf_uncertain else 0} teardown_faults={self.teardown_faults} "
                 f"prev_fault_svc={self.prev_fault_svc} prev_fault_stage={self.prev_fault_stage} "
                 f"prev_fault_uptime_ms={self.prev_fault_uptime_ms} prev_fault_lease={self.prev_fault_lease} "
-                f"guard_ok={g} guard_b0={g} guard_b1={g} guard_b2={g}"
+                f"guard_ok={g} guard_b0={g} guard_b1={g} guard_b2={g}{console_bits}"
             )
             return
 
@@ -1137,6 +1153,8 @@ def _evaluate_rx_only_session(
         "tx_rejected_count": sum(1 for _, f in tx_recs if f.get("ok") == 0),
         "tx_admitted_count": sum(1 for _, f in tx_recs if f.get("ok") == 1),
     }
+    if uinfos and uinfos[0].get("console"):
+        ev.summary["console"] = str(uinfos[0]["console"])
     return ev
 
 
@@ -1780,6 +1798,8 @@ def evaluate_rc1_session(
         "two_board_checked": bool(require_two_board or s2_checks),
         "s2_checks": s2_checks,
     }
+    if uinfos and uinfos[0].get("console"):
+        ev.summary["console"] = str(uinfos[0]["console"])
     return ev
 
 
@@ -2139,16 +2159,52 @@ def _run_live_commands(
         _send_and_collect(ser, cmd, wait_s, out_lines)
 
 
-def _open_serial_with_retry(port: str, baud: int = 115200, timeout: float = 0.2) -> Any:
-    import serial  # type: ignore[import-untyped]
+def _open_serial_with_retry(
+    port: str,
+    baud: int = 115200,
+    timeout: float = 0.2,
+    *,
+    direct: bool = False,
+    serial_module: Any = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> Any:
+    """Open a serial port with retries.
 
+    When ``direct=True`` (e.g. ``--direct-port COM12`` ESP32-S3 Native USB
+    ``303A:1001`` or UART0), delegates to ``s3_iq_capture.open_s3_serial`` so
+    ``rtscts=False, dsrdtr=False, dtr=False, rts=False`` are set before
+    ``open()`` with a 512 KiB Windows RX buffer, avoiding chip reset and
+    ``usbser.sys`` stalls. Flipper dual-CDC bridge opens keep ``direct=False``.
+    """
     last_exc: Exception | None = None
+    if direct:
+        import s3_iq_capture as s3_cap  # noqa: E402
+
+        for _ in range(10):
+            try:
+                if serial_module is not None:
+                    return s3_cap.open_s3_serial(
+                        port,
+                        baudrate=baud,
+                        timeout_s=timeout,
+                        serial_module=serial_module,
+                    )
+                return s3_cap.open_s3_serial(port, baudrate=baud, timeout_s=timeout)
+            except Exception as exc:  # pragma: no cover - Windows USB CDC settle
+                last_exc = exc
+                sleep_fn(0.25)
+        assert last_exc is not None
+        raise last_exc
+
+    if serial_module is None:
+        import serial as serial_module  # type: ignore[import-untyped]
+
     for _ in range(10):
         try:
-            return serial.Serial(port=port, baudrate=baud, timeout=timeout)
+            return serial_module.Serial(port=port, baudrate=baud, timeout=timeout)
         except Exception as exc:  # pragma: no cover - Windows CDC1 settle
             last_exc = exc
-            time.sleep(0.25)
+            sleep_fn(0.25)
     assert last_exc is not None
     raise last_exc
 
@@ -2210,10 +2266,12 @@ def run_live(
     + ``reopen_control_storage``) so Windows CDC1 re-enumeration never hangs.
     Never calls ``power 5v 0``; closes Flipper app cleanly in ``finally:``.
     """
-    opener = serial_opener or _open_serial_with_retry
     out_lines: list[str] = []
     if direct_port:
-        ser = opener(direct_port, baud=baud)
+        if serial_opener is not None:
+            ser = serial_opener(direct_port, baud=baud)
+        else:
+            ser = _open_serial_with_retry(direct_port, baud=baud, direct=True)
         try:
             ser.reset_input_buffer()
             _run_live_commands(
@@ -2249,7 +2307,10 @@ def run_live(
 
     cdc1 = wait_cdc1()
     sleep_fn(0.5)
-    ser = opener(cdc1, baud=115200)
+    if serial_opener is not None:
+        ser = serial_opener(cdc1, baud=115200)
+    else:
+        ser = _open_serial_with_retry(cdc1, baud=115200)
     try:
         ser.reset_input_buffer()
         _run_live_commands(
@@ -2279,7 +2340,11 @@ def run_live(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", default=None, help="Flipper Zero port for dual-CDC bridge (e.g. COM5)")
-    ap.add_argument("--direct-port", default=None, help="Direct S3 UART port (e.g. COM6)")
+    ap.add_argument(
+        "--direct-port",
+        default=None,
+        help="Direct S3 serial port (e.g. COM12 Native USB or COM6 UART0; reset-safe open)",
+    )
     ap.add_argument("--s2-port", default=None, help="Optional ESP32-S2 ESP-SDR port (e.g. COM11)")
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--profile", choices=("public_unified", "rx_only"), default="public_unified")

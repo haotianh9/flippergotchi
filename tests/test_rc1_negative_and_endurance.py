@@ -1924,6 +1924,245 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertFalse(ev_tf.checks["rf_uncertain_never_set"])
             self.assertEqual(ev_tf.metrics["teardown_faults_delta"], 1)
 
+    def test_direct_port_open_uses_reset_safe_open_s3_serial_and_preserves_bridge(self) -> None:
+        """Direct --direct-port COM12 uses reset-safe open_s3_serial; Flipper bridge stays backwards-compatible."""
+        import s3_iq_capture as s3_cap  # noqa: E402
+
+        events: list[tuple[str, object]] = []
+        fail_once = {"remaining": 1}
+
+        class _ResetSafeFakeSerial:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                if args or kwargs:
+                    raise AssertionError(f"direct open must construct Serial() closed without args: {args} {kwargs}")
+                self.is_open = False
+                events.append(("init", None))
+
+            def __setattr__(self, name: str, value: object) -> None:
+                if name in ("port", "baudrate", "timeout", "rtscts", "dsrdtr", "dtr", "rts"):
+                    events.append((f"set:{name}", value))
+                super().__setattr__(name, value)
+
+            def open(self) -> None:
+                if fail_once["remaining"] > 0:
+                    fail_once["remaining"] -= 1
+                    events.append(("open_fail", getattr(self, "port", None)))
+                    raise OSError("transient busy")
+                events.append(("open", getattr(self, "port", None)))
+                self.is_open = True
+
+            def set_buffer_size(self, rx_size: int = 4096, tx_size: int | None = None) -> None:
+                events.append(("set_buffer_size", (rx_size, tx_size)))
+
+            def close(self) -> None:
+                self.is_open = False
+
+        class _ResetSafeFakeSerialModule:
+            Serial = _ResetSafeFakeSerial
+
+        sleeps: list[float] = []
+        ser = endur._open_serial_with_retry(
+            "COM12",
+            115200,
+            timeout=0.25,
+            direct=True,
+            serial_module=_ResetSafeFakeSerialModule,
+            sleep_fn=sleeps.append,
+        )
+        self.assertTrue(ser.is_open)
+        self.assertEqual(sleeps, [0.25])
+        open_idx = max(i for i, ev_item in enumerate(events) if ev_item[0] == "open")
+        last_init_idx = max(i for i, ev_item in enumerate(events[:open_idx]) if ev_item[0] == "init")
+        before_open = dict(ev_item for ev_item in events[last_init_idx:open_idx] if ev_item[0].startswith("set:"))
+        self.assertEqual(before_open["set:port"], "COM12")
+        self.assertEqual(before_open["set:baudrate"], 115200)
+        self.assertEqual(before_open["set:timeout"], 0.25)
+        self.assertIs(before_open["set:rtscts"], False)
+        self.assertIs(before_open["set:dsrdtr"], False)
+        self.assertIs(before_open["set:dtr"], False)
+        self.assertIs(before_open["set:rts"], False)
+        self.assertIn(("set_buffer_size", (524288, 8192)), events[open_idx + 1 :])
+
+        # Flipper CDC1 bridge path (direct=False default) keeps direct Serial(port, baud, timeout=...) behavior.
+        bridge_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+        class _BridgeFakeSerial:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                bridge_calls.append((args, kwargs))
+
+        class _BridgeFakeSerialModule:
+            Serial = _BridgeFakeSerial
+
+        bser = endur._open_serial_with_retry(
+            "COM6",
+            115200,
+            timeout=0.25,
+            serial_module=_BridgeFakeSerialModule,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertIsInstance(bser, _BridgeFakeSerial)
+        self.assertEqual(bridge_calls, [(("COM6", 115200), {"timeout": 0.25})])
+
+        # End-to-end run_live_endurance(--direct-port COM12) delegates to s3_iq_capture.open_s3_serial and closes port.
+        open_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            clk = _VirtualClock(step_s=2.0)
+            sim = rc1.FakeRadioSerial(
+                profile="public_unified",
+                console="usb_jtag",
+                heap_int_min=76708,
+                clock_fn=clk.peek,
+            )
+
+            def _fake_open_s3(*args: object, **kwargs: object) -> rc1.FakeRadioSerial:
+                open_calls.append((args, kwargs))
+                return sim
+
+            orig_run = endur.run_endurance_on_serial
+
+            def _run_with_vclock(ser_obj: object, **kw: object) -> endur.EnduranceEvaluation:
+                return orig_run(ser_obj, clock_fn=clk, sleep_fn=lambda _s: None, **kw)
+
+            with (
+                mock.patch.object(s3_cap, "open_s3_serial", side_effect=_fake_open_s3),
+                mock.patch.object(endur, "run_endurance_on_serial", side_effect=_run_with_vclock),
+            ):
+                ev = endur.run_live_endurance(
+                    port=None,
+                    direct_port="COM12",
+                    baud=115200,
+                    mode="passive",
+                    duration_s=60.0,
+                    min_transitions=4,
+                    out_dir=Path(tmp) / "direct_com12",
+                )
+            self.assertEqual(open_calls, [(("COM12",), {"baudrate": 115200, "timeout_s": 0.25})])
+            self.assertTrue(sim.closed)
+            self.assertTrue(ev.passed, ev.failures)
+            self.assertEqual(ev.identity.get("console"), "usb_jtag")
+
+            # Flipper bridge path in run_live_endurance calls _open_serial_with_retry without direct=True.
+            bridge_open_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+            clk_b = _VirtualClock(step_s=2.0)
+            sim_b = rc1.FakeRadioSerial(profile="public_unified", heap_int_min=76708, clock_fn=clk_b.peek)
+
+            class _FakeStorage:
+                def __init__(self) -> None:
+                    self.stopped = False
+
+            fake_st = _FakeStorage()
+            cli_cmds: list[str] = []
+
+            fake_fs3 = types.ModuleType("flash_s3_via_flipper")
+            fake_fs3.FAP_PATH = "/ext/apps/GPIO/flippergotchi.fap"  # type: ignore[attr-defined]
+            fake_fs3.reopen_control_storage = lambda port=None: fake_st  # type: ignore[attr-defined]
+            fake_fs3.send_cli = lambda st, cmd, *a, **k: cli_cmds.append(cmd)  # type: ignore[attr-defined]
+            fake_fs3._safe_stop_storage = lambda st: setattr(st, "stopped", True)  # type: ignore[attr-defined]
+            fake_fs3.wait_for_cdc1 = lambda timeout_s=12.0: "COM6"  # type: ignore[attr-defined]
+
+            def _record_bridge_open(*args: object, **kwargs: object) -> rc1.FakeRadioSerial:
+                bridge_open_calls.append((args, kwargs))
+                return sim_b
+
+            def _run_with_vclock_b(ser_obj: object, **kw: object) -> endur.EnduranceEvaluation:
+                return orig_run(ser_obj, clock_fn=clk_b, sleep_fn=lambda _s: None, **kw)
+
+            with (
+                mock.patch.dict(sys.modules, {"flash_s3_via_flipper": fake_fs3}),
+                mock.patch.object(endur, "_open_serial_with_retry", side_effect=_record_bridge_open),
+                mock.patch.object(endur, "run_endurance_on_serial", side_effect=_run_with_vclock_b),
+                mock.patch.object(endur.time, "sleep", lambda _s: None),
+            ):
+                ev_b = endur.run_live_endurance(
+                    port="COM5",
+                    direct_port=None,
+                    baud=115200,
+                    mode="passive",
+                    duration_s=60.0,
+                    min_transitions=4,
+                    out_dir=Path(tmp) / "bridge_com5",
+                )
+            self.assertEqual(bridge_open_calls, [(("COM6", 115200), {"timeout": 0.25})])
+            self.assertFalse(bridge_open_calls[0][1].get("direct", False))
+            self.assertTrue(sim_b.closed)
+            self.assertTrue(ev_b.passed, ev_b.failures)
+            self.assertIn("loader close", cli_cmds)
+
+    def test_direct_port_usb_jtag_passive_and_mixed_ble_peer_telemetry_parsing(self) -> None:
+        """console=usb_jtag UINFO/UMEM/USTATUS/UTX_STATUS parse and grade cleanly in passive and mixed+ble-peer modes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Passive 60-min qualification over usb_jtag console
+            clk_p = _VirtualClock(step_s=10.0)
+            sim_p = rc1.FakeRadioSerial(
+                profile="public_unified",
+                fw_version="unified-rc1-2",
+                console="usb_jtag",
+                heap_int_min=76708,
+                clock_fn=clk_p.peek,
+            )
+            out_p = Path(tmp) / "usb_jtag_passive"
+            ev_p = endur.run_endurance_on_serial(
+                sim_p,
+                mode="passive",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=out_p,
+                clock_fn=clk_p,
+            )
+            self.assertTrue(ev_p.passed, ev_p.failures)
+            self.assertEqual(ev_p.verdict, "PASS")
+            self.assertTrue(ev_p.full_60min_qualified)
+            self.assertFalse(ev_p.mixed_tx_qualified)
+            self.assertEqual(ev_p.identity.get("console"), "usb_jtag")
+            self.assertEqual(ev_p.metrics["parser_errors"], 0)
+            self.assertEqual(ev_p.metrics["late_misaligned_records"], 0)
+            self.assertEqual(ev_p.metrics["unanswered_cmd_count"], 0)
+            self.assertTrue(ev_p.metrics["tx_always_disarmed"])
+            p_events = endur.load_endurance_jsonl(out_p / "endurance_raw.jsonl")
+            p_start = next(e for e in p_events if e.get("kind") == "session_start")
+            self.assertEqual(p_start.get("console"), "usb_jtag")
+            self.assertIn("| Console | `usb_jtag` |", (out_p / "endurance_report.md").read_text(encoding="utf-8"))
+
+            # 2. Mixed + BLE peer 60-min qualification over usb_jtag console
+            clk_m = _VirtualClock(step_s=8.0)
+            sim_m = rc1.FakeRadioSerial(
+                profile="public_unified",
+                fw_version="unified-rc1-2",
+                console="usb_jtag",
+                heap_int_min=76708,
+                ble_peer_connected=True,
+                clock_fn=clk_m.peek,
+            )
+
+            def _mock_ble_peer() -> str:
+                m = ble_peer.MockBleAdapter()
+                return ble_peer.run_ble_gatt_peer_test_sync(m, rounds=1, check_stop_rescan=False).to_transcript_line()
+
+            out_m = Path(tmp) / "usb_jtag_mixed_ble"
+            ev_m = endur.run_endurance_on_serial(
+                sim_m,
+                mode="mixed",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=out_m,
+                ble_peer_hook=_mock_ble_peer,
+                clock_fn=clk_m,
+            )
+            self.assertTrue(ev_m.passed, ev_m.failures)
+            self.assertEqual(ev_m.verdict, "PASS")
+            self.assertTrue(ev_m.full_60min_qualified)
+            self.assertTrue(ev_m.mixed_tx_qualified)
+            self.assertEqual(ev_m.identity.get("console"), "usb_jtag")
+            self.assertEqual(ev_m.metrics["parser_errors"], 0)
+            self.assertEqual(ev_m.metrics["late_misaligned_records"], 0)
+            self.assertEqual(ev_m.metrics["unanswered_cmd_count"], 0)
+            self.assertGreaterEqual(ev_m.metrics["ble_peer_bidi_passes"], 1)
+            self.assertGreaterEqual(ev_m.metrics["ble_tx_ops_admitted"], 1)
+            self.assertGreaterEqual(ev_m.metrics["wifi_tx_ops_admitted"], 1)
+            m_summary = json.loads((out_m / "endurance_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(m_summary["identity"]["console"], "usb_jtag")
+            self.assertIn("| Console | `usb_jtag` |", (out_m / "endurance_report.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
