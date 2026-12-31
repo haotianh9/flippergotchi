@@ -1,6 +1,6 @@
 # FlipperGotchi — Quickstart
 
-> **RC1-2:** Both 60-minute tests, RX-only verification and rollback passed. The [release checklist](first_public_release.md) tracks the remaining steps.
+> **Release & `develop` status (2026-12-31):** Public [`v1.0.0-alpha.1`](https://github.com/haotianh9/flippergotchi/releases/tag/v1.0.0-alpha.1) (`635c5d65`, `master` `016a1a4` with [`hardware/s3_backpack/`](../hardware/s3_backpack/README.md)) ships M26-qualified `unified-rc1-2` + scoped `public_release` FAP. On `develop` (`88de856`), Native USB (`303A:1001`) direct flashing, 16k IQ batch capture, 1-hour Observatory + UI soak, and `2 × 60 min` endurance soaks with the `libpp.a` CSI RX-descriptor guard passed bench qualification. See the [release checklist](first_public_release.md) for remaining physical/field and governance gates.
 
 This guide covers hardware, wiring, firmware installation, passive observations, authorized Wi-Fi/BLE communication, session export, and offline analysis.
 
@@ -11,7 +11,7 @@ This guide covers hardware, wiring, firmware installation, passive observations,
 | Component | RC1-1 Qualification Target | Notes / Limitations |
 | --- | --- | --- |
 | **Flipper Zero** | Official Flipper firmware matching pinned `f7` SDK `1.4.3` (FAP API `87.1`) | Working microSD card (FAT32/exFAT) and USB-C data cable required. Do **not** assume third-party firmware support. |
-| **ESP32-S3 Board** | `ESP32-S3` QFN56 rev `v0.2`, `16 MB` QSPI/DIO flash, `8 MB` PSRAM, `UART0` on `GPIO43` (TX) / `GPIO44` (RX), CH343 USB-UART (`VID 1A86 / PID 55D3`) | Uses a `4 MB` DIO (`80 MHz`) partition layout compatible with 4/8/16 MB modules. Other S3 boards/revisions are **not** assumed supported until independently qualified. |
+| **ESP32-S3 Board** | `ESP32-S3` QFN56 rev `v0.2`, `16 MB` QSPI/DIO flash, `8 MB` PSRAM, `UART0` on `GPIO43` (TX) / `GPIO44` (RX), CH343 USB-UART (`VID 1A86 / PID 55D3`), and Native USB-JTAG (`VID 303A / PID 1001`) | Uses a `4 MB` DIO (`80 MHz`) partition layout compatible with 4/8/16 MB modules. Optional 3D-printed clip-on enclosure prototype for the `57 × 28 mm` short-form board is in [`hardware/s3_backpack/`](../hardware/s3_backpack/README.md). Other S3 boards/revisions are **not** assumed supported until independently qualified. |
 | **Host Computer** | Python `3.11+` (stdlib-only for offline analysis; `pyserial` and `esptool` for flashing/live streaming) | Windows is the currently demonstrated host; Linux/macOS onboarding is pending independent qualification. |
 | **Matched Software Pair** | `public_release` Flipper FAP (`flippergotchi.fap`) + Unified ESP32-S3 `public_unified` (or optional `rx_only`) firmware | Do **not** substitute `private_lab` bench images, historical `unified-r*` builds, S2/Marauder, or standalone ESP-SDR firmware. |
 
@@ -93,7 +93,7 @@ Port names such as `COM5` / `COM6` (Windows) or `/dev/ttyACM0` / `/dev/ttyACM1` 
 | --- | --- | --- | --- |
 | **Flipper Control / RPC CDC** | `VID 0483 / PID 5740` (`MI_00`) | Always when Flipper USB is connected | Flipper CLI, `loader open/close`, `storage` SD pulls, key injection |
 | **Flipper Host-Stream / Bridge CDC** | `VID 0483 / PID 5740` (`MI_02`) | **Only while FlipperGotchi FAP is running** | Bounded live NDJSON mirror (`63 B` chunks, `30 ms` send cap), `fgc-file-v2` framed export, or transparent `bridge=1` S3 UART passthrough. Note: on Windows, opening/closing dual CDC briefly re-enumerates the control port. |
-| **ESP32-S3 Direct USB** | CH343 `1A86:55D3` or S3 Native USB-JTAG `303A:1001` | Direct USB install / recovery only (Flipper disconnected) | Blank-board flashing (`esptool`), direct recovery/rollback, direct UART0 diagnostics |
+| **ESP32-S3 Direct USB** | CH343 `1A86:55D3` or S3 Native USB-JTAG `303A:1001` | Direct USB install / recovery (Flipper disconnected); on `develop` (`88de856`), Native USB `303A:1001` also supports direct IQ8 burst capture, Observatory sweeps, and endurance runs | Blank-board flashing (`esptool`), direct recovery/rollback, direct diagnostics, and (`develop`) host IQ/Observatory capture |
 
 ---
 
@@ -136,7 +136,7 @@ Before flashing **anything**:
 
 ### Path A — Blank-Board First Install (Direct USB)
 
-> **Installation tests:** The [RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md) verified the partition table, image headers, checksums, FAP metadata and example reproduction. Direct ESP32-S3 USB was absent on the qualification bridge harness, so demonstrated install/recovery uses Path C (4-wire Flipper dual-CDC bridge). Independent blank-board installation is unverified.
+> **Installation tests:** The [RC5 host rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md) verified the partition table, image headers, checksums, FAP metadata, and example reproduction. For `v1.0.0-alpha.1`, demonstrated install/recovery used Path C (4-wire Flipper dual-CDC bridge). On `develop` (`88de856`), direct Native USB (`303A:1001`) `esptool` flashing and `rx_only`/rollback cycles passed `3/3` hash verification on an already-provisioned S3 board ([2026-12-31 report](../experiments/sdr_integration/alpha2_candidate_endurance_observatory_qual_2026-12-31.md)). Independent blank-board installation is unverified.
 
 Use Path A for a brand-new or factory-blank ESP32-S3 board.
 
@@ -432,7 +432,7 @@ python tools/verify_evidence_manifest.py tests/fixtures/minimal_run/run_info.jso
 
 ## 7. Next Steps and Related Docs
 
-- **Qualification evidence:** [RC1-1 live qualification report](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md), [RC5 clean-host onboarding rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md), [RC1-0 baseline report](../experiments/sdr_integration/rc1_0_low_power_tx_gatt_and_soak_2026-12-26.md)
-- **Developer / clean-clone builds:** [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [Flipper app README](../firmware/flipper_app/README.md), [Hardware development guide](current_hardware_development_guide.md), [Architecture](flippergotchi_architecture.md)
+- **Qualification evidence:** [M26 `v1.0.0-alpha.1` qualification report](../experiments/sdr_integration/rc1_2_live_qualification_2026-12-28.md), [`v1.0.0-alpha.2` `develop` endurance & Observatory report](../experiments/sdr_integration/alpha2_candidate_endurance_observatory_qual_2026-12-31.md), [Sprint 3B Native USB report](../experiments/sdr_integration/sprint3_native_usb_s3_qual_2026-12-29.md), [RC5 clean-host onboarding rehearsal](../experiments/sdr_integration/rc5_onboarding_rehearsal_2026-12-28.md), [RC1-1 live qualification report](../experiments/sdr_integration/rc1_1_live_qualification_2026-12-27.md)
+- **Developer, enclosure & roadmap:** [Unified S3 README](../firmware/esp32_firmware/unified/README.md), [Flipper app README](../firmware/flipper_app/README.md), [3D-printed S3 enclosure](../hardware/s3_backpack/README.md), [Hardware development guide](current_hardware_development_guide.md), [Architecture](flippergotchi_architecture.md), [Post-release & Space Observatory plan](sdr_lte_integration_plan.md#9-post-release-development-plan)
 - **Safety & release contracts:** [First public release gates](first_public_release.md), [Low-power TX contract](low_power_radio_tx.md), [Radio state restore acceptance](radio_state_restore_acceptance.md)
 - **Contributing, security, and licensing:** [CONTRIBUTING.md](../CONTRIBUTING.md), [SECURITY.md](../SECURITY.md), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), [LICENSE](../LICENSE)

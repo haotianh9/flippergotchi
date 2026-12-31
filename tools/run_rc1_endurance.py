@@ -677,6 +677,7 @@ def evaluate_endurance_events(
     uptime_ms_samples: list[int] = []
     rf_uncertain_hits = 0
     teardown_faults_samples: list[int] = []
+    rx_desc_drops_samples: list[int] = []
     last_stage: str | None = None
     boot_reason_samples: list[str] = []
     prev_fault_stage_samples: list[str] = []
@@ -802,6 +803,8 @@ def evaluate_endurance_events(
                 if uptime_ms_samples and cur_u < uptime_ms_samples[-1]:
                     prev_valid_service = None
                 uptime_ms_samples.append(cur_u)
+            if fields.get("rx_desc_drops") is not None:
+                rx_desc_drops_samples.append(int(fields["rx_desc_drops"]))
             _observe_rc12_diag_fields(fields)
 
         elif cmd == "UMEM":
@@ -1039,6 +1042,12 @@ def evaluate_endurance_events(
     teardown_faults_end = teardown_faults_samples[-1] if teardown_faults_samples else None
     teardown_faults_delta = _counter_in_soak_delta(teardown_faults_samples)
     rf_uncertain_never_set = rf_uncertain_hits == 0 and teardown_faults_delta == 0
+
+    rx_desc_drops_reported = bool(rx_desc_drops_samples)
+    rx_desc_drops_start = rx_desc_drops_samples[0] if rx_desc_drops_samples else None
+    rx_desc_drops_end = rx_desc_drops_samples[-1] if rx_desc_drops_samples else None
+    rx_desc_drops_max = max(rx_desc_drops_samples) if rx_desc_drops_samples else 0
+    rx_desc_drops_delta = _counter_in_soak_delta(rx_desc_drops_samples)
 
     uptime_ms_start = uptime_ms_samples[0] if uptime_ms_samples else None
     uptime_ms_end = uptime_ms_samples[-1] if uptime_ms_samples else None
@@ -1497,6 +1506,11 @@ def evaluate_endurance_events(
         "teardown_faults_start": teardown_faults_start,
         "teardown_faults_end": teardown_faults_end,
         "teardown_faults_delta": teardown_faults_delta,
+        "rx_desc_drops_reported": rx_desc_drops_reported,
+        "rx_desc_drops_start": rx_desc_drops_start,
+        "rx_desc_drops_end": rx_desc_drops_end,
+        "rx_desc_drops_max": rx_desc_drops_max,
+        "rx_desc_drops_delta": rx_desc_drops_delta,
         "last_stage": last_stage,
         "boot_reasons": sorted(set(boot_reason_samples)),
         "prev_fault_stages": sorted(set(prev_fault_stage_samples)),
@@ -1576,6 +1590,7 @@ def render_markdown_report(ev: EnduranceEvaluation) -> str:
             f"| Stack HWM Min | `{m.get('stack_hwm_min')} B` | `>= 512 B` |",
             f"| BSS / IRAM Margin Min | `{m.get('bss_margin_min')} / {m.get('iram_margin_min')} B` | `> 0` |",
             f"| Guard Failures / CSI Ramps | `{m.get('guard_failures')} / {m.get('ramp_hits_total')}` | `0 / 0` |",
+            f"| CSI RX-Descriptor Guard Drops (start -> end, max, delta) | `{m.get('rx_desc_drops_start')} -> {m.get('rx_desc_drops_end')} (max={m.get('rx_desc_drops_max')}, delta={m.get('rx_desc_drops_delta')})` | informational (guard active) |",
             f"| Obs Ring Drops / Deadline Misses | `{m.get('obs_drops_total')} / {m.get('deadline_misses_total')}` | `0` obs drops |",
             f"| Fault Count (start -> end, in-soak delta) | `{m.get('fault_count_start')} -> {m.get('fault_count_end')} (delta={m.get('fault_count_delta')})` | `delta == 0` |",
             f"| RF Uncertain / Teardown Faults (start -> end, delta) | `hits={m.get('rf_uncertain_hits')}` / `{m.get('teardown_faults_start')} -> {m.get('teardown_faults_end')} (delta={m.get('teardown_faults_delta')})` | `0 / delta == 0` |",

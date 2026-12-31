@@ -176,7 +176,8 @@ jobs:
             echo "${IDF_VER}" | grep -q "${{ env.PINNED_ESP_IDF_VERSION }}" &&
             ( [ ! -d "${IDF_PATH}/.git" ] || [ "$(git -C "${IDF_PATH}" rev-parse HEAD)" = "${{ env.PINNED_ESP_IDF_COMMIT }}" ] ) &&
             idf.py -B build_${{ matrix.profile }} -DIDF_TARGET=esp32s3 -DSDKCONFIG=build_${{ matrix.profile }}/sdkconfig -DSDKCONFIG_DEFAULTS="${{ matrix.defaults }}" build &&
-            idf.py -B build_${{ matrix.profile }} -DSDKCONFIG=build_${{ matrix.profile }}/sdkconfig size
+            idf.py -B build_${{ matrix.profile }} -DSDKCONFIG=build_${{ matrix.profile }}/sdkconfig size &&
+            (cd ../../.. && python3 tools/check_esp_idf_csi_guard_compat.py --build-dir firmware/esp32_firmware/unified/build_${{ matrix.profile }} --expected-idf-version "${{ env.PINNED_ESP_IDF_VERSION }}")
       - name: Record S3 build-time provenance (${{ matrix.profile }})
         run: |
           python -B tools/package_rc1_release.py \
