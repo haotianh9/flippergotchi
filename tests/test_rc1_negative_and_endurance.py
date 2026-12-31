@@ -2163,6 +2163,91 @@ class TestRc1EnduranceRunnerAndGrader(unittest.TestCase):
             self.assertEqual(m_summary["identity"]["console"], "usb_jtag")
             self.assertIn("| Console | `usb_jtag` |", (out_m / "endurance_report.md").read_text(encoding="utf-8"))
 
+    def test_uinfo_rx_desc_drops_health_tracking_preserves_rc3_gates(self) -> None:
+        """UINFO rx_desc_drops reports max/delta health stats without altering RC3 pass/fail gates."""
+        with tempfile.TemporaryDirectory() as tmp:
+            clk = _VirtualClock(step_s=10.0)
+            sim = rc1.FakeRadioSerial(
+                profile="public_unified",
+                fw_version="unified-rc1-2",
+                console="usb_jtag",
+                heap_int_min=75104,
+                clock_fn=clk.peek,
+            )
+            out_dir = Path(tmp) / "base_60m"
+            ev_base = endur.run_endurance_on_serial(
+                sim,
+                mode="passive",
+                duration_s=3600.0,
+                min_transitions=100,
+                out_dir=out_dir,
+                clock_fn=clk,
+            )
+            self.assertTrue(ev_base.passed, ev_base.failures)
+            self.assertFalse(ev_base.metrics["rx_desc_drops_reported"])
+            self.assertIsNone(ev_base.metrics["rx_desc_drops_start"])
+            self.assertIsNone(ev_base.metrics["rx_desc_drops_end"])
+            self.assertEqual(ev_base.metrics["rx_desc_drops_max"], 0)
+            self.assertEqual(ev_base.metrics["rx_desc_drops_delta"], 0)
+
+            base_events = endur.load_endurance_jsonl(out_dir / "endurance_raw.jsonl")
+
+            # Inject non-zero baseline (2) growing monotonically to 12 during the 60-min soak (delta=10, max=12).
+            events_with_drops = json.loads(json.dumps(base_events))
+            uinfo_idxs = [
+                i
+                for i, e in enumerate(events_with_drops)
+                if e.get("kind") == "cmd" and e.get("cmd") == "UINFO"
+            ]
+            self.assertGreaterEqual(len(uinfo_idxs), 3)
+            for pos, ev_idx in enumerate(uinfo_idxs):
+                val = 2 if pos == 0 else (7 if pos < len(uinfo_idxs) - 1 else 12)
+                events_with_drops[ev_idx]["lines"] = [
+                    (f"{line} rx_desc_drops={val}" if line.startswith("UINFO ") else line)
+                    for line in events_with_drops[ev_idx].get("lines") or []
+                ]
+
+            ev_drops = endur.evaluate_endurance_events(
+                events_with_drops,
+                mode="passive",
+                target_duration_s=3600.0,
+                min_transitions=100,
+            )
+            self.assertTrue(ev_drops.passed, ev_drops.failures)
+            self.assertTrue(ev_drops.full_60min_qualified)
+            self.assertEqual(ev_drops.verdict, "PASS")
+            self.assertEqual(ev_drops.checks, ev_base.checks)
+            self.assertTrue(ev_drops.metrics["rx_desc_drops_reported"])
+            self.assertEqual(ev_drops.metrics["rx_desc_drops_start"], 2)
+            self.assertEqual(ev_drops.metrics["rx_desc_drops_end"], 12)
+            self.assertEqual(ev_drops.metrics["rx_desc_drops_max"], 12)
+            self.assertEqual(ev_drops.metrics["rx_desc_drops_delta"], 10)
+
+            md = endur.render_markdown_report(ev_drops)
+            self.assertIn(
+                "| CSI RX-Descriptor Guard Drops (start -> end, max, delta) | `2 -> 12 (max=12, delta=10)` | informational (guard active) |",
+                md,
+            )
+
+            # Verify RC3 hard gate is NEVER relaxed even when rx_desc_drops is reported (e.g., heap below 60,000 B still FAILS).
+            bad_heap_events = json.loads(json.dumps(events_with_drops))
+            for e in bad_heap_events:
+                if e.get("kind") == "cmd" and e.get("cmd") == "UMEM":
+                    e["lines"] = [
+                        line.replace("heap_int_min=75104", "heap_int_min=59999")
+                        for line in e.get("lines") or []
+                    ]
+            ev_fail = endur.evaluate_endurance_events(
+                bad_heap_events,
+                mode="passive",
+                target_duration_s=3600.0,
+                min_transitions=100,
+            )
+            self.assertFalse(ev_fail.passed)
+            self.assertFalse(ev_fail.checks["heap_int_min_floor_60k"])
+            self.assertEqual(ev_fail.metrics["rx_desc_drops_max"], 12)
+            self.assertEqual(ev_fail.metrics["rx_desc_drops_delta"], 10)
+
 
 if __name__ == "__main__":
     unittest.main()
