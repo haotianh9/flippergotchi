@@ -1913,6 +1913,30 @@ class TestSprint4DecoupledStoragePhaseAndExperiments(unittest.TestCase):
             self.assertIn("A1_A3_A5_indoor_bare", cmp_md)
             self.assertIn("A4 LO-Shift", cmp_md)
 
+    def test_atomic_write_retries_transient_windows_permission_errors(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fg_obs_win_retry_") as tmp:
+            target = Path(tmp) / "observatory_summary.json"
+            orig_replace = obs.os.replace
+            orig_sleep = obs.time.sleep
+            calls = {"n": 0}
+
+            def _flaky_replace(src, dst):
+                calls["n"] += 1
+                if calls["n"] <= 8:
+                    raise PermissionError(13, "Access is denied")
+                return orig_replace(src, dst)
+
+            obs.os.replace = _flaky_replace  # type: ignore[assignment]
+            obs.time.sleep = lambda _s: None  # type: ignore[assignment]
+            try:
+                obs._atomic_write_json(target, {"ok": True, "retries": 8})
+            finally:
+                obs.os.replace = orig_replace  # type: ignore[assignment]
+                obs.time.sleep = orig_sleep  # type: ignore[assignment]
+
+            self.assertEqual(calls["n"], 9)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"ok": True, "retries": 8})
+
 
 if __name__ == "__main__":
     unittest.main()

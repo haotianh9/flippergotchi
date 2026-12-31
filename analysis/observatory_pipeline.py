@@ -750,6 +750,18 @@ def compute_eta_capture(capture_us: int, gap_us: int) -> float:
     return round(cap / float(denom), 8)
 
 
+def _replace_with_retry(tmp_path: Path, path: Path, *, max_attempts: int = 30) -> None:
+    """Replace ``path`` with ``tmp_path``, retrying transient Windows reader locks."""
+    for attempt in range(max_attempts):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except PermissionError:
+            if attempt >= max_attempts - 1:
+                raise
+            time.sleep(min(0.15, 0.015 * (attempt + 1)))
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     """Atomically write UTF-8 text via sibling temporary file + ``os.replace``."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -762,14 +774,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
                 os.fsync(fh.fileno())
             except OSError:
                 pass
-        for attempt in range(4):
-            try:
-                os.replace(tmp_path, path)
-                return
-            except PermissionError:
-                if attempt >= 3:
-                    raise
-                time.sleep(0.01 * (attempt + 1))
+        _replace_with_retry(tmp_path, path)
     except BaseException:
         try:
             if tmp_path.exists():
@@ -791,14 +796,8 @@ def _atomic_write_bytes(path: Path, data: bytes) -> int:
                 os.fsync(fh.fileno())
             except OSError:
                 pass
-        for attempt in range(4):
-            try:
-                os.replace(tmp_path, path)
-                return len(data)
-            except PermissionError:
-                if attempt >= 3:
-                    raise
-                time.sleep(0.01 * (attempt + 1))
+        _replace_with_retry(tmp_path, path)
+        return len(data)
     except BaseException:
         try:
             if tmp_path.exists():
