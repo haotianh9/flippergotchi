@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -45,26 +46,108 @@ typedef struct {
 } wifi_rx_accum_t;
 
 static portMUX_TYPE s_stats_mux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_csi_mux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE s_rx_cb_mux = portMUX_INITIALIZER_UNLOCKED;
 static wifi_rx_accum_t s_accum;
 static bool s_event_loop_ready;
 static wifi_rx_pkt_cb_t s_user_cb;
 static void *s_user_ctx;
+static volatile bool s_rx_cb_armed;
+static volatile uint32_t s_rx_cb_inflight;
 static wifi_rx_csi_cb_t s_csi_cb;
 static void *s_csi_ctx;
+static volatile bool s_csi_cb_armed;
+static volatile uint32_t s_csi_cb_inflight;
 static bool s_csi_enabled;
 static bool s_sess_active;
 static uint32_t s_sess_lease_id;
+
+static esp_err_t wifi_rx_session_start_svc(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
+                                           uint32_t *lease_id_out, fg_svc_id_t svc,
+                                           fg_stage_id_t init_stage, fg_stage_id_t start_stage,
+                                           fg_stage_id_t run_stage);
+static esp_err_t wifi_rx_session_stop_svc(bool ok, const char *reason,
+                                          radio_guard_status_t *guard_out,
+                                          fg_svc_id_t svc, fg_stage_id_t stop_stage,
+                                          bool clear_csi_cb);
 
 #if CONFIG_ESP_WIFI_CSI_ENABLED
 static void IRAM_ATTR session_csi_cb(void *ctx, wifi_csi_info_t *data)
 {
     (void)ctx;
-    wifi_rx_csi_cb_t cb = s_csi_cb;
-    if (cb != NULL && data != NULL) {
-        cb(data, s_csi_ctx);
+    if (data == NULL) {
+        return;
     }
+    wifi_rx_csi_cb_t cb = NULL;
+    void *uctx = NULL;
+    portENTER_CRITICAL_ISR(&s_csi_mux);
+    if (s_csi_cb_armed && s_csi_cb != NULL) {
+        cb = s_csi_cb;
+        uctx = s_csi_ctx;
+        s_csi_cb_inflight++;
+    }
+    portEXIT_CRITICAL_ISR(&s_csi_mux);
+    if (cb == NULL) {
+        return;
+    }
+    cb(data, uctx);
+    portENTER_CRITICAL_ISR(&s_csi_mux);
+    if (s_csi_cb_inflight > 0U) {
+        s_csi_cb_inflight--;
+    }
+    portEXIT_CRITICAL_ISR(&s_csi_mux);
+}
+
+static bool wifi_rx_csi_disarm_and_drain(void)
+{
+    portENTER_CRITICAL(&s_csi_mux);
+    s_csi_cb_armed = false;
+    portEXIT_CRITICAL(&s_csi_mux);
+
+    int64_t deadline = esp_timer_get_time() + 50000LL; /* 50 ms bounded drain */
+    uint32_t inflight = 0U;
+    for (;;) {
+        fg_wdt_feed();
+        portENTER_CRITICAL(&s_csi_mux);
+        inflight = s_csi_cb_inflight;
+        if (inflight == 0U) {
+            s_csi_cb = NULL;
+            s_csi_ctx = NULL;
+        }
+        portEXIT_CRITICAL(&s_csi_mux);
+        if (inflight == 0U || esp_timer_get_time() >= deadline) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return (inflight == 0U);
 }
 #endif
+
+static bool wifi_rx_user_cb_disarm_and_drain(void)
+{
+    portENTER_CRITICAL(&s_rx_cb_mux);
+    s_rx_cb_armed = false;
+    portEXIT_CRITICAL(&s_rx_cb_mux);
+
+    int64_t deadline = esp_timer_get_time() + 50000LL; /* 50 ms bounded drain */
+    uint32_t inflight = 0U;
+    for (;;) {
+        fg_wdt_feed();
+        portENTER_CRITICAL(&s_rx_cb_mux);
+        inflight = s_rx_cb_inflight;
+        if (inflight == 0U) {
+            s_user_cb = NULL;
+            s_user_ctx = NULL;
+        }
+        portEXIT_CRITICAL(&s_rx_cb_mux);
+        if (inflight == 0U || esp_timer_get_time() >= deadline) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return (inflight == 0U);
+}
 
 esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
                             uint32_t *lease_id_out)
@@ -76,7 +159,12 @@ esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
     (void)lease_id_out;
     return ESP_ERR_NOT_SUPPORTED;
 #else
-    esp_err_t err = wifi_rx_session_start(channel, NULL, NULL, lease_id_out);
+    uint32_t lease_id = 0U;
+    esp_err_t err = wifi_rx_session_start_svc(channel, NULL, NULL, &lease_id,
+                                              FG_SVC_WIFI_CSI,
+                                              FG_STAGE_CSI_OPEN,
+                                              FG_STAGE_CSI_START,
+                                              FG_STAGE_CSI_START);
     if (err != ESP_OK) {
         return err;
     }
@@ -91,8 +179,13 @@ esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
         .shift = 0,
         .dump_ack_en = false,
     };
+    portENTER_CRITICAL(&s_csi_mux);
     s_csi_cb = cb;
     s_csi_ctx = ctx;
+    s_csi_cb_inflight = 0U;
+    s_csi_cb_armed = (cb != NULL);
+    portEXIT_CRITICAL(&s_csi_mux);
+
     err = esp_wifi_set_csi_config(&csi_cfg);
     if (err == ESP_OK) {
         /*
@@ -104,19 +197,26 @@ esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
          * phy_chan_dump_cfg() only writes bits 0..7, leaving 0x00000c07
          * (hardware CSI byte-ramp mode: 0,1,2,...,15; 4527/2611).
          */
+        portENTER_CRITICAL(&s_csi_mux);
         REG_CLR_BIT(WIFI_BB_CSI_CTRL_REG, WIFI_BB_CSI_TEST_RAMP_MASK);
+        portEXIT_CRITICAL(&s_csi_mux);
         err = esp_wifi_set_csi_rx_cb(session_csi_cb, NULL);
     }
     if (err == ESP_OK) {
         err = esp_wifi_set_csi(true);
     }
     if (err != ESP_OK) {
-        s_csi_cb = NULL;
-        s_csi_ctx = NULL;
-        (void)wifi_rx_session_stop(false, "csi_start_fail", NULL);
+        (void)wifi_rx_csi_disarm_and_drain();
+        (void)wifi_rx_session_stop_svc(false, "csi_start_fail", NULL,
+                                       FG_SVC_WIFI_CSI, FG_STAGE_CSI_CLOSE, true);
         return err;
     }
     s_csi_enabled = true;
+    fg_fault_set_stage(FG_SVC_WIFI_CSI, FG_STAGE_CSI_DWELL, lease_id,
+                       (uint8_t)RADIO_OWNER_WIFI_RX, fg_tx_gate_is_armed());
+    if (lease_id_out != NULL) {
+        *lease_id_out = lease_id;
+    }
     return ESP_OK;
 #endif
 }
@@ -129,36 +229,70 @@ esp_err_t wifi_rx_csi_stop(bool ok, const char *reason, radio_guard_status_t *gu
     (void)guard_out;
     return ESP_ERR_NOT_SUPPORTED;
 #else
+    uint32_t lease_id = s_sess_lease_id;
+    fg_fault_set_stage(FG_SVC_WIFI_CSI, FG_STAGE_CSI_STOP, lease_id,
+                       (uint8_t)RADIO_OWNER_WIFI_RX, fg_tx_gate_is_armed());
+
+    /* Disarm callback gate and drain any in-flight CSI invocation BEFORE
+     * touching Wi-Fi driver CSI registers or letting caller read/reuse state. */
+    bool drained = wifi_rx_csi_disarm_and_drain();
     esp_err_t csi_err = ESP_OK;
     if (s_csi_enabled) {
         wifi_csi_config_t zero_cfg = {0};
         csi_err = esp_wifi_set_csi(false);
         (void)esp_wifi_set_csi_config(&zero_cfg);
-        (void)esp_wifi_set_csi_rx_cb(NULL, NULL);
         s_csi_enabled = false;
         if (csi_err != ESP_OK) {
-            fg_fault_mark_rf_uncertain(FG_SVC_WIFI_CSI, FG_STAGE_WIFI_STOP, s_sess_lease_id,
+            fg_fault_mark_rf_uncertain(FG_SVC_WIFI_CSI, FG_STAGE_CSI_STOP, lease_id,
                                        "csi_disable_fail", false);
         }
     }
-    s_csi_cb = NULL;
-    s_csi_ctx = NULL;
-    esp_err_t serr = wifi_rx_session_stop(ok && (csi_err == ESP_OK),
-                                          reason ? reason : "csi_stop", guard_out);
+    if (!drained) {
+        fg_fault_mark_rf_uncertain(FG_SVC_WIFI_CSI, FG_STAGE_CSI_STOP, lease_id,
+                                   "csi_cb_drain_timeout", false);
+        if (csi_err == ESP_OK) {
+            csi_err = ESP_ERR_TIMEOUT;
+        }
+    }
+    /* Keep IRAM no-op session_csi_cb registered until esp_wifi_stop() completes
+     * inside wifi_rx_session_stop_svc() so libpp wdev_csi_rx_process() cannot
+     * observe g_wdev_csi_rx == NULL after passing its entry check. */
+    esp_err_t serr = wifi_rx_session_stop_svc(ok && (csi_err == ESP_OK),
+                                              reason ? reason : "csi_stop", guard_out,
+                                              FG_SVC_WIFI_CSI, FG_STAGE_CSI_CLOSE, true);
     return (csi_err != ESP_OK) ? csi_err : serr;
 #endif
 }
 
 static void IRAM_ATTR session_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 {
-    wifi_rx_pkt_cb_t cb = s_user_cb;
-    if (cb != NULL && buf != NULL) {
-        cb(buf, (int)type, s_user_ctx);
+    if (buf == NULL) {
+        return;
     }
+    wifi_rx_pkt_cb_t cb = NULL;
+    void *uctx = NULL;
+    portENTER_CRITICAL_ISR(&s_rx_cb_mux);
+    if (s_rx_cb_armed && s_user_cb != NULL) {
+        cb = s_user_cb;
+        uctx = s_user_ctx;
+        s_rx_cb_inflight++;
+    }
+    portEXIT_CRITICAL_ISR(&s_rx_cb_mux);
+    if (cb == NULL) {
+        return;
+    }
+    cb(buf, (int)type, uctx);
+    portENTER_CRITICAL_ISR(&s_rx_cb_mux);
+    if (s_rx_cb_inflight > 0U) {
+        s_rx_cb_inflight--;
+    }
+    portEXIT_CRITICAL_ISR(&s_rx_cb_mux);
 }
 
-esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
-                                uint32_t *lease_id_out)
+static esp_err_t wifi_rx_session_start_svc(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
+                                           uint32_t *lease_id_out, fg_svc_id_t svc,
+                                           fg_stage_id_t init_stage, fg_stage_id_t start_stage,
+                                           fg_stage_id_t run_stage)
 {
     if (channel < 1U || channel > 14U) {
         return ESP_ERR_INVALID_ARG;
@@ -171,7 +305,8 @@ esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
         return err;
     }
     uint32_t lease_id = 0;
-    err = radio_hal_acquire(RADIO_OWNER_WIFI_RX, &lease_id, "WIFI_SESS");
+    err = radio_hal_acquire(RADIO_OWNER_WIFI_RX, &lease_id,
+                            (svc == FG_SVC_WIFI_CSI) ? "WIFI_CSI" : "WIFI_SESS");
     if (err != ESP_OK) {
         return err;
     }
@@ -179,11 +314,14 @@ esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
     bool wifi_inited = false;
     bool wifi_started = false;
     bool promisc_on = false;
+    portENTER_CRITICAL(&s_rx_cb_mux);
     s_user_cb = cb;
     s_user_ctx = ctx;
+    s_rx_cb_inflight = 0U;
+    s_rx_cb_armed = (cb != NULL);
+    portEXIT_CRITICAL(&s_rx_cb_mux);
 
-    fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_INIT, lease_id,
-                       (uint8_t)RADIO_OWNER_WIFI_RX, false);
+    fg_fault_set_stage(svc, init_stage, lease_id, (uint8_t)RADIO_OWNER_WIFI_RX, false);
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     err = esp_wifi_init(&cfg);
     if (err != ESP_OK) goto fail;
@@ -193,8 +331,7 @@ esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
     if (err != ESP_OK) goto fail;
     err = esp_wifi_set_mode(WIFI_MODE_NULL);
     if (err != ESP_OK) goto fail;
-    fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_START, lease_id,
-                       (uint8_t)RADIO_OWNER_WIFI_RX, false);
+    fg_fault_set_stage(svc, start_stage, lease_id, (uint8_t)RADIO_OWNER_WIFI_RX, false);
     err = esp_wifi_start();
     if (err != ESP_OK) goto fail;
     wifi_started = true;
@@ -218,8 +355,7 @@ esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
 
     s_sess_active = true;
     s_sess_lease_id = lease_id;
-    fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_RUN, lease_id,
-                       (uint8_t)RADIO_OWNER_WIFI_RX, false);
+    fg_fault_set_stage(svc, run_stage, lease_id, (uint8_t)RADIO_OWNER_WIFI_RX, false);
     if (lease_id_out != NULL) {
         *lease_id_out = lease_id;
     }
@@ -227,33 +363,43 @@ esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
 
 fail:;
     esp_err_t td_err = ESP_OK;
+    (void)wifi_rx_user_cb_disarm_and_drain();
     if (promisc_on) {
         esp_err_t pe = esp_wifi_set_promiscuous(false);
         if (pe != ESP_OK && td_err == ESP_OK) td_err = pe;
     }
-    if (wifi_inited) (void)esp_wifi_set_promiscuous_rx_cb(NULL);
-    s_user_cb = NULL;
-    s_user_ctx = NULL;
     if (wifi_started) {
-        fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_STOP, lease_id,
-                           (uint8_t)RADIO_OWNER_WIFI_RX, false);
+        fg_fault_set_stage(svc,
+                           (svc == FG_SVC_WIFI_CSI) ? FG_STAGE_CSI_CLOSE : FG_STAGE_WIFI_STOP,
+                           lease_id, (uint8_t)RADIO_OWNER_WIFI_RX, false);
         esp_err_t se = esp_wifi_stop();
         if (se != ESP_OK && td_err == ESP_OK) td_err = se;
     }
     if (wifi_inited) {
-        fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_DEINIT, lease_id,
+        (void)esp_wifi_set_promiscuous_rx_cb(NULL);
+        fg_fault_set_stage(svc, FG_STAGE_WIFI_DEINIT, lease_id,
                            (uint8_t)RADIO_OWNER_WIFI_RX, false);
         esp_err_t de = esp_wifi_deinit();
         if (de != ESP_OK && td_err == ESP_OK) td_err = de;
         vTaskDelay(pdMS_TO_TICKS(2));
     }
     if (td_err != ESP_OK) {
-        fg_fault_mark_rf_uncertain(FG_SVC_WIFI_RX, FG_STAGE_WIFI_DEINIT, lease_id,
+        fg_fault_mark_rf_uncertain(svc, FG_STAGE_WIFI_DEINIT, lease_id,
                                    "wifi_sess_start_cleanup", false);
     }
     (void)radio_hal_release(RADIO_OWNER_WIFI_RX, false, "wifi_sess_start_fail");
     fg_fault_set_idle();
     return err;
+}
+
+esp_err_t wifi_rx_session_start(uint8_t channel, wifi_rx_pkt_cb_t cb, void *ctx,
+                                uint32_t *lease_id_out)
+{
+    return wifi_rx_session_start_svc(channel, cb, ctx, lease_id_out,
+                                     FG_SVC_WIFI_RX,
+                                     FG_STAGE_WIFI_INIT,
+                                     FG_STAGE_WIFI_START,
+                                     FG_STAGE_WIFI_RUN);
 }
 
 esp_err_t wifi_rx_session_set_channel(uint8_t channel)
@@ -264,28 +410,38 @@ esp_err_t wifi_rx_session_set_channel(uint8_t channel)
     return esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
 }
 
-esp_err_t wifi_rx_session_stop(bool ok, const char *reason, radio_guard_status_t *guard_out)
+static esp_err_t wifi_rx_session_stop_svc(bool ok, const char *reason,
+                                          radio_guard_status_t *guard_out,
+                                          fg_svc_id_t svc, fg_stage_id_t stop_stage,
+                                          bool clear_csi_cb)
 {
     if (!s_sess_active) {
         return ESP_ERR_INVALID_STATE;
     }
     uint32_t lease_id = s_sess_lease_id;
-    esp_err_t e0 = esp_wifi_set_promiscuous(false);
-    (void)esp_wifi_set_promiscuous_rx_cb(NULL);
-    s_user_cb = NULL;
-    s_user_ctx = NULL;
-    fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_STOP, lease_id,
+    fg_fault_set_stage(svc, stop_stage, lease_id,
                        (uint8_t)RADIO_OWNER_WIFI_RX, false);
+    (void)wifi_rx_user_cb_disarm_and_drain();
+    esp_err_t e0 = esp_wifi_set_promiscuous(false);
     esp_err_t e1 = esp_wifi_stop();
-    fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_DEINIT, lease_id,
+    /* Clear driver callback pointers only AFTER esp_wifi_stop() halts RX dispatch. */
+    (void)esp_wifi_set_promiscuous_rx_cb(NULL);
+#if CONFIG_ESP_WIFI_CSI_ENABLED
+    if (clear_csi_cb) {
+        (void)esp_wifi_set_csi_rx_cb(NULL, NULL);
+    }
+#else
+    (void)clear_csi_cb;
+#endif
+    fg_fault_set_stage(svc, FG_STAGE_WIFI_DEINIT, lease_id,
                        (uint8_t)RADIO_OWNER_WIFI_RX, false);
     esp_err_t e2 = esp_wifi_deinit();
     vTaskDelay(pdMS_TO_TICKS(2));
     s_sess_active = false;
     s_sess_lease_id = 0U;
     if (e0 != ESP_OK || e1 != ESP_OK || e2 != ESP_OK) {
-        fg_fault_mark_rf_uncertain(FG_SVC_WIFI_RX,
-                                   (e1 != ESP_OK) ? FG_STAGE_WIFI_STOP : FG_STAGE_WIFI_DEINIT,
+        fg_fault_mark_rf_uncertain(svc,
+                                   (e0 != ESP_OK || e1 != ESP_OK) ? stop_stage : FG_STAGE_WIFI_DEINIT,
                                    lease_id, "wifi_sess_stop_fail", false);
     }
     radio_guard_status_t g = radio_hal_check_guard(true);
@@ -297,6 +453,12 @@ esp_err_t wifi_rx_session_stop(bool ok, const char *reason, radio_guard_status_t
     fg_fault_set_idle();
     if (e0 != ESP_OK) return e0;
     return (e1 != ESP_OK) ? e1 : e2;
+}
+
+esp_err_t wifi_rx_session_stop(bool ok, const char *reason, radio_guard_status_t *guard_out)
+{
+    return wifi_rx_session_stop_svc(ok, reason, guard_out,
+                                    FG_SVC_WIFI_RX, FG_STAGE_WIFI_STOP, false);
 }
 
 static void reset_accum(void)
@@ -317,7 +479,7 @@ static void IRAM_ATTR promisc_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     const int32_t rssi = pkt->rx_ctrl.rssi;
     const bool rx_err = (pkt->rx_ctrl.rx_state != 0U);
 
-    portENTER_CRITICAL(&s_stats_mux);
+    portENTER_CRITICAL_ISR(&s_stats_mux);
     s_accum.frames++;
     if (type == WIFI_PKT_MGMT) {
         s_accum.mgmt_frames++;
@@ -337,7 +499,7 @@ static void IRAM_ATTR promisc_rx_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     }
     s_accum.rssi_sum += rssi;
     s_accum.rssi_count++;
-    portEXIT_CRITICAL(&s_stats_mux);
+    portEXIT_CRITICAL_ISR(&s_stats_mux);
 }
 
 esp_err_t wifi_rx_init(void)
@@ -504,9 +666,6 @@ cleanup:;
             }
         }
     }
-    if (wifi_inited) {
-        (void)esp_wifi_set_promiscuous_rx_cb(NULL);
-    }
     if (wifi_started) {
         fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_STOP, lease_id,
                            (uint8_t)RADIO_OWNER_WIFI_RX, false);
@@ -521,6 +680,7 @@ cleanup:;
         }
     }
     if (wifi_inited) {
+        (void)esp_wifi_set_promiscuous_rx_cb(NULL);
         fg_fault_set_stage(FG_SVC_WIFI_RX, FG_STAGE_WIFI_DEINIT, lease_id,
                            (uint8_t)RADIO_OWNER_WIFI_RX, false);
         esp_err_t ce = esp_wifi_deinit();

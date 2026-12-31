@@ -53,13 +53,19 @@ static bool uart0_iq_available(void *ctx)
 }
 
 #ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
-#define USB_JTAG_WRITE_SLICE_BYTES 512U
-#define USB_JTAG_WRITE_TIMEOUT_MS  80U
-#define USB_JTAG_FLUSH_MAX_MS      150U
+#define USB_JTAG_WRITE_SLICE_BYTES      512U
+#define USB_JTAG_WRITE_SLICE_TIMEOUT_MS 80U
+#define USB_JTAG_WRITE_TIMEOUT_MS       400U
+#define USB_JTAG_FLUSH_SLICE_MS         80U
+#define USB_JTAG_FLUSH_MAX_MS           400U
 
-static esp_err_t usb_jtag_iq_write(const void *data, size_t len, void *ctx)
+static esp_err_t usb_jtag_iq_write_ex(const void *data, size_t len,
+                                      iq_abort_fn_t abort_cb, void *abort_ctx,
+                                      bool *aborted_out)
 {
-    (void)ctx;
+    if (aborted_out != NULL) {
+        *aborted_out = false;
+    }
     if (data == NULL && len > 0U) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -69,12 +75,30 @@ static esp_err_t usb_jtag_iq_write(const void *data, size_t len, void *ctx)
     const uint8_t *p = (const uint8_t *)data;
     size_t rem = len;
     while (rem > 0U) {
-        fg_wdt_feed();
-        if (!usb_serial_jtag_is_connected()) {
-            return ESP_ERR_INVALID_STATE;
-        }
         size_t chunk = (rem > USB_JTAG_WRITE_SLICE_BYTES) ? USB_JTAG_WRITE_SLICE_BYTES : rem;
-        int written = usb_serial_jtag_write_bytes(p, chunk, pdMS_TO_TICKS(USB_JTAG_WRITE_TIMEOUT_MS));
+        uint32_t waited_ms = 0U;
+        int written = 0;
+        while (waited_ms < USB_JTAG_WRITE_TIMEOUT_MS) {
+            fg_wdt_feed();
+            if (!usb_serial_jtag_is_connected()) {
+                return ESP_ERR_INVALID_STATE;
+            }
+            if (abort_cb != NULL && abort_cb(abort_ctx)) {
+                if (aborted_out != NULL) {
+                    *aborted_out = true;
+                }
+                return ESP_ERR_INVALID_STATE;
+            }
+            uint32_t slice_ms = USB_JTAG_WRITE_TIMEOUT_MS - waited_ms;
+            if (slice_ms > USB_JTAG_WRITE_SLICE_TIMEOUT_MS) {
+                slice_ms = USB_JTAG_WRITE_SLICE_TIMEOUT_MS;
+            }
+            written = usb_serial_jtag_write_bytes(p, chunk, pdMS_TO_TICKS(slice_ms));
+            if (written > 0) {
+                break;
+            }
+            waited_ms += slice_ms;
+        }
         if (written <= 0) {
             return ESP_ERR_TIMEOUT;
         }
@@ -82,6 +106,12 @@ static esp_err_t usb_jtag_iq_write(const void *data, size_t len, void *ctx)
         rem -= (size_t)written;
     }
     return ESP_OK;
+}
+
+static esp_err_t usb_jtag_iq_write(const void *data, size_t len, void *ctx)
+{
+    (void)ctx;
+    return usb_jtag_iq_write_ex(data, len, NULL, NULL, NULL);
 }
 
 static esp_err_t usb_jtag_iq_flush(uint32_t timeout_ms, void *ctx)
@@ -94,7 +124,26 @@ static esp_err_t usb_jtag_iq_flush(uint32_t timeout_ms, void *ctx)
     uint32_t eff_ms = (timeout_ms > 0U && timeout_ms <= USB_JTAG_FLUSH_MAX_MS)
                           ? timeout_ms
                           : USB_JTAG_FLUSH_MAX_MS;
-    return usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(eff_ms));
+    uint32_t waited_ms = 0U;
+    while (waited_ms < eff_ms) {
+        fg_wdt_feed();
+        if (!usb_serial_jtag_is_connected()) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        uint32_t slice_ms = eff_ms - waited_ms;
+        if (slice_ms > USB_JTAG_FLUSH_SLICE_MS) {
+            slice_ms = USB_JTAG_FLUSH_SLICE_MS;
+        }
+        esp_err_t err = usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(slice_ms));
+        if (err == ESP_OK) {
+            return ESP_OK;
+        }
+        if (err != ESP_ERR_TIMEOUT) {
+            return err;
+        }
+        waited_ms += slice_ms;
+    }
+    return ESP_ERR_TIMEOUT;
 }
 
 static bool usb_jtag_iq_available(void *ctx)
@@ -257,6 +306,11 @@ esp_err_t iq_transport_write_abortable(iq_transport_id_t id, const void *data, s
     if (data == NULL && len > 0U) {
         return ESP_ERR_INVALID_ARG;
     }
+#ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
+    if (id == IQ_TRANSPORT_USB_SERIAL_JTAG && s_transports[id].write == usb_jtag_iq_write) {
+        return usb_jtag_iq_write_ex(data, len, abort_cb, abort_ctx, aborted_out);
+    }
+#endif
     const uint8_t *p = (const uint8_t *)data;
     size_t rem = len;
     const size_t max_slice = (id == IQ_TRANSPORT_USB_SERIAL_JTAG) ? 512U : 256U;

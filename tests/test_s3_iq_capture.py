@@ -728,15 +728,131 @@ class TestS3FirmwareStaticContracts(unittest.TestCase):
         self.assertIn("console=%s", app_c)
         self.assertIn("iq_transport_id_t transport = g_active_console_id;", app_c)
 
-        # 4. iq_transport.c bounded slices (<=512 B), disconnect checks, TWDT feed, and <=150 ms flush.
-        self.assertIn("#define USB_JTAG_WRITE_SLICE_BYTES 512U", iq_c)
-        self.assertIn("#define USB_JTAG_WRITE_TIMEOUT_MS  80U", iq_c)
-        self.assertIn("#define USB_JTAG_FLUSH_MAX_MS      150U", iq_c)
+        # 4. iq_transport.c bounded slices (<=512 B), 80 ms slice polling up to 400 ms total,
+        #    disconnect & abort checks on every slice, TWDT feed, and 80 ms-sliced flush.
+        self.assertIn("#define USB_JTAG_WRITE_SLICE_BYTES      512U", iq_c)
+        self.assertIn("#define USB_JTAG_WRITE_SLICE_TIMEOUT_MS 80U", iq_c)
+        self.assertIn("#define USB_JTAG_WRITE_TIMEOUT_MS       400U", iq_c)
+        self.assertIn("#define USB_JTAG_FLUSH_SLICE_MS         80U", iq_c)
+        self.assertIn("#define USB_JTAG_FLUSH_MAX_MS           400U", iq_c)
         self.assertIn("usb_serial_jtag_is_connected()", iq_c)
         self.assertIn("usb_serial_jtag_is_driver_installed()", iq_c)
-        self.assertIn("usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(eff_ms))", iq_c)
+        self.assertIn("usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(slice_ms))", iq_c)
+        self.assertIn("usb_jtag_iq_write_ex(data, len, abort_cb, abort_ctx, aborted_out)", iq_c)
         self.assertIn("if (!iq_transport_is_available(id))", iq_c)
         self.assertIn("fg_wdt_feed()", iq_c)
+
+        # Verify bounded slice loop checks disconnect, abort_cb, and TWDT inside the retry loop.
+        m_usj_wr = re.search(
+            r"static esp_err_t usb_jtag_iq_write_ex\(.*?static esp_err_t usb_jtag_iq_write\(", iq_c, re.S
+        )
+        self.assertIsNotNone(m_usj_wr)
+        usj_wr_src = m_usj_wr.group(0)
+        self.assertIn("while (waited_ms < USB_JTAG_WRITE_TIMEOUT_MS)", usj_wr_src)
+        self.assertIn("if (slice_ms > USB_JTAG_WRITE_SLICE_TIMEOUT_MS)", usj_wr_src)
+        self.assertIn("fg_wdt_feed();", usj_wr_src)
+        self.assertIn("if (!usb_serial_jtag_is_connected())", usj_wr_src)
+        self.assertIn("if (abort_cb != NULL && abort_cb(abort_ctx))", usj_wr_src)
+        self.assertIn("usb_serial_jtag_write_bytes(p, chunk, pdMS_TO_TICKS(slice_ms))", usj_wr_src)
+
+    def test_csi_callbacks_iram_integer_only_and_atomic_teardown_contracts(self) -> None:
+        unified = ROOT / "firmware" / "esp32_firmware" / "unified"
+        app_c = (unified / "main" / "app_main.c").read_text(encoding="utf-8")
+        wifi_c = (unified / "components" / "wifi_rx" / "wifi_rx.c").read_text(encoding="utf-8")
+        fc_c = (unified / "components" / "flipper_compat" / "flipper_compat.c").read_text(encoding="utf-8")
+        diag_h = (unified / "components" / "safety" / "include" / "fg_fault_diag.h").read_text(encoding="utf-8")
+        diag_c = (unified / "components" / "safety" / "fg_fault_diag.c").read_text(encoding="utf-8")
+        sdk_def = (unified / "sdkconfig.defaults").read_text(encoding="utf-8")
+
+        # 1. INT_WDT stays strictly enabled (never disabled).
+        self.assertIn("CONFIG_ESP_INT_WDT=y", sdk_def)
+        self.assertIn("CONFIG_ESP_INT_WDT_TIMEOUT_MS=500", sdk_def)
+
+        # 2. All CSI callbacks + helpers are IRAM_ATTR, integer-only, zero FPU/float/double/sqrt/lround/log/malloc.
+        forbidden_cb_tokens = (
+            "float",
+            "double",
+            "sqrtf",
+            "sqrt(",
+            "lround",
+            "ESP_LOG",
+            "malloc(",
+            "calloc(",
+            "portENTER_CRITICAL(",
+        )
+
+        m_ucsi = re.search(
+            r"static uint32_t IRAM_ATTR ucsi_isqrt_u32\(.*?static esp_err_t run_ucsi_window\(", app_c, re.S
+        )
+        self.assertIsNotNone(m_ucsi, "ucsi_isqrt_u32 + IRAM_ATTR ucsi_diag_cb block not found")
+        ucsi_cb_src = m_ucsi.group(0)
+        self.assertIn("static void IRAM_ATTR ucsi_diag_cb(", ucsi_cb_src)
+        self.assertIn("portENTER_CRITICAL_ISR(&s_ucsi_mux)", ucsi_cb_src)
+        self.assertIn("portEXIT_CRITICAL_ISR(&s_ucsi_mux)", ucsi_cb_src)
+        for bad in forbidden_cb_tokens:
+            self.assertNotIn(bad, ucsi_cb_src, f"forbidden token {bad!r} inside ucsi_diag_cb")
+
+        # Static CSI state (never stack-allocated ctx passed to wifi_rx_csi_start).
+        self.assertIn("static portMUX_TYPE s_ucsi_mux = portMUX_INITIALIZER_UNLOCKED;", app_c)
+        self.assertIn("static ucsi_diag_state_t s_ucsi_state;", app_c)
+        self.assertIn("wifi_rx_csi_start((uint8_t)channel, ucsi_diag_cb, &s_ucsi_state, &csi_lease)", app_c)
+
+        m_fc_csi = re.search(
+            r"static uint32_t IRAM_ATTR fc_csi_isqrt_u32\(.*?static void fc_handle_csi_start\(", fc_c, re.S
+        )
+        self.assertIsNotNone(m_fc_csi, "fc_csi_isqrt_u32 + IRAM_ATTR fc_csi_pkt_cb block not found")
+        fc_csi_src = m_fc_csi.group(0)
+        self.assertIn("static void IRAM_ATTR fc_csi_pkt_cb(", fc_csi_src)
+        self.assertIn("portENTER_CRITICAL_ISR(&s_csi.mux)", fc_csi_src)
+        self.assertIn("portEXIT_CRITICAL_ISR(&s_csi.mux)", fc_csi_src)
+        for bad in forbidden_cb_tokens:
+            self.assertNotIn(bad, fc_csi_src, f"forbidden token {bad!r} inside fc_csi_pkt_cb")
+
+        # 3. wifi_rx.c session_csi_cb uses ISR spinlock + inflight drain + clears esp_wifi_set_csi_rx_cb AFTER stop.
+        m_sess_csi = re.search(
+            r"static void IRAM_ATTR session_csi_cb\(.*?static bool wifi_rx_csi_disarm_and_drain\(", wifi_c, re.S
+        )
+        self.assertIsNotNone(m_sess_csi)
+        sess_csi_src = m_sess_csi.group(0)
+        self.assertIn("portENTER_CRITICAL_ISR(&s_csi_mux)", sess_csi_src)
+        self.assertIn("s_csi_cb_armed", sess_csi_src)
+        self.assertIn("s_csi_cb_inflight", sess_csi_src)
+        for bad in forbidden_cb_tokens:
+            self.assertNotIn(bad, sess_csi_src, f"forbidden token {bad!r} inside session_csi_cb")
+
+        m_csi_stop = re.search(
+            r"esp_err_t wifi_rx_csi_stop\(.*?static void IRAM_ATTR session_rx_cb\(", wifi_c, re.S
+        )
+        self.assertIsNotNone(m_csi_stop)
+        csi_stop_src = m_csi_stop.group(0)
+        self.assertIn("wifi_rx_csi_disarm_and_drain()", csi_stop_src)
+        # Never unregister g_wdev_csi_rx before esp_wifi_stop() halts RX dispatch.
+        self.assertNotIn("esp_wifi_set_csi_rx_cb(NULL, NULL)", csi_stop_src)
+
+        m_sess_stop = re.search(
+            r"static esp_err_t wifi_rx_session_stop_svc\([^;]*\{.*?esp_err_t wifi_rx_session_stop\(",
+            wifi_c,
+            re.S,
+        )
+        self.assertIsNotNone(m_sess_stop)
+        sess_stop_src = m_sess_stop.group(0)
+        idx_stop = sess_stop_src.find("esp_wifi_stop()")
+        idx_clr = sess_stop_src.find("esp_wifi_set_csi_rx_cb(NULL, NULL)")
+        idx_deinit = sess_stop_src.find("esp_wifi_deinit()")
+        self.assertGreater(idx_stop, 0)
+        self.assertGreater(idx_clr, idx_stop, "esp_wifi_set_csi_rx_cb(NULL, NULL) must run AFTER esp_wifi_stop()")
+        self.assertGreater(idx_deinit, idx_clr, "esp_wifi_set_csi_rx_cb(NULL, NULL) must run BEFORE esp_wifi_deinit()")
+
+        # 4. CSI sub-stage RTC diagnostics (0 B DRAM .bss) distinguish open/start/dwell/stop/close.
+        for enum_name, str_name in (
+            ("FG_STAGE_CSI_OPEN", '"csi_open"'),
+            ("FG_STAGE_CSI_START", '"csi_start"'),
+            ("FG_STAGE_CSI_DWELL", '"csi_dwell"'),
+            ("FG_STAGE_CSI_STOP", '"csi_stop"'),
+            ("FG_STAGE_CSI_CLOSE", '"csi_close"'),
+        ):
+            self.assertIn(enum_name, diag_h)
+            self.assertIn(str_name, diag_c)
 
 
 class TestS3NativeUsbJtagHostTooling(unittest.TestCase):

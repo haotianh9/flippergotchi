@@ -31,6 +31,7 @@
 #ifdef CONFIG_FG_IQ_USB_SERIAL_JTAG_ENABLE
 #include "driver/usb_serial_jtag.h"
 #endif
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -70,8 +71,9 @@
 #define CONSOLE_BAUD_FAST      1000000U
 #define USB_JTAG_RX_BUF_BYTES  512U
 #define USB_JTAG_TX_BUF_BYTES  2048U
-#define USB_JTAG_IO_TIMEOUT_MS 80U
-#define USB_JTAG_FLUSH_MS      150U
+#define USB_JTAG_IO_SLICE_MS   80U
+#define USB_JTAG_IO_TIMEOUT_MS 400U
+#define USB_JTAG_FLUSH_MS      400U
 #define UBAUD_REVERT_DEFAULT_S 30U
 #define UBAUD_REVERT_MIN_S     5U
 #define UBAUD_REVERT_MAX_S     300U
@@ -137,12 +139,24 @@ static bool console_write_bytes(iq_transport_id_t console_id, const void *data,
         const uint8_t *p = (const uint8_t *)data;
         size_t rem = len;
         while (rem > 0U) {
-            fg_wdt_feed();
-            if (!usb_serial_jtag_is_connected()) {
-                return false;
-            }
             size_t chunk = (rem > 512U) ? 512U : rem;
-            int w = usb_serial_jtag_write_bytes(p, chunk, pdMS_TO_TICKS(USB_JTAG_IO_TIMEOUT_MS));
+            uint32_t waited_ms = 0U;
+            int w = 0;
+            while (waited_ms < USB_JTAG_IO_TIMEOUT_MS) {
+                fg_wdt_feed();
+                if (!usb_serial_jtag_is_connected()) {
+                    return false;
+                }
+                uint32_t slice_ms = USB_JTAG_IO_TIMEOUT_MS - waited_ms;
+                if (slice_ms > USB_JTAG_IO_SLICE_MS) {
+                    slice_ms = USB_JTAG_IO_SLICE_MS;
+                }
+                w = usb_serial_jtag_write_bytes(p, chunk, pdMS_TO_TICKS(slice_ms));
+                if (w > 0) {
+                    break;
+                }
+                waited_ms += slice_ms;
+            }
             if (w <= 0) {
                 return false;
             }
@@ -151,7 +165,7 @@ static bool console_write_bytes(iq_transport_id_t console_id, const void *data,
         }
         if (wait_ms > 0U) {
             uint32_t eff_wait = (wait_ms > USB_JTAG_FLUSH_MS) ? USB_JTAG_FLUSH_MS : wait_ms;
-            (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(eff_wait));
+            (void)iq_transport_flush_id(IQ_TRANSPORT_USB_SERIAL_JTAG, eff_wait);
         }
         return true;
     }
@@ -2481,45 +2495,73 @@ static void cmd_uobs_selftest(void)
 }
 
 #define UCSI_MAX_DISTINCT_MEANS 32U
+#define UCSI_MAX_PAIRS          256U
 
 typedef struct {
-    portMUX_TYPE mux;
     uint32_t frames;
     uint16_t last_len;
     bool first_word_invalid;
+    bool ramp_detected;
     int8_t b[16];
     int8_t b_end[8];
+    uint32_t last_pairs;
+    uint32_t last_sum_amp_x256;
+    uint32_t last_sum_mag2;
     int32_t amp_mean_x100;
     int32_t amp_std_x100;
-    bool ramp_detected;
-    int32_t seen_means[UCSI_MAX_DISTINCT_MEANS];
+    uint16_t seen_means[UCSI_MAX_DISTINCT_MEANS];
     uint32_t distinct_means;
 } ucsi_diag_state_t;
 
-static void ucsi_diag_cb(const void *info_ptr, void *ctx)
+static portMUX_TYPE s_ucsi_mux = portMUX_INITIALIZER_UNLOCKED;
+static ucsi_diag_state_t s_ucsi_state;
+
+/* Pure 32-bit integer rounded square root in IRAM (zero FPU, zero lib calls). */
+static uint32_t IRAM_ATTR ucsi_isqrt_u32(uint32_t n)
 {
-    if (info_ptr == NULL || ctx == NULL) {
+    uint32_t res = 0U;
+    uint32_t bit = 1U << 30;
+    while (bit > n) {
+        bit >>= 2;
+    }
+    while (bit != 0U) {
+        if (n >= res + bit) {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    if (n > res) {
+        res++;
+    }
+    return res;
+}
+
+static void IRAM_ATTR ucsi_diag_cb(const void *info_ptr, void *ctx)
+{
+    if (info_ptr == NULL || ctx != (void *)&s_ucsi_state) {
         return;
     }
     const wifi_csi_info_t *info = (const wifi_csi_info_t *)info_ptr;
     if (info->buf == NULL || info->len < 2U) {
         return;
     }
-    ucsi_diag_state_t *st = (ucsi_diag_state_t *)ctx;
 
-    int8_t raw16[16] = {0};
-    uint32_t copy_n = (info->len < 16U) ? info->len : 16U;
-    for (uint32_t i = 0U; i < copy_n; i++) {
-        raw16[i] = info->buf[i];
+    int8_t raw16[16];
+    for (uint32_t i = 0U; i < 16U; i++) {
+        raw16[i] = (i < info->len) ? info->buf[i] : 0;
     }
-    int8_t tail8[8] = {0};
+    int8_t tail8[8];
     if (info->len >= 8U) {
+        uint32_t base = (uint32_t)info->len - 8U;
         for (uint32_t i = 0U; i < 8U; i++) {
-            tail8[i] = info->buf[info->len - 8U + i];
+            tail8[i] = info->buf[base + i];
         }
     } else {
-        for (uint32_t i = 0U; i < info->len; i++) {
-            tail8[i] = info->buf[i];
+        for (uint32_t i = 0U; i < 8U; i++) {
+            tail8[i] = (i < info->len) ? info->buf[i] : 0;
         }
     }
 
@@ -2545,50 +2587,67 @@ static void ucsi_diag_cb(const void *info_ptr, void *ctx)
     }
 
     uint32_t start = (info->first_word_invalid && info->len > 4U) ? 4U : 0U;
-    uint32_t pairs = (info->len - start) / 2U;
-    int32_t mean_x100 = 0;
-    int32_t std_x100 = 0;
-    if (pairs > 0U) {
-        double sum = 0.0;
-        double sum2 = 0.0;
-        for (uint32_t k = 0U; k < pairs; k++) {
-            float im = (float)info->buf[start + 2U * k];
-            float re = (float)info->buf[start + 2U * k + 1U];
-            float amp = sqrtf(re * re + im * im);
-            sum += (double)amp;
-            sum2 += (double)amp * (double)amp;
-        }
-        double mean = sum / (double)pairs;
-        double var = (sum2 / (double)pairs) - (mean * mean);
-        if (var < 0.0) var = 0.0;
-        mean_x100 = (int32_t)lround(mean * 100.0);
-        std_x100 = (int32_t)lround(sqrt(var) * 100.0);
+    uint32_t pairs = ((uint32_t)info->len - start) / 2U;
+    if (pairs > UCSI_MAX_PAIRS) {
+        pairs = UCSI_MAX_PAIRS;
     }
-    bool sig_ramp = (mean_x100 == 4527 && std_x100 == 2611);
+    uint32_t sum_amp_x256 = 0U;
+    uint32_t sum_mag2 = 0U;
+    uint32_t mean_x100 = 0U;
+    bool sig_ramp = false;
+    if (pairs > 0U) {
+        for (uint32_t k = 0U; k < pairs; k++) {
+            int32_t im = (int32_t)info->buf[start + 2U * k];
+            int32_t re = (int32_t)info->buf[start + 2U * k + 1U];
+            uint32_t mag2 = (uint32_t)(re * re + im * im);
+            sum_mag2 += mag2;
+            sum_amp_x256 += ucsi_isqrt_u32(mag2 << 16U);
+        }
+        uint32_t mean_x256 = (sum_amp_x256 + (pairs >> 1U)) / pairs;
+        mean_x100 = (mean_x256 * 100U + 128U) >> 8U;
+        if (mean_x100 == 4527U) {
+            uint32_t q = sum_mag2 / pairs;
+            uint32_t r = sum_mag2 - q * pairs;
+            uint32_t mean_mag2_x65536 = (q << 16U) + ((r << 16U) / pairs);
+            uint32_t mean_sq_x65536 = mean_x256 * mean_x256;
+            uint32_t var_x65536 = (mean_mag2_x65536 > mean_sq_x65536)
+                                      ? (mean_mag2_x65536 - mean_sq_x65536)
+                                      : 0U;
+            uint32_t std_x256 = ucsi_isqrt_u32(var_x65536);
+            uint32_t std_x100 = (std_x256 * 100U + 128U) >> 8U;
+            sig_ramp = (std_x100 == 2611U);
+        }
+    }
     bool is_ramp = pair_ramp || byte_ramp || sig_ramp;
+    uint16_t mean_key = (mean_x100 <= 65535U) ? (uint16_t)mean_x100 : 65535U;
 
-    portENTER_CRITICAL(&st->mux);
-    st->frames++;
-    st->last_len = info->len;
-    st->first_word_invalid = info->first_word_invalid;
-    memcpy(st->b, raw16, sizeof(st->b));
-    memcpy(st->b_end, tail8, sizeof(st->b_end));
-    st->amp_mean_x100 = mean_x100;
-    st->amp_std_x100 = std_x100;
+    portENTER_CRITICAL_ISR(&s_ucsi_mux);
+    s_ucsi_state.frames++;
+    s_ucsi_state.last_len = info->len;
+    s_ucsi_state.first_word_invalid = info->first_word_invalid;
+    for (uint32_t i = 0U; i < 16U; i++) {
+        s_ucsi_state.b[i] = raw16[i];
+    }
+    for (uint32_t i = 0U; i < 8U; i++) {
+        s_ucsi_state.b_end[i] = tail8[i];
+    }
+    s_ucsi_state.last_pairs = pairs;
+    s_ucsi_state.last_sum_amp_x256 = sum_amp_x256;
+    s_ucsi_state.last_sum_mag2 = sum_mag2;
     if (is_ramp) {
-        st->ramp_detected = true;
+        s_ucsi_state.ramp_detected = true;
     }
     bool found = false;
-    for (uint32_t i = 0U; i < st->distinct_means; i++) {
-        if (st->seen_means[i] == mean_x100) {
+    for (uint32_t i = 0U; i < s_ucsi_state.distinct_means; i++) {
+        if (s_ucsi_state.seen_means[i] == mean_key) {
             found = true;
             break;
         }
     }
-    if (!found && st->distinct_means < UCSI_MAX_DISTINCT_MEANS) {
-        st->seen_means[st->distinct_means++] = mean_x100;
+    if (!found && s_ucsi_state.distinct_means < UCSI_MAX_DISTINCT_MEANS) {
+        s_ucsi_state.seen_means[s_ucsi_state.distinct_means++] = mean_key;
     }
-    portEXIT_CRITICAL(&st->mux);
+    portEXIT_CRITICAL_ISR(&s_ucsi_mux);
 }
 
 static esp_err_t run_ucsi_window(uint32_t channel, uint32_t ms, ucsi_diag_state_t *snap_out,
@@ -2596,10 +2655,6 @@ static esp_err_t run_ucsi_window(uint32_t channel, uint32_t ms, ucsi_diag_state_
                                  uint32_t *dump_cfg_out, uint32_t *sram_u3_out,
                                  radio_guard_status_t *guard_out)
 {
-    ucsi_diag_state_t st;
-    memset(&st, 0, sizeof(st));
-    portMUX_INITIALIZE(&st.mux);
-
     if (fg_fault_is_rf_uncertain()) {
         if (snap_out != NULL) memset(snap_out, 0, sizeof(*snap_out));
         if (cd0c_out != NULL) *cd0c_out = 0U;
@@ -2610,8 +2665,12 @@ static esp_err_t run_ucsi_window(uint32_t channel, uint32_t ms, ucsi_diag_state_
         return ESP_ERR_INVALID_STATE;
     }
 
+    portENTER_CRITICAL(&s_ucsi_mux);
+    memset(&s_ucsi_state, 0, sizeof(s_ucsi_state));
+    portEXIT_CRITICAL(&s_ucsi_mux);
+
     uint32_t csi_lease = 0U;
-    esp_err_t err = wifi_rx_csi_start((uint8_t)channel, ucsi_diag_cb, &st, &csi_lease);
+    esp_err_t err = wifi_rx_csi_start((uint8_t)channel, ucsi_diag_cb, &s_ucsi_state, &csi_lease);
     if (err != ESP_OK) {
         if (snap_out != NULL) memset(snap_out, 0, sizeof(*snap_out));
         if (cd0c_out != NULL) *cd0c_out = 0U;
@@ -2622,7 +2681,7 @@ static esp_err_t run_ucsi_window(uint32_t channel, uint32_t ms, ucsi_diag_state_
         return err;
     }
 
-    fg_fault_set_stage(FG_SVC_WIFI_CSI, FG_STAGE_WIFI_RUN, csi_lease,
+    fg_fault_set_stage(FG_SVC_WIFI_CSI, FG_STAGE_CSI_DWELL, csi_lease,
                        (uint8_t)RADIO_OWNER_WIFI_RX, fg_tx_gate_is_armed());
     uint32_t remaining = ms;
     while (remaining > 0U) {
@@ -2640,10 +2699,27 @@ static esp_err_t run_ucsi_window(uint32_t channel, uint32_t ms, ucsi_diag_state_
     radio_guard_status_t guard = {0};
     esp_err_t stop_err = wifi_rx_csi_stop(true, "ucsi_stop", &guard);
 
-    portENTER_CRITICAL(&st.mux);
-    if (snap_out != NULL) *snap_out = st;
-    portEXIT_CRITICAL(&st.mux);
+    ucsi_diag_state_t snap;
+    portENTER_CRITICAL(&s_ucsi_mux);
+    snap = s_ucsi_state;
+    portEXIT_CRITICAL(&s_ucsi_mux);
 
+    /* Final floating-point mean/std runs strictly in app_main task context
+     * AFTER wifi_rx_csi_stop() has disarmed and drained the CSI callback. */
+    if (snap.last_pairs > 0U) {
+        double mean = (double)snap.last_sum_amp_x256 / ((double)snap.last_pairs * 256.0);
+        double var = ((double)snap.last_sum_mag2 / (double)snap.last_pairs) - (mean * mean);
+        if (var < 0.0) {
+            var = 0.0;
+        }
+        snap.amp_mean_x100 = (int32_t)lround(mean * 100.0);
+        snap.amp_std_x100 = (int32_t)lround(sqrt(var) * 100.0);
+    } else {
+        snap.amp_mean_x100 = 0;
+        snap.amp_std_x100 = 0;
+    }
+
+    if (snap_out != NULL) *snap_out = snap;
     if (cd0c_out != NULL) *cd0c_out = cd0c;
     if (dump_ctrl_out != NULL) *dump_ctrl_out = dump_ctrl;
     if (dump_cfg_out != NULL) *dump_cfg_out = dump_cfg;

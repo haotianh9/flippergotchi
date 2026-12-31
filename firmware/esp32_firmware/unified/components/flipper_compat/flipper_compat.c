@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -557,13 +558,13 @@ static void fc_beacon_pkt_cb(const void *buf, int pkt_type, void *ctx)
         item.ssid[0] = '\0';
     }
 
-    portENTER_CRITICAL(&s_bcn.mux);
+    portENTER_CRITICAL_ISR(&s_bcn.mux);
     uint8_t next = (uint8_t)((s_bcn.head + 1U) % FC_BEACON_RING);
     if (next != s_bcn.tail) {
         s_bcn.ring[s_bcn.head] = item;
         s_bcn.head = next;
     }
-    portEXIT_CRITICAL(&s_bcn.mux);
+    portEXIT_CRITICAL_ISR(&s_bcn.mux);
 }
 
 static bool fc_beacon_pop(fc_beacon_item_t *out)
@@ -754,7 +755,7 @@ static void fc_raw_pkt_cb(const void *buf, int pkt_type, void *ctx)
     uint32_t len = pkt->rx_ctrl.sig_len;
     int32_t rssi = pkt->rx_ctrl.rssi;
 
-    portENTER_CRITICAL(&s_pkt.mux);
+    portENTER_CRITICAL_ISR(&s_pkt.mux);
     if (pkt_type == (int)WIFI_PKT_MGMT) {
         s_pkt.mgmt++;
     } else if (pkt_type == (int)WIFI_PKT_CTRL) {
@@ -773,7 +774,7 @@ static void fc_raw_pkt_cb(const void *buf, int pkt_type, void *ctx)
     if (rssi > s_pkt.rssi_max) s_pkt.rssi_max = rssi;
     s_pkt.rssi_sum += rssi;
     s_pkt.rssi_count++;
-    portEXIT_CRITICAL(&s_pkt.mux);
+    portEXIT_CRITICAL_ISR(&s_pkt.mux);
 }
 
 static void fc_handle_sniffraw(void)
@@ -817,6 +818,8 @@ static void fc_handle_sniffraw(void)
 
 /* ---------- Passive Wi-Fi CSI Summary handler (no raw CSI retention) ---------- */
 
+#define FC_CSI_MAX_PAIRS 256U
+
 typedef struct {
     portMUX_TYPE mux;
     bool pending;
@@ -826,13 +829,37 @@ typedef struct {
     int32_t rssi;
     uint8_t mac[6];
     uint32_t csi_len;
-    int32_t amp_mean_x100;
-    int32_t amp_std_x100;
+    uint32_t pairs;
+    uint32_t sum_amp_x256;
+    uint32_t sum_mag2;
 } fc_csi_state_t;
 
 static fc_csi_state_t s_csi = {.mux = portMUX_INITIALIZER_UNLOCKED};
 
-static void fc_csi_pkt_cb(const void *info_ptr, void *ctx)
+/* Pure 32-bit integer rounded square root in IRAM (zero FPU, zero lib calls). */
+static uint32_t IRAM_ATTR fc_csi_isqrt_u32(uint32_t n)
+{
+    uint32_t res = 0U;
+    uint32_t bit = 1U << 30;
+    while (bit > n) {
+        bit >>= 2;
+    }
+    while (bit != 0U) {
+        if (n >= res + bit) {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    if (n > res) {
+        res++;
+    }
+    return res;
+}
+
+static void IRAM_ATTR fc_csi_pkt_cb(const void *info_ptr, void *ctx)
 {
     (void)ctx;
     if (info_ptr == NULL) {
@@ -843,38 +870,48 @@ static void fc_csi_pkt_cb(const void *info_ptr, void *ctx)
         return;
     }
 
+    bool should_sample = false;
+    portENTER_CRITICAL_ISR(&s_csi.mux);
+    s_csi.seen++;
+    if ((s_csi.seen == 1U) || (s_csi.sample_every > 0U && (s_csi.seen % s_csi.sample_every) == 0U)) {
+        should_sample = true;
+    }
+    portEXIT_CRITICAL_ISR(&s_csi.mux);
+    if (!should_sample) {
+        return;
+    }
+
     uint32_t start = (info->first_word_invalid && info->len > 4U) ? 4U : 0U;
-    uint32_t pairs = (info->len - start) / 2U;
+    uint32_t pairs = ((uint32_t)info->len - start) / 2U;
     if (pairs == 0U) {
         return;
     }
-    double sum = 0.0;
-    double sum2 = 0.0;
-    for (uint32_t k = 0U; k < pairs; k++) {
-        float im = (float)info->buf[start + 2U * k];
-        float re = (float)info->buf[start + 2U * k + 1U];
-        float amp = sqrtf(re * re + im * im);
-        sum += (double)amp;
-        sum2 += (double)amp * (double)amp;
+    if (pairs > FC_CSI_MAX_PAIRS) {
+        pairs = FC_CSI_MAX_PAIRS;
     }
-    double mean = (pairs > 0U) ? (sum / (double)pairs) : 0.0;
-    double var = (pairs > 0U) ? ((sum2 / (double)pairs) - (mean * mean)) : 0.0;
-    if (var < 0.0) var = 0.0;
-    int32_t mean_x100 = (int32_t)lround(mean * 100.0);
-    int32_t std_x100 = (int32_t)lround(sqrt(var) * 100.0);
 
-    portENTER_CRITICAL(&s_csi.mux);
-    s_csi.seen++;
-    if ((s_csi.seen == 1U) || (s_csi.sample_every > 0U && (s_csi.seen % s_csi.sample_every) == 0U)) {
-        s_csi.ch = info->rx_ctrl.channel;
-        s_csi.rssi = info->rx_ctrl.rssi;
-        memcpy(s_csi.mac, info->mac, 6);
-        s_csi.csi_len = info->len;
-        s_csi.amp_mean_x100 = mean_x100;
-        s_csi.amp_std_x100 = std_x100;
-        s_csi.pending = true;
+    uint32_t sum_amp_x256 = 0U;
+    uint32_t sum_mag2 = 0U;
+    for (uint32_t k = 0U; k < pairs; k++) {
+        int32_t im = (int32_t)info->buf[start + 2U * k];
+        int32_t re = (int32_t)info->buf[start + 2U * k + 1U];
+        uint32_t mag2 = (uint32_t)(re * re + im * im);
+        sum_mag2 += mag2;
+        sum_amp_x256 += fc_csi_isqrt_u32(mag2 << 16U);
     }
-    portEXIT_CRITICAL(&s_csi.mux);
+
+    portENTER_CRITICAL_ISR(&s_csi.mux);
+    s_csi.ch = info->rx_ctrl.channel;
+    s_csi.rssi = info->rx_ctrl.rssi;
+    for (uint32_t i = 0U; i < 6U; i++) {
+        s_csi.mac[i] = info->mac[i];
+    }
+    s_csi.csi_len = info->len;
+    s_csi.pairs = pairs;
+    s_csi.sum_amp_x256 = sum_amp_x256;
+    s_csi.sum_mag2 = sum_mag2;
+    s_csi.pending = true;
+    portEXIT_CRITICAL_ISR(&s_csi.mux);
 }
 
 static void fc_handle_csi_start(char *args)
@@ -899,6 +936,9 @@ static void fc_handle_csi_start(char *args)
     s_csi.pending = false;
     s_csi.seen = 0U;
     s_csi.sample_every = sample_n;
+    s_csi.pairs = 0U;
+    s_csi.sum_amp_x256 = 0U;
+    s_csi.sum_mag2 = 0U;
     portEXIT_CRITICAL(&s_csi.mux);
 
     if (wifi_rx_csi_start(s_wifi_channel, fc_csi_pkt_cb, NULL, NULL) != ESP_OK) {
@@ -934,13 +974,24 @@ static void fc_handle_csi_start(char *args)
             last_rssi = snap.rssi;
             last_ch = snap.ch;
             emitted++;
+            int32_t mean_x100 = 0;
+            int32_t std_x100 = 0;
+            if (snap.pairs > 0U) {
+                double mean = (double)snap.sum_amp_x256 / ((double)snap.pairs * 256.0);
+                double var = ((double)snap.sum_mag2 / (double)snap.pairs) - (mean * mean);
+                if (var < 0.0) {
+                    var = 0.0;
+                }
+                mean_x100 = (int32_t)lround(mean * 100.0);
+                std_x100 = (int32_t)lround(sqrt(var) * 100.0);
+            }
             fc_replyf("CSI_SUM CH:%" PRId32 " RSSI:%" PRId32
                       " MAC:%02x:%02x:%02x:%02x:%02x:%02x LEN:%" PRIu32
                       " AMP_MEAN_X100:%" PRId32 " AMP_STD_X100:%" PRId32 "\n",
                       snap.ch, snap.rssi,
                       snap.mac[0], snap.mac[1], snap.mac[2],
                       snap.mac[3], snap.mac[4], snap.mac[5],
-                      snap.csi_len, snap.amp_mean_x100, snap.amp_std_x100);
+                      snap.csi_len, mean_x100, std_x100);
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
