@@ -2480,6 +2480,7 @@ def run_receiver_diagnostics_suite(
             raise ValueError("no valid .json + .iq8 captures found under replay_paths")
 
         all_bursts: list[dict[str, Any]] = []
+        replay_sessions: list[dict[str, Any]] = []
         r03_recs = []
         r04_recs = []
         r09_sessions = []
@@ -2494,6 +2495,7 @@ def run_receiver_diagnostics_suite(
             fc_mhz = cap["center_freq_hz"] / 1_000_000.0
             rate_msps = cap["sample_rate_hz"] / 1_000_000.0
             meta_bursts = meta.get("bursts") or []
+            sess_bursts: list[dict[str, Any]] = []
             for b_i, b_obj in enumerate(cap["bursts"]):
                 mb = meta_bursts[b_i] if b_i < len(meta_bursts) else {}
                 rec = {
@@ -2514,8 +2516,16 @@ def run_receiver_diagnostics_suite(
                     if uk in mb:
                         rec[uk] = mb[uk]
                 all_bursts.append(rec)
+                sess_bursts.append(rec)
                 r03_recs.append(rec)
                 r04_recs.append(rec)
+            replay_sessions.append({
+                "name": "replay_capture" if len(captures) == 1 else f"replay_{idx}_{int(round(fc_mhz))}mhz",
+                "phase_mode": str(meta.get("phase_mode", "fixed")),
+                "jitter_min_ms": float(meta.get("jitter_min_ms", 0.0)),
+                "jitter_max_ms": float(meta.get("jitter_max_ms", 0.0)),
+                "bursts": sess_bursts,
+            })
 
             # Longitudinal point per replay capture.
             sp0 = sdr.compute_spectrum(cap["bursts"][0].iq, cap["sample_rate_hz"], fft_size=256, use_numpy=use_numpy)
@@ -2586,13 +2596,20 @@ def run_receiver_diagnostics_suite(
         if "R09" in selected:
             results["R09"] = run_r09_longitudinal_drift_summary(r09_sessions)
         if "WP2" in selected:
-            replay_sched_bursts = []
-            for b in all_bursts:
-                dec = decode_ble_1m_iq(b["iq"], b["freq_mhz"], sample_rate_hz=b["sample_rate_hz"], use_numpy=use_numpy)
-                replay_sched_bursts.append({**b, "valid_decode": dec["packets_decoded"] > 0})
-            results["WP2"] = evaluate_wp2_sampling_efficiency(
-                schedules=[{"name": "replay_capture", "phase_mode": "fixed", "bursts": replay_sched_bursts}]
-            )
+            replay_schedules: list[dict[str, Any]] = []
+            for sess in replay_sessions:
+                sess_marked = []
+                for b in sess["bursts"]:
+                    dec = decode_ble_1m_iq(b["iq"], b["freq_mhz"], sample_rate_hz=b["sample_rate_hz"], use_numpy=use_numpy)
+                    sess_marked.append({**b, "valid_decode": dec["packets_decoded"] > 0})
+                replay_schedules.append({
+                    "name": sess["name"],
+                    "phase_mode": sess["phase_mode"],
+                    "jitter_min_ms": sess["jitter_min_ms"],
+                    "jitter_max_ms": sess["jitter_max_ms"],
+                    "bursts": sess_marked,
+                })
+            results["WP2"] = evaluate_wp2_sampling_efficiency(schedules=replay_schedules)
 
     else:  # live
         if not port:
@@ -2616,16 +2633,30 @@ def run_receiver_diagnostics_suite(
             device_state = dict(res_live["final_device_state"])
             live_caps.append(res_live)
         live_bursts: list[dict[str, Any]] = []
+        live_sessions: list[dict[str, Any]] = []
         for cap_l in live_caps:
             raw_l = cap_l["payload"]
+            sess_bursts_l: list[dict[str, Any]] = []
             for b in cap_l["bursts"]:
                 off = int(b["byte_offset"])
                 nb = int(b["bytes"])
-                live_bursts.append({
+                rec_l = {
                     **b,
                     "sample_rate_hz": float(cap_l["rate_msps"]) * 1e6,
                     "iq": sdr.iq8_unpack(raw_l[off : off + nb], negate_q=True),
-                })
+                }
+                live_bursts.append(rec_l)
+                sess_bursts_l.append(rec_l)
+            live_sessions.append({
+                "name": f"live_{int(cap_l['freq_mhz'])}mhz",
+                "freq_mhz": int(cap_l["freq_mhz"]),
+                "phase_mode": str(cap_l.get("phase_mode", "fixed")),
+                "jitter_min_ms": float(cap_l.get("jitter_min_ms", 0.0)),
+                "jitter_max_ms": float(cap_l.get("jitter_max_ms", 0.0)),
+                "utc_clock_model": cap_l.get("utc_clock_model"),
+                "final_device_state": dict(cap_l.get("final_device_state", {})),
+                "bursts": sess_bursts_l,
+            })
         if "R01" in selected:
             results["R01"] = run_r01_sample_rate_length_check(live_bursts, expected_rate_msps=16.0, use_numpy=use_numpy)
         if "R02" in selected:
@@ -2645,7 +2676,7 @@ def run_receiver_diagnostics_suite(
         if "R06" in selected:
             obs_live: list[dict[str, Any]] = []
             for b in live_bursts:
-                dec = decode_ble_1m_iq(b["iq"], b["freq_mhz"], sample_rate_hz=16e6, use_numpy=use_numpy)
+                dec = decode_ble_1m_iq(b["iq"], b["freq_mhz"], sample_rate_hz=b["sample_rate_hz"], use_numpy=use_numpy)
                 for p in dec["packets"]:
                     t_s = float(b.get("burst_start_utc_epoch_s", b["ts_us"] / 1e6))
                     f0 = p["channel_freq_mhz"] * 1e6
@@ -2658,18 +2689,38 @@ def run_receiver_diagnostics_suite(
         if "R08" in selected:
             results["R08"] = run_r08_ble_raw_iq_diagnostics(bursts=live_bursts, use_numpy=use_numpy)
         if "R09" in selected:
-            results["R09"] = run_r09_longitudinal_drift_summary([
-                {
-                    "epoch_s": float(b.get("burst_start_utc_epoch_s", idx)),
-                    "heap_int_min": device_state.get("heap_int_min"),
-                    "rx_desc_drops": device_state.get("rx_desc_drops"),
-                }
-                for idx, b in enumerate(live_bursts[: len(live_caps)])
-            ])
+            r09_live_sessions = []
+            for idx_s, sess_l in enumerate(live_sessions):
+                if not sess_l["bursts"]:
+                    continue
+                b0 = sess_l["bursts"][0]
+                fds_l = sess_l["final_device_state"]
+                r09_live_sessions.append({
+                    "epoch_s": float(b0.get("burst_start_utc_epoch_s", b0["ts_us"] / 1e6 if b0.get("ts_us") else idx_s)),
+                    "utc_clock_drift_ppm": (
+                        sess_l["utc_clock_model"]["clock_drift_ppm"] if sess_l.get("utc_clock_model") else None
+                    ),
+                    "heap_int_min": fds_l.get("heap_int_min", device_state.get("heap_int_min")),
+                    "rx_desc_drops": fds_l.get("rx_desc_drops", device_state.get("rx_desc_drops")),
+                })
+            results["R09"] = run_r09_longitudinal_drift_summary(r09_live_sessions)
         if "WP2" in selected:
-            results["WP2"] = evaluate_wp2_sampling_efficiency(
-                schedules=[{"name": "live_capture", "phase_mode": "fixed", "bursts": live_bursts}]
-            )
+            live_wp2_schedules: list[dict[str, Any]] = []
+            for sess_l in live_sessions:
+                sess_marked_l = []
+                for b in sess_l["bursts"]:
+                    dec = decode_ble_1m_iq(
+                        b["iq"], b["freq_mhz"], sample_rate_hz=b["sample_rate_hz"], use_numpy=use_numpy
+                    )
+                    sess_marked_l.append({**b, "valid_decode": dec["packets_decoded"] > 0})
+                live_wp2_schedules.append({
+                    "name": sess_l["name"],
+                    "phase_mode": sess_l["phase_mode"],
+                    "jitter_min_ms": sess_l["jitter_min_ms"],
+                    "jitter_max_ms": sess_l["jitter_max_ms"],
+                    "bursts": sess_marked_l,
+                })
+            results["WP2"] = evaluate_wp2_sampling_efficiency(schedules=live_wp2_schedules)
 
     statuses = [r["status"] for r in results.values()]
     overall = (

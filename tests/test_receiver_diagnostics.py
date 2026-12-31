@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 ANALYSIS = ROOT / "analysis"
@@ -283,6 +284,91 @@ class TestReceiverDiagnosticsR01ToR09AndWp2(unittest.TestCase):
             self.assertEqual(rep_json["results"]["R01"]["status"], "PASS")
             self.assertEqual(rep_json["results"]["R07"]["status"], "PASS")
             self.assertEqual(rep_json["device_state"]["rx_desc_drops"], 2)
+
+    def test_live_wp2_populates_valid_decode_and_isolates_per_session_schedules(self) -> None:
+        """Regression test: source='live' WP2 evaluates each session independently with BLE valid_decode."""
+        # Build synthetic capture dicts for 2402 (2/4 BLE ch37 hits), 2404 (1/4 off-center BLE ch37),
+        # and 2426 (0/4 AWGN) separated by large 5 s inter-session wall gaps (no COM ports touched).
+        ble_2402 = rxdiag.synthesize_ble_adv_iq16msps(
+            37, SYNTH_ADVA, SYNTH_ADV_DATA, cfo_hz=5_000.0, snr_db=20.0, gain=64.0,
+            center_freq_mhz=2402.0, total_samples=8192, seed=401,
+        )["iq8_wire_bytes"]
+        ble_2404 = rxdiag.synthesize_ble_adv_iq16msps(
+            37, SYNTH_ADVA, SYNTH_ADV_DATA, cfo_hz=-8_000.0, snr_db=20.0, gain=64.0,
+            center_freq_mhz=2404.0, total_samples=8192, seed=402,
+        )["iq8_wire_bytes"]
+        rng = random.Random(403)
+        awgn_8k = s3cap.pack_iq8_qneg(
+            [(int(round(rng.gauss(0.0, 14.0))), int(round(rng.gauss(0.0, 14.0)))) for _ in range(8192)]
+        )
+
+        def _make_session(freq_mhz: int, session_idx: int, payloads: list[bytes]) -> dict[str, object]:
+            base_ts_us = 10_000_000 + session_idx * 5_000_000  # 5 s gap between sessions
+            cap_us = 512
+            gap_us = 20_000
+            bursts = []
+            offset = 0
+            for i, p in enumerate(payloads):
+                t_end = base_ts_us + i * (cap_us + gap_us) + cap_us
+                bursts.append({
+                    "seq": session_idx * 10 + i,
+                    "ts_us": t_end,
+                    "capture_us": cap_us,
+                    "gap_us": 0 if i == 0 else gap_us,
+                    "samples": 8192,
+                    "bytes": len(p),
+                    "byte_offset": offset,
+                    "freq_mhz": freq_mhz,
+                    "rate_msps": 16,
+                    "gain_code": -1,
+                    "pll_in_window": True,
+                    "crc_ok": True,
+                })
+                offset += len(p)
+            return {
+                "freq_mhz": freq_mhz,
+                "rate_msps": 16,
+                "phase_mode": "fixed",
+                "jitter_min_ms": 0.0,
+                "jitter_max_ms": 0.0,
+                "payload": b"".join(payloads),
+                "bursts": bursts,
+                "utc_clock_model": None,
+                "final_device_state": {"rf_owner": "IDLE", "heap_int_min": 120_000, "rx_desc_drops": 0},
+            }
+
+        sessions_by_freq = {
+            2402: _make_session(2402, 0, [ble_2402, awgn_8k, ble_2402, awgn_8k]),
+            2404: _make_session(2404, 1, [awgn_8k, ble_2404, awgn_8k, awgn_8k]),
+            2426: _make_session(2426, 2, [awgn_8k, awgn_8k, awgn_8k, awgn_8k]),
+        }
+
+        def _fake_run_capture_session(**kwargs: object) -> dict[str, object]:
+            return sessions_by_freq[int(kwargs["freq_mhz"])]
+
+        with (
+            mock.patch.object(s3cap, "check_pyserial_available", return_value=(True, "mock")),
+            mock.patch.object(s3cap, "run_capture_session", side_effect=_fake_run_capture_session),
+        ):
+            rep = rxdiag.run_receiver_diagnostics_suite(
+                source="live", port="COM_MOCK", tests="WP2"
+            )
+
+        wp2 = rep["results"]["WP2"]
+        self.assertEqual(wp2["status"], "PASS")
+        scheds = {r["schedule"]: r for r in wp2["details"]["schedules"]}
+        self.assertEqual(set(scheds.keys()), {"live_2402mhz", "live_2404mhz", "live_2426mhz"})
+        self.assertEqual(scheds["live_2402mhz"]["valid_decodes"], 2)
+        self.assertEqual(scheds["live_2404mhz"]["valid_decodes"], 1)
+        self.assertEqual(scheds["live_2426mhz"]["valid_decodes"], 0)
+        self.assertGreater(scheds["live_2402mhz"]["effective_valid_decodes_per_s"], 0.0)
+        self.assertGreater(scheds["live_2404mhz"]["effective_valid_decodes_per_s"], 0.0)
+        self.assertEqual(scheds["live_2426mhz"]["effective_valid_decodes_per_s"], 0.0)
+        # Each session's wall time must stay ~0.062 s (NOT polluted by the 5 s inter-session gaps!).
+        for row in scheds.values():
+            self.assertLess(row["total_wall_time_s"], 0.1)
+            self.assertGreater(row["total_wall_time_s"], 0.05)
+        self.assertEqual(wp2["metrics"]["best_schedule_by_decodes_per_s"], "live_2402mhz")
 
 
 if __name__ == "__main__":
