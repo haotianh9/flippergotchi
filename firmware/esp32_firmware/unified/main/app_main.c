@@ -338,7 +338,7 @@ static const char *current_rf_owner_name(void)
 
 static void replyf(const char *fmt, ...)
 {
-    char buf[640];
+    char buf[896];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -498,26 +498,65 @@ static void cmd_uinfo(void)
     bool gatt_en = ble_gatt_is_enabled();
     fg_fault_diag_status_t diag;
     fg_fault_get_status(&diag);
-    replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d"
-           " ble=%d gatt=%d wifi_ap=%d espnow=%d"
-           " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
-           " gain_max=%d baud=%" PRIu32 " iq_tx=%s console=%s usb_jtag=%d"
-           " boot_reason=%s boot_id=%08" PRIx32 " uptime_ms=%" PRId64
-           " stage=%s rf_uncertain=%d teardown_faults=%" PRIu32
-           " prev_fault_svc=%s prev_fault_stage=%s prev_fault_uptime_ms=%" PRIu32
-           " prev_fault_lease=%" PRIu32 "\n",
-           profile_name(),
-           esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
-           sdr_tx ? 1 : 0, auto_tx ? 1 : 0,
-           ble_en ? 1 : 0, gatt_en ? 1 : 0, lab_tx ? 1 : 0, lab_tx ? 1 : 0,
-           (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
-           s_console_baud, iq_transport_name(g_active_console_id),
-           iq_transport_name(g_active_console_id),
-           iq_transport_is_available(IQ_TRANSPORT_USB_SERIAL_JTAG) ? 1 : 0,
-           reset_reason_str(esp_reset_reason()), s_boot_id, esp_timer_get_time() / 1000,
-           diag.stage, diag.rf_uncertain ? 1 : 0, diag.teardown_faults,
-           diag.prev_fault_svc, diag.prev_fault_stage,
-           diag.prev_fault_uptime_ms, diag.prev_fault_lease);
+    wifi_rx_desc_guard_stats_t rxg;
+    wifi_rx_get_desc_guard_stats(&rxg);
+    if (diag.prev_panic_seen != 0U) {
+        replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d"
+               " ble=%d gatt=%d wifi_ap=%d espnow=%d"
+               " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
+               " gain_max=%d baud=%" PRIu32 " iq_tx=%s console=%s usb_jtag=%d"
+               " boot_reason=%s rom_rst0=0x%02x rom_rst1=0x%02x boot_id=%08" PRIx32 " uptime_ms=%" PRId64
+               " stage=%s rf_uncertain=%d teardown_faults=%" PRIu32 " rx_desc_drops=%" PRIu32
+               " prev_fault_svc=%s prev_fault_stage=%s prev_fault_uptime_ms=%" PRIu32
+               " prev_fault_lease=%" PRIu32
+               " prev_panic_seen=%" PRIu32 " prev_panic_core=%u prev_panic_pseudo=%u"
+               " prev_panic_exccause=0x%02" PRIx32
+               " prev_panic_pc=0x%08" PRIx32 " prev_panic_excvaddr=0x%08" PRIx32
+               " prev_panic_a0=0x%08" PRIx32 "\n",
+               profile_name(),
+               esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
+               sdr_tx ? 1 : 0, auto_tx ? 1 : 0,
+               ble_en ? 1 : 0, gatt_en ? 1 : 0, lab_tx ? 1 : 0, lab_tx ? 1 : 0,
+               (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
+               s_console_baud, iq_transport_name(g_active_console_id),
+               iq_transport_name(g_active_console_id),
+               iq_transport_is_available(IQ_TRANSPORT_USB_SERIAL_JTAG) ? 1 : 0,
+               reset_reason_str(esp_reset_reason()),
+               (unsigned)diag.rom_rst0, (unsigned)diag.rom_rst1,
+               s_boot_id, esp_timer_get_time() / 1000,
+               diag.stage, diag.rf_uncertain ? 1 : 0, diag.teardown_faults,
+               rxg.rx_desc_drops,
+               diag.prev_fault_svc, diag.prev_fault_stage,
+               diag.prev_fault_uptime_ms, diag.prev_fault_lease,
+               diag.prev_panic_seen, (unsigned)diag.prev_panic_core,
+               (unsigned)diag.prev_panic_pseudo, diag.prev_panic_exccause,
+               diag.prev_panic_pc, diag.prev_panic_excvaddr,
+               diag.prev_panic_a0);
+    } else {
+        replyf("UINFO fw=" FW_VERSION " profile=%s target=esp32s3 idf=%s rx_only=%d lab_tx=%d sdr_tx=%d auto_tx=%d"
+               " ble=%d gatt=%d wifi_ap=%d espnow=%d"
+               " sdr_bank=0x3fcb0000-0x3fce0000 sdr_max_samples=%u rates=80,40,16"
+               " gain_max=%d baud=%" PRIu32 " iq_tx=%s console=%s usb_jtag=%d"
+               " boot_reason=%s rom_rst0=0x%02x rom_rst1=0x%02x boot_id=%08" PRIx32 " uptime_ms=%" PRId64
+               " stage=%s rf_uncertain=%d teardown_faults=%" PRIu32 " rx_desc_drops=%" PRIu32
+               " prev_fault_svc=%s prev_fault_stage=%s prev_fault_uptime_ms=%" PRIu32
+               " prev_fault_lease=%" PRIu32 "\n",
+               profile_name(),
+               esp_get_idf_version(), lab_tx ? 0 : 1, lab_tx ? 1 : 0,
+               sdr_tx ? 1 : 0, auto_tx ? 1 : 0,
+               ble_en ? 1 : 0, gatt_en ? 1 : 0, lab_tx ? 1 : 0, lab_tx ? 1 : 0,
+               (unsigned)SDR_RX_SAMPLES_MAX, SDR_RX_GAIN_MAX,
+               s_console_baud, iq_transport_name(g_active_console_id),
+               iq_transport_name(g_active_console_id),
+               iq_transport_is_available(IQ_TRANSPORT_USB_SERIAL_JTAG) ? 1 : 0,
+               reset_reason_str(esp_reset_reason()),
+               (unsigned)diag.rom_rst0, (unsigned)diag.rom_rst1,
+               s_boot_id, esp_timer_get_time() / 1000,
+               diag.stage, diag.rf_uncertain ? 1 : 0, diag.teardown_faults,
+               rxg.rx_desc_drops,
+               diag.prev_fault_svc, diag.prev_fault_stage,
+               diag.prev_fault_uptime_ms, diag.prev_fault_lease);
+    }
 }
 
 static void cmd_fgcap(void)
@@ -2996,6 +3035,40 @@ static void cmd_ufault_selftest(void)
            st.guard.all_ok ? 1 : 0);
 }
 
+static void cmd_upanic(void)
+{
+    fg_fault_diag_status_t d;
+    fg_fault_get_status(&d);
+    wifi_rx_desc_guard_stats_t rxg;
+    wifi_rx_get_desc_guard_stats(&rxg);
+    const char *tname = (d.prev_panic_tcb_name[0] != '\0') ? d.prev_panic_tcb_name : "none";
+    replyf("UPANIC seen=%" PRIu32 " rst0=0x%02x rst1=0x%02x core=%u exc=%u pseudo=%u abort=%u"
+           " exccause=0x%02" PRIx32 " pc=0x%08" PRIx32 " vaddr=0x%08" PRIx32
+           " a0=0x%08" PRIx32 " a1=0x%08" PRIx32 " epc1=0x%08" PRIx32 " other_pc=0x%08" PRIx32
+           " tcb=0x%08" PRIx32 " tname=%s ttop=0x%08" PRIx32 " tstk=0x%08" PRIx32
+           " tend=0x%08" PRIx32 " tprio=%" PRIu32 " tcore=0x%08" PRIx32
+           " tw4c=0x%08" PRIx32 " tprev=0x%08" PRIx32
+           " task_pc=0x%08" PRIx32 " task_a0=0x%08" PRIx32 " task_a1=0x%08" PRIx32
+           " p2_pc=0x%08" PRIx32 " p2_exc=0x%02" PRIx32 " p2_vaddr=0x%08" PRIx32
+           " rx_hook=%" PRIu32 " rx_tot=%" PRIu32 " rx_csi=%" PRIu32 " rx_drop=%" PRIu32
+           " rx_fw0=0x%08" PRIx32 " rx_ew0=0x%08" PRIx32 " rx_cnt=%u rx_clen=%u"
+           " rx_w0=0x%08" PRIx32 " rx_w1=0x%08" PRIx32 " rx_w7=0x%08" PRIx32 " rx_prom=%u\n",
+           d.prev_panic_seen, (unsigned)d.rom_rst0, (unsigned)d.rom_rst1,
+           (unsigned)d.prev_panic_core, (unsigned)d.prev_panic_exception,
+           (unsigned)d.prev_panic_pseudo, (unsigned)d.prev_panic_abort,
+           d.prev_panic_exccause, d.prev_panic_pc, d.prev_panic_excvaddr,
+           d.prev_panic_a0, d.prev_panic_a1, d.prev_panic_epc1, d.prev_panic_other_pc,
+           d.prev_panic_tcb, tname, d.prev_panic_tcb_top, d.prev_panic_tcb_stack,
+           d.prev_panic_tcb_end, d.prev_panic_tcb_prio, d.prev_panic_tcb_core,
+           d.prev_panic_tcb_w4c, d.prev_panic_tcb_prev,
+           d.prev_panic_task_pc, d.prev_panic_task_a0, d.prev_panic_task_a1,
+           d.prev_panic_p2_pc, d.prev_panic_p2_exc, d.prev_panic_p2_vaddr,
+           rxg.hook_installs, rxg.rx_total, rxg.rx_csi_ok, rxg.rx_desc_drops,
+           rxg.last_first_w0, rxg.last_end_w0, (unsigned)rxg.last_cnt,
+           (unsigned)rxg.last_csi_len, rxg.last_rx_w0, rxg.last_rx_w1,
+           rxg.last_rx_w7, (unsigned)rxg.last_promisc);
+}
+
 static void cmd_usdr_tx_caps(void)
 {
     replyf("USDR_TX_CAPS enabled=%d freq_min_mhz=%u freq_max_mhz=%u"
@@ -3904,6 +3977,8 @@ static bool handle_line(char *line)
         cmd_utx_selftest();
     } else if (strcmp(line, "UFAULT_SELFTEST") == 0) {
         cmd_ufault_selftest();
+    } else if (strcmp(line, "UPANIC") == 0) {
+        cmd_upanic();
     } else if (strcmp(line, "UTX_POWER") == 0) {
         cmd_utx_power();
     } else if (strcmp(line, "UTX_POWER_SET") == 0) {

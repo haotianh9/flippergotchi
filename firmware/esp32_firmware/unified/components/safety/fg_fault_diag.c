@@ -15,17 +15,24 @@
 #include <string.h>
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_private/panic_internal.h"
 #include "esp_rom_crc.h"
+#include "esp_rom_sys.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "fg_tx_gate.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include "freertos/task.h"
+#ifdef __XTENSA__
+#include "xtensa_context.h"
+#endif
 
-#define FG_RTC_DIAG_MAGIC    0x46474432U /* "FGD2" */
-#define FG_RTC_DIAG_VERSION  1U
-#define FG_WAIT_SLICE_MS     20U
+#define FG_RTC_DIAG_MAGIC     0x46474432U /* "FGD2" */
+#define FG_RTC_DIAG_VERSION   1U
+#define FG_RTC_PANIC_MAGIC    0x46475032U /* "FGP2" */
+#define FG_RTC_PANIC_VERSION  2U
+#define FG_WAIT_SLICE_MS      20U
 
 typedef struct {
     uint32_t magic;
@@ -42,9 +49,46 @@ typedef struct {
     uint32_t crc32;
 } fg_rtc_stage_rec_t;
 
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t  core;
+    uint8_t  exception;
+    uint8_t  pseudo_excause;
+    uint8_t  is_abort;
+    uint16_t reserved;
+    uint32_t panic_seen;
+    uint32_t exccause;
+    uint32_t pc;
+    uint32_t excvaddr;
+    uint32_t a0;
+    uint32_t a1;
+    uint32_t epc1;
+    uint32_t other_pc;
+    uint32_t tcb;
+    uint32_t tcb_top;
+    uint32_t tcb_stack;
+    uint32_t tcb_end;
+    uint32_t tcb_prio;
+    uint32_t tcb_core;
+    uint32_t tcb_w4c;
+    uint32_t tcb_prev;
+    uint32_t task_pc;
+    uint32_t task_a0;
+    uint32_t task_a1;
+    uint32_t p2_pc;
+    uint32_t p2_exc;
+    uint32_t p2_vaddr;
+    char     tcb_name[16];
+    uint32_t boot_id;
+    uint32_t crc32;
+} fg_rtc_panic_rec_t;
+
 /* Kept in RTC SLOW NOINIT memory (zero internal DRAM .bss footprint). */
 static RTC_NOINIT_ATTR fg_rtc_stage_rec_t s_rtc_live;
 static RTC_NOINIT_ATTR fg_rtc_stage_rec_t s_rtc_prev_fault;
+static RTC_NOINIT_ATTR fg_rtc_panic_rec_t s_rtc_panic_live;
+static RTC_NOINIT_ATTR fg_rtc_panic_rec_t s_rtc_prev_panic;
 
 static portMUX_TYPE s_diag_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t s_wdt_task = NULL;
@@ -53,8 +97,11 @@ static uint32_t s_teardown_faults = 0U;
 static uint32_t s_extra_fault_count = 0U;
 static uint8_t s_svc_id = (uint8_t)FG_SVC_IDLE;
 static uint8_t s_stage_id = (uint8_t)FG_STAGE_IDLE;
+static uint8_t s_rom_rst0 = 0U;
+static uint8_t s_rom_rst1 = 0U;
 static bool s_rf_uncertain = false;
 static bool s_prev_fault_valid = false;
+static bool s_prev_panic_valid = false;
 static bool s_wdt_subscribed = false;
 
 static const char * const k_svc_names[FG_SVC_COUNT] = {
@@ -137,6 +184,126 @@ static void rtc_rec_stamp(fg_rtc_stage_rec_t *rec)
     rec->crc32 = rtc_rec_crc(rec);
 }
 
+static bool IRAM_ATTR panic_ptr_sane(const void *p)
+{
+    uintptr_t a = (uintptr_t)p;
+    return (a >= 0x3fc80000U && a < 0x3fcf0000U && ((a & 3U) == 0U));
+}
+
+static uint32_t IRAM_ATTR rtc_panic_crc(const fg_rtc_panic_rec_t *rec)
+{
+    return esp_rom_crc32_le(0U, (const uint8_t *)rec, offsetof(fg_rtc_panic_rec_t, crc32));
+}
+
+static bool IRAM_ATTR rtc_panic_valid(const fg_rtc_panic_rec_t *rec)
+{
+    if (rec == NULL) {
+        return false;
+    }
+    if (rec->magic != FG_RTC_PANIC_MAGIC || rec->version != FG_RTC_PANIC_VERSION) {
+        return false;
+    }
+    return (rtc_panic_crc(rec) == rec->crc32);
+}
+
+static void IRAM_ATTR rtc_panic_stamp(fg_rtc_panic_rec_t *rec)
+{
+    rec->magic = FG_RTC_PANIC_MAGIC;
+    rec->version = FG_RTC_PANIC_VERSION;
+    rec->crc32 = rtc_panic_crc(rec);
+}
+
+extern void __real_esp_panic_handler(panic_info_t *info);
+extern void * volatile pxCurrentTCBs[];
+
+/* IRAM panic hook: snapshots exact exception PC/EXCCAUSE/EXCVADDR/A0 and TCB
+ * metadata into CRC32-guarded RTC_NOINIT storage (0 B DRAM .bss) before
+ * chaining to ESP-IDF. */
+void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
+{
+    if (rtc_panic_valid(&s_rtc_panic_live) && s_rtc_panic_live.panic_seen > 0U) {
+        /* Preserve original faulting context if panic handler re-enters; record 2nd fault too. */
+        if (s_rtc_panic_live.panic_seen == 1U && info != NULL) {
+            s_rtc_panic_live.p2_pc = (uint32_t)(uintptr_t)info->addr;
+#ifdef __XTENSA__
+            if (panic_ptr_sane(info->frame)) {
+                const XtExcFrame *f2 = (const XtExcFrame *)info->frame;
+                s_rtc_panic_live.p2_pc = (uint32_t)f2->pc;
+                s_rtc_panic_live.p2_exc = (uint32_t)f2->exccause;
+                s_rtc_panic_live.p2_vaddr = (uint32_t)f2->excvaddr;
+            }
+#endif
+        }
+        s_rtc_panic_live.panic_seen++;
+        rtc_panic_stamp(&s_rtc_panic_live);
+    } else {
+        uint8_t *z = (uint8_t *)&s_rtc_panic_live;
+        for (size_t i = 0U; i < sizeof(s_rtc_panic_live); i++) {
+            z[i] = 0U;
+        }
+        s_rtc_panic_live.is_abort = g_panic_abort ? 1U : 0U;
+        s_rtc_panic_live.panic_seen = 1U;
+        s_rtc_panic_live.boot_id = s_boot_id;
+        if (info != NULL) {
+            int core = (info->core == 1) ? 1 : 0;
+            s_rtc_panic_live.core = (uint8_t)(info->core & 0xFF);
+            s_rtc_panic_live.exception = (uint8_t)info->exception;
+            s_rtc_panic_live.pseudo_excause = info->pseudo_excause ? 1U : 0U;
+            s_rtc_panic_live.pc = (uint32_t)(uintptr_t)info->addr;
+#ifdef __XTENSA__
+            if (panic_ptr_sane(info->frame)) {
+                const XtExcFrame *f = (const XtExcFrame *)info->frame;
+                s_rtc_panic_live.exccause = (uint32_t)f->exccause;
+                s_rtc_panic_live.pc = (uint32_t)f->pc;
+                s_rtc_panic_live.excvaddr = (uint32_t)f->excvaddr;
+                s_rtc_panic_live.a0 = (uint32_t)f->a0;
+                s_rtc_panic_live.a1 = (uint32_t)f->a1;
+            }
+            uint32_t epc1 = 0U;
+            __asm__ volatile("rsr.epc1 %0" : "=a"(epc1));
+            s_rtc_panic_live.epc1 = epc1;
+#if !CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE
+            int other = (core == 0) ? 1 : 0;
+            if (panic_ptr_sane(g_exc_frames[other])) {
+                const XtExcFrame *of = (const XtExcFrame *)g_exc_frames[other];
+                s_rtc_panic_live.other_pc = (uint32_t)of->pc;
+            }
+#endif
+            void *tcb = pxCurrentTCBs[core];
+            s_rtc_panic_live.tcb = (uint32_t)(uintptr_t)tcb;
+            if (panic_ptr_sane(tcb)) {
+                const uint8_t *tb = (const uint8_t *)tcb;
+                uint32_t tcb_top = *(const uint32_t *)(tb + 0x00U);
+                s_rtc_panic_live.tcb_top = tcb_top;
+                s_rtc_panic_live.tcb_prio = *(const uint32_t *)(tb + 0x2cU);
+                s_rtc_panic_live.tcb_stack = *(const uint32_t *)(tb + 0x30U);
+                s_rtc_panic_live.tcb_core = *(const uint32_t *)(tb + 0x44U);
+                s_rtc_panic_live.tcb_end = *(const uint32_t *)(tb + 0x48U);
+                s_rtc_panic_live.tcb_w4c = *(const uint32_t *)(tb + 0x4cU);
+                if (panic_ptr_sane(tb - 4U)) {
+                    s_rtc_panic_live.tcb_prev = *(const uint32_t *)(tb - 4U);
+                }
+                for (size_t i = 0U; i < 15U; i++) {
+                    uint8_t c = tb[0x34U + i];
+                    if (c == 0U) {
+                        break;
+                    }
+                    s_rtc_panic_live.tcb_name[i] = (c >= 32U && c <= 126U) ? (char)c : '?';
+                }
+                if (panic_ptr_sane((const void *)(uintptr_t)tcb_top)) {
+                    const XtExcFrame *tf = (const XtExcFrame *)(uintptr_t)tcb_top;
+                    s_rtc_panic_live.task_pc = (uint32_t)tf->pc;
+                    s_rtc_panic_live.task_a0 = (uint32_t)tf->a0;
+                    s_rtc_panic_live.task_a1 = (uint32_t)tf->a1;
+                }
+            }
+#endif
+        }
+        rtc_panic_stamp(&s_rtc_panic_live);
+    }
+    __real_esp_panic_handler(info);
+}
+
 static bool is_crash_reset_reason(esp_reset_reason_t r)
 {
     return (r == ESP_RST_PANIC || r == ESP_RST_INT_WDT ||
@@ -162,8 +329,12 @@ const char *fg_fault_stage_name(fg_stage_id_t stage)
 
 void fg_fault_diag_init(uint32_t boot_id, esp_reset_reason_t reset_reason)
 {
+    uint8_t rst0 = (uint8_t)esp_rom_get_reset_reason(0);
+    uint8_t rst1 = (uint8_t)esp_rom_get_reset_reason(1);
     portENTER_CRITICAL(&s_diag_mux);
     s_boot_id = boot_id;
+    s_rom_rst0 = rst0;
+    s_rom_rst1 = rst1;
     s_teardown_faults = 0U;
     s_extra_fault_count = 0U;
     s_svc_id = (uint8_t)FG_SVC_IDLE;
@@ -173,17 +344,37 @@ void fg_fault_diag_init(uint32_t boot_id, esp_reset_reason_t reset_reason)
     if (reset_reason == ESP_RST_POWERON) {
         memset(&s_rtc_prev_fault, 0, sizeof(s_rtc_prev_fault));
         s_prev_fault_valid = false;
-    } else if (is_crash_reset_reason(reset_reason) && rtc_rec_valid(&s_rtc_live)) {
-        s_rtc_prev_fault = s_rtc_live;
-        rtc_rec_stamp(&s_rtc_prev_fault);
-        s_prev_fault_valid = true;
-    } else if (rtc_rec_valid(&s_rtc_prev_fault)) {
-        s_prev_fault_valid = true;
+        memset(&s_rtc_prev_panic, 0, sizeof(s_rtc_prev_panic));
+        s_prev_panic_valid = false;
     } else {
-        memset(&s_rtc_prev_fault, 0, sizeof(s_rtc_prev_fault));
-        s_prev_fault_valid = false;
+        if (is_crash_reset_reason(reset_reason) && rtc_rec_valid(&s_rtc_live)) {
+            s_rtc_prev_fault = s_rtc_live;
+            rtc_rec_stamp(&s_rtc_prev_fault);
+            s_prev_fault_valid = true;
+        } else if (rtc_rec_valid(&s_rtc_prev_fault)) {
+            s_prev_fault_valid = true;
+        } else {
+            memset(&s_rtc_prev_fault, 0, sizeof(s_rtc_prev_fault));
+            s_prev_fault_valid = false;
+        }
+
+        if (rtc_panic_valid(&s_rtc_panic_live) && s_rtc_panic_live.panic_seen != 0U) {
+            s_rtc_prev_panic = s_rtc_panic_live;
+            rtc_panic_stamp(&s_rtc_prev_panic);
+            s_prev_panic_valid = true;
+        } else if (is_crash_reset_reason(reset_reason)) {
+            /* New crash reset without entering esp_panic_handler: clear stale panic record. */
+            memset(&s_rtc_prev_panic, 0, sizeof(s_rtc_prev_panic));
+            s_prev_panic_valid = false;
+        } else if (rtc_panic_valid(&s_rtc_prev_panic) && s_rtc_prev_panic.panic_seen != 0U) {
+            s_prev_panic_valid = true;
+        } else {
+            memset(&s_rtc_prev_panic, 0, sizeof(s_rtc_prev_panic));
+            s_prev_panic_valid = false;
+        }
     }
 
+    memset(&s_rtc_panic_live, 0, sizeof(s_rtc_panic_live));
     memset(&s_rtc_live, 0, sizeof(s_rtc_live));
     s_rtc_live.service_id = (uint8_t)FG_SVC_IDLE;
     s_rtc_live.stage_id = (uint8_t)FG_STAGE_IDLE;
@@ -378,6 +569,8 @@ void fg_fault_get_status(fg_fault_diag_status_t *out)
     out->teardown_faults = s_teardown_faults;
     out->extra_fault_count = s_extra_fault_count;
     out->stage_ts_ms = s_rtc_live.stage_ts_ms;
+    out->rom_rst0 = s_rom_rst0;
+    out->rom_rst1 = s_rom_rst1;
     out->prev_fault_valid = s_prev_fault_valid;
     if (s_prev_fault_valid && rtc_rec_valid(&s_rtc_prev_fault)) {
         out->prev_fault_svc = fg_fault_svc_name((fg_svc_id_t)s_rtc_prev_fault.service_id);
@@ -389,6 +582,38 @@ void fg_fault_get_status(fg_fault_diag_status_t *out)
         out->prev_fault_stage = "none";
         out->prev_fault_uptime_ms = 0U;
         out->prev_fault_lease = 0U;
+    }
+    if (s_prev_panic_valid && rtc_panic_valid(&s_rtc_prev_panic) &&
+        s_rtc_prev_panic.panic_seen != 0U) {
+        out->prev_panic_seen = s_rtc_prev_panic.panic_seen;
+        out->prev_panic_core = s_rtc_prev_panic.core;
+        out->prev_panic_exception = s_rtc_prev_panic.exception;
+        out->prev_panic_pseudo = s_rtc_prev_panic.pseudo_excause;
+        out->prev_panic_abort = s_rtc_prev_panic.is_abort;
+        out->prev_panic_exccause = s_rtc_prev_panic.exccause;
+        out->prev_panic_pc = s_rtc_prev_panic.pc;
+        out->prev_panic_excvaddr = s_rtc_prev_panic.excvaddr;
+        out->prev_panic_a0 = s_rtc_prev_panic.a0;
+        out->prev_panic_a1 = s_rtc_prev_panic.a1;
+        out->prev_panic_epc1 = s_rtc_prev_panic.epc1;
+        out->prev_panic_other_pc = s_rtc_prev_panic.other_pc;
+        out->prev_panic_tcb = s_rtc_prev_panic.tcb;
+        out->prev_panic_tcb_top = s_rtc_prev_panic.tcb_top;
+        out->prev_panic_tcb_stack = s_rtc_prev_panic.tcb_stack;
+        out->prev_panic_tcb_end = s_rtc_prev_panic.tcb_end;
+        out->prev_panic_tcb_prio = s_rtc_prev_panic.tcb_prio;
+        out->prev_panic_tcb_core = s_rtc_prev_panic.tcb_core;
+        out->prev_panic_tcb_w4c = s_rtc_prev_panic.tcb_w4c;
+        out->prev_panic_tcb_prev = s_rtc_prev_panic.tcb_prev;
+        out->prev_panic_task_pc = s_rtc_prev_panic.task_pc;
+        out->prev_panic_task_a0 = s_rtc_prev_panic.task_a0;
+        out->prev_panic_task_a1 = s_rtc_prev_panic.task_a1;
+        out->prev_panic_p2_pc = s_rtc_prev_panic.p2_pc;
+        out->prev_panic_p2_exc = s_rtc_prev_panic.p2_exc;
+        out->prev_panic_p2_vaddr = s_rtc_prev_panic.p2_vaddr;
+        memcpy(out->prev_panic_tcb_name, s_rtc_prev_panic.tcb_name,
+               sizeof(out->prev_panic_tcb_name));
+        out->prev_panic_tcb_name[sizeof(out->prev_panic_tcb_name) - 1U] = '\0';
     }
     portEXIT_CRITICAL(&s_diag_mux);
 }

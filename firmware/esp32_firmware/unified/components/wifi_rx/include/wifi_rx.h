@@ -63,6 +63,26 @@ esp_err_t wifi_rx_csi_start(uint8_t channel, wifi_rx_csi_cb_t cb, void *ctx,
                             uint32_t *lease_id_out);
 esp_err_t wifi_rx_csi_stop(bool ok, const char *reason, radio_guard_status_t *guard_out);
 
+/* Diagnostic counters for ESP32-S3 Wi-Fi MAC RX DMA descriptor bounds guard
+ * (protects libpp.a wDev_IndicateFrame / wDev_SnifferRxData / wDev_IndicateCtrlFrame
+ * against unsigned (first_len - 44) - csi_len underflow on malformed/truncated frames). */
+typedef struct {
+    uint32_t hook_installs;
+    uint32_t rx_total;
+    uint32_t rx_csi_ok;
+    uint32_t rx_desc_drops;
+    uint32_t last_first_w0;
+    uint32_t last_end_w0;
+    uint32_t last_rx_w0;
+    uint32_t last_rx_w1;
+    uint32_t last_rx_w7;
+    uint16_t last_cnt;
+    uint16_t last_csi_len;
+    uint8_t last_promisc;
+} wifi_rx_desc_guard_stats_t;
+
+void wifi_rx_get_desc_guard_stats(wifi_rx_desc_guard_stats_t *out);
+
 /* Lab-only public-IDF Wi-Fi TX services (compiled only when CONFIG_FG_LAB_TX_ENABLE=y;
  * runtime-gated by fg_tx_gate_check / fg_tx_gate_poll_active). Never logs or retains passphrases. */
 #define WIFI_LAB_ECHO_PORT_DEFAULT 3333U

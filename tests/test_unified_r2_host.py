@@ -259,6 +259,81 @@ class TestUnifiedR2StaticGuards(unittest.TestCase):
             self.assertIn("0x10000", readme)
             self.assertIn(str(meta["Firmware.bin"]["sha256"]), readme)
 
+    def test_fault_diag_rtc_noinit_panic_and_rom_reset_contract(self) -> None:
+        unified = ROOT / "firmware" / "esp32_firmware" / "unified"
+        safety_cmake = (unified / "components" / "safety" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("-Wl,--wrap=esp_panic_handler", safety_cmake)
+
+        diag_h = (unified / "components" / "safety" / "include" / "fg_fault_diag.h").read_text(encoding="utf-8")
+        diag_c = (unified / "components" / "safety" / "fg_fault_diag.c").read_text(encoding="utf-8")
+        app_c = (unified / "main" / "app_main.c").read_text(encoding="utf-8")
+
+        for needle in ("rom_rst0", "rom_rst1", "prev_panic_seen", "prev_panic_pc", "prev_panic_exccause"):
+            self.assertIn(needle, diag_h)
+        for needle in (
+            "RTC_NOINIT_ATTR",
+            "esp_rom_get_reset_reason(0)",
+            "esp_rom_get_reset_reason(1)",
+            "__wrap_esp_panic_handler",
+            "__real_esp_panic_handler",
+        ):
+            self.assertIn(needle, diag_c)
+        for needle in (
+            "rom_rst0=0x%02x rom_rst1=0x%02x",
+            "prev_panic_pc=0x%08",
+            "prev_panic_exccause=0x%02",
+            "rx_desc_drops=",
+            'strcmp(line, "UPANIC") == 0',
+        ):
+            self.assertIn(needle, app_c)
+
+    def test_wifi_rx_dma_desc_underflow_guard_contract(self) -> None:
+        unified = ROOT / "firmware" / "esp32_firmware" / "unified"
+        wifi_cmake = (unified / "components" / "wifi_rx" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("-Wl,--wrap=wdev_funcs_init", wifi_cmake)
+
+        wifi_c = (unified / "components" / "wifi_rx" / "wifi_rx.c").read_text(encoding="utf-8")
+        for needle in (
+            "__wrap_wdev_funcs_init",
+            "__real_wdev_funcs_init",
+            "fg_guarded_process_rx_suc_data",
+            "wDev_ProcessRxSucData",
+            "wDev_DiscardFrame",
+            "FG_WDEV_PROCESS_RX_SUC_OFFSET",
+            "wifi_rx_get_desc_guard_stats",
+        ):
+            self.assertIn(needle, wifi_c)
+
+        # Verify parser accepts extended UINFO telemetry cleanly (normal and post-panic).
+        uinfo_normal = (
+            "UINFO fw=unified-rc1-2 profile=public_unified target=esp32s3 idf=v6.1.1 rx_only=0 "
+            "lab_tx=1 sdr_tx=0 auto_tx=0 baud=115200 iq_tx=usb_jtag console=usb_jtag usb_jtag=1 "
+            "boot_reason=USB rom_rst0=0x15 rom_rst1=0x15 boot_id=fb88ce64 uptime_ms=1260106 "
+            "stage=idle rf_uncertain=0 teardown_faults=0 rx_desc_drops=1 "
+            "prev_fault_svc=none prev_fault_stage=none prev_fault_uptime_ms=0 prev_fault_lease=0"
+        )
+        parsed = r2.parse_kv_line(uinfo_normal)
+        assert parsed is not None
+        cmd, fields = parsed
+        self.assertEqual(cmd, "UINFO")
+        self.assertEqual(fields["rom_rst0"], "0x15")
+        self.assertEqual(fields["rom_rst1"], "0x15")
+        self.assertEqual(fields["rx_desc_drops"], 1)
+
+        uinfo_panic = (
+            uinfo_normal
+            + " prev_panic_seen=2 prev_panic_core=0 prev_panic_pseudo=0 "
+            "prev_panic_exccause=0x1d prev_panic_pc=0x40383612 "
+            "prev_panic_excvaddr=0xfffffec0 prev_panic_a0=0x40383506"
+        )
+        parsed_p = r2.parse_kv_line(uinfo_panic)
+        assert parsed_p is not None
+        _, pfields = parsed_p
+        self.assertEqual(pfields["prev_panic_seen"], 2)
+        self.assertEqual(pfields["prev_panic_exccause"], "0x1d")
+        self.assertEqual(pfields["prev_panic_pc"], "0x40383612")
+        self.assertEqual(pfields["prev_panic_excvaddr"], "0xfffffec0")
+
 
 if __name__ == "__main__":
     unittest.main()

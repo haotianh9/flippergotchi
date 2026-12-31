@@ -33,6 +33,140 @@
 #define WIFI_BB_CSI_CTRL_REG       0x6001cd0cU
 #define WIFI_BB_CSI_TEST_RAMP_MASK 0x00000c00U
 
+#define FG_WDEV_FUNCS_TABLE_BYTES       0x310U
+#define FG_WDEV_PROCESS_RX_SUC_OFFSET   0x1f4U
+#define FG_WDEV_RX_CTRL_PRE_CSI_BYTES   44U
+#define FG_WDEV_RX_CTRL_TOTAL_BYTES     48U
+
+typedef struct fg_wdev_rx_desc {
+    volatile uint32_t word0; /* bits 0..11: size, bits 12..23: length, bit 30: eof, bit 31: owner */
+    uint8_t *buf;
+    struct fg_wdev_rx_desc *next;
+} fg_wdev_rx_desc_t;
+
+typedef void (*fg_wdev_rx_suc_fn_t)(void *rx_desc_end, uint16_t cnt);
+
+extern void **pp_wdev_funcs;
+extern uint32_t wDevCtrl[];
+extern int __real_wdev_funcs_init(uint32_t a, uint32_t b);
+extern void wDev_ProcessRxSucData(void *rx_desc_end, uint16_t cnt);
+extern void wDev_DiscardFrame(void *rx_desc_end, uint16_t cnt);
+
+static portMUX_TYPE s_rx_guard_mux = portMUX_INITIALIZER_UNLOCKED;
+static fg_wdev_rx_suc_fn_t s_real_process_rx_suc_data;
+static wifi_rx_desc_guard_stats_t s_rx_guard_stats;
+
+static void fg_guarded_process_rx_suc_data(void *rx_desc_end, uint16_t cnt)
+{
+    s_rx_guard_stats.rx_total++;
+    fg_wdev_rx_desc_t *first = (fg_wdev_rx_desc_t *)(uintptr_t)wDevCtrl[0];
+    if (first != NULL && rx_desc_end != NULL && cnt > 0U) {
+        uint32_t first_w0 = first->word0;
+        uint32_t first_size = first_w0 & 0xFFFU;
+        uint32_t first_len = (first_w0 >> 12) & 0xFFFU;
+        const uint8_t *buf = first->buf;
+
+        uint32_t csi_len = 0U;
+        uint32_t rx_w0 = 0U;
+        uint32_t rx_w1 = 0U;
+        uint32_t rx_w7 = 0U;
+        if (buf != NULL) {
+            rx_w0 = *(const uint32_t *)(buf + 0U);
+            rx_w1 = *(const uint32_t *)(buf + 4U);
+            rx_w7 = *(const uint32_t *)(buf + 28U);
+            /* Matches ESP32-S3 ROM wdev_csi_len_align() (0x40040f14). */
+            if ((rx_w7 & 0x0003FF00U) != 0U) {
+                csi_len = ((((rx_w7 >> 8) & 0x3FFU) + 3U) & ~3U);
+            }
+        }
+
+        /*
+         * ESP-IDF v6.1.1 libpp.a (wDev_IndicateFrame, wDev_SnifferRxData,
+         * wDev_IndicateCtrlFrame) computes unsigned memcpy length
+         *   (first_desc->length - 44) - csi_len
+         * without validating first_desc->length >= 44 + csi_len.
+         * A truncated/malformed hardware RX descriptor underflows that
+         * subtraction to 0xFFFFFFxx and wipes DRAM heap through the wifi TCB.
+         * Guard both lower bound (48 + csi_len when CSI present so rx_state at
+         * offset 47+csi_len is DMA-written, 44 otherwise) and upper bound
+         * against descriptor buffer size on first and end descriptors.
+         */
+        uint32_t min_needed = (csi_len > 0U)
+                                  ? (FG_WDEV_RX_CTRL_TOTAL_BYTES + csi_len)
+                                  : FG_WDEV_RX_CTRL_PRE_CSI_BYTES;
+        bool bad = (buf == NULL) ||
+                   (first_len < min_needed) ||
+                   (first_size > 0U && first_len > first_size) ||
+                   (first_size > 0U && (FG_WDEV_RX_CTRL_PRE_CSI_BYTES + csi_len) > first_size);
+        uint32_t end_w0 = ((const fg_wdev_rx_desc_t *)rx_desc_end)->word0;
+        if (!bad && rx_desc_end != first) {
+            uint32_t end_size = end_w0 & 0xFFFU;
+            uint32_t end_len = (end_w0 >> 12) & 0xFFFU;
+            if (end_size > 0U && end_len > end_size) {
+                bad = true;
+            }
+        }
+        if (bad) {
+            portENTER_CRITICAL(&s_rx_guard_mux);
+            s_rx_guard_stats.rx_desc_drops++;
+            s_rx_guard_stats.last_first_w0 = first_w0;
+            s_rx_guard_stats.last_end_w0 = end_w0;
+            s_rx_guard_stats.last_rx_w0 = rx_w0;
+            s_rx_guard_stats.last_rx_w1 = rx_w1;
+            s_rx_guard_stats.last_rx_w7 = rx_w7;
+            s_rx_guard_stats.last_cnt = cnt;
+            s_rx_guard_stats.last_csi_len = (uint16_t)csi_len;
+            s_rx_guard_stats.last_promisc = ((const uint8_t *)wDevCtrl)[48];
+            portEXIT_CRITICAL(&s_rx_guard_mux);
+            wDev_DiscardFrame(rx_desc_end, cnt);
+            return;
+        }
+        if (csi_len > 0U) {
+            s_rx_guard_stats.rx_csi_ok++;
+        }
+    }
+    if (s_real_process_rx_suc_data != NULL) {
+        s_real_process_rx_suc_data(rx_desc_end, cnt);
+    }
+}
+
+int __wrap_wdev_funcs_init(uint32_t a, uint32_t b)
+{
+    int rc = __real_wdev_funcs_init(a, b);
+    if (rc == 0 && pp_wdev_funcs != NULL) {
+        const size_t n_slots = FG_WDEV_FUNCS_TABLE_BYTES / sizeof(void *);
+        size_t slot = FG_WDEV_PROCESS_RX_SUC_OFFSET / sizeof(void *);
+        void *target = (void *)&wDev_ProcessRxSucData;
+        if (pp_wdev_funcs[slot] != target) {
+            slot = n_slots;
+            for (size_t i = 0U; i < n_slots; i++) {
+                if (pp_wdev_funcs[i] == target) {
+                    slot = i;
+                    break;
+                }
+            }
+        }
+        if (slot < n_slots) {
+            s_real_process_rx_suc_data = (fg_wdev_rx_suc_fn_t)pp_wdev_funcs[slot];
+            pp_wdev_funcs[slot] = (void *)&fg_guarded_process_rx_suc_data;
+            portENTER_CRITICAL(&s_rx_guard_mux);
+            s_rx_guard_stats.hook_installs++;
+            portEXIT_CRITICAL(&s_rx_guard_mux);
+        }
+    }
+    return rc;
+}
+
+void wifi_rx_get_desc_guard_stats(wifi_rx_desc_guard_stats_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    portENTER_CRITICAL(&s_rx_guard_mux);
+    *out = s_rx_guard_stats;
+    portEXIT_CRITICAL(&s_rx_guard_mux);
+}
+
 typedef struct {
     uint32_t frames;
     uint32_t mgmt_frames;

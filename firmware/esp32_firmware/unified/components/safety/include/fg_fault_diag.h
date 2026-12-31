@@ -88,6 +88,35 @@ typedef struct {
     uint32_t prev_fault_uptime_ms;
     uint32_t prev_fault_lease;
     uint32_t stage_ts_ms;
+    uint8_t  rom_rst0;
+    uint8_t  rom_rst1;
+    uint32_t prev_panic_seen;
+    uint8_t  prev_panic_core;
+    uint8_t  prev_panic_exception;
+    uint8_t  prev_panic_pseudo;
+    uint8_t  prev_panic_abort;
+    uint32_t prev_panic_exccause;
+    uint32_t prev_panic_pc;
+    uint32_t prev_panic_excvaddr;
+    uint32_t prev_panic_a0;
+    uint32_t prev_panic_a1;
+    uint32_t prev_panic_epc1;
+    uint32_t prev_panic_other_pc;
+    uint32_t prev_panic_tcb;
+    uint32_t prev_panic_tcb_top;
+    uint32_t prev_panic_tcb_stack;
+    uint32_t prev_panic_tcb_end;
+    uint32_t prev_panic_tcb_prio;
+    uint32_t prev_panic_tcb_core;
+    uint32_t prev_panic_tcb_w4c;
+    uint32_t prev_panic_tcb_prev;
+    uint32_t prev_panic_task_pc;
+    uint32_t prev_panic_task_a0;
+    uint32_t prev_panic_task_a1;
+    uint32_t prev_panic_p2_pc;
+    uint32_t prev_panic_p2_exc;
+    uint32_t prev_panic_p2_vaddr;
+    char     prev_panic_tcb_name[16];
 } fg_fault_diag_status_t;
 
 typedef struct {
