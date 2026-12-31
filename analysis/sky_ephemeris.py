@@ -56,8 +56,165 @@ DEFAULT_OBSERVER_ALT_M: float = 12.0
 # TLE staleness thresholds & fail-closed signal attribution defaults.
 TLE_FRESH_MAX_HOURS: float = 24.0
 TLE_AGING_MAX_HOURS: float = 72.0
+# Legacy constant retained for backwards compatibility with existing UI callers;
+# prefer ReceiverCalibrationModel in attribute_signal_to_pass().
 DEFAULT_RX_XTAL_UNCERTAINTY_HZ: float = 2_500.0
 DEFAULT_BAND_TOLERANCE_MHZ: float = 0.5
+
+# Space-Track Alpha-5 catalog number alphabet (excludes 'I' and 'O').
+_ALPHA5_ALPHABET: str = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+_ALPHA5_TO_INT: dict[str, int] = {ch: idx for idx, ch in enumerate(_ALPHA5_ALPHABET)}
+
+
+@dataclass(frozen=True)
+class ReceiverCalibrationModel:
+    """Bounded receiver frequency-offset and drift calibration model.
+
+    Computes carrier-dependent offset bound:
+        B_0(f_MHz) = fixed_offset_uncertainty_hz + ppm_uncertainty * f_MHz
+    and linear drift bound ``B_1 = drift_bound_hz_s`` so attribution never relies
+    on an unphysical carrier-independent constant such as a hardcoded 2500 Hz.
+    """
+
+    name: str = "esp32s3_uncalibrated_40mhz_xtal"
+    ppm_uncertainty: float = 25.0
+    fixed_offset_uncertainty_hz: float = 500.0
+    drift_bound_hz_s: float = 2.0
+    calibrated: bool = False
+    reference_source: str = "uncalibrated_crystal_spec"
+
+    def offset_bound_hz(self, carrier_freq_mhz: float) -> float:
+        """Return total receiver offset bound B_0 in Hz at ``carrier_freq_mhz``."""
+        f_mhz = max(0.0, float(carrier_freq_mhz))
+        return float(self.fixed_offset_uncertainty_hz) + abs(float(self.ppm_uncertainty)) * f_mhz
+
+    def to_dict(self, carrier_freq_mhz: float | None = None) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "ppm_uncertainty": round(float(self.ppm_uncertainty), 4),
+            "fixed_offset_uncertainty_hz": round(float(self.fixed_offset_uncertainty_hz), 2),
+            "drift_bound_hz_s": round(float(self.drift_bound_hz_s), 4),
+            "calibrated": bool(self.calibrated),
+            "reference_source": self.reference_source,
+        }
+        if carrier_freq_mhz is not None:
+            out["carrier_freq_mhz"] = round(float(carrier_freq_mhz), 6)
+            out["effective_b0_hz"] = round(self.offset_bound_hz(carrier_freq_mhz), 2)
+        return out
+
+
+DEFAULT_RX_CALIBRATION_MODEL = ReceiverCalibrationModel()
+
+RX_CALIBRATION_PRESETS: dict[str, ReceiverCalibrationModel] = {
+    "esp32s3_uncalibrated": DEFAULT_RX_CALIBRATION_MODEL,
+    "esp32s3_lte_calibrated": ReceiverCalibrationModel(
+        name="esp32s3_lte_calibrated",
+        ppm_uncertainty=2.0,
+        fixed_offset_uncertainty_hz=300.0,
+        drift_bound_hz_s=1.0,
+        calibrated=True,
+        reference_source="lte_terrestrial_reference_calibration",
+    ),
+    "esp32s3_ble_calibrated": ReceiverCalibrationModel(
+        name="esp32s3_ble_calibrated",
+        ppm_uncertainty=5.0,
+        fixed_offset_uncertainty_hz=500.0,
+        drift_bound_hz_s=1.5,
+        calibrated=True,
+        reference_source="ble_advertising_reference_calibration",
+    ),
+    "flipper_cc1101": ReceiverCalibrationModel(
+        name="flipper_cc1101_subghz",
+        ppm_uncertainty=15.0,
+        fixed_offset_uncertainty_hz=1000.0,
+        drift_bound_hz_s=2.0,
+        calibrated=False,
+        reference_source="cc1101_26mhz_xtal_spec",
+    ),
+}
+
+
+def resolve_rx_calibration_model(
+    model: ReceiverCalibrationModel | dict[str, Any] | str | None = None,
+) -> ReceiverCalibrationModel:
+    """Normalize a preset name, dict, or ReceiverCalibrationModel instance."""
+    if model is None:
+        return DEFAULT_RX_CALIBRATION_MODEL
+    if isinstance(model, ReceiverCalibrationModel):
+        return model
+    if isinstance(model, str):
+        key = model.strip().lower()
+        if key in RX_CALIBRATION_PRESETS:
+            return RX_CALIBRATION_PRESETS[key]
+        raise ValueError(
+            f"unknown receiver calibration preset {model!r}; expected one of {sorted(RX_CALIBRATION_PRESETS)}"
+        )
+    if isinstance(model, dict):
+        if "b0_hz" in model or "B0_hz" in model or "b0_bound_hz" in model:
+            b0 = float(model.get("b0_hz", model.get("B0_hz", model.get("b0_bound_hz", 0.0))))
+            b1 = float(model.get("b1_hz_s", model.get("B1_hz_s", model.get("b1_bound_hz_s", model.get("drift_bound_hz_s", 2.0)))))
+            if not (math.isfinite(b0) and b0 >= 0.0 and math.isfinite(b1) and b1 >= 0.0):
+                raise ValueError("receiver calibration bounds must be finite and non-negative")
+            return ReceiverCalibrationModel(
+                name=str(model.get("name", "explicit_bounds")),
+                ppm_uncertainty=0.0,
+                fixed_offset_uncertainty_hz=b0,
+                drift_bound_hz_s=b1,
+                calibrated=bool(model.get("calibrated", True)),
+                reference_source=str(model.get("reference_source", "caller_explicit_bounds")),
+            )
+        ppm = float(model.get("ppm_uncertainty", DEFAULT_RX_CALIBRATION_MODEL.ppm_uncertainty))
+        fixed = float(
+            model.get(
+                "fixed_offset_uncertainty_hz",
+                DEFAULT_RX_CALIBRATION_MODEL.fixed_offset_uncertainty_hz,
+            )
+        )
+        drift = float(
+            model.get("drift_bound_hz_s", model.get("b1_hz_s", DEFAULT_RX_CALIBRATION_MODEL.drift_bound_hz_s))
+        )
+        if not (
+            math.isfinite(ppm)
+            and ppm >= 0.0
+            and math.isfinite(fixed)
+            and fixed >= 0.0
+            and math.isfinite(drift)
+            and drift >= 0.0
+        ):
+            raise ValueError("receiver calibration model values must be finite and non-negative")
+        return ReceiverCalibrationModel(
+            name=str(model.get("name", "custom_rx_calibration")),
+            ppm_uncertainty=ppm,
+            fixed_offset_uncertainty_hz=fixed,
+            drift_bound_hz_s=drift,
+            calibrated=bool(model.get("calibrated", False)),
+            reference_source=str(model.get("reference_source", "custom_dict")),
+        )
+    raise TypeError(f"unsupported rx_calibration_model type: {type(model).__name__}")
+
+
+def encode_norad_alpha5(norad_id: int) -> str:
+    """Encode a NORAD catalog ID (0..339999) into a 5-char TLE / Alpha-5 string."""
+    nid = int(norad_id)
+    if nid < 0 or nid > 339_999:
+        raise ValueError(f"NORAD ID {nid} exceeds 5-char Alpha-5 TLE range [0, 339999]")
+    if nid <= 99_999:
+        return f"{nid:05d}"
+    lead = nid // 10_000
+    rem = nid % 10_000
+    return f"{_ALPHA5_ALPHABET[lead]}{rem:04d}"
+
+
+def decode_norad_alpha5(field: str) -> int:
+    """Decode a 5-char numeric or Alpha-5 NORAD catalog number."""
+    s = field.strip().upper()
+    if not s:
+        raise ValueError("empty NORAD catalog number field")
+    if s.isdigit():
+        return int(s, 10)
+    if len(s) == 5 and s[0] in _ALPHA5_TO_INT and s[1:].isdigit():
+        return _ALPHA5_TO_INT[s[0]] * 10_000 + int(s[1:], 10)
+    raise ValueError(f"invalid NORAD / Alpha-5 catalog number: {field!r}")
 
 
 @dataclass(frozen=True)
@@ -85,6 +242,8 @@ class TLEElement:
     line2: str
     nominal_freq_mhz: float = 137.100
     band_label: str = "VHF LEO"
+    source_format: str = "tle"
+    object_id: str = ""
 
     @property
     def mean_motion_rad_s(self) -> float:
@@ -122,6 +281,8 @@ class TLEElement:
             "apogee_alt_km": round(self.apogee_alt_km, 1),
             "nominal_freq_mhz": self.nominal_freq_mhz,
             "band_label": self.band_label,
+            "source_format": self.source_format,
+            "object_id": self.object_id or self.intl_designator,
             "line1": self.line1,
             "line2": self.line2,
         }
@@ -202,8 +363,9 @@ def build_tle_lines(
     ndot_field = f"{ndot_sign}{ndot_frac[:9]:9s}"
     bstar_field = _format_tle_exp(bstar)
 
+    norad_field = encode_norad_alpha5(norad_id)
     l1_body = (
-        f"1 {norad_id:05d}U {intl_designator:<8.8s} "
+        f"1 {norad_field}U {intl_designator:<8.8s} "
         f"{yy:02d}{epoch_day:012.8f} {ndot_field}  00000-0 {bstar_field} 0  999"
     )
     if len(l1_body) != 68:
@@ -212,7 +374,7 @@ def build_tle_lines(
 
     ecc_digits = int(round(eccentricity * 1e7))
     l2_body = (
-        f"2 {norad_id:05d} "
+        f"2 {norad_field} "
         f"{inclination_deg:8.4f} "
         f"{raan_deg % 360.0:8.4f} "
         f"{ecc_digits:07d} "
@@ -254,8 +416,8 @@ def parse_tle(
             if int(l2[68]) != exp2:
                 raise ValueError(f"TLE line 2 checksum mismatch: got {l2[68]}, expected {exp2}")
 
-    sat1 = int(l1[2:7].strip())
-    sat2 = int(l2[2:7].strip())
+    sat1 = decode_norad_alpha5(l1[2:7])
+    sat2 = decode_norad_alpha5(l2[2:7])
     if sat1 != sat2:
         raise ValueError(f"TLE catalog number mismatch between lines ({sat1} != {sat2})")
 
@@ -358,6 +520,164 @@ def parse_tle_text(
             raise ValueError(f"malformed TLE block near line {idx + 1}: {lines[idx]!r}")
     if not out:
         raise ValueError("no TLE entries found in input text")
+    return out
+
+
+def _compact_intl_designator(object_id: str) -> str:
+    """Convert CCSDS OMM OBJECT_ID like '1998-067A' into compact TLE form '98067A'."""
+    raw = str(object_id or "").strip()
+    if not raw:
+        return ""
+    if "-" in raw:
+        yr_part, rest = raw.split("-", 1)
+        if len(yr_part) == 4 and yr_part.isdigit():
+            return f"{yr_part[2:]}{rest}"[:8]
+    return raw[:8]
+
+
+def parse_omm_record(
+    record: dict[str, Any],
+    *,
+    nominal_freq_mhz: float = 137.100,
+    band_label: str = "OMM Catalog",
+) -> TLEElement:
+    """Parse a single CCSDS / CelesTrak OMM GP JSON object into a ``TLEElement``.
+
+    Supports arbitrary integer NORAD catalog IDs including >5-digit IDs
+    (Alpha-5 and 6-to-9-digit catalog numbers) without truncating precision.
+    """
+    if not isinstance(record, dict):
+        raise ValueError("OMM record must be a JSON object")
+
+    req_fields = (
+        "EPOCH",
+        "MEAN_MOTION",
+        "ECCENTRICITY",
+        "INCLINATION",
+        "RA_OF_ASC_NODE",
+        "ARG_OF_PERICENTER",
+        "MEAN_ANOMALY",
+        "NORAD_CAT_ID",
+    )
+    missing = [f for f in req_fields if record.get(f) is None]
+    if missing:
+        raise ValueError(f"OMM record missing required field(s): {', '.join(missing)}")
+
+    norad_id = int(record["NORAD_CAT_ID"])
+    if norad_id <= 0:
+        raise ValueError(f"OMM NORAD_CAT_ID must be positive, got {norad_id}")
+
+    epoch_utc = _parse_utc_timestamp(str(record["EPOCH"]))
+    jan1 = dt.datetime(epoch_utc.year, 1, 1, tzinfo=dt.timezone.utc)
+    epoch_day = 1.0 + (epoch_utc - jan1).total_seconds() / SECONDS_PER_DAY
+
+    name = str(record.get("OBJECT_NAME") or f"SAT-{norad_id}").strip()
+    object_id = str(record.get("OBJECT_ID") or "").strip()
+    intl_des = _compact_intl_designator(object_id)
+    classification = str(record.get("CLASSIFICATION_TYPE") or "U").strip()[:1] or "U"
+
+    inc = float(record["INCLINATION"])
+    raan = float(record["RA_OF_ASC_NODE"])
+    ecc = float(record["ECCENTRICITY"])
+    argp = float(record["ARG_OF_PERICENTER"])
+    mean_anom = float(record["MEAN_ANOMALY"])
+    mean_motion = float(record["MEAN_MOTION"])
+    ndot_over_2 = float(record.get("MEAN_MOTION_DOT") or 0.0)
+    nddot_over_6 = float(record.get("MEAN_MOTION_DDOT") or 0.0)
+    bstar = float(record.get("BSTAR") or 0.0)
+    rev_number = int(record.get("REV_AT_EPOCH") or 0)
+
+    if not (0.0 <= ecc < 1.0):
+        raise ValueError(f"invalid elliptical eccentricity in OMM record: {ecc}")
+    if mean_motion <= 0.0:
+        raise ValueError(f"OMM MEAN_MOTION must be positive, got {mean_motion}")
+
+    # Synthesize valid TLE lines when representable (including Alpha-5 up to 339999);
+    # for >339999 IDs or extreme B* exponents, retain exact OMM identity strings.
+    line1 = f"OMM1:{norad_id}:{epoch_utc.strftime('%Y-%m-%dT%H:%M:%S.%fZ')}"
+    line2 = f"OMM2:{norad_id}:{inc:.6f}:{raan:.6f}:{ecc:.8f}:{mean_motion:.8f}"
+    if 0 <= norad_id <= 339_999:
+        try:
+            line1, line2 = build_tle_lines(
+                norad_id=norad_id,
+                intl_designator=intl_des,
+                epoch_year=epoch_utc.year,
+                epoch_day=epoch_day,
+                inclination_deg=inc,
+                raan_deg=raan,
+                eccentricity=ecc,
+                arg_perigee_deg=argp,
+                mean_anomaly_deg=mean_anom,
+                mean_motion_rev_day=mean_motion,
+                ndot_over_2=ndot_over_2,
+                bstar=bstar,
+                rev_number=rev_number,
+            )
+        except ValueError:
+            pass
+
+    elem = TLEElement(
+        name=name,
+        norad_id=norad_id,
+        classification=classification,
+        intl_designator=intl_des,
+        epoch_year=epoch_utc.year,
+        epoch_day=epoch_day,
+        epoch_utc=epoch_utc,
+        ndot_over_2=ndot_over_2,
+        nddot_over_6=nddot_over_6,
+        bstar=bstar,
+        inclination_deg=inc,
+        raan_deg=raan,
+        eccentricity=ecc,
+        arg_perigee_deg=argp,
+        mean_anomaly_deg=mean_anom,
+        mean_motion_rev_day=mean_motion,
+        rev_number=rev_number,
+        line1=line1,
+        line2=line2,
+        nominal_freq_mhz=float(nominal_freq_mhz),
+        band_label=band_label,
+        source_format="omm_json",
+        object_id=object_id,
+    )
+    if elem.semi_major_axis_km <= R_EARTH_EQ_KM:
+        raise ValueError("OMM orbit semi-major axis lies inside Earth radius")
+    return elem
+
+
+def parse_omm_json(
+    payload: str | bytes | Sequence[dict[str, Any]] | dict[str, Any],
+    *,
+    default_freq_mhz: float = 137.100,
+    band_label: str = "OMM Catalog",
+) -> list[TLEElement]:
+    """Parse a CelesTrak / CCSDS OMM JSON array (or single object) into ``TLEElement``s."""
+    if isinstance(payload, (bytes, bytearray)):
+        data = json.loads(payload.decode("utf-8"))
+    elif isinstance(payload, str):
+        data = json.loads(payload)
+    else:
+        data = payload
+
+    if isinstance(data, dict):
+        if "records" in data and isinstance(data["records"], list):
+            records = data["records"]
+        elif "data" in data and isinstance(data["data"], list):
+            records = data["data"]
+        else:
+            records = [data]
+    elif isinstance(data, Sequence):
+        records = list(data)
+    else:
+        raise ValueError("OMM JSON payload must be a JSON object or array of objects")
+
+    out = [
+        parse_omm_record(rec, nominal_freq_mhz=default_freq_mhz, band_label=band_label)
+        for rec in records
+    ]
+    if not out:
+        raise ValueError("no OMM entries found in JSON payload")
     return out
 
 
@@ -691,43 +1011,62 @@ def attribute_signal_to_pass(
     observed_cfo_hz: float | None,
     obs_time_utc: dt.datetime | str | None,
     passes: Sequence[dict[str, Any]],
-    rx_xtal_uncertainty_hz: float = DEFAULT_RX_XTAL_UNCERTAINTY_HZ,
+    rx_xtal_uncertainty_hz: float | None = None,
     *,
+    rx_calibration_model: ReceiverCalibrationModel | dict[str, Any] | str | None = None,
     observed_doppler_rate_hz_s: float | None = None,
     observations: Sequence[dict[str, Any]] | None = None,
     band_tolerance_mhz: float = DEFAULT_BAND_TOLERANCE_MHZ,
     min_elevation_deg: float = 0.0,
     max_doppler_rate_rel_err: float = 0.50,
     require_doppler_rate: bool = False,
-    reject_stale_tle: bool = False,
+    reject_stale_tle: bool = True,
 ) -> dict[str, Any]:
     """Fail-closed satellite pass signal attribution guard.
 
-    Verifies EVERY condition before attributing an observed RF carrier to a LEO pass:
+    Verifies EVERY condition before confirming attribution of an observed RF
+    carrier to a satellite pass:
       1. Pass visibility: ``obs_time_utc`` inside ``[AOS, LOS]`` and interpolated
          elevation strictly ``> max(0.0, min_elevation_deg)``.
       2. Carrier band match: ``|observed_freq_mhz - pass.freq_mhz| <= band_tolerance_mhz``.
-      3. Doppler offset consistency: ``|observed_cfo_hz - predicted_doppler_hz| <= rx_xtal_uncertainty_hz + margin``.
-      4. LEO Doppler rate / terrestrial rejection:
-         - Whenever ``observed_doppler_rate_hz_s`` or multi-epoch ``observations``
-           are supplied, the measured rate MUST be strictly negative (LEO pass
-           always sweeps from positive approaching Doppler to negative receding
-           Doppler) and consistent with the pass's predicted ``df/dt``. Static
-           terrestrial signals (``df/dt ~= 0 Hz/s``) are ALWAYS rejected.
-         - For single-epoch observations without measured Doppler rate, if a
-           stationary zero-Doppler terrestrial signal is plausible inside
-           ``rx_xtal_uncertainty_hz`` (``|observed_cfo_hz| <= rx_xtal_uncertainty_hz``
-           or ``|predicted_doppler_hz| <= rx_xtal_uncertainty_hz`` or wrong Doppler
-           sign), attribution fails closed rather than misattributing a terrestrial
-           signal to a satellite pass.
-      5. Uniqueness: simultaneous ambiguous matches across distinct satellites fail closed.
+      3. TLE freshness: ``reject_stale_tle=True`` by default so stale TLEs (> 72 h)
+         cannot produce confirmed attribution.
+      4. Receiver calibration uncertainty: when ``rx_xtal_uncertainty_hz`` is
+         omitted, derives carrier-dependent ``B_0(f_MHz)`` from
+         ``rx_calibration_model`` (defaulting to ``DEFAULT_RX_CALIBRATION_MODEL``)
+         instead of a hardcoded 2500 Hz constant.
+      5. Exact predicted pass Doppler profile ``D_s(t)``:
+         - For multi-epoch ``observations``, evaluates ``D_s(t_i)`` at every
+           timestamp, fits bounded receiver offset ``b_0 in [-B_0, B_0]``, and
+           verifies both profile consistency and superiority over a constant-
+           frequency terrestrial null without assuming ``dD_s/dt`` is always
+           negative.
+         - When explicit ``observed_doppler_rate_hz_s`` is supplied, compares
+           against the pass's exact predicted ``dD_s/dt`` (sign and magnitude),
+           always rejecting zero-rate terrestrial signals when ``|dD_s/dt|`` is
+           non-trivial.
+         - Single-epoch CFO without measured Doppler rate or multi-epoch
+           observations is strictly downgraded to ``"candidate_only"`` (never
+           ``"confirmed"``).
+      6. Uniqueness: simultaneous ambiguous matches across distinct satellites
+         fail closed.
     """
     obs_freq = float(observed_freq_mhz)
     if not math.isfinite(obs_freq) or obs_freq <= 0.0:
         raise ValueError(f"observed_freq_mhz must be positive and finite, got {observed_freq_mhz!r}")
-    rx_unc = float(rx_xtal_uncertainty_hz)
-    if not math.isfinite(rx_unc) or rx_unc < 0.0:
-        raise ValueError(f"rx_xtal_uncertainty_hz must be non-negative and finite, got {rx_xtal_uncertainty_hz!r}")
+
+    cal_model = resolve_rx_calibration_model(rx_calibration_model)
+    if rx_xtal_uncertainty_hz is None:
+        rx_unc = cal_model.offset_bound_hz(obs_freq)
+        rx_unc_source = f"calibration_model:{cal_model.name}"
+    else:
+        rx_unc = float(rx_xtal_uncertainty_hz)
+        if not math.isfinite(rx_unc) or rx_unc < 0.0:
+            raise ValueError(
+                f"rx_xtal_uncertainty_hz must be non-negative and finite, got {rx_xtal_uncertainty_hz!r}"
+            )
+        rx_unc_source = "explicit_rx_xtal_uncertainty_hz"
+
     band_tol = float(band_tolerance_mhz)
     if not math.isfinite(band_tol) or band_tol <= 0.0:
         raise ValueError(f"band_tolerance_mhz must be positive, got {band_tolerance_mhz!r}")
@@ -743,13 +1082,23 @@ def attribute_signal_to_pass(
     if observed_doppler_rate_hz_s is not None:
         eff_rate = float(observed_doppler_rate_hz_s)
         if not math.isfinite(eff_rate):
-            raise ValueError(f"observed_doppler_rate_hz_s must be finite, got {observed_doppler_rate_hz_s!r}")
+            raise ValueError(
+                f"observed_doppler_rate_hz_s must be finite, got {observed_doppler_rate_hz_s!r}"
+            )
         rate_source = "explicit"
 
     obs_t: dt.datetime | None = None
+    parsed_obs_pts: list[tuple[dt.datetime, float]] = []
     if observations is not None and len(observations) > 0:
         slope, mid_cfo, t_mid, span_s = _estimate_observed_doppler_rate(observations)
         obs_span_s = round(span_s, 2)
+        for item in observations:
+            t_raw = item.get("obs_time_utc") or item.get("t_utc") or item.get("time_utc")
+            cfo_raw = item.get("observed_cfo_hz")
+            if cfo_raw is None:
+                cfo_raw = item.get("cfo_hz")
+            parsed_obs_pts.append((_parse_utc_timestamp(t_raw), float(cfo_raw)))
+        parsed_obs_pts.sort(key=lambda x: x[0])
         if eff_rate is None:
             eff_rate = slope
             rate_source = "multi_epoch_observations"
@@ -766,9 +1115,12 @@ def attribute_signal_to_pass(
         "observed_cfo_hz": round(eff_cfo, 3) if eff_cfo is not None else None,
         "obs_time_utc": obs_t.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "rx_xtal_uncertainty_hz": round(rx_unc, 2),
+        "rx_uncertainty_source": rx_unc_source,
+        "rx_calibration_model": cal_model.to_dict(obs_freq),
         "observed_doppler_rate_hz_s": round(eff_rate, 4) if eff_rate is not None else None,
         "doppler_rate_source": rate_source,
         "observation_span_s": obs_span_s,
+        "observation_count": len(parsed_obs_pts) if parsed_obs_pts else (1 if eff_cfo is not None else 0),
         "band_tolerance_mhz": round(band_tol, 4),
         "min_elevation_deg": round(min_el, 2),
         "require_doppler_rate": bool(require_doppler_rate),
@@ -779,12 +1131,15 @@ def attribute_signal_to_pass(
         return {
             "schema": "fg-sky-signal-attribution-v1",
             "attributed": False,
+            "confirmed": False,
+            "attribution_status": "rejected",
             "fail_closed": True,
             "verdict": "rejected_missing_cfo",
             "confidence": "none",
             "doppler_rate_verified": False,
             "input": base_input,
             "matched_pass": None,
+            "candidate_pass": None,
             "candidate_count": len(passes),
             "evaluated": [],
             "rejection_reasons": ["missing_observed_cfo"],
@@ -795,12 +1150,15 @@ def attribute_signal_to_pass(
         return {
             "schema": "fg-sky-signal-attribution-v1",
             "attributed": False,
+            "confirmed": False,
+            "attribution_status": "rejected",
             "fail_closed": True,
             "verdict": "rejected_no_passes",
             "confidence": "none",
             "doppler_rate_verified": False,
             "input": base_input,
             "matched_pass": None,
+            "candidate_pass": None,
             "candidate_count": 0,
             "evaluated": [],
             "rejection_reasons": ["no_predicted_passes"],
@@ -866,12 +1224,12 @@ def attribute_signal_to_pass(
         else:
             reasons.append(f"elevation_not_positive (el={el_deg:.2f} deg <= {min_el:.2f} deg)")
 
-        # 3. Optional strict stale-TLE guard.
+        # 3. Stale-TLE guard (default enabled for confirmed attribution).
         if reject_stale_tle and tle_status == "stale":
             checks["tle_freshness_ok"] = False
             reasons.append("stale_tle_rejected")
 
-        # 4. Doppler offset consistency check.
+        # 4. Exact Doppler profile D_s(t) & offset consistency check.
         pred_doppler_hz = float(interp["doppler_hz"])
         pred_rate_hz_s = float(interp["doppler_rate_hz_s"])
         doppler_span_hz = abs(float(p.get("doppler_span_hz") or 0.0))
@@ -879,27 +1237,87 @@ def attribute_signal_to_pass(
         offset_err_hz = eff_cfo - pred_doppler_hz
         offset_tol_hz = rx_unc + ephem_margin_hz
 
-        if abs(offset_err_hz) <= offset_tol_hz:
-            checks["doppler_offset_consistent"] = True
-        else:
-            reasons.append(
-                f"doppler_offset_mismatch (obs={eff_cfo:+.1f} Hz vs pred={pred_doppler_hz:+.1f} Hz, "
-                f"|err|={abs(offset_err_hz):.1f} > tol={offset_tol_hz:.1f} Hz)"
-            )
+        profile_rms_hz: float | None = None
+        terrestrial_null_rms_hz: float | None = None
+        fitted_b0_hz: float | None = None
+        profile_matched = False
 
-        # 5. Doppler rate & fail-closed terrestrial zero-Doppler-rate rejection.
+        if len(parsed_obs_pts) >= 2:
+            # Evaluate exact predicted pass Doppler profile D_s(t_i) across all epochs.
+            pred_series: list[float] = []
+            obs_series_vals: list[float] = []
+            all_visible = True
+            for pt_t, pt_cfo in parsed_obs_pts:
+                pt_interp = _interpolate_pass_at_time(p, pt_t)
+                if pt_interp is None or float(pt_interp["el_deg"]) <= min_el:
+                    all_visible = False
+                    break
+                pred_series.append(float(pt_interp["doppler_hz"]))
+                obs_series_vals.append(pt_cfo)
+
+            if all_visible and len(pred_series) >= 2:
+                raw_diffs = [o - d for o, d in zip(obs_series_vals, pred_series)]
+                mean_diff = sum(raw_diffs) / len(raw_diffs)
+                # Bounded receiver offset b_0 in [-offset_tol_hz, +offset_tol_hz].
+                b0_clamped = max(-offset_tol_hz, min(offset_tol_hz, mean_diff))
+                fitted_b0_hz = b0_clamped
+                res_sat = [o - d - b0_clamped for o, d in zip(obs_series_vals, pred_series)]
+                profile_rms_hz = _rms(res_sat)
+
+                obs_mean = sum(obs_series_vals) / len(obs_series_vals)
+                res_terr = [o - obs_mean for o in obs_series_vals]
+                terrestrial_null_rms_hz = _rms(res_terr)
+                pred_mean = sum(pred_series) / len(pred_series)
+                pred_variation_rms = _rms([d - pred_mean for d in pred_series])
+                profile_tol_hz = max(
+                    ephem_margin_hz,
+                    0.35 * max(pred_variation_rms, 1.0),
+                )
+                if abs(mean_diff) <= offset_tol_hz:
+                    checks["doppler_offset_consistent"] = True
+                else:
+                    reasons.append(
+                        f"doppler_offset_mismatch (mean_b0={mean_diff:+.1f} Hz, "
+                        f"|err|={abs(mean_diff):.1f} > tol={offset_tol_hz:.1f} Hz)"
+                    )
+                if (
+                    pred_variation_rms >= 5.0
+                    and profile_rms_hz <= profile_tol_hz
+                    and profile_rms_hz < terrestrial_null_rms_hz * 0.65
+                ):
+                    profile_matched = True
+            else:
+                checks["in_pass_window"] = False
+                reasons.append("multi_epoch_points_outside_pass_window")
+        else:
+            if abs(offset_err_hz) <= offset_tol_hz:
+                checks["doppler_offset_consistent"] = True
+            else:
+                reasons.append(
+                    f"doppler_offset_mismatch (obs={eff_cfo:+.1f} Hz vs pred={pred_doppler_hz:+.1f} Hz, "
+                    f"|err|={abs(offset_err_hz):.1f} > tol={offset_tol_hz:.1f} Hz)"
+                )
+
+        # 5. Exact D_s(t) rate / profile consistency & stationary terrestrial rejection
+        #    (uses predicted dD_s/dt sign & magnitude instead of assuming rate < 0).
         rate_verified = False
         rate_err_hz_s: float | None = None
-        min_leo_rate = max(0.5, 0.20 * abs(pred_rate_hz_s))
-        rate_tol_hz_s = max(2.5, max_doppler_rate_rel_err * abs(pred_rate_hz_s))
+        abs_pred_rate = abs(pred_rate_hz_s)
+        min_expected_rate = max(0.5, 0.20 * abs_pred_rate)
+        rate_tol_hz_s = max(2.5, max_doppler_rate_rel_err * abs_pred_rate)
 
         if eff_rate is not None:
             rate_err_hz_s = eff_rate - pred_rate_hz_s
-            if eff_rate >= -min_leo_rate:
+            if profile_matched:
+                checks["doppler_rate_consistent"] = True
+                rate_verified = True
+            elif abs_pred_rate >= 0.5 and (
+                abs(eff_rate) < min_expected_rate or (eff_rate * pred_rate_hz_s) <= 0.0
+            ):
                 terrestrial_rate_rejected = True
                 reasons.append(
-                    f"terrestrial_zero_or_non_leo_doppler_rate (obs_rate={eff_rate:+.2f} Hz/s, "
-                    f"expected LEO slope {pred_rate_hz_s:+.2f} Hz/s <= -{min_leo_rate:.2f} Hz/s)"
+                    f"terrestrial_zero_or_non_matching_doppler_rate (obs_rate={eff_rate:+.2f} Hz/s, "
+                    f"expected pass D_s(t) slope {pred_rate_hz_s:+.2f} Hz/s)"
                 )
             elif abs(rate_err_hz_s) > rate_tol_hz_s:
                 reasons.append(
@@ -930,7 +1348,11 @@ def attribute_signal_to_pass(
         score = (
             abs(offset_err_hz) / max(offset_tol_hz, 1.0)
             + (freq_diff_mhz / max(band_tol, 1e-6)) * 0.5
-            + ((abs(rate_err_hz_s) / max(rate_tol_hz_s, 1.0)) if rate_err_hz_s is not None else 0.5)
+            + (
+                (profile_rms_hz / max(ephem_margin_hz, 10.0))
+                if profile_rms_hz is not None
+                else ((abs(rate_err_hz_s) / max(rate_tol_hz_s, 1.0)) if rate_err_hz_s is not None else 0.5)
+            )
         )
         cand_rec = {
             "pass_id": pass_id,
@@ -948,6 +1370,11 @@ def attribute_signal_to_pass(
             "doppler_offset_error_hz": round(offset_err_hz, 2),
             "doppler_offset_tolerance_hz": round(offset_tol_hz, 2),
             "doppler_rate_error_hz_s": round(rate_err_hz_s, 4) if rate_err_hz_s is not None else None,
+            "doppler_profile_rms_hz": round(profile_rms_hz, 3) if profile_rms_hz is not None else None,
+            "terrestrial_null_rms_hz": (
+                round(terrestrial_null_rms_hz, 3) if terrestrial_null_rms_hz is not None else None
+            ),
+            "fitted_rx_offset_b0_hz": round(fitted_b0_hz, 2) if fitted_b0_hz is not None else None,
             "doppler_rate_verified": rate_verified,
             "tle_staleness_status": tle_status,
             "tle_age_hours": p.get("tle_age_hours"),
@@ -964,16 +1391,16 @@ def attribute_signal_to_pass(
         if terrestrial_rate_rejected:
             verdict = "rejected_terrestrial_zero_doppler_rate"
             explanation = (
-                "Fail-closed rejection: observed Doppler rate is zero or non-LEO "
-                "(consistent with a stationary terrestrial transmitter, not an overhead LEO pass)."
+                "Fail-closed rejection: observed Doppler rate/profile is zero or inconsistent with "
+                "the predicted pass Doppler profile D_s(t) (consistent with a stationary terrestrial emitter)."
             )
-            top_reasons = ["terrestrial_zero_or_non_leo_doppler_rate"]
+            top_reasons = ["terrestrial_zero_or_non_matching_doppler_rate"]
         elif terrestrial_ambiguous_rejected:
             verdict = "rejected_terrestrial_ambiguous"
             explanation = (
                 "Fail-closed rejection: single-epoch CFO cannot be separated from a zero-Doppler "
-                "terrestrial signal under rx_xtal_uncertainty_hz; provide observed_doppler_rate_hz_s "
-                "or multi-epoch observations."
+                "terrestrial signal under the receiver calibration uncertainty bound; provide multi-epoch "
+                "observations or measured Doppler rate."
             )
             top_reasons = ["terrestrial_ambiguous_requires_doppler_rate"]
         else:
@@ -986,18 +1413,21 @@ def attribute_signal_to_pass(
                         unique_reasons.append(tag)
             top_reasons = unique_reasons or ["no_matching_pass"]
             explanation = (
-                "Fail-closed rejection: no predicted pass satisfied elevation > 0, "
-                "carrier band match, and Doppler offset/rate consistency."
+                "Fail-closed rejection: no predicted pass satisfied elevation > 0, TLE freshness, "
+                "carrier band match, and exact D_s(t) Doppler consistency."
             )
         return {
             "schema": "fg-sky-signal-attribution-v1",
             "attributed": False,
+            "confirmed": False,
+            "attribution_status": "rejected",
             "fail_closed": True,
             "verdict": verdict,
             "confidence": "none",
             "doppler_rate_verified": False,
             "input": base_input,
             "matched_pass": None,
+            "candidate_pass": None,
             "candidate_count": len(passes),
             "evaluated": evaluated,
             "rejection_reasons": top_reasons,
@@ -1011,12 +1441,15 @@ def attribute_signal_to_pass(
         return {
             "schema": "fg-sky-signal-attribution-v1",
             "attributed": False,
+            "confirmed": False,
+            "attribution_status": "rejected",
             "fail_closed": True,
             "verdict": "rejected_ambiguous_multiple_passes",
             "confidence": "none",
             "doppler_rate_verified": bool(best["doppler_rate_verified"]),
             "input": base_input,
             "matched_pass": None,
+            "candidate_pass": None,
             "candidate_count": len(passes),
             "evaluated": evaluated,
             "rejection_reasons": ["ambiguous_multiple_passes"],
@@ -1032,33 +1465,58 @@ def attribute_signal_to_pass(
     elif best["tle_staleness_status"] == "aging":
         warnings.append("matched pass uses an AGING TLE (24-72 h); drag drift may affect Doppler residual")
 
-    if best["doppler_rate_verified"]:
-        confidence = "degraded_stale_tle" if best["tle_staleness_status"] == "stale" else "high_rate_verified"
-    else:
-        confidence = "degraded_stale_tle" if best["tle_staleness_status"] == "stale" else "provisional_offset_only"
+    # Single-epoch CFO without verified Doppler profile/rate is strictly downgraded to candidate_only!
+    if not best["doppler_rate_verified"]:
         warnings.append(
-            "single-epoch CFO offset match without measured Doppler rate; "
-            "confirm negative LEO df/dt across >=2 epochs to rule out off-center terrestrial emitters"
+            "single-epoch CFO offset match without multi-epoch D_s(t) profile verification is strictly "
+            "candidate_only (never confirmed); collect multi-epoch bursts to rule out terrestrial emitters"
         )
+        return {
+            "schema": "fg-sky-signal-attribution-v1",
+            "attributed": False,
+            "confirmed": False,
+            "attribution_status": "candidate_only",
+            "fail_closed": True,
+            "verdict": "candidate_only",
+            "confidence": "candidate_only",
+            "doppler_rate_verified": False,
+            "warnings": warnings,
+            "input": base_input,
+            "matched_pass": None,
+            "candidate_pass": best,
+            "candidate_count": len(passes),
+            "evaluated": evaluated,
+            "rejection_reasons": ["single_epoch_cfo_candidate_only"],
+            "explanation": (
+                f"Candidate-only (unconfirmed) match to {best['satellite']} (NORAD {best['norad_id']}) "
+                f"at El={best['el_deg']:.1f} deg, pred Doppler={best['predicted_doppler_hz']:+.1f} Hz "
+                f"(err={best['doppler_offset_error_hz']:+.1f} Hz): single-epoch CFO cannot confirm "
+                "satellite attribution without multi-epoch Doppler profile verification."
+            ),
+        }
 
+    confidence = "degraded_stale_tle" if best["tle_staleness_status"] == "stale" else "high_rate_verified"
+    is_confirmed = best["tle_staleness_status"] != "stale"
     return {
         "schema": "fg-sky-signal-attribution-v1",
         "attributed": True,
+        "confirmed": is_confirmed,
+        "attribution_status": "confirmed" if is_confirmed else "candidate_only",
         "fail_closed": True,
         "verdict": "attributed_to_pass",
         "confidence": confidence,
-        "doppler_rate_verified": bool(best["doppler_rate_verified"]),
+        "doppler_rate_verified": True,
         "warnings": warnings,
         "input": base_input,
         "matched_pass": best,
+        "candidate_pass": best,
         "candidate_count": len(passes),
         "evaluated": evaluated,
         "rejection_reasons": [],
         "explanation": (
             f"Attributed to {best['satellite']} (NORAD {best['norad_id']}) at El={best['el_deg']:.1f} deg, "
             f"pred Doppler={best['predicted_doppler_hz']:+.1f} Hz (err={best['doppler_offset_error_hz']:+.1f} Hz), "
-            f"pred rate={best['predicted_doppler_rate_hz_s']:+.2f} Hz/s "
-            f"({'rate verified' if best['doppler_rate_verified'] else 'offset-only provisional'})."
+            f"pred rate={best['predicted_doppler_rate_hz_s']:+.2f} Hz/s (D_s(t) rate/profile verified)."
         ),
     }
 
@@ -1313,7 +1771,7 @@ class SGP4Model:
     xlcof: float
 
 
-_SGP4_MODEL_CACHE: dict[tuple[str, str, str, bool], SGP4Model] = {}
+_SGP4_MODEL_CACHE: dict[tuple[Any, ...], SGP4Model] = {}
 
 
 def _resolve_sgp4_gravity(gravity: str | SGP4Gravity) -> SGP4Gravity:
@@ -1335,9 +1793,21 @@ def init_sgp4_model(
     gravity: str | SGP4Gravity = "wgs72",
     zero_bstar: bool = False,
 ) -> SGP4Model:
-    """Initialize near-Earth SGP4 coefficients from a parsed NORAD TLE."""
+    """Initialize near-Earth SGP4 coefficients from a parsed NORAD TLE or OMM element."""
     grav = _resolve_sgp4_gravity(gravity)
-    cache_key = (tle.line1, tle.line2, grav.name, bool(zero_bstar))
+    cache_key = (
+        tle.norad_id,
+        tle.epoch_utc.isoformat(),
+        tle.inclination_deg,
+        tle.raan_deg,
+        tle.eccentricity,
+        tle.arg_perigee_deg,
+        tle.mean_anomaly_deg,
+        tle.mean_motion_rev_day,
+        tle.bstar,
+        grav.name,
+        bool(zero_bstar),
+    )
     cached = _SGP4_MODEL_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -2791,6 +3261,218 @@ def run_sgp4_validation_benchmark(
     }
 
 
+# Published near-Earth verification vectors from Vallado, Crawford, Hujsak & Kelso (2006),
+# "Revisiting Spacetrack Report #3", AIAA 2006-6753 (SGP4-VER.TLE / tcppver.out, WGS-72 TEME).
+VALLADO_NEAR_EARTH_TEST_VECTORS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "Vanguard 1 (Vallado AIAA 2006-6753 #00005, high-e full drag)",
+        "norad_id": 5,
+        "regime": "eccentric_near_earth_full_drag",
+        "line1": "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753",
+        "line2": "2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667",
+        "checkpoints": (
+            {
+                "tsince_min": 0.0,
+                "r_km": (7022.46529266, -1400.08296755, 0.03995155),
+                "v_km_s": (1.893841015, 6.405893759, 4.534807250),
+            },
+            {
+                "tsince_min": 360.0,
+                "r_km": (-7154.03120202, -3783.17682504, -3536.19412294),
+                "v_km_s": (4.741887409, -4.151817765, -2.093935425),
+            },
+            {
+                "tsince_min": 720.0,
+                "r_km": (-7134.59340119, 6531.68641334, 3260.27186483),
+                "v_km_s": (-4.113793027, -2.911922039, -2.557327851),
+            },
+            {
+                "tsince_min": 1080.0,
+                "r_km": (5568.53901181, 4492.06992591, 3863.87641983),
+                "v_km_s": (-4.209106476, 5.159719888, 2.744852980),
+            },
+            {
+                "tsince_min": 1440.0,
+                "r_km": (-938.55923943, -6268.18748831, -4294.02924751),
+                "v_km_s": (7.536105209, -0.427127707, 0.989878080),
+            },
+        ),
+    },
+    {
+        "name": "CBERS-2 / Sun-Sync Circular (Vallado AIAA 2006-6753 #28057)",
+        "norad_id": 28057,
+        "regime": "sun_synchronous_near_circular_leo",
+        "line1": "1 28057U 03049A   06177.78615833  .00000060  00000-0  35940-4 0  1836",
+        "line2": "2 28057  98.4283 247.6961 0000884  88.1964 271.9322 14.35478080140550",
+        "checkpoints": (
+            {
+                "tsince_min": 0.0,
+                "r_km": (-2715.28237486, -6619.26436889, -0.01341443),
+                "v_km_s": (-1.008587273, 0.422782003, 7.385272942),
+            },
+            {
+                "tsince_min": 120.0,
+                "r_km": (-1816.87920942, -1835.78762132, 6661.07926465),
+                "v_km_s": (2.325140071, 6.655669329, 2.463394512),
+            },
+        ),
+    },
+    {
+        "name": "Low-Perigee Simplified Drag (Vallado AIAA 2006-6753 #28872, isimp=True)",
+        "norad_id": 28872,
+        "regime": "low_perigee_simplified_drag_isimp",
+        "line1": "1 28872U 05037B   05333.02012661  .25992681  00000-0  24476-3 0  1534",
+        "line2": "2 28872  96.4736 157.9986 0303955 244.0492 110.6523 16.46015938 10708",
+        "checkpoints": (
+            {
+                "tsince_min": 0.0,
+                "r_km": (-6131.82730456, 2446.52815528, -253.64211033),
+                "v_km_s": (-0.144920228, 0.995100963, 7.658645067),
+            },
+        ),
+    },
+)
+
+
+def verify_vallado_sgp4_vectors(
+    *,
+    pos_tol_km: float = 1e-5,
+    vel_tol_km_s: float = 1e-7,
+    include_external_oracle: bool = True,
+) -> dict[str, Any]:
+    """Verify clean-room SGP4 against Vallado et al. AIAA 2006-6753 reference vectors.
+
+    Quantifies TEME position and velocity RMS / max error across eccentric full-drag
+    (``00005``), sun-synchronous near-circular LEO (``28057``), and low-perigee
+    simplified-drag ``isimp=True`` (``28872``) near-Earth test cases, plus an
+    optional cross-check against the external Python ``sgp4`` package if installed.
+    """
+    all_pos_errs_km: list[float] = []
+    all_vel_errs_km_s: list[float] = []
+    per_satellite: list[dict[str, Any]] = []
+
+    ext_info = get_external_sgp4_info()
+    run_ext = bool(include_external_oracle and ext_info["installed"])
+    ext_pos_errs_km: list[float] = []
+    ext_vel_errs_km_s: list[float] = []
+
+    for case in VALLADO_NEAR_EARTH_TEST_VECTORS:
+        tle = parse_tle(case["line1"], case["line2"], name=case["name"], verify_checksum=True)
+        model = init_sgp4_model(tle, gravity="wgs72")
+        sat_pos_errs_km: list[float] = []
+        sat_vel_errs_km_s: list[float] = []
+        cp_rows: list[dict[str, Any]] = []
+
+        for cp in case["checkpoints"]:
+            tsince_min = float(cp["tsince_min"])
+            t_eval = tle.epoch_utc + dt.timedelta(minutes=tsince_min)
+            r_got, v_got = propagate_sgp4_eci(tle, t_eval, gravity="wgs72")
+            r_ref = tuple(float(c) for c in cp["r_km"])
+            v_ref = tuple(float(c) for c in cp["v_km_s"])
+
+            dr_km = math.sqrt(sum((a - b) ** 2 for a, b in zip(r_got, r_ref)))
+            dv_km_s = math.sqrt(sum((a - b) ** 2 for a, b in zip(v_got, v_ref)))
+            sat_pos_errs_km.append(dr_km)
+            sat_vel_errs_km_s.append(dv_km_s)
+            all_pos_errs_km.append(dr_km)
+            all_vel_errs_km_s.append(dv_km_s)
+
+            row: dict[str, Any] = {
+                "tsince_min": tsince_min,
+                "pos_err_km": round(dr_km, 10),
+                "pos_err_mm": round(dr_km * 1e6, 4),
+                "vel_err_km_s": round(dv_km_s, 12),
+                "vel_err_mm_s": round(dv_km_s * 1e6, 4),
+                "ok": (dr_km <= pos_tol_km) and (dv_km_s <= vel_tol_km_s),
+            }
+            if run_ext:
+                r_ex, v_ex = propagate_external_sgp4_eci(tle, t_eval)
+                dr_ex_km = math.sqrt(sum((a - b) ** 2 for a, b in zip(r_got, r_ex)))
+                dv_ex_km_s = math.sqrt(sum((a - b) ** 2 for a, b in zip(v_got, v_ex)))
+                ext_pos_errs_km.append(dr_ex_km)
+                ext_vel_errs_km_s.append(dv_ex_km_s)
+                row["external_sgp4_pos_diff_mm"] = round(dr_ex_km * 1e6, 4)
+                row["external_sgp4_vel_diff_mm_s"] = round(dv_ex_km_s * 1e6, 4)
+            cp_rows.append(row)
+
+        sat_pos_rms = _rms(sat_pos_errs_km)
+        sat_pos_max = max(sat_pos_errs_km)
+        sat_vel_rms = _rms(sat_vel_errs_km_s)
+        sat_vel_max = max(sat_vel_errs_km_s)
+        per_satellite.append({
+            "norad_id": case["norad_id"],
+            "name": case["name"],
+            "regime": case["regime"],
+            "isimp": bool(model.isimp),
+            "checkpoint_count": len(cp_rows),
+            "pos_rms_km": round(sat_pos_rms, 10),
+            "pos_max_km": round(sat_pos_max, 10),
+            "pos_rms_mm": round(sat_pos_rms * 1e6, 4),
+            "pos_max_mm": round(sat_pos_max * 1e6, 4),
+            "vel_rms_km_s": round(sat_vel_rms, 12),
+            "vel_max_km_s": round(sat_vel_max, 12),
+            "vel_rms_mm_s": round(sat_vel_rms * 1e6, 4),
+            "vel_max_mm_s": round(sat_vel_max * 1e6, 4),
+            "ok": all(r["ok"] for r in cp_rows),
+            "checkpoints": cp_rows,
+        })
+
+    pos_rms_all = _rms(all_pos_errs_km)
+    pos_max_all = max(all_pos_errs_km)
+    vel_rms_all = _rms(all_vel_errs_km_s)
+    vel_max_all = max(all_vel_errs_km_s)
+
+    if run_ext:
+        ext_summary: dict[str, Any] = {
+            **ext_info,
+            "status": "verified",
+            "pos_rms_mm": round(_rms(ext_pos_errs_km) * 1e6, 4),
+            "pos_max_mm": round(max(ext_pos_errs_km) * 1e6, 4),
+            "vel_rms_mm_s": round(_rms(ext_vel_errs_km_s) * 1e6, 4),
+            "vel_max_mm_s": round(max(ext_vel_errs_km_s) * 1e6, 4),
+            "ok": max(ext_pos_errs_km) <= pos_tol_km and max(ext_vel_errs_km_s) <= vel_tol_km_s,
+        }
+    else:
+        ext_summary = {
+            **ext_info,
+            "status": "skipped_not_installed",
+            "ok": True,
+        }
+
+    return {
+        "schema": "fg-vallado-sgp4-verification-v1",
+        "reference": (
+            "Vallado, Crawford, Hujsak & Kelso (2006), Revisiting Spacetrack Report #3, "
+            "AIAA 2006-6753 (SGP4-VER.TLE / tcppver.out, WGS-72 TEME)"
+        ),
+        "gravity": "wgs72",
+        "tolerances": {
+            "pos_tol_km": pos_tol_km,
+            "pos_tol_mm": round(pos_tol_km * 1e6, 3),
+            "vel_tol_km_s": vel_tol_km_s,
+            "vel_tol_mm_s": round(vel_tol_km_s * 1e6, 3),
+        },
+        "satellites_tested": [c["norad_id"] for c in VALLADO_NEAR_EARTH_TEST_VECTORS],
+        "vector_count": len(all_pos_errs_km),
+        "overall": {
+            "pos_rms_km": round(pos_rms_all, 10),
+            "pos_max_km": round(pos_max_all, 10),
+            "pos_rms_mm": round(pos_rms_all * 1e6, 4),
+            "pos_max_mm": round(pos_max_all * 1e6, 4),
+            "vel_rms_km_s": round(vel_rms_all, 12),
+            "vel_max_km_s": round(vel_max_all, 12),
+            "vel_rms_mm_s": round(vel_rms_all * 1e6, 4),
+            "vel_max_mm_s": round(vel_max_all * 1e6, 4),
+        },
+        "per_satellite": per_satellite,
+        "external_sgp4_crosscheck": ext_summary,
+        "passed": (
+            all(s["ok"] for s in per_satellite)
+            and bool(ext_summary["ok"])
+        ),
+    }
+
+
 def run_selftest() -> dict[str, Any]:
     """Run deterministic offline orbital mechanics, Doppler, and SGP4 self-checks."""
     cat = get_builtin_catalog()
@@ -2811,6 +3493,7 @@ def run_selftest() -> dict[str, Any]:
         if p["aos_offset_s"] > 1.0 and p["los_offset_s"] < 24.0 * 3600.0 - 1.0
     )
     sgp4_phys = verify_sgp4_physics()
+    vallado_ver = verify_vallado_sgp4_vectors()
     val_sat = get_sgp4_validation_catalog()[0]
     cmp_0h = compare_propagators_for_satellite(
         val_sat,
@@ -2855,11 +3538,22 @@ def run_selftest() -> dict[str, Any]:
             rx_xtal_uncertainty_hz=1500.0,
             observed_doppler_rate_hz_s=0.0,
         )
+        single_attr = attribute_signal_to_pass(
+            p0["freq_mhz"],
+            obs_pt["doppler_hz"],
+            obs_pt["t_utc"],
+            [p0],
+            rx_xtal_uncertainty_hz=100.0,
+        )
         attr_ok = (
             pos_attr["attributed"] is True
+            and pos_attr["confirmed"] is True
             and pos_attr["matched_pass"]["pass_id"] == p0["pass_id"]
             and terr_attr["attributed"] is False
             and terr_attr["verdict"] == "rejected_terrestrial_zero_doppler_rate"
+            and single_attr["attributed"] is False
+            and single_attr["confirmed"] is False
+            and single_attr["attribution_status"] == "candidate_only"
         )
 
     return {
@@ -2869,6 +3563,8 @@ def run_selftest() -> dict[str, Any]:
         "doppler_sign_convention_ok": sign_ok,
         "sgp4_physics_passed": sgp4_phys["passed"],
         "sgp4_physics_checks": sgp4_phys["checks"],
+        "vallado_sgp4_passed": vallado_ver["passed"],
+        "vallado_sgp4_overall": vallado_ver["overall"],
         "sgp4_0h_smoke_tca_rms_s": cmp_0h["tca_err_s"]["rms"],
         "sgp4_0h_smoke_el_rms_deg": cmp_0h["el_err_deg"]["rms"],
         "tle_staleness_guard_ok": staleness_ok,
@@ -2878,6 +3574,7 @@ def run_selftest() -> dict[str, Any]:
             and len(passes) >= 6
             and sign_ok
             and sgp4_phys["passed"]
+            and vallado_ver["passed"]
             and sgp4_cmp_ok
             and staleness_ok
             and attr_ok
@@ -2893,6 +3590,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run Kepler+J2 vs clean-room SGP4 error benchmark (0h / 24h / 72h over Marseille)",
     )
+    parser.add_argument(
+        "--verify-vallado",
+        action="store_true",
+        help="Run Vallado et al. AIAA 2006-6753 near-Earth SGP4 verification vectors",
+    )
     parser.add_argument("--propagator", choices=sorted(PROPAGATOR_LABELS), default="kepler_j2")
     parser.add_argument("--lat", type=float, default=DEFAULT_OBSERVER_LAT)
     parser.add_argument("--lon", type=float, default=DEFAULT_OBSERVER_LON)
@@ -2904,6 +3606,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.selftest:
         res = run_selftest()
+        print(json.dumps(res, indent=2))
+        return 0 if res["passed"] else 1
+
+    if args.verify_vallado:
+        res = verify_vallado_sgp4_vectors()
         print(json.dumps(res, indent=2))
         return 0 if res["passed"] else 1
 
