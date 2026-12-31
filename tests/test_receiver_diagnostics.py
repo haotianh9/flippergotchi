@@ -370,6 +370,70 @@ class TestReceiverDiagnosticsR01ToR09AndWp2(unittest.TestCase):
             self.assertGreater(row["total_wall_time_s"], 0.05)
         self.assertEqual(wp2["metrics"]["best_schedule_by_decodes_per_s"], "live_2402mhz")
 
+    def test_live_r07_aggregates_multi_session_probes_with_min_span_guard(self) -> None:
+        """Regression test: short <5 s live captures fall back cleanly to offset_only instead of noisy OLS slope."""
+        rng = random.Random(505)
+        awgn_8k = s3cap.pack_iq8_qneg(
+            [(int(round(rng.gauss(0.0, 10.0))), int(round(rng.gauss(0.0, 10.0)))) for _ in range(8192)]
+        )
+        base_utc = 1_798_755_000.0
+
+        def _make_short_cap(freq_mhz: int, idx: int) -> dict[str, object]:
+            t0 = 100.0 + idx * 0.7  # total span across 3 sessions = 1.8 s < 5.0 s
+            probes = [
+                {
+                    "source": "UINFO",
+                    "device_time_s": t0,
+                    "host_t0_utc_s": base_utc + t0 - 0.004,
+                    "host_t1_utc_s": base_utc + t0 + 0.004,
+                    "boot_id": "mock0002",
+                },
+                {
+                    "source": "UINFO",
+                    "device_time_s": t0 + 0.4,
+                    "host_t0_utc_s": base_utc + t0 + 0.4 - 0.001,
+                    "host_t1_utc_s": base_utc + t0 + 0.4 + 0.005,
+                    "boot_id": "mock0002",
+                },
+            ]
+            return {
+                "freq_mhz": freq_mhz,
+                "rate_msps": 16,
+                "phase_mode": "fixed",
+                "jitter_min_ms": 0.0,
+                "jitter_max_ms": 0.0,
+                "payload": awgn_8k,
+                "bursts": [{
+                    "seq": idx,
+                    "ts_us": int((t0 + 0.1) * 1_000_000),
+                    "capture_us": 512,
+                    "gap_us": 0,
+                    "samples": 8192,
+                    "bytes": len(awgn_8k),
+                    "byte_offset": 0,
+                    "freq_mhz": freq_mhz,
+                    "rate_msps": 16,
+                    "gain_code": -1,
+                    "pll_in_window": True,
+                    "crc_ok": True,
+                }],
+                "utc_clock_model": {"probes": probes},
+                "final_device_state": {"rf_owner": "IDLE", "heap_int_min": 120_000, "rx_desc_drops": 0},
+            }
+
+        caps = {2402: _make_short_cap(2402, 0), 2404: _make_short_cap(2404, 1), 2426: _make_short_cap(2426, 2)}
+        with (
+            mock.patch.object(s3cap, "check_pyserial_available", return_value=(True, "mock")),
+            mock.patch.object(s3cap, "run_capture_session", side_effect=lambda **kw: caps[int(kw["freq_mhz"])]),
+        ):
+            rep = rxdiag.run_receiver_diagnostics_suite(source="live", port="COM_MOCK", tests="R07")
+
+        r07 = rep["results"]["R07"]
+        self.assertEqual(r07["status"], "PASS")
+        self.assertEqual(r07["metrics"]["probe_count"], 6)
+        self.assertEqual(r07["metrics"]["fit_mode"], "offset_only")
+        self.assertEqual(r07["metrics"]["clock_drift_ppm"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

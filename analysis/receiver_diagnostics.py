@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -1097,6 +1098,7 @@ def crosscheck_ble_with_space_observatory(
     iq8_path: str | Path,
     center_mhz: float,
     *,
+    channel: int = 37,
     upstream_dir: str | Path = DEFAULT_SPACE_OBS_DIR,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
@@ -1112,6 +1114,7 @@ def crosscheck_ble_with_space_observatory(
         "upstream_dir": str(up_path),
         "iq8_path": str(iq_file),
         "center_mhz": float(center_mhz),
+        "channel": int(channel),
         "returncode": None,
         "upstream_packets": None,
         "stdout_excerpt": None,
@@ -1132,6 +1135,7 @@ def crosscheck_ble_with_space_observatory(
     # Discover candidate black-box CLI binaries/scripts without importing any upstream source.
     decoders_dir = up_path / "decoders"
     candidate_bins = [
+        decoders_dir / "c6_band_det",
         decoders_dir / "ble_decode",
         decoders_dir / "ble_decoder",
         decoders_dir / "ble_scan",
@@ -1145,25 +1149,83 @@ def crosscheck_ble_with_space_observatory(
             "note": "External space-observatory checkout found, but no standalone BLE decoder CLI binary is present.",
         }
 
-    if found_cli.suffix == ".py":
-        cmd = [sys.executable, "-B", str(found_cli), str(iq_file), str(float(center_mhz))]
-    elif os.name == "nt":
-        if shutil.which("wsl") is None:
-            return {
-                **base_res,
-                "status": "skipped_wsl_unavailable",
-                "note": "WSL not available on Windows host to invoke Linux upstream binary.",
-            }
-        def _to_wsl(p: Path) -> str:
-            s = str(p.resolve())
-            if len(s) >= 2 and s[1] == ":":
-                return f"/mnt/{s[0].lower()}{s[2:].replace(chr(92), '/')}"
-            return s.replace("\\", "/")
-        cmd = ["wsl", _to_wsl(found_cli), _to_wsl(iq_file), str(float(center_mhz))]
-    else:
-        cmd = [str(found_cli), str(iq_file), str(float(center_mhz))]
+    def _to_wsl(p: Path) -> str:
+        s = str(p.resolve())
+        if len(s) >= 2 and s[1] == ":":
+            return f"/mnt/{s[0].lower()}{s[2:].replace(chr(92), '/')}"
+        return s.replace("\\", "/")
 
+    tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
+    target_path = iq_file
     try:
+        if found_cli.name == "c6_band_det":
+            raw_bytes = iq_file.read_bytes()
+            # If input is raw .iq8 (32,760 B per 16,380-sample burst), wrap into standard 4+4-bit FSB1 container.
+            if not raw_bytes.startswith(b"F") and len(raw_bytes) >= 32760:
+                tmp_ctx = tempfile.TemporaryDirectory(prefix="fg_fsb1_xcheck_")
+                fsb_out = Path(tmp_ctx.name) / "xcheck.fsb1.bin"
+                chunks: list[bytes] = []
+                n_bursts = len(raw_bytes) // 32760
+                for b_idx in range(n_bursts):
+                    buf = raw_bytes[b_idx * 32760 : (b_idx + 1) * 32760]
+                    vals = struct.unpack("<32760b", buf)
+                    i_v = vals[0::2]
+                    qn_v = vals[1::2]
+                    mi = sum(i_v) / 16380.0
+                    mqn = sum(qn_v) / 16380.0
+                    peak = max(max(abs(v - mi) for v in i_v), max(abs(v - mqn) for v in qn_v), 1.0)
+                    sc = 6.5 / peak
+                    p44 = bytearray(16380)
+                    for k in range(16380):
+                        iv = max(-8, min(7, int(round((i_v[k] - mi) * sc))))
+                        qnv = max(-8, min(7, int(round((qn_v[k] - mqn) * sc))))
+                        p44[k] = (iv & 0x0F) | ((qnv & 0x0F) << 4)
+                    hdr = struct.pack(
+                        "<4sIQQQHHBBBBQI",
+                        b"FSB1",
+                        b_idx,
+                        b_idx * 14_560_000,
+                        10_000,
+                        163_840,
+                        16380,
+                        int(round(center_mhz)),
+                        6,
+                        4,
+                        0,
+                        60,
+                        0,
+                        16380,
+                    )
+                    body = hdr + bytes(p44)
+                    crc = zlib.crc32(body) & 0xFFFFFFFF
+                    rec_payload = struct.pack("<d", 1798755000.0 + b_idx * 0.091) + body + struct.pack("<I", crc)
+                    chunks.append(b"F" + struct.pack("<I", len(rec_payload)) + rec_payload)
+                fsb_out.write_bytes(b"".join(chunks))
+                target_path = fsb_out
+
+            if os.name == "nt":
+                if shutil.which("wsl") is None:
+                    return {
+                        **base_res,
+                        "status": "skipped_wsl_unavailable",
+                        "note": "WSL not available on Windows host to invoke Linux upstream binary.",
+                    }
+                cmd = ["wsl", _to_wsl(found_cli), "ble", _to_wsl(target_path), str(int(round(center_mhz))), str(int(channel))]
+            else:
+                cmd = [str(found_cli), "ble", str(target_path), str(int(round(center_mhz))), str(int(channel))]
+        elif found_cli.suffix == ".py":
+            cmd = [sys.executable, "-B", str(found_cli), str(iq_file), str(float(center_mhz))]
+        elif os.name == "nt":
+            if shutil.which("wsl") is None:
+                return {
+                    **base_res,
+                    "status": "skipped_wsl_unavailable",
+                    "note": "WSL not available on Windows host to invoke Linux upstream binary.",
+                }
+            cmd = ["wsl", _to_wsl(found_cli), _to_wsl(iq_file), str(float(center_mhz))]
+        else:
+            cmd = [str(found_cli), str(iq_file), str(float(center_mhz))]
+
         proc = subprocess.run(
             cmd,
             capture_output=True,
@@ -1177,6 +1239,9 @@ def crosscheck_ble_with_space_observatory(
             "status": "error_subprocess",
             "note": str(exc),
         }
+    finally:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
 
     stdout = proc.stdout.strip()
     parsed: Any = None
@@ -2683,8 +2748,26 @@ def run_receiver_diagnostics_suite(
                     obs_live.append({"t_s": t_s, "f0_hz": f0, "f_obs_hz": f0 + p["cfo_hz"]})
             results["R06"] = run_r06_frequency_offset_drift_model(obs_live)
         if "R07" in selected:
+            all_live_probes: list[dict[str, Any]] = []
+            for cap_l in live_caps:
+                cm = cap_l.get("utc_clock_model")
+                if isinstance(cm, dict) and isinstance(cm.get("probes"), list):
+                    for pr in cm["probes"]:
+                        if "device_time_s" in pr and "host_t0_utc_s" in pr and "host_t1_utc_s" in pr:
+                            all_live_probes.append({
+                                "source": pr.get("source", "UINFO"),
+                                "device_time_s": pr["device_time_s"],
+                                "host_t0_utc_s": pr["host_t0_utc_s"],
+                                "host_t1_utc_s": pr["host_t1_utc_s"],
+                                "boot_id": pr.get("boot_id"),
+                            })
+            agg_clock = (
+                s3cap.fit_device_utc_clock(all_live_probes, min_span_s=5.0)
+                if all_live_probes
+                else live_caps[0].get("utc_clock_model")
+            )
             results["R07"] = run_r07_utc_clock_accuracy(
-                clock_model=live_caps[0].get("utc_clock_model"), bursts=live_bursts
+                clock_model=agg_clock, bursts=live_bursts
             )
         if "R08" in selected:
             results["R08"] = run_r08_ble_raw_iq_diagnostics(bursts=live_bursts, use_numpy=use_numpy)

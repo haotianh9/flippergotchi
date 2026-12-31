@@ -38,10 +38,12 @@ import argparse
 import datetime as dt
 import json
 import math
+import statistics
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 for _sub in (ROOT / "analysis", ROOT / "tools"):
@@ -107,6 +109,13 @@ class SatelliteObservatoryConfig:
     out_dir: str | None = None
     plan_only: bool = False
     dry_run: bool = False
+    norad_ids: tuple[int, ...] = ()
+    live_cadence_s: float = 30.0
+    live_max_wait_s: float = 1800.0
+    live_s3_samples: int = 16380
+    live_s3_bursts_per_step: int = 10
+    live_cc1101_dwell_s: float = 1.0
+    live_immediate: bool = False
 
 
 # =====================================================================
@@ -125,9 +134,12 @@ def build_satellite_observation_plan(
     if cfg.max_passes < 1:
         raise ValueError("max_passes must be >= 1")
 
-    start_dt = sky.ensure_utc(cfg.start_utc) if cfg.start_utc is not None else dt.datetime(
-        2026, 12, 26, 16, 0, 0, tzinfo=dt.timezone.utc
-    )
+    if cfg.start_utc is not None:
+        start_dt = sky.ensure_utc(cfg.start_utc)
+    elif cfg.source == "live":
+        start_dt = dt.datetime.now(dt.timezone.utc)
+    else:
+        start_dt = dt.datetime(2026, 12, 26, 16, 0, 0, tzinfo=dt.timezone.utc)
 
     orb = satcat.load_orbital_catalog(
         omm_file=cfg.omm_file,
@@ -154,11 +166,15 @@ def build_satellite_observation_plan(
     planned_passes: list[dict[str, Any]] = []
     all_raw_passes: list[dict[str, Any]] = []
 
+    norad_filter = set(int(n) for n in cfg.norad_ids)
     for item in filtered["observable"]:
         elem: sky.TLEElement = item["element"]
+        if norad_filter and elem.norad_id not in norad_filter:
+            continue
         tx: satcat.TransmitterRecord = item["transmitter"]
         ver: dict[str, Any] = item["verification"]
         rx_id: str = item["receiver_id"]
+        dl_mhz = float(item["downlink_mhz"])
 
         pred = sky.predict_passes(
             [elem],
@@ -168,6 +184,7 @@ def build_satellite_observation_plan(
             start_utc=start_dt,
             hours=cfg.hours,
             min_elevation_deg=cfg.min_elevation_deg,
+            freq_mhz_override=dl_mhz,
             propagator="sgp4",
         )
         for p in pred["passes"]:
@@ -176,7 +193,6 @@ def build_satellite_observation_plan(
             pre_start = aos_dt - dt.timedelta(seconds=cfg.pre_pass_s)
             post_end = los_dt + dt.timedelta(seconds=cfg.post_pass_s)
 
-            dl_mhz = float(item["downlink_mhz"])
             if rx_id == "s3_sdr":
                 tuned_mhz = float(round(dl_mhz))
                 usable_span_mhz = float(cfg.s3_rate_msps) * 0.75
@@ -850,6 +866,472 @@ def _verify_live_prerequisites(cfg: SatelliteObservatoryConfig) -> dict[str, Any
     }
 
 
+def _execute_live_s3_pass(
+    plan_entry: dict[str, Any],
+    all_candidate_passes: Sequence[dict[str, Any]],
+    cfg: SatelliteObservatoryConfig,
+    *,
+    out_dir: Path | None = None,
+    s3_capture_fn: Callable[..., dict[str, Any]] | None = None,
+    now_fn: Callable[[], dt.datetime] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> dict[str, Any]:
+    """Execute one strictly passive RX-only live S3 SDR observation across pre/in/post windows."""
+    import s3_iq_capture as s3cap  # lazy import so offline mock/replay stay isolated
+
+    cap_fn = s3_capture_fn if s3_capture_fn is not None else s3cap.run_capture_session
+    get_now = now_fn if now_fn is not None else (lambda: dt.datetime.now(dt.timezone.utc))
+    do_sleep = sleep_fn if sleep_fn is not None else time.sleep
+
+    pre_w = plan_entry["windows"]["pre_pass"]
+    in_w = plan_entry["windows"]["in_pass"]
+    post_w = plan_entry["windows"]["post_pass"]
+    pre_start = sky._parse_utc_timestamp(pre_w["start_utc"])
+    aos_dt = sky._parse_utc_timestamp(in_w["start_utc"])
+    los_dt = sky._parse_utc_timestamp(in_w["end_utc"])
+    post_end = sky._parse_utc_timestamp(post_w["end_utc"])
+
+    tuned_mhz = int(round(float(plan_entry["tuned_center_mhz"])))
+    target_mhz = float(plan_entry["target_downlink_mhz"])
+    cadence_s = max(2.0, float(cfg.live_cadence_s))
+    n_samples = max(256, min(16380, int(cfg.live_s3_samples)))
+    bursts_per_step = max(1, min(100, int(cfg.live_s3_bursts_per_step)))
+
+    raw_dir = (out_dir / "raw_iq" / str(plan_entry["plan_id"])) if out_dir is not None else None
+    if raw_dir is not None:
+        raw_dir.mkdir(parents=True, exist_ok=True)
+
+    phase_bursts: dict[str, list[sdr.BurstRecord]] = {"pre_pass": [], "in_pass": [], "post_pass": []}
+    phase_times: dict[str, list[dt.datetime]] = {"pre_pass": [], "in_pass": [], "post_pass": []}
+    all_probes: list[dict[str, Any]] = []
+    final_dev_state: dict[str, Any] = {}
+    seg_idx = 0
+
+    def _capture_step(phase_name: str) -> None:
+        nonlocal seg_idx, final_dev_state
+        seg_idx += 1
+        step_now = get_now()
+        cap = cap_fn(
+            port=cfg.s3_port,
+            freq_mhz=tuned_mhz,
+            samples=n_samples,
+            rate_msps=cfg.s3_rate_msps,
+            bursts=bursts_per_step,
+            gain="auto",
+            transport="usb_jtag",
+            calibrate_utc_clock=True,
+        )
+        final_dev_state = dict(cap.get("final_device_state") or {})
+        clk = cap.get("utc_clock_model")
+        if isinstance(clk, dict) and isinstance(clk.get("probes"), list):
+            all_probes.extend(clk["probes"])
+        raw_p = cap["payload"]
+        if raw_dir is not None:
+            meta_save = {k: v for k, v in cap.items() if k != "payload"}
+            sdr.save_iq8_capture(raw_dir / f"{phase_name}_seg{seg_idx:02d}", raw_p, metadata=meta_save, bursts=cap["bursts"])
+        for b in cap["bursts"]:
+            off = int(b["byte_offset"])
+            nb = int(b["bytes"])
+            iq = sdr.iq8_unpack(raw_p[off : off + nb], negate_q=True)
+            t_b = sky._parse_utc_timestamp(b["burst_start_utc_iso"]) if b.get("burst_start_utc_iso") else step_now
+            rec = sdr.BurstRecord(
+                burst_idx=sum(len(v) for v in phase_bursts.values()),
+                seq=int(b["seq"]),
+                ts_us=int(b["ts_us"]),
+                capture_us=int(b["capture_us"]),
+                gap_us=int(b["gap_us"]),
+                samples=int(b["samples"]),
+                rate_msps=int(b.get("rate_msps", cfg.s3_rate_msps)),
+                freq_mhz=float(b.get("freq_mhz", tuned_mhz)),
+                gain_code=int(b.get("gain_code", -1)),
+                pll_in_window=bool(b.get("pll_in_window", True)),
+                crc32=str(b.get("crc32", "00000000")),
+                crc32_ok=bool(b.get("crc_ok", True)),
+                iq=iq,
+            )
+            phase_bursts[phase_name].append(rec)
+            phase_times[phase_name].append(t_b)
+
+    if cfg.live_immediate:
+        _capture_step("pre_pass")
+        _capture_step("in_pass")
+        _capture_step("post_pass")
+    else:
+        now_u = get_now()
+        wait_s = (pre_start - now_u).total_seconds()
+        if wait_s > float(cfg.live_max_wait_s):
+            raise RuntimeError(
+                f"next S3 pass {plan_entry['satellite']} starts in {wait_s:.0f} s "
+                f"(> live_max_wait_s={cfg.live_max_wait_s:.0f} s)"
+            )
+        if wait_s > 0.0:
+            do_sleep(wait_s)
+
+        while True:
+            now_u = get_now()
+            if now_u >= post_end:
+                break
+            if now_u < aos_dt:
+                phase_name = "pre_pass"
+            elif now_u <= los_dt:
+                phase_name = "in_pass"
+            else:
+                phase_name = "post_pass"
+            _capture_step(phase_name)
+            rem = (post_end - get_now()).total_seconds()
+            if rem <= 1.0:
+                break
+            do_sleep(min(cadence_s, max(0.0, rem - 0.5)))
+
+    fs = float(cfg.s3_rate_msps) * 1_000_000.0
+    fc = float(tuned_mhz) * 1_000_000.0
+    eff_fft = 1024
+
+    clk_model = None
+    if all_probes:
+        norm_probes = [
+            {
+                "source": p.get("source", "UINFO"),
+                "device_time_s": p["device_time_s"],
+                "host_t0_utc_s": p["host_t0_utc_s"],
+                "host_t1_utc_s": p["host_t1_utc_s"],
+                "boot_id": p.get("boot_id"),
+            }
+            for p in all_probes
+        ]
+        clk_model = s3cap.fit_device_utc_clock(norm_probes, min_span_s=5.0)
+    utc_unc = float(clk_model["sigma_t_s"]) if clk_model else 0.02
+
+    bg_src = phase_bursts["pre_pass"] or phase_bursts["post_pass"] or phase_bursts["in_pass"][:4]
+    bg_times = phase_times["pre_pass"] or phase_times["post_pass"] or phase_times["in_pass"][: len(bg_src)]
+    bg_model = (
+        sattrk.BackgroundSignalModel.fit_from_bursts(
+            bg_src,
+            sample_rate_hz=fs,
+            center_freq_hz=fc,
+            burst_times_utc=bg_times,
+            fft_size=eff_fft,
+            min_snr_db=6.0,
+            spur_harmonic_base_hz=40_000_000.0,
+        )
+        if bg_src
+        else None
+    )
+    in_bursts = phase_bursts["in_pass"]
+    in_times = phase_times["in_pass"]
+    meas_in = (
+        sattrk.extract_burst_frequency_measurements(
+            in_bursts,
+            sample_rate_hz=fs,
+            center_freq_hz=fc,
+            burst_times_utc=in_times,
+            fft_size=eff_fft,
+            min_snr_db=6.0,
+            t_uncertainty_s=utc_unc,
+        )
+        if in_bursts
+        else []
+    )
+    tracks = sattrk.associate_frequency_tracks(meas_in, min_points=2) if meas_in else []
+    cal_model = sky.resolve_rx_calibration_model(cfg.rx_cal_preset)
+    attributions = [
+        sattrk.evaluate_satellite_attribution_models(
+            tr,
+            all_candidate_passes,
+            rx_cal_bounds=cal_model,
+            background_model=bg_model,
+            reject_stale_tle=True,
+        )
+        for tr in tracks
+    ]
+    confirmed_attr = next((a for a in attributions if a["confirmed"]), None)
+
+    p_eph = plan_entry["pass_ephemeris"]
+    target_hz_s3 = target_mhz * 1_000_000.0
+    in_window_pairs = [(b, t) for b, t in zip(in_bursts, in_times) if aos_dt <= t <= los_dt]
+    if in_window_pairs:
+        integ = sattrk.integrate_along_doppler_curve(
+            [b for b, _ in in_window_pairs],
+            sample_rate_hz=fs,
+            center_freq_hz=fc,
+            doppler_curve=p_eph,
+            burst_times_utc=[t for _, t in in_window_pairs],
+            fft_size=eff_fft,
+            search_band_hz=(target_hz_s3 - 150_000.0, target_hz_s3 + 150_000.0),
+            z_threshold=6.0,
+        )
+        integ_summary = {
+            "detected": integ["detected"],
+            "burst_count": integ["burst_count"],
+            "aligned_peak_rest_freq_hz": integ["aligned_peak_rest_freq_hz"],
+            "aligned_z_score": integ["aligned_z_score"],
+            "unaligned_z_score": integ["unaligned_z_score"],
+            "noise_std_reduction_ratio": integ["noise_std_reduction_ratio"],
+            "snr_gain_linear": integ["snr_gain_linear"],
+            "snr_gain_db": integ["snr_gain_db"],
+            "theoretical_sqrt_n_gain": integ["theoretical_sqrt_n_gain"],
+            "single_burst_detected_count": integ["single_burst_detected_count"],
+        }
+    else:
+        integ_summary = {
+            "detected": False,
+            "burst_count": 0,
+            "note": "no in-pass bursts within predicted AOS..LOS window",
+        }
+
+    verdict = (
+        "confirmed_satellite_attribution"
+        if confirmed_attr is not None
+        else ("weak_signal_doppler_integrated_candidate" if integ_summary.get("detected") else "no_satellite_signal_detected")
+    )
+    usable_span_mhz = float(cfg.s3_rate_msps) * 0.75
+    cap_us = int(round(1_000_000.0 * n_samples / fs))
+    return {
+        "plan_id": plan_entry["plan_id"],
+        "pass_id": plan_entry["pass_id"],
+        "satellite": plan_entry["satellite"],
+        "norad_id": plan_entry["norad_id"],
+        "receiver_id": "s3_sdr",
+        "signal_verdict": verdict,
+        "confirmed_attribution": confirmed_attr is not None,
+        "transmitter_verification": plan_entry["transmitter_verification"],
+        "tle_staleness_status": plan_entry["tle_staleness_status"],
+        "receiver_state": {
+            "receiver_id": "s3_sdr",
+            "port": cfg.s3_port,
+            "source": "live",
+            "rx_only": True,
+            "rf_sample_rate_hz": fs,
+            "tuned_center_mhz": round(float(tuned_mhz), 6),
+            "rx_calibration": cal_model.to_dict(target_mhz),
+            "utc_uncertainty_s": round(utc_unc, 6),
+            "utc_clock_model": clk_model,
+            "teardown_state": {
+                "rf_owner": final_dev_state.get("rf_owner"),
+                "tx_armed": final_dev_state.get("tx_armed"),
+                "rf_uncertain": final_dev_state.get("rf_uncertain"),
+                "heap_int_min": final_dev_state.get("heap_int_min"),
+                "rx_desc_drops": final_dev_state.get("rx_desc_drops"),
+                "boot_id": final_dev_state.get("boot_id"),
+                "idle_restored": final_dev_state.get("rf_owner") == "IDLE" and not final_dev_state.get("tx_armed"),
+            },
+        },
+        "frequency_coverage": {
+            "tuned_center_mhz": round(float(tuned_mhz), 6),
+            "usable_span_mhz": round(usable_span_mhz, 4),
+            "passband_min_mhz": round(float(tuned_mhz) - 0.5 * usable_span_mhz, 6),
+            "passband_max_mhz": round(float(tuned_mhz) + 0.5 * usable_span_mhz, 6),
+            "target_downlink_mhz": target_mhz,
+            "target_covered": (float(tuned_mhz) - 0.5 * usable_span_mhz) <= target_mhz <= (float(tuned_mhz) + 0.5 * usable_span_mhz),
+        },
+        "utc_burst_span": {
+            "pre_pass": _burst_span_record(phase_times["pre_pass"], capture_us=cap_us),
+            "in_pass": _burst_span_record(phase_times["in_pass"], capture_us=cap_us),
+            "post_pass": _burst_span_record(phase_times["post_pass"], capture_us=cap_us),
+        },
+        "background_model": bg_model.to_dict() if bg_model is not None else None,
+        "track_count": len(tracks),
+        "tracks": [t.to_dict() for t in tracks],
+        "attributions": attributions,
+        "doppler_integration": integ_summary,
+        "no_signal_evidence_complete": True,
+    }
+
+
+def _execute_live_cc1101_pass(
+    plan_entry: dict[str, Any],
+    cfg: SatelliteObservatoryConfig,
+    *,
+    cc1101_rx_fn: Callable[[int, float], dict[str, Any]] | None = None,
+    now_fn: Callable[[], dt.datetime] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> dict[str, Any]:
+    """Execute one strictly passive RX-only live Flipper CC1101 observation across pre/in/post windows."""
+    import flipper_serial_cli as fcli  # lazy import
+    import run_subghz_passive_test as subghz_live  # lazy import
+
+    get_now = now_fn if now_fn is not None else (lambda: dt.datetime.now(dt.timezone.utc))
+    do_sleep = sleep_fn if sleep_fn is not None else time.sleep
+
+    pre_w = plan_entry["windows"]["pre_pass"]
+    in_w = plan_entry["windows"]["in_pass"]
+    post_w = plan_entry["windows"]["post_pass"]
+    pre_start = sky._parse_utc_timestamp(pre_w["start_utc"])
+    aos_dt = sky._parse_utc_timestamp(in_w["start_utc"])
+    los_dt = sky._parse_utc_timestamp(in_w["end_utc"])
+    post_end = sky._parse_utc_timestamp(post_w["end_utc"])
+
+    band_name = str(plan_entry["capability_band"])
+    band = subghz.get_band(band_name)
+    target_hz = int(round(float(plan_entry["target_downlink_mhz"]) * 1_000_000.0))
+    dwell_s = max(0.2, min(5.0, float(cfg.live_cc1101_dwell_s)))
+    cadence_s = max(2.0, float(cfg.live_cadence_s))
+
+    phase_times: dict[str, list[dt.datetime]] = {"pre_pass": [], "in_pass": [], "post_pass": []}
+    phase_records: dict[str, list[dict[str, Any]]] = {"pre_pass": [], "in_pass": [], "post_pass": []}
+    idle_restored = False
+
+    def _run_with_rx(rx_callable: Callable[[int, float], dict[str, Any]]) -> None:
+        if cfg.live_immediate:
+            for pname in ("pre_pass", "in_pass", "post_pass"):
+                t_u = get_now()
+                rec = rx_callable(target_hz, dwell_s)
+                phase_times[pname].append(t_u)
+                phase_records[pname].append({"utc": t_u.strftime("%Y-%m-%dT%H:%M:%SZ"), **rec})
+            return
+
+        now_u = get_now()
+        wait_s = (pre_start - now_u).total_seconds()
+        if wait_s > float(cfg.live_max_wait_s):
+            raise RuntimeError(
+                f"next CC1101 pass {plan_entry['satellite']} starts in {wait_s:.0f} s "
+                f"(> live_max_wait_s={cfg.live_max_wait_s:.0f} s)"
+            )
+        if wait_s > 0.0:
+            do_sleep(wait_s)
+
+        while True:
+            now_u = get_now()
+            if now_u >= post_end:
+                break
+            if now_u < aos_dt:
+                pname = "pre_pass"
+            elif now_u <= los_dt:
+                pname = "in_pass"
+            else:
+                pname = "post_pass"
+            rec = rx_callable(target_hz, dwell_s)
+            phase_times[pname].append(now_u)
+            phase_records[pname].append({"utc": now_u.strftime("%Y-%m-%dT%H:%M:%SZ"), **rec})
+            rem = (post_end - get_now()).total_seconds()
+            if rem <= 1.0:
+                break
+            do_sleep(min(cadence_s, max(0.0, rem - 0.5)))
+
+    if cc1101_rx_fn is not None:
+        _run_with_rx(cc1101_rx_fn)
+        idle_restored = True
+    else:
+        with fcli.FlipperSerialClient(cfg.flipper_port, timeout_s=3.0) as client:
+            tr = subghz_live.RxOnlyFlipperSubGhzTransport(client)
+
+            seq_counter = 0
+            active_subcmd = "rx_carrier"
+
+            def _hw_rx(f_hz: int, dw_s: float) -> dict[str, Any]:
+                nonlocal seq_counter, active_subcmd
+                seq_counter += 1
+                r = tr.run_passive_rx(active_subcmd, f_hz, dwell_s=dw_s)
+                p = subghz_live.parse_flipper_subghz_output(
+                    r["lines"],
+                    band=band_name,
+                    freq_hz=f_hz,
+                    seq=seq_counter,
+                    dwell_ms=int(round(dw_s * 1000.0)),
+                    tick_ms=int(time.monotonic() * 1000.0),
+                )
+                if active_subcmd == "rx_carrier" and p["unsupported_reason"] and not p["rssi_samples_dbm"]:
+                    active_subcmd = "rx"
+                    r = tr.run_passive_rx(active_subcmd, f_hz, dwell_s=dw_s)
+                    p = subghz_live.parse_flipper_subghz_output(
+                        r["lines"],
+                        band=band_name,
+                        freq_hz=f_hz,
+                        seq=seq_counter,
+                        dwell_ms=int(round(dw_s * 1000.0)),
+                        tick_ms=int(time.monotonic() * 1000.0),
+                    )
+                rssis = p["rssi_samples_dbm"]
+                return {
+                    "subcommand": active_subcmd,
+                    "freq_hz": f_hz,
+                    "actual_hz": p["reported_actual_hz"] or p["sample"].actual_hz,
+                    "listening_detected": bool(p["listening_detected"]),
+                    "packets_received": p["packets_received"],
+                    "rssi_count": len(rssis),
+                    "rssi_median_dbm": round(statistics.median(rssis), 2) if rssis else None,
+                    "rssi_max_dbm": round(max(rssis), 2) if rssis else None,
+                    "rssi_min_dbm": round(min(rssis), 2) if rssis else None,
+                    "idle_recovered": bool(r["idle_recovered"]),
+                    "elapsed_s": r["total_elapsed_s"],
+                }
+
+            _run_with_rx(_hw_rx)
+            idle_restored = bool(tr.verify_idle_prompt())
+
+    def _med_rssi(recs: list[dict[str, Any]]) -> float | None:
+        vals = [float(r["rssi_median_dbm"]) for r in recs if r.get("rssi_median_dbm") is not None]
+        return round(statistics.median(vals), 2) if vals else None
+
+    def _max_rssi(recs: list[dict[str, Any]]) -> float | None:
+        vals = [float(r["rssi_max_dbm"]) for r in recs if r.get("rssi_max_dbm") is not None]
+        return round(max(vals), 2) if vals else None
+
+    cal_model = sky.resolve_rx_calibration_model("flipper_cc1101")
+    return {
+        "plan_id": plan_entry["plan_id"],
+        "pass_id": plan_entry["pass_id"],
+        "satellite": plan_entry["satellite"],
+        "norad_id": plan_entry["norad_id"],
+        "receiver_id": "flipper_cc1101",
+        "signal_verdict": "no_satellite_signal_detected",
+        "confirmed_attribution": False,
+        "transmitter_verification": plan_entry["transmitter_verification"],
+        "tle_staleness_status": plan_entry["tle_staleness_status"],
+        "receiver_state": {
+            "receiver_id": "flipper_cc1101",
+            "port": cfg.flipper_port,
+            "source": "live",
+            "rx_only": True,
+            "band": band_name,
+            "target_freq_hz": target_hz,
+            "dwell_ms": int(round(dwell_s * 1000.0)),
+            "rx_bw_hz": band.default_rx_bw_hz,
+            "tuned_center_mhz": plan_entry["tuned_center_mhz"],
+            "rx_calibration": cal_model.to_dict(plan_entry["target_downlink_mhz"]),
+            "utc_uncertainty_s": 0.25,
+            "teardown_state": {
+                "subghz_state": "idle_sleep",
+                "prompt_recovered": idle_restored,
+                "idle_restored": idle_restored,
+            },
+        },
+        "frequency_coverage": {
+            "tuned_center_mhz": plan_entry["tuned_center_mhz"],
+            "usable_span_mhz": round(band.span_hz / 1e6, 4),
+            "passband_min_mhz": round(band.start_mhz, 6),
+            "passband_max_mhz": round(band.stop_mhz, 6),
+            "target_downlink_mhz": plan_entry["target_downlink_mhz"],
+            "target_covered": band.start_hz <= target_hz <= band.stop_hz,
+        },
+        "utc_burst_span": {
+            "pre_pass": _burst_span_record(phase_times["pre_pass"], capture_us=int(round(dwell_s * 1_000_000))),
+            "in_pass": _burst_span_record(phase_times["in_pass"], capture_us=int(round(dwell_s * 1_000_000))),
+            "post_pass": _burst_span_record(phase_times["post_pass"], capture_us=int(round(dwell_s * 1_000_000))),
+        },
+        "cc1101_sweeps": {
+            "pre_pass_floor_dbm": _med_rssi(phase_records["pre_pass"]),
+            "in_pass_peak_dbm": _max_rssi(phase_records["in_pass"]),
+            "in_pass_floor_dbm": _med_rssi(phase_records["in_pass"]),
+            "post_pass_floor_dbm": _med_rssi(phase_records["post_pass"]),
+            "pre_pass_count": len(phase_records["pre_pass"]),
+            "in_pass_count": len(phase_records["in_pass"]),
+            "post_pass_count": len(phase_records["post_pass"]),
+            "records": phase_records,
+            "simulated": False,
+            "calibrated": False,
+            "attribution_limit_note": (
+                "CC1101 passive RSSI sweeps lack fine Hz carrier phase/CFO measurements; "
+                "RSSI energy alone cannot confirm narrowband satellite Doppler attribution."
+            ),
+        },
+        "track_count": 0,
+        "tracks": [],
+        "attributions": [],
+        "no_signal_evidence_complete": True,
+    }
+
+
 # =====================================================================
 # Report Generation (JSON + Markdown) & End-to-End Runner
 # =====================================================================
@@ -999,11 +1481,11 @@ def run_satellite_observatory(
                 raise RuntimeError(
                     "pyserial is required for --source live (install pyserial or use --source mock|replay)"
                 )
-            raise RuntimeError(
-                "live RF satellite pass execution requires explicit operator hardware approval "
-                "and connected S3 (COM12) / Flipper (COM5) devices; use --plan-only, --dry-run, "
-                "--source mock, or --source replay for offline verification."
-            )
+            for p_entry in selected:
+                if p_entry["receiver_id"] == "s3_sdr":
+                    executions.append(_execute_live_s3_pass(p_entry, all_cands, cfg, out_dir=out_dir))
+                else:
+                    executions.append(_execute_live_cc1101_pass(p_entry, cfg))
 
     confirmed_cnt = sum(1 for e in executions if e["confirmed_attribution"])
     weak_cnt = sum(1 for e in executions if e["signal_verdict"] == "weak_signal_doppler_integrated_candidate")
@@ -1096,6 +1578,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mock-scenario", choices=ALLOWED_MOCK_SCENARIOS, default="mixed")
     ap.add_argument("--mock-seed", type=int, default=2026)
     ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--norad", default=None, help="Optional comma-separated NORAD ID filter.")
+    ap.add_argument("--live-cadence-s", type=float, default=30.0)
+    ap.add_argument("--live-max-wait-s", type=float, default=1800.0)
+    ap.add_argument("--live-s3-samples", type=int, default=16380)
+    ap.add_argument("--live-s3-bursts", type=int, default=10)
+    ap.add_argument("--live-cc1101-dwell-s", type=float, default=1.0)
+    ap.add_argument("--live-immediate", action="store_true")
     ap.add_argument("--plan-only", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--json", action="store_true")
@@ -1105,6 +1594,7 @@ def build_parser() -> argparse.ArgumentParser:
 def config_from_args(args: argparse.Namespace) -> SatelliteObservatoryConfig:
     rxs = tuple(r.strip() for r in str(args.receivers).split(",") if r.strip())
     start_dt = sky._parse_utc_timestamp(args.start_utc) if args.start_utc else None
+    norads = tuple(int(x.strip()) for x in str(args.norad).split(",") if x.strip()) if getattr(args, "norad", None) else ()
     return SatelliteObservatoryConfig(
         source=args.source,
         obs_lat=args.obs_lat,
@@ -1133,6 +1623,13 @@ def config_from_args(args: argparse.Namespace) -> SatelliteObservatoryConfig:
         out_dir=args.out_dir,
         plan_only=bool(args.plan_only),
         dry_run=bool(args.dry_run),
+        norad_ids=norads,
+        live_cadence_s=float(getattr(args, "live_cadence_s", 30.0)),
+        live_max_wait_s=float(getattr(args, "live_max_wait_s", 1800.0)),
+        live_s3_samples=int(getattr(args, "live_s3_samples", 16380)),
+        live_s3_bursts_per_step=int(getattr(args, "live_s3_bursts", 10)),
+        live_cc1101_dwell_s=float(getattr(args, "live_cc1101_dwell_s", 1.0)),
+        live_immediate=bool(getattr(args, "live_immediate", False)),
     )
 
 

@@ -28,6 +28,7 @@ import datetime as dt
 import io
 import json
 import math
+import random
 import sys
 import tempfile
 import unittest
@@ -990,6 +991,98 @@ class TestSO08AutomatedSatelliteObservatory(unittest.TestCase):
             self.assertEqual(res_rep["report"]["source"], "replay")
             self.assertEqual(res_rep["report"]["summary"]["passes_executed"], 1)
             self.assertEqual(res_rep["report"]["summary"]["confirmed_attributions"], 1)
+
+    def test_live_pass_executors_and_norad_filter_offline_mocked(self) -> None:
+        """Exercise _execute_live_s3_pass, _execute_live_cc1101_pass, and --norad without COM ports."""
+        plan_full = satobs.build_satellite_observation_plan(
+            satobs.SatelliteObservatoryConfig(source="mock", max_passes=6)
+        )
+        s3_p = next(p for p in plan_full["selected_passes"] if p["receiver_id"] == "s3_sdr")
+        cc_p = next(p for p in plan_full["selected_passes"] if p["receiver_id"] == "flipper_cc1101")
+        # Regression check: SGP4 Doppler must use the SatNOGS downlink frequency (not default 137.1 MHz).
+        self.assertAlmostEqual(
+            float(s3_p["pass_ephemeris"]["freq_mhz"]),
+            float(s3_p["target_downlink_mhz"]),
+            places=3,
+        )
+        self.assertGreater(float(s3_p["doppler_span_hz"]), 20_000.0)
+
+        # Verify NORAD filter isolates the requested satellite cleanly.
+        plan_norad = satobs.build_satellite_observation_plan(
+            satobs.SatelliteObservatoryConfig(source="mock", max_passes=4, norad_ids=(int(cc_p["norad_id"]),))
+        )
+        self.assertGreaterEqual(len(plan_norad["selected_passes"]), 1)
+        self.assertTrue(all(p["norad_id"] == cc_p["norad_id"] for p in plan_norad["selected_passes"]))
+
+        # Fake injected S3 capture callable (strictly offline, zero serial I/O).
+        rng = random.Random(777)
+        raw_1k = sdr.iq8_pack([complex(rng.gauss(0.0, 6.0), rng.gauss(0.0, 6.0)) for _ in range(1024)], negate_q=True)
+        in_start = sky._parse_utc_timestamp(s3_p["windows"]["in_pass"]["start_utc"])
+
+        def _fake_s3_cap(**kwargs: Any) -> dict[str, Any]:
+            t_iso = in_start.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            return {
+                "freq_mhz": int(kwargs["freq_mhz"]),
+                "rate_msps": int(kwargs["rate_msps"]),
+                "payload": raw_1k,
+                "bursts": [{
+                    "seq": 0,
+                    "ts_us": 1_000_064,
+                    "capture_us": 64,
+                    "gap_us": 0,
+                    "samples": 1024,
+                    "bytes": len(raw_1k),
+                    "byte_offset": 0,
+                    "freq_mhz": int(kwargs["freq_mhz"]),
+                    "rate_msps": int(kwargs["rate_msps"]),
+                    "gain_code": -1,
+                    "pll_in_window": True,
+                    "crc32": sdr.iq8_crc32_hex(raw_1k),
+                    "crc_ok": True,
+                    "burst_start_utc_iso": t_iso,
+                }],
+                "utc_clock_model": {"probes": []},
+                "final_device_state": {"rf_owner": "IDLE", "tx_armed": False, "rf_uncertain": False, "heap_int_min": 118_000, "rx_desc_drops": 0, "boot_id": "mocklive"},
+            }
+
+        with tempfile.TemporaryDirectory(prefix="fg_satobs_live_mock_") as tmp:
+            cfg_live = satobs.SatelliteObservatoryConfig(
+                source="live",
+                live_immediate=True,
+                live_s3_samples=1024,
+                live_s3_bursts_per_step=1,
+                out_dir=tmp,
+            )
+            res_s3 = satobs._execute_live_s3_pass(
+                s3_p,
+                plan_full["all_candidate_passes"],
+                cfg_live,
+                out_dir=Path(tmp),
+                s3_capture_fn=_fake_s3_cap,
+                now_fn=lambda: in_start,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res_s3["receiver_id"], "s3_sdr")
+            self.assertEqual(res_s3["signal_verdict"], "no_satellite_signal_detected")
+            self.assertTrue(res_s3["no_signal_evidence_complete"])
+            self.assertTrue(res_s3["receiver_state"]["teardown_state"]["idle_restored"])
+            self.assertEqual(res_s3["utc_burst_span"]["pre_pass"]["burst_count"], 1)
+            self.assertEqual(res_s3["utc_burst_span"]["in_pass"]["burst_count"], 1)
+            self.assertEqual(res_s3["utc_burst_span"]["post_pass"]["burst_count"], 1)
+
+            res_cc = satobs._execute_live_cc1101_pass(
+                cc_p,
+                cfg_live,
+                cc1101_rx_fn=lambda f_hz, dw_s: {
+                    "freq_hz": f_hz, "rssi_count": 5, "rssi_median_dbm": -97.5, "rssi_max_dbm": -96.0, "rssi_min_dbm": -99.0, "idle_recovered": True, "elapsed_s": dw_s
+                },
+                now_fn=lambda: in_start,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res_cc["receiver_id"], "flipper_cc1101")
+            self.assertFalse(res_cc["cc1101_sweeps"]["simulated"])
+            self.assertEqual(res_cc["cc1101_sweeps"]["in_pass_floor_dbm"], -97.5)
+            self.assertTrue(res_cc["receiver_state"]["teardown_state"]["idle_restored"])
 
 
 if __name__ == "__main__":
