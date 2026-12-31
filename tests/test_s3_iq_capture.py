@@ -1206,5 +1206,134 @@ class TestS3NativeUsbJtagHostTooling(unittest.TestCase):
         )
 
 
+class TestSo03UtcClockMappingAndRxDescDrops(unittest.TestCase):
+    """SO-03 device-to-UTC clock fit, per-burst UTC annotation, and Sprint 6 rx_desc_drops."""
+
+    def test_fit_device_utc_clock_linear_drift_rtt_bounds_and_mixed_boot_guard(self) -> None:
+        base_utc = 1_798_700_000.0
+        true_drift_ppm = 25.0
+        slope_true = 1.0 + true_drift_ppm * 1e-6
+        probes = [
+            {
+                "source": "UINFO",
+                "device_time_s": 10.0,
+                "host_t0_utc_s": base_utc + slope_true * 10.0 - 0.001,
+                "host_t1_utc_s": base_utc + slope_true * 10.0 + 0.001,
+                "boot_id": "bootaaaa",
+            },
+            {
+                "source": "USTATUS",
+                "device_time_s": 60.0,
+                "host_t0_utc_s": base_utc + slope_true * 60.0 - 0.002,
+                "host_t1_utc_s": base_utc + slope_true * 60.0 + 0.002,
+                "boot_id": "bootaaaa",
+            },
+            {
+                "source": "UINFO",
+                "device_time_s": 110.0,
+                "host_t0_utc_s": base_utc + slope_true * 110.0 - 0.0015,
+                "host_t1_utc_s": base_utc + slope_true * 110.0 + 0.0015,
+                "boot_id": "bootaaaa",
+            },
+        ]
+        model = cap.fit_device_utc_clock(probes)
+        self.assertEqual(model["fit_mode"], "linear_ols")
+        self.assertTrue(model["slope_estimated"])
+        self.assertEqual(model["probe_count"], 3)
+        self.assertAlmostEqual(model["clock_drift_ppm"], true_drift_ppm, places=2)
+        self.assertAlmostEqual(model["median_rtt_half_width_s"], 0.0015, places=6)
+        self.assertAlmostEqual(model["max_rtt_half_width_s"], 0.002, places=6)
+        self.assertLess(model["residual_rmse_s"], 1e-6)
+        self.assertAlmostEqual(model["sigma_t_s"], 0.0015, places=6)
+        self.assertEqual(model["boot_id"], "bootaaaa")
+
+        # Map an interpolated device timestamp and check exact UTC & tight uncertainty bound.
+        mapped = cap.map_device_time_to_utc(45.0, model)
+        expected_utc = base_utc + slope_true * 45.0
+        self.assertAlmostEqual(mapped["utc_epoch_s"], expected_utc, places=5)
+        self.assertTrue(mapped["utc_iso"].endswith("Z"))
+        self.assertEqual(mapped["extrapolation_s"], 0.0)
+        self.assertAlmostEqual(mapped["utc_uncertainty_s"], 0.002, places=5)
+
+        # Single-probe fallback uses offset_only (slope=1.0).
+        single = cap.fit_device_utc_clock([probes[0]])
+        self.assertEqual(single["fit_mode"], "offset_only")
+        self.assertFalse(single["slope_estimated"])
+        self.assertEqual(single["slope_a"], 1.0)
+
+        # Mixed boot_id across probes must fail closed by default.
+        bad_probes = [dict(probes[0]), {**probes[1], "boot_id": "bootbbbb"}]
+        with self.assertRaises(ValueError):
+            cap.fit_device_utc_clock(bad_probes)
+
+    def test_uinfo_rx_desc_drops_and_per_burst_utc_manifest_backwards_compat(self) -> None:
+        # 1. Parse real firmware UINFO line format including rx_desc_drops & uptime_ms.
+        uinfo_line = (
+            "UINFO fw=unified-rc1-2 profile=public_unified target=esp32s3 idf=v6.1.1 "
+            "baud=115200 iq_tx=usb_jtag console=usb_jtag usb_jtag=1 boot_id=8bbaccaf "
+            "uptime_ms=3605791 stage=idle rf_uncertain=0 teardown_faults=0 rx_desc_drops=10"
+        )
+        parsed = cap.parse_uinfo_reply(uinfo_line)
+        self.assertEqual(parsed["rx_desc_drops"], 10)
+        self.assertEqual(parsed["uptime_ms"], 3605791)
+        self.assertEqual(parsed["boot_id"], "8bbaccaf")
+        self.assertEqual(parsed["teardown_faults"], 0)
+
+        # 2. Capture session persists rx_desc_drops in final_device_state and per-burst UTC in manifest.
+        mock_ser = cap.MockS3IqSerial(console="usb_jtag", inter_burst_gap_us=10_000, rx_desc_drops=7)
+        probes = [
+            {"device_uptime_ms": 1000, "host_t0_utc_s": 1798700001.000, "host_t1_utc_s": 1798700001.002, "boot_id": "mock0001"},
+            {"device_uptime_ms": 11000, "host_t0_utc_s": 1798700011.0002, "host_t1_utc_s": 1798700011.0022, "boot_id": "mock0001"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "utc_cap"
+            res = cap.run_capture_session(
+                ser=mock_ser,
+                freq_mhz=2402,
+                samples=1024,
+                bursts=3,
+                transport="usb_jtag",
+                out_prefix=prefix,
+                utc_clock_samples=probes,
+            )
+            self.assertEqual(res["final_device_state"]["rx_desc_drops"], 7)
+            self.assertIsNotNone(res["utc_clock_model"])
+            self.assertAlmostEqual(res["utc_clock_model"]["clock_drift_ppm"], 20.0, places=2)
+            for b in res["bursts"]:
+                self.assertIn("burst_start_utc_iso", b)
+                self.assertIn("burst_start_utc_epoch_s", b)
+                self.assertIn("utc_uncertainty_s", b)
+                self.assertLess(b["utc_uncertainty_s"], 0.005)
+
+            # Verify JSON manifest & offline replay preserve UTC fields + rx_desc_drops.
+            meta_path = prefix.with_suffix(".json")
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertIsNotNone(meta["utc_clock_model"])
+            self.assertEqual(meta["final_device_state"]["rx_desc_drops"], 7)
+            rep = cap.load_and_verify_iq8_capture(meta_path)
+            self.assertIsNotNone(rep["utc_clock_model"])
+            self.assertEqual(rep["final_device_state"]["rx_desc_drops"], 7)
+            self.assertEqual(rep["bursts"][0]["burst_start_utc_iso"], res["bursts"][0]["burst_start_utc_iso"])
+
+            # 3. Backwards compatibility when calibrate_utc_clock=False (no clock probes supplied).
+            prefix_legacy = Path(tmp) / "legacy_cap"
+            mock_legacy = cap.MockS3IqSerial(console="usb_jtag", rx_desc_drops=0)
+            res_leg = cap.run_capture_session(
+                ser=mock_legacy,
+                freq_mhz=2402,
+                samples=512,
+                bursts=2,
+                transport="usb_jtag",
+                out_prefix=prefix_legacy,
+                calibrate_utc_clock=False,
+            )
+            self.assertIsNone(res_leg["utc_clock_model"])
+            self.assertNotIn("burst_start_utc_iso", res_leg["bursts"][0])
+            self.assertEqual(res_leg["final_device_state"]["rx_desc_drops"], 0)
+            rep_leg = cap.load_and_verify_iq8_capture(prefix_legacy.with_suffix(".json"))
+            self.assertIsNone(rep_leg["utc_clock_model"])
+            self.assertNotIn("burst_start_utc_iso", rep_leg["bursts"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

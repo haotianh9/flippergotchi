@@ -41,6 +41,7 @@ from typing import Any, Callable, Iterable
 
 SCHEMA_VERSION = "fg-s3-iq8-v1"
 PHASE_DIAGNOSTICS_SCHEMA = "fg-phase-coverage-v1"
+UTC_CLOCK_MODEL_SCHEMA = "fg-utc-clock-model-v1"
 DEFAULT_INIT_BAUD = 115200
 FAST_CAPTURE_BAUD = 1000000
 ALLOWED_BAUDS = (DEFAULT_INIT_BAUD, FAST_CAPTURE_BAUD)
@@ -311,19 +312,55 @@ def parse_usdr_cap_summary(line: str) -> dict[str, Any]:
 
 
 def parse_uinfo_reply(line: str) -> dict[str, Any]:
-    """Parse an ESP32-S3 ``UINFO ...`` reply line including active console / transport fields."""
+    """Parse an ESP32-S3 ``UINFO ...`` reply line including transport, uptime, and health counters."""
     parts = line.strip().split()
     if not parts or parts[0] != "UINFO":
         raise ValueError(f"not a UINFO line: {line!r}")
     kv = _parse_kv_tokens(parts[1:])
     out: dict[str, Any] = {}
-    for str_key in ("fw", "profile", "target", "idf", "iq_tx", "console", "transport"):
+    for str_key in (
+        "fw",
+        "profile",
+        "target",
+        "idf",
+        "iq_tx",
+        "console",
+        "transport",
+        "boot_reason",
+        "boot_id",
+        "stage",
+        "prev_fault_svc",
+        "prev_fault_stage",
+    ):
         if str_key in kv:
             out[str_key] = kv[str_key]
-    if "baud" in kv:
-        out["baud"] = int(kv["baud"], 10)
-    if "usb_jtag" in kv:
-        out["usb_jtag"] = int(kv["usb_jtag"], 10) == 1
+    for int_key in (
+        "baud",
+        "uptime_ms",
+        "rx_desc_drops",
+        "teardown_faults",
+        "sdr_max_samples",
+        "gain_max",
+        "prev_fault_uptime_ms",
+        "prev_fault_lease",
+        "prev_panic_seen",
+    ):
+        if int_key in kv:
+            out[int_key] = int(kv[int_key], 10)
+    for bool_key in (
+        "usb_jtag",
+        "rf_uncertain",
+        "rx_only",
+        "lab_tx",
+        "sdr_tx",
+        "auto_tx",
+        "ble",
+        "gatt",
+        "wifi_ap",
+        "espnow",
+    ):
+        if bool_key in kv:
+            out[bool_key] = int(kv[bool_key], 10) == 1
     return out
 
 
@@ -871,6 +908,225 @@ def compute_capture_timing(
     }
 
 
+def _utc_iso_from_epoch_s(epoch_s: float) -> str:
+    return dt.datetime.fromtimestamp(float(epoch_s), tz=dt.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S.%fZ"
+    )
+
+
+def fit_device_utc_clock(
+    samples: Iterable[dict[str, Any]],
+    *,
+    min_span_s: float = 0.0,
+    allow_mixed_boot: bool = False,
+) -> dict[str, Any]:
+    """Fit linear device-to-UTC clock mapping ``t_UTC = a * t_device + b`` from probe pairs.
+
+    Each element in ``samples`` represents one host/device time probe (typically
+    ``UINFO`` or ``USTATUS`` bracketing a capture session) and must provide:
+
+    - Device time: ``device_time_s`` (seconds), OR ``device_uptime_ms`` / ``uptime_ms``
+      (milliseconds), OR ``device_ts_us`` (microseconds).
+    - Host UTC time: ``host_t0_utc_s`` and ``host_t1_utc_s`` (Unix epoch seconds before
+      request and after reply), OR ``host_utc_s`` with optional ``rtt_s``.
+
+    When ``len(samples) >= 2`` and the device time span exceeds ``max(1e-9, min_span_s)``,
+    fits centered ordinary least squares to avoid float64 epoch cancellation and computes
+    clock drift in ppm ``(a - 1) * 1e6``, residual RMSE, and median/max RTT half-width
+    uncertainty ``sigma_t_s``. For a single sample or zero/sub-threshold span, falls back
+    cleanly to ``offset_only`` (``a = 1.0``).
+    """
+    raw_samples = list(samples)
+    if not raw_samples:
+        raise ValueError("fit_device_utc_clock requires at least one clock probe sample")
+
+    norm_probes: list[dict[str, Any]] = []
+    boot_ids: list[str] = []
+    for idx, s in enumerate(raw_samples):
+        if s.get("device_time_s") is not None:
+            t_dev = float(s["device_time_s"])
+            default_res_s = 0.0
+        elif s.get("device_uptime_ms") is not None:
+            t_dev = float(s["device_uptime_ms"]) / 1000.0
+            default_res_s = 0.001
+        elif s.get("uptime_ms") is not None:
+            t_dev = float(s["uptime_ms"]) / 1000.0
+            default_res_s = 0.001
+        elif s.get("device_ts_us") is not None:
+            t_dev = float(s["device_ts_us"]) / 1_000_000.0
+            default_res_s = 1e-6
+        else:
+            raise ValueError(
+                f"clock probe[{idx}] missing device time (device_time_s, device_uptime_ms, uptime_ms, or device_ts_us)"
+            )
+
+        if s.get("host_t0_utc_s") is not None and s.get("host_t1_utc_s") is not None:
+            t0 = float(s["host_t0_utc_s"])
+            t1 = float(s["host_t1_utc_s"])
+            if t1 < t0:
+                raise ValueError(f"clock probe[{idx}] has host_t1_utc_s < host_t0_utc_s")
+            t_utc = 0.5 * (t0 + t1)
+            rtt_s = t1 - t0
+        elif s.get("host_utc_s") is not None:
+            t_utc = float(s["host_utc_s"])
+            rtt_s = max(0.0, float(s.get("rtt_s", 0.0)))
+            t0 = t_utc - 0.5 * rtt_s
+            t1 = t_utc + 0.5 * rtt_s
+        else:
+            raise ValueError(
+                f"clock probe[{idx}] missing host UTC time (host_t0_utc_s/host_t1_utc_s or host_utc_s)"
+            )
+
+        res_s = max(0.0, float(s.get("clock_resolution_s", default_res_s)))
+        bid = s.get("boot_id")
+        if bid not in (None, ""):
+            boot_ids.append(str(bid))
+
+        norm_probes.append({
+            "source": str(s.get("source", "probe")),
+            "device_time_s": t_dev,
+            "host_t0_utc_s": t0,
+            "host_t1_utc_s": t1,
+            "host_utc_s": t_utc,
+            "rtt_s": round(rtt_s, 6),
+            "rtt_half_width_s": round(0.5 * rtt_s, 6),
+            "clock_resolution_s": res_s,
+            "boot_id": str(bid) if bid not in (None, "") else None,
+        })
+
+    unique_boots = sorted(set(boot_ids))
+    boot_id_consistent = len(unique_boots) <= 1
+    if not boot_id_consistent and not allow_mixed_boot:
+        raise ValueError(f"mixed device boot_id values across clock probes: {unique_boots}")
+
+    norm_probes.sort(key=lambda item: item["device_time_s"])
+    xs = [p["device_time_s"] for p in norm_probes]
+    ys = [p["host_utc_s"] for p in norm_probes]
+    rtts = [float(p["rtt_s"]) for p in norm_probes]
+    half_widths = [0.5 * r for r in rtts]
+    sorted_hw = sorted(half_widths)
+    median_hw = _percentile(sorted_hw, 50.0)
+    max_hw = sorted_hw[-1]
+    quant_hw = 0.5 * max(float(p["clock_resolution_s"]) for p in norm_probes)
+
+    n = len(xs)
+    x_min = xs[0]
+    x_max = xs[-1]
+    span_s = x_max - x_min
+    x_mean = sum(xs) / float(n)
+    y_mean = sum(ys) / float(n)
+
+    if n >= 2 and span_s > max(1e-9, float(min_span_s)):
+        dx = [x - x_mean for x in xs]
+        dy = [y - y_mean for y in ys]
+        sxx = sum(v * v for v in dx)
+        if sxx > 1e-18:
+            slope_a = sum(u * v for u, v in zip(dx, dy)) / sxx
+            fit_mode = "linear_ols"
+            slope_estimated = True
+        else:
+            slope_a = 1.0
+            fit_mode = "offset_only"
+            slope_estimated = False
+    else:
+        slope_a = 1.0
+        fit_mode = "offset_only"
+        slope_estimated = False
+
+    intercept_b = y_mean - slope_a * x_mean
+    residuals = [y - (y_mean + slope_a * (x - x_mean)) for x, y in zip(xs, ys)]
+    residual_rmse_s = math.sqrt(sum(r * r for r in residuals) / float(n))
+    residual_max_abs_s = max(abs(r) for r in residuals)
+    clock_drift_ppm = (slope_a - 1.0) * 1_000_000.0
+
+    sigma_t_s = math.hypot(median_hw, residual_rmse_s) + quant_hw
+    max_sigma_t_s = math.hypot(max_hw, residual_rmse_s) + quant_hw
+
+    if slope_estimated and span_s > 0.0:
+        slope_uncertainty = min(1e-3, (2.0 * max(max_hw, residual_rmse_s, quant_hw)) / span_s)
+    else:
+        # Unmeasured crystal drift fallback bound (+/-100 ppm).
+        slope_uncertainty = 100e-6
+
+    return {
+        "schema_version": UTC_CLOCK_MODEL_SCHEMA,
+        "fit_mode": fit_mode,
+        "slope_estimated": slope_estimated,
+        "probe_count": n,
+        "slope_a": slope_a,
+        "intercept_b_s": intercept_b,
+        "t_dev_ref_s": x_mean,
+        "t_utc_ref_s": y_mean,
+        "clock_drift_ppm": round(clock_drift_ppm, 6),
+        "device_t_min_s": x_min,
+        "device_t_max_s": x_max,
+        "device_span_s": round(span_s, 6),
+        "median_rtt_s": round(2.0 * median_hw, 6),
+        "max_rtt_s": round(2.0 * max_hw, 6),
+        "median_rtt_half_width_s": round(median_hw, 6),
+        "max_rtt_half_width_s": round(max_hw, 6),
+        "quant_half_width_s": round(quant_hw, 6),
+        "residual_rmse_s": round(residual_rmse_s, 9),
+        "residual_max_abs_s": round(residual_max_abs_s, 9),
+        "sigma_t_s": round(sigma_t_s, 6),
+        "max_sigma_t_s": round(max_sigma_t_s, 6),
+        "slope_uncertainty": slope_uncertainty,
+        "boot_id": unique_boots[0] if len(unique_boots) == 1 else None,
+        "boot_id_consistent": boot_id_consistent,
+        "probes": norm_probes,
+    }
+
+
+def map_device_time_to_utc(
+    device_time_s: float,
+    clock_model: dict[str, Any],
+) -> dict[str, Any]:
+    """Map a device monotonic timestamp (seconds) to UTC epoch/ISO and uncertainty bound."""
+    t_dev = float(device_time_s)
+    slope_a = float(clock_model["slope_a"])
+    if "t_dev_ref_s" in clock_model and "t_utc_ref_s" in clock_model:
+        epoch_s = float(clock_model["t_utc_ref_s"]) + slope_a * (
+            t_dev - float(clock_model["t_dev_ref_s"])
+        )
+    else:
+        epoch_s = slope_a * t_dev + float(clock_model["intercept_b_s"])
+
+    t_min = float(clock_model.get("device_t_min_s", t_dev))
+    t_max = float(clock_model.get("device_t_max_s", t_dev))
+    if t_min <= t_dev <= t_max:
+        extrap_s = 0.0
+    else:
+        extrap_s = min(abs(t_dev - t_min), abs(t_dev - t_max))
+
+    base_unc_s = float(clock_model.get("max_sigma_t_s", clock_model.get("sigma_t_s", 0.0)))
+    slope_unc = float(clock_model.get("slope_uncertainty", 100e-6))
+    unc_s = base_unc_s + extrap_s * slope_unc
+    return {
+        "utc_epoch_s": round(epoch_s, 6),
+        "utc_iso": _utc_iso_from_epoch_s(epoch_s),
+        "utc_uncertainty_s": round(unc_s, 6),
+        "extrapolation_s": round(extrap_s, 6),
+    }
+
+
+def annotate_bursts_with_utc(
+    burst_records: list[dict[str, Any]],
+    clock_model: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Annotate burst records in-place with ``burst_start_utc_*`` and ``utc_uncertainty_s``."""
+    if clock_model is None:
+        return burst_records
+    for b in burst_records:
+        ts_us = int(b.get("ts_us", 0))
+        cap_us = max(0, int(b.get("capture_us", 0)))
+        start_dev_s = max(0.0, float(ts_us - cap_us) / 1_000_000.0)
+        mapped = map_device_time_to_utc(start_dev_s, clock_model)
+        b["burst_start_utc_iso"] = mapped["utc_iso"]
+        b["burst_start_utc_epoch_s"] = mapped["utc_epoch_s"]
+        b["utc_uncertainty_s"] = mapped["utc_uncertainty_s"]
+    return burst_records
+
+
 def _encode_npy_v1(descr: str, shape: tuple[int, ...], raw_data: bytes) -> bytes:
     """Encode a C-contiguous little-endian NumPy ``.npy`` v1.0 array using stdlib only."""
     header_dict = f"{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape!r}, }}"
@@ -970,6 +1226,8 @@ class MockS3IqSerial:
         heap_int_min: int = 124756,
         console: str = TRANSPORT_UART0,
         usb_jtag_available: bool | None = None,
+        rx_desc_drops: int = 0,
+        boot_id: str = "mock0001",
     ) -> None:
         self.tone_mhz = float(tone_mhz)
         self.amplitude = float(amplitude)
@@ -992,6 +1250,8 @@ class MockS3IqSerial:
         self.phase_rad_list = list(phase_rad_list) if phase_rad_list is not None else None
         self.emit_summary = bool(emit_summary)
         self.heap_int_min = int(heap_int_min)
+        self.rx_desc_drops = int(rx_desc_drops)
+        self.boot_id = str(boot_id)
         self.console = str(console).strip().lower()
         self.usb_jtag_available = (
             (self.console == TRANSPORT_USB_JTAG)
@@ -1125,7 +1385,10 @@ class MockS3IqSerial:
             self._emit_str(
                 f"UINFO fw=unified-rc1-2 profile=public_unified target=esp32s3 idf=v6.1.1"
                 f" baud={self.device_baud} iq_tx={self.console} console={self.console}"
-                f" usb_jtag={1 if self.usb_jtag_available else 0}\n"
+                f" usb_jtag={1 if self.usb_jtag_available else 0}"
+                f" boot_id={self.boot_id} uptime_ms={self._ts_us // 1000}"
+                f" rf_uncertain={1 if self.rf_uncertain else 0} teardown_faults=0"
+                f" rx_desc_drops={self.rx_desc_drops}\n"
             )
             return
 
@@ -1549,12 +1812,15 @@ class S3IqCaptureClient:
         self.last_ustatus: dict[str, Any] | None = None
         self.last_uinfo: dict[str, Any] | None = None
         self.last_deadline_s: float | None = None
+        self.utc_clock_probes: list[dict[str, Any]] = []
+        self.utc_clock_model: dict[str, Any] | None = None
         self.final_device_state: dict[str, Any] = {
             "rf_owner": "UNKNOWN",
             "rf_uncertain": None,
             "guard_ok": None,
             "tx_armed": None,
             "heap_int_min": None,
+            "rx_desc_drops": None,
             "transport": self.resolved_transport or norm_transport,
             "baud": init_baud,
             "baud_reverted_to_115200": True,
@@ -1658,6 +1924,11 @@ class S3IqCaptureClient:
                         parsed = parser(line)
                         if cmd == "UINFO":
                             self.last_uinfo = parsed
+                            self._update_final_device_state(
+                                rx_desc_drops=parsed.get("rx_desc_drops"),
+                                boot_id=parsed.get("boot_id"),
+                                teardown_faults=parsed.get("teardown_faults"),
+                            )
                         detected = transport_from_device_reply(parsed)
                         if detected is not None:
                             self.resolved_transport = detected
@@ -1790,6 +2061,68 @@ class S3IqCaptureClient:
         self.final_device_state["baud_reverted_to_115200"] = self.baud_reverted
         self.final_device_state["recovery_triggered"] = self.recovery_triggered
         self.final_device_state["stop_sent"] = self.stop_sent
+
+    def query_uinfo(self, deadline_s: float | None = None) -> dict[str, Any] | None:
+        """Query ``UINFO`` on S3 and persist health counters (including ``rx_desc_drops``)."""
+        timeout = (0.2 if self._is_mock else 1.5) if deadline_s is None else max(0.05, float(deadline_s))
+        try:
+            self.send_line("UINFO")
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                try:
+                    line = self.read_line(deadline_s=max(0.05, end - time.monotonic()))
+                except TimeoutError:
+                    break
+                if not line:
+                    continue
+                if line.startswith("UINFO "):
+                    info = parse_uinfo_reply(line)
+                    self.last_uinfo = info
+                    detected_tx = transport_from_device_reply(info)
+                    if detected_tx is not None and self.resolved_transport is None:
+                        self.resolved_transport = detected_tx
+                    self._update_final_device_state(
+                        rx_desc_drops=info.get("rx_desc_drops"),
+                        boot_id=info.get("boot_id"),
+                        teardown_faults=info.get("teardown_faults"),
+                        rf_uncertain=info.get("rf_uncertain"),
+                        transport=self.resolved_transport or detected_tx,
+                    )
+                    return info
+                if line.startswith("UERR"):
+                    break
+        except Exception:
+            return None
+        return None
+
+    def probe_device_utc_clock(
+        self,
+        *,
+        command: str = "UINFO",
+        deadline_s: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Bracket one ``UINFO`` or ``USTATUS`` query with host UTC timestamps for clock mapping."""
+        cmd_norm = str(command).strip().upper()
+        if cmd_norm not in ("UINFO", "USTATUS"):
+            raise ValueError(f"unsupported clock probe command {command!r} (expected 'UINFO' or 'USTATUS')")
+        t0 = time.time()
+        reply = self.query_uinfo(deadline_s=deadline_s) if cmd_norm == "UINFO" else self.query_ustatus(deadline_s=deadline_s)
+        t1 = time.time()
+        if not reply or reply.get("uptime_ms") is None:
+            return None
+        probe: dict[str, Any] = {
+            "source": cmd_norm,
+            "host_t0_utc_s": t0,
+            "host_t1_utc_s": t1,
+            "host_utc_s": 0.5 * (t0 + t1),
+            "rtt_s": max(0.0, t1 - t0),
+            "device_uptime_ms": int(reply["uptime_ms"]),
+            "device_time_s": float(reply["uptime_ms"]) / 1000.0,
+            "clock_resolution_s": 0.001,
+            "boot_id": reply.get("boot_id"),
+        }
+        self.utc_clock_probes.append(probe)
+        return probe
 
     def query_ustatus(self, deadline_s: float | None = None) -> dict[str, Any] | None:
         """Query ``USTATUS`` on S3 and parse normalized device state (``rf_owner``, ``rf_uncertain``)."""
@@ -1949,11 +2282,14 @@ class S3IqCaptureClient:
         jitter_min_ms: float = 0.0,
         jitter_max_ms: float = 0.0,
         jitter_seed: int | None = None,
+        utc_clock_model: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if compute_stats:
             for rec, chunk in zip(burst_records, raw_chunks):
                 if rec.get("stats") is None:
                     rec["stats"] = compute_iq_stats(unpack_iq8_qneg(chunk))
+        if utc_clock_model is not None:
+            annotate_bursts_with_utc(burst_records, utc_clock_model)
         combined_payload = b"".join(raw_chunks)
         timing = compute_capture_timing(burst_records, rate_msps=rate_msps)
         phase_diag = compute_phase_coverage_diagnostics(
@@ -2004,6 +2340,7 @@ class S3IqCaptureClient:
             "failures": list(self.failures),
             "device_summaries": list(self.device_summaries),
             "final_device_state": dict(self.final_device_state),
+            "utc_clock_model": utc_clock_model,
             "bursts": burst_records,
             "payload": combined_payload,
         }
@@ -2028,6 +2365,8 @@ class S3IqCaptureClient:
         jitter_max_ms: float = DEFAULT_JITTER_MAX_MS,
         jitter_seed: int | None = None,
         jitter_sleep_fn: Callable[[float], None] | None = None,
+        calibrate_utc_clock: bool = True,
+        utc_clock_samples: Iterable[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Execute ``USDR_CAP`` (1..100+ bursts, chunked automatically) with integrity & recovery."""
         if freq_mhz < FREQ_MIN_MHZ or freq_mhz > FREQ_MAX_MHZ:
@@ -2102,6 +2441,17 @@ class S3IqCaptureClient:
         overall_end = time.monotonic() + eff_deadline_s
         remaining = bursts
         stop_batch = False
+        session_probes: list[dict[str, Any]] = (
+            list(utc_clock_samples) if utc_clock_samples is not None else []
+        )
+        active_clock_model: dict[str, Any] | None = None
+
+        if utc_clock_samples is None and calibrate_utc_clock:
+            pre_probe = self.probe_device_utc_clock(command="UINFO")
+            if pre_probe is None:
+                pre_probe = self.probe_device_utc_clock(command="USTATUS")
+            if pre_probe is not None:
+                session_probes.append(pre_probe)
 
         try:
             while remaining > 0 and not stop_batch:
@@ -2361,6 +2711,23 @@ class S3IqCaptureClient:
 
         if verify_ustatus and not self.recovery_triggered:
             self.query_ustatus()
+        if utc_clock_samples is None and calibrate_utc_clock and not self.recovery_triggered and not self.aborted:
+            post_probe = self.probe_device_utc_clock(command="UINFO")
+            if post_probe is None:
+                post_probe = self.probe_device_utc_clock(command="USTATUS")
+            if post_probe is not None:
+                session_probes.append(post_probe)
+        elif not self.recovery_triggered and not self.aborted and self.final_device_state.get("rx_desc_drops") is None:
+            self.query_uinfo()
+        if session_probes:
+            try:
+                active_clock_model = fit_device_utc_clock(
+                    session_probes,
+                    min_span_s=0.0 if utc_clock_samples is not None else 0.1,
+                )
+            except ValueError:
+                active_clock_model = None
+        self.utc_clock_model = active_clock_model
         self._update_final_device_state()
         return self._build_capture_result(
             freq_mhz=freq_mhz,
@@ -2376,6 +2743,7 @@ class S3IqCaptureClient:
             jitter_min_ms=j_min,
             jitter_max_ms=j_max,
             jitter_seed=jitter_seed,
+            utc_clock_model=active_clock_model,
         )
 
 
@@ -2435,6 +2803,9 @@ def load_and_verify_iq8_capture(meta_path: Path) -> dict[str, Any]:
         v = validate_iq8_burst(b, chunk)
         v["burst_idx"] = int(b.get("burst_idx", idx))
         v["byte_offset"] = off
+        for utc_key in ("burst_start_utc_iso", "burst_start_utc_epoch_s", "utc_uncertainty_s"):
+            if utc_key in b:
+                v[utc_key] = b[utc_key]
         verified_bursts.append(v)
 
     timing = compute_capture_timing(verified_bursts, rate_msps=int(meta["rate_msps"]))
@@ -2463,6 +2834,7 @@ def load_and_verify_iq8_capture(meta_path: Path) -> dict[str, Any]:
         "timing": timing,
         "failures": list(meta.get("failures", [])),
         "final_device_state": dict(meta.get("final_device_state", {})),
+        "utc_clock_model": meta.get("utc_clock_model"),
         "bursts": verified_bursts,
         "payload": raw,
     }
@@ -2495,6 +2867,8 @@ def run_capture_session(
     jitter_max_ms: float = DEFAULT_JITTER_MAX_MS,
     jitter_seed: int | None = None,
     jitter_sleep_fn: Callable[[float], None] | None = None,
+    calibrate_utc_clock: bool = True,
+    utc_clock_samples: Iterable[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run an end-to-end capture session with guaranteed IDLE recovery and ``finally`` baud revert."""
     client = S3IqCaptureClient(
@@ -2541,6 +2915,8 @@ def run_capture_session(
             jitter_max_ms=jitter_max_ms,
             jitter_seed=jitter_seed,
             jitter_sleep_fn=jitter_sleep_fn,
+            calibrate_utc_clock=calibrate_utc_clock,
+            utc_clock_samples=utc_clock_samples,
         )
     except BaseException as exc:
         captured_exc = exc
@@ -2655,6 +3031,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument("--allow-partial", action="store_true", help="Preserve verified bursts and failures[] on mid-batch abort")
     ap.add_argument("--log-bursts", action="store_true", help="Log per-burst seq/CRC32/gap_us/eta_capture progress to stderr")
+    ap.add_argument(
+        "--no-utc-clock-cal",
+        action="store_true",
+        help="Disable pre/post UINFO/USTATUS host-to-device UTC clock calibration probes.",
+    )
     ap.add_argument("--mock-tone-mhz", type=float, default=1.0, help="Synthetic complex tone frequency in --mock mode")
     ap.add_argument(
         "--timeout",
@@ -2756,6 +3137,7 @@ def main(argv: list[str] | None = None) -> int:
             jitter_min_ms=args.jitter_min_ms,
             jitter_max_ms=args.jitter_max_ms,
             jitter_seed=args.jitter_seed,
+            calibrate_utc_clock=not args.no_utc_clock_cal,
         )
         summary = {k: v for k, v in res.items() if k != "payload"}
         print(json.dumps(summary, indent=2))
@@ -2791,6 +3173,7 @@ def main(argv: list[str] | None = None) -> int:
         jitter_min_ms=args.jitter_min_ms,
         jitter_max_ms=args.jitter_max_ms,
         jitter_seed=args.jitter_seed,
+        calibrate_utc_clock=not args.no_utc_clock_cal,
     )
     summary = {k: v for k, v in res.items() if k != "payload"}
     print(json.dumps(summary, indent=2))

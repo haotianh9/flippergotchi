@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+"""Offline unit tests for Space Observatory P0 (SO-01 R01-R09, SO-02 BLE 1M GFSK,
+SO-03 UTC clock verification) and Sprint 6 WP2 sampling phase efficiency."""
+
+from __future__ import annotations
+
+import cmath
+import json
+import math
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ANALYSIS = ROOT / "analysis"
+TOOLS = ROOT / "tools"
+for _p in (ANALYSIS, TOOLS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import receiver_diagnostics as rxdiag  # noqa: E402
+import run_receiver_diagnostics as rxcli  # noqa: E402
+import s3_iq_capture as s3cap  # noqa: E402
+
+# RFC 7042 locally-administered synthetic advertiser address (never a real device MAC).
+SYNTH_ADVA = bytes([0x01, 0x00, 0x00, 0x00, 0x00, 0x02])
+SYNTH_ADV_DATA = bytes([0x02, 0x01, 0x06, 0x0B, 0x09]) + b"FG-SO02-RX"
+
+
+class TestBle1mGfskCleanRoomCodec(unittest.TestCase):
+    """SO-02 clean-room Bluetooth Core Spec BLE 1M GFSK unit & negative-control tests."""
+
+    def test_whitening_channel37_spec_vector_and_crc24_integrity(self) -> None:
+        # Bluetooth Core Spec Vol 6 Part C: first 8 whitening bits on Ch 37 = 0x8D LSB-first.
+        zeros8 = [0] * 8
+        w37 = rxdiag.ble_whiten_bits(zeros8, 37)
+        self.assertEqual(rxdiag.ble_bits_lsb_to_bytes(w37), bytes([0x8D]))
+
+        # Whitening is its own inverse across all advertising channels.
+        sample_bits = [1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 0, 1] * 4
+        for ch in (37, 38, 39):
+            self.assertEqual(
+                rxdiag.ble_whiten_bits(rxdiag.ble_whiten_bits(sample_bits, ch), ch),
+                sample_bits,
+            )
+
+        # CRC-24 detects any single-bit flip in PDU.
+        pkt = rxdiag.build_ble_adv_air_bits(37, SYNTH_ADVA, SYNTH_ADV_DATA)
+        pdu_bits = rxdiag.ble_bytes_to_bits_lsb(pkt["pdu_bytes"])
+        crc_ok = rxdiag.ble_crc24_bits(pdu_bits)
+        flipped = list(pdu_bits)
+        flipped[17] ^= 1
+        self.assertNotEqual(rxdiag.ble_crc24_bits(flipped), crc_ok)
+
+        # AdvA hash is deterministic 12-hex redacted digest (never raw AdvA hex).
+        h1 = rxdiag.redact_ble_adva(SYNTH_ADVA)
+        self.assertEqual(len(h1), 12)
+        self.assertEqual(h1, rxdiag.redact_ble_adva(SYNTH_ADVA))
+        self.assertNotIn("010000000002", h1)
+
+    def test_modulate_iq8_decode_across_ch37_38_39_and_wide_cfo(self) -> None:
+        cases = [
+            (37, 2402.0, -40_000.0),
+            (37, 2404.0, +15_000.0),  # Off-center (-2 MHz) baseband shift check
+            (38, 2426.0, 0.0),
+            (39, 2480.0, +40_000.0),
+        ]
+        exp_hash = rxdiag.redact_ble_adva(SYNTH_ADVA)
+        for idx, (ch, center_mhz, cfo_hz) in enumerate(cases):
+            syn = rxdiag.synthesize_ble_adv_iq16msps(
+                ch,
+                SYNTH_ADVA,
+                SYNTH_ADV_DATA,
+                cfo_hz=cfo_hz,
+                snr_db=18.0,
+                gain=64.0,
+                seed=100 + idx,
+                center_freq_mhz=center_mhz,
+                quantize_iq8=True,
+            )
+            dec = rxdiag.decode_ble_1m_iq(
+                syn["iq8_wire_bytes"],
+                center_mhz,
+                sample_rate_hz=16_000_000.0,
+                channels=(37, 38, 39),
+            )
+            self.assertEqual(dec["packets_decoded"], 1, f"failed on ch={ch} center={center_mhz} cfo={cfo_hz}")
+            self.assertEqual(dec["spectral_orientation"], "normal")
+            self.assertTrue(dec["iq_sign_ok"])
+            pkt = dec["packets"][0]
+            self.assertEqual(pkt["channel"], ch)
+            self.assertTrue(pkt["crc24_ok"])
+            self.assertEqual(pkt["crc24_hex"], syn["crc24_hex"])
+            self.assertEqual(pkt["pdu_type"], 0)
+            self.assertEqual(pkt["pdu_type_name"], "ADV_IND")
+            self.assertEqual(pkt["payload_length"], 6 + len(SYNTH_ADV_DATA))
+            self.assertEqual(pkt["adva_hash"], exp_hash)
+            self.assertAlmostEqual(pkt["packet_duration_us"], syn["packet_duration_us"], places=1)
+            self.assertLess(abs(pkt["cfo_hz"] - cfo_hz), 2_000.0)
+            self.assertGreater(pkt["snr_db"], 5.0)
+
+    def test_pure_python_and_numpy_ble_decoder_parity(self) -> None:
+        syn = rxdiag.synthesize_ble_adv_iq16msps(
+            38, SYNTH_ADVA, b"PARITY", cfo_hz=-22_000.0, snr_db=20.0, gain=64.0, seed=55, use_numpy=False
+        )
+        dec_py = rxdiag.decode_ble_1m_iq(syn["iq"], 2426.0, channels=(38,), use_numpy=False)
+        self.assertEqual(dec_py["packets_decoded"], 1)
+        self.assertTrue(dec_py["packets"][0]["crc24_ok"])
+        if rxdiag.HAS_NUMPY:
+            dec_np = rxdiag.decode_ble_1m_iq(syn["iq"], 2426.0, channels=(38,), use_numpy=True)
+            self.assertEqual(dec_np["packets_decoded"], 1)
+            self.assertEqual(dec_np["packets"][0]["crc24_hex"], dec_py["packets"][0]["crc24_hex"])
+            self.assertLess(abs(dec_np["packets"][0]["cfo_hz"] - dec_py["packets"][0]["cfo_hz"]), 100.0)
+
+    def test_awgn_negative_control_zero_false_crc24_and_iq_sign_inversion(self) -> None:
+        # 1. 20 independent AWGN bursts must produce 0% false CRC-24 decodes.
+        false_positives = 0
+        for trial in range(20):
+            rng = random.Random(9000 + trial)
+            awgn = [complex(rng.gauss(0.0, 22.0), rng.gauss(0.0, 22.0)) for _ in range(4096)]
+            dec = rxdiag.decode_ble_1m_iq(awgn, 2402.0, channels=(37,))
+            false_positives += dec["packets_decoded"] + dec["inverted_packets_decoded"]
+        self.assertEqual(false_positives, 0)
+
+        # 2. Conjugated / inverted IQ sign (I, -Q not undone) must be flagged as inverted.
+        syn_inv = rxdiag.synthesize_ble_adv_iq16msps(
+            37, SYNTH_ADVA, SYNTH_ADV_DATA, cfo_hz=12_000.0, snr_db=20.0, gain=64.0, seed=77, invert_iq=True
+        )
+        dec_inv = rxdiag.decode_ble_1m_iq(syn_inv["iq"], 2402.0, channels=(37,))
+        self.assertEqual(dec_inv["packets_decoded"], 0)
+        self.assertEqual(dec_inv["inverted_packets_decoded"], 1)
+        self.assertEqual(dec_inv["spectral_orientation"], "inverted")
+        self.assertIs(dec_inv["iq_sign_ok"], False)
+        self.assertTrue(dec_inv["inverted_packets"][0]["iq_sign_inverted"])
+
+    def test_crosscheck_skips_cleanly_when_upstream_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_iq8 = Path(tmp) / "test.iq8"
+            fake_iq8.write_bytes(b"\x00\x00" * 256)
+            absent_dir = Path(tmp) / "definitely_missing_space_observatory"
+            res = rxdiag.crosscheck_ble_with_space_observatory(
+                fake_iq8, 2402.0, upstream_dir=absent_dir
+            )
+            self.assertEqual(res["status"], "skipped_upstream_absent")
+            self.assertIsNone(res["returncode"])
+
+
+class TestReceiverDiagnosticsR01ToR09AndWp2(unittest.TestCase):
+    """SO-01 R01-R09 receiver diagnostics, WP2 sampling efficiency, and CLI tests."""
+
+    def test_r02_detects_inverted_tone_sign_and_r05_separates_external_spur_image(self) -> None:
+        # R02: +1 MHz tone vs inverted (-1 MHz) tone.
+        raw_pos = s3cap.generate_synthetic_iq8(2048, rate_msps=16, tone_mhz=1.0, amplitude=64.0)
+        iq_pos = s3cap.iq8_qneg_to_complex(raw_pos)
+        r02_ok = rxdiag.run_r02_iq_sign_and_irr(iq_pos, 16e6, expected_tone_hz=1_000_000.0)
+        self.assertEqual(r02_ok["status"], "PASS")
+        self.assertTrue(r02_ok["metrics"]["iq_sign_ok"])
+        self.assertGreater(r02_ok["metrics"]["measured_irr_db"], 30.0)
+
+        iq_conj = [z.conjugate() for z in iq_pos]
+        r02_bad = rxdiag.run_r02_iq_sign_and_irr(iq_conj, 16e6, expected_tone_hz=1_000_000.0)
+        self.assertEqual(r02_bad["status"], "FAIL")
+        self.assertFalse(r02_bad["metrics"]["iq_sign_ok"])
+        self.assertLess(r02_bad["metrics"]["measured_irr_db"], -20.0)
+
+        # R05: External RF carrier (-dLO), stationary internal spur (0), and mirror image (+dLO).
+        n = 4096
+        fs = 16_000_000.0
+        rng = random.Random(303)
+        def _build_capture(ext_hz: float, spur_hz: float, img_hz: float) -> list[complex]:
+            return [
+                40.0 * cmath.exp(2j * math.pi * ext_hz * k / fs)
+                + 30.0 * cmath.exp(2j * math.pi * spur_hz * k / fs)
+                + 25.0 * cmath.exp(2j * math.pi * img_hz * k / fs)
+                + complex(rng.gauss(0.0, 1.5), rng.gauss(0.0, 1.5))
+                for k in range(n)
+            ]
+        # LO1=2400 -> LO2=2402 (+2 MHz shift)
+        c1 = _build_capture(+3_000_000.0, -5_000_000.0, +0_800_000.0)
+        c2 = _build_capture(+1_000_000.0, -5_000_000.0, +2_800_000.0)
+        r05 = rxdiag.run_r05_lo_shift_spur_separation(c1, 2400.0, c2, 2402.0, sample_rate_hz=fs)
+        self.assertEqual(r05["status"], "PASS")
+        self.assertEqual(r05["metrics"]["external_signal_count"], 1)
+        self.assertEqual(r05["metrics"]["internal_spur_count"], 1)
+        self.assertEqual(r05["metrics"]["image_artifact_count"], 1)
+
+    def test_r06_frequency_offset_and_drift_decomposition(self) -> None:
+        f0 = 2_402_000_000.0
+        obs = []
+        for k in range(15):
+            t_s = float(k * 10.0)
+            doppler = 2_500.0 * math.cos(0.04 * t_s)
+            b_rx = -28_000.0 + 2.5 * t_s
+            b_tx = 400.0
+            obs.append({
+                "t_s": t_s,
+                "f0_hz": f0,
+                "doppler_hz": doppler,
+                "b_tx_hz": b_tx,
+                "f_obs_hz": f0 + doppler + b_rx + b_tx,
+            })
+        r06 = rxdiag.run_r06_frequency_offset_drift_model(obs)
+        self.assertEqual(r06["status"], "PASS")
+        self.assertAlmostEqual(r06["metrics"]["b_rx_initial_hz"], -28_000.0, places=2)
+        self.assertAlmostEqual(r06["metrics"]["b_rx_drift_hz_per_s"], 2.5, places=4)
+        self.assertLess(r06["metrics"]["eta_rmse_hz"], 1e-3)
+        self.assertTrue(r06["metrics"]["doppler_compensated"])
+        self.assertTrue(r06["metrics"]["b_tx_separated"])
+
+    def test_wp2_sampling_efficiency_separates_host_wait_and_ranks_decodes_per_s(self) -> None:
+        wp2 = rxdiag.evaluate_wp2_sampling_efficiency(n_bursts=60, seed=2026)
+        self.assertEqual(wp2["status"], "PASS")
+        scheds = {r["schedule"]: r for r in wp2["details"]["schedules"]}
+        self.assertEqual(set(scheds.keys()), {"fixed_91ms", "jittered_91ms", "fast_schedule"})
+
+        fixed = scheds["fixed_91ms"]
+        jitter = scheds["jittered_91ms"]
+        fast = scheds["fast_schedule"]
+
+        # Host wait must be explicitly separated from device capture & transfer time.
+        self.assertEqual(fast["host_wait_time_s"], 0.0)
+        self.assertGreater(fixed["host_wait_time_s"], fixed["device_capture_time_s"])
+        self.assertGreater(jitter["host_wait_time_s"], fixed["host_wait_time_s"])
+        for row in (fixed, jitter, fast):
+            parts = row["device_capture_time_s"] + row["device_transfer_time_s"] + row["host_wait_time_s"]
+            self.assertAlmostEqual(parts, row["total_wall_time_s"], places=2)
+
+        # Jitter raises modulo phase uniformity vs fixed_91ms, while fast_schedule wins effective decodes/s.
+        self.assertGreater(jitter["phase_uniformity_20ms"], fixed["phase_uniformity_20ms"])
+        self.assertGreater(fast["effective_valid_decodes_per_s"], fixed["effective_valid_decodes_per_s"])
+        self.assertGreater(fast["effective_valid_decodes_per_s"], jitter["effective_valid_decodes_per_s"])
+        self.assertEqual(wp2["metrics"]["best_schedule_by_decodes_per_s"], "fast_schedule")
+
+    def test_full_mock_suite_selftest_and_replay_cli_reports(self) -> None:
+        # 1. --selftest returns 0 and checks all R01-R09 + WP2 + negative controls.
+        with tempfile.TemporaryDirectory() as tmp:
+            st_dir = Path(tmp) / "selftest_out"
+            rc = rxcli.main(["--selftest", "--out-dir", str(st_dir)])
+            self.assertEqual(rc, 0)
+            json_path = st_dir / "receiver_diagnostics_report.json"
+            md_path = st_dir / "receiver_diagnostics_report.md"
+            self.assertTrue(json_path.is_file())
+            self.assertTrue(md_path.is_file())
+            rep = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(rep["overall_status"], "PASS")
+            for tid in rxdiag.ALL_DIAGNOSTIC_IDS:
+                self.assertEqual(rep["results"][tid]["status"], "PASS", f"{tid} did not PASS")
+            self.assertTrue(rep["selftest_checks"]["ok"])
+            md_text = md_path.read_text(encoding="utf-8")
+            self.assertIn("Sprint 6 WP2 Sampling Phase Efficiency", md_text)
+            self.assertIn("rx_desc_drops=0", md_text)
+
+        # 2. Replay CLI consumes a real s3_iq_capture .json + .iq8 manifest with UTC clock model.
+        with tempfile.TemporaryDirectory() as tmp:
+            cap_prefix = Path(tmp) / "ble_replay"
+            mock_ser = s3cap.MockS3IqSerial(
+                tone_mhz=1.0, inter_burst_gap_us=10_000, rx_desc_drops=2, console="usb_jtag"
+            )
+            probes = [
+                {"device_uptime_ms": 1000, "host_t0_utc_s": 1798700001.000, "host_t1_utc_s": 1798700001.002, "boot_id": "mock0001"},
+                {"device_uptime_ms": 11000, "host_t0_utc_s": 1798700011.0002, "host_t1_utc_s": 1798700011.0022, "boot_id": "mock0001"},
+            ]
+            s3cap.run_capture_session(
+                ser=mock_ser,
+                freq_mhz=2402,
+                samples=4096,
+                bursts=3,
+                transport="usb_jtag",
+                out_prefix=cap_prefix,
+                utc_clock_samples=probes,
+            )
+            rep_dir = Path(tmp) / "replay_out"
+            rc_rep = rxcli.main([
+                "--source", "replay",
+                "--replay-path", str(cap_prefix.with_suffix(".json")),
+                "--tests", "R01,R02,R03,R04,R07,R08,R09,WP2",
+                "--out-dir", str(rep_dir),
+            ])
+            self.assertEqual(rc_rep, 0)
+            rep_json = json.loads((rep_dir / "receiver_diagnostics_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep_json["results"]["R01"]["status"], "PASS")
+            self.assertEqual(rep_json["results"]["R07"]["status"], "PASS")
+            self.assertEqual(rep_json["device_state"]["rx_desc_drops"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
