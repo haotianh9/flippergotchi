@@ -1,17 +1,16 @@
 # Publication Privacy, Metadata, and Git-History Audit (RC6)
 
-**Status (2026-12-30): OPEN POST-PUBLIC ADVISORY.** On `2026-12-28`, the repository owner changed `haotianh9/flippergotchi` to **`PUBLIC`** and published **`v1.0.0-alpha.1`** (`f4cd524`, annotated tag `d7bd3c5`) before executing the live multi-branch `git-filter-repo` history rewrite and remote GitHub cleanup. Since then, `master` advanced to `b23763d` (`hardware/s3_backpack/`), and `develop` advanced to `8592376` (Sprint 3B Native USB qualification + `master` enclosure merge). All non-destructive multi-branch backups and disposable rewrite proofs are complete (`0` effective sensitive leaks across `master`, `develop`, and `v1.0.0-alpha.1`), while live owner execution remains open.
+**Status (2026-12-31): RC6 LIVE MULTI-BRANCH HISTORY REWRITE & REMOTE PURGE COMPLETED (account-level credential rotation confirmation and GitHub Support unreachable-object purge remain outside Git).** On `2026-12-31`, following explicit owner approval, the live multi-branch `git-filter-repo` history cleanup, force-push of `master`, `develop`, and `v1.0.0-alpha.1`, remote purge of pre-rewrite GitHub Actions runs/artifacts/caches, local workspace object purge, and `v1.0.0-alpha.1` GitHub Release resynchronization all completed with **`0` effective sensitive leaks** across live remote history, exact bit-for-bit `^{tree}` parity, preserved `master -> develop` merge lineage, and **6/6 GREEN CI** on all three rewritten canonical refs (§1.3).
 
-> **URGENT POST-PUBLIC ADVISORY — CREDENTIAL ROTATION & MULTI-BRANCH HISTORY REWRITE STILL OPEN (2026-12-30)**
+> **RC6 LIVE EXECUTION SUMMARY & REMAINING OUTSIDE-GIT OWNER ACTIONS (2026-12-31)**
 >
-> - **IMMEDIATE OWNER ACTION REQUIRED:** Pre-rewrite Git history (including `experiments/flipper_sd/devrun_2026-10-17_101533_Auto/flippergotchi/wifi_profiles.txt` and commit `c53df16ab5`) remains reachable on public `origin` across `master`, `develop`, and `v1.0.0-alpha.1`. **Rotate the historically exposed Wi-Fi passphrase immediately**, audit password reuse, and record owner confirmation in §4. Rewriting history after public exposure limits future exposure but does not undo prior exposure of already-public credentials.
-> - **All current canonical trees and `v1.0.0-alpha.1` release assets are clean:** `tools/audit_release_privacy.py --refs refs/heads/master refs/heads/develop refs/tags/v1.0.0-alpha.1 --fail-on-current-sensitive` confirms **`0` true-sensitive content leaks**, **`0` path candidates**, and **`0` metadata leaks** across `master` (`b23763d`, `926` entries / `917` blobs, `29` assets), `develop` (`8592376`, `961` entries / `952` blobs, `29` assets), and `v1.0.0-alpha.1` (`f4cd524`, `899` entries / `890` blobs, `27` assets), plus all unpacked `v1.0.0-alpha.1` release assets.
-> - **All non-destructive multi-branch RC6 readiness proofs are complete (`2026-12-30`):**
->   1. **Local ignored/untracked originals archive & restore proof (`ede834f`):** [`tools/backup_local_originals.py`](../tools/backup_local_originals.py) archived **`13,684 / 13,684`** files (`1,163,876,714 B` uncompressed → `152,682,477 B` ZIP, including all `5` archived `.workbuddy-ai/skills/*` files and `20` memory/map records under `private/`) outside Git with SHA-256 manifest, verified clean-temp restore with **`0` mismatches**, and removed the temp restore directory (§1.1). Refresh before live rewrite if newer local captures exist under gitignored paths.
->   2. **Multi-branch (`master` + `develop` + `v1.0.0-alpha.1`) offline bundle & disposable `git-filter-repo` dry-run (`2026-12-30`):** Created and verified `C:\fg\backups\flippergotchi_multibranch_backup_2026-12-30.bundle` (`7,574,887 B`, `22` refs, `git bundle verify` okay). Rewrote a disposable mirror at `C:\fg\sprint4_multibranch_filter_dryrun\mirror.git`: all three canonical refs survive with exact merge lineage (`master` remains ancestor of `develop`; `v1.0.0-alpha.1` remains ancestor of both), exact bit-for-bit `^{tree}` OID parity on all three refs (including all `27/27` `hardware/s3_backpack/` files), `git fsck --full --no-reflogs` exit `0`, **`0` cross-seed matches** against all original unrewritten private seeds, and **`0` effective true-sensitive leaks** across all `276` rewritten commits and `2,964` reachable blobs (§1.2).
->   3. **Read-only GitHub cleanup inventory:** Pre-rewrite baseline recorded at `ede834f` (`144` workflow runs, `327` active Actions artifacts, `1` Actions cache, `2` open issues / `7` comments, `0` PRs; subsequently added `v1.0.0-alpha.1` release `500097090`, `develop` branch, and post-alpha.1 CI runs; `0` deletions performed) with ready-to-run owner cleanup and multi-branch resync commands (§5).
->
-> **Why RC6 remains OPEN:** Live repository history on `origin` (`master`, `develop`, `v1.0.0-alpha.1`) has **not** been rewritten, exposed Wi-Fi credential rotation has **not** been confirmed by the owner, pre-rewrite GitHub Actions runs/artifacts/caches and pre-rewrite `v1.0.0-alpha.1` release provenance have **not** been cleaned/resynced, and no post-rewrite fresh-clone audit or GitHub Support unreachable-object purge has executed yet. Automated agents MUST NOT execute destructive history rewrites, force-pushes, or GitHub deletions (`AGENTS.md` Rule 5). See [docs/first_public_release.md](first_public_release.md).
+> - **COMPLETED — Live multi-branch Git history rewrite & remote purge (`2026-12-31`):**
+>   1. **Pre-rewrite offline backups verified:** Created and verified `C:\fg\backups\flippergotchi_pre_live_rewrite_2026-12-31.bundle` (`7,776,957 B`, `8` refs, SHA-256 `622781d1a96e5f96419c350e594809efbbd783fc8e5dd039fb10d5268553080f`, `git bundle verify` okay), verified `C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.zip` (`152,682,477 B`, SHA-256 `5d26f079...`) and `C:\fg\backups\fix_conenctor_raw_2026-12-29\` (`29` files, `4,338,091 B`), and snapshotted `private/` (`590` files, `4,810,289 B`) to `C:\fg\backups\private_snapshot_2026-12-31\` (§1.3).
+>   2. **Live multi-branch rewrite & push (`master`, `develop`, `v1.0.0-alpha.1`):** Rewrote `319` commits into **`291`** non-empty commits (`3,021` reachable blobs; first changed commit `4fa3e70b1931f5fd4b69efd391a6f3a025f8631d`) in `C:\fg\rc6_live_rewrite_mirror\mirror.git` and force-pushed all three canonical refs (`master` `b23763d` → **`016a1a4f05b7`**, `develop` `dfa5870` → **`58e9bcd10b7c`**, annotated tag `v1.0.0-alpha.1` `d7bd3c5`/`f4cd524` → **`43624470a937`** / **`635c5d658b3b`**). Verified `git fsck --full --no-reflogs` exit `0`, exact bit-for-bit `^{tree}` parity and merge lineage on all three refs, `0` cross-seed hits vs. original private seeds, **`0` effective true-sensitive leaks**, and **6/6 GREEN CI** on all three rewritten refs (`53022986078`, `53022985272`, `53023001575`).
+>   3. **Remote GitHub Actions, caches, release resync & local object purge:** Purged **`171`** pre-rewrite workflow runs (`0` pre-rewrite runs remaining), **`460`** pre-rewrite Actions artifacts (`0` pre-rewrite artifacts remaining), and **`1`** pre-rewrite cache (`10747649602`, `303,679,102 B`; `0` caches remaining). Deleted stale pre-release `500097090` (`f4cd524`) and republished **`v1.0.0-alpha.1`** (ID **`505750016`**, target **`635c5d658b3b`**, CI `53023001575`, `0` drafts, `8/8` assets, live `gh release download` `7/7` `SHA256SUMS.txt` + verbatim example repro PASS). Re-synced local workspace and ran `git reflog expire --expire=now --all && git gc --prune=now --aggressive` (`0` gitignored `private/` files modified: `590` files / `4,810,289 B` unchanged; `c53df16ab5` purged from `.git/objects`).
+> - **REMAINING OUTSIDE-GIT OWNER ACTIONS:**
+>   1. **Account/network-level Wi-Fi credential rotation (§4):** Rewriting Git history limits future exposure but cannot undo prior public exposure before `2026-12-31`. Owner confirmation of Wi-Fi passphrase rotation, password-reuse audit, and offline SD config reprovisioning remains outside Git and must be recorded in §4.
+>   2. **GitHub Web UI & Support follow-up (§5):** Verify Issue `#1` / `#2` comment edit histories in the GitHub Web UI and submit the GitHub Support unreachable-object cache purge request citing first changed commit `4fa3e70b1931f5fd4b69efd391a6f3a025f8631d`. See [docs/first_public_release.md](first_public_release.md).
 
 Preserve this repository, its non-sensitive engineering history, and its scientific summaries. Do **not** create a replacement repository by default, and do **not** run destructive Git history rewrites without first verifying both the offline multi-branch Git bundle and the local ignored/untracked originals archive. Keep all original raw research data locally in gitignored paths (`private/`, `experiments/`, `learning/`, `pentest/`, `tmp/`, `out/`) and protected offline storage — never in a public Git branch.
 
@@ -115,6 +114,32 @@ Prior single-branch dry-runs verified `master`-only history at M24 (`173` rewrit
 
 > **Line-level audit note on the `37` fast-scanner historical blob hits in `mirror.git`:** Independent line-level re-verification via full `scan_text_content()` confirmed **`0` effective true-sensitive leaks**: `18` M24–Sprint 3 `.c`/`.py` blobs (`6× flippergotchi.c`, `5× run_rc1_endurance.py`, `5× test_rc1_tx_suite.py`, `2× wifi_softap_peer_test.py`) reference only the standard ESP-IDF SoftAP default `192.168.4.1` (`0` hits in `scan_text_content()`); `17` historical lesson-note markdown blobs contain prose only (`0` hits in `scan_text_content()`); `1` historical `Agent.md` cites only synthetic Wireshark pseudo-PCAP `10.70.1.x`/`10.70.6.x` examples; and `1` pre-rename `learning/tools/audit_handshake.py` triggers on a 7-character Python identifier on line 296.
 
+### 1.3 Completed Live Multi-Branch History Rewrite, Remote Purge & Release Resync (2026-12-31)
+
+With explicit owner approval on `2026-12-31`, the multi-branch history rewrite, live remote force-push, GitHub Actions/artifact/cache purge, local workspace resync, and `v1.0.0-alpha.1` release resynchronization executed end-to-end:
+
+- **Pre-rewrite offline backups verified prior to rewrite:**
+  - Full-mirror Git bundle: `C:\fg\backups\flippergotchi_pre_live_rewrite_2026-12-31.bundle` (`7,776,957 B`, `8` refs, SHA-256 `622781d1a96e5f96419c350e594809efbbd783fc8e5dd039fb10d5268553080f`, `git bundle verify` okay).
+  - Intact local originals archive (`C:\fg\backups\flippergotchi_local_originals_ede834f_2026-12-28.zip`, `152,682,477 B`, SHA-256 `5d26f0795fff039cd7e014588272e592e066105a9cd22a0bb747b050db06ded8`), `C:\fg\backups\fix_conenctor_raw_2026-12-29\` (`29` files, `4,338,091 B`), and fresh `C:\fg\backups\private_snapshot_2026-12-31\` (`590` files, `4,810,289 B`, exact match with `private/`).
+- **Isolated mirror rewrite & pre-push verification (`C:\fg\rc6_live_rewrite_mirror\mirror.git`):**
+  - Rewrote `319` commits into **`291`** non-empty commits (`28` empty purge commits dropped; `3,021` reachable blobs; first changed commit `4fa3e70b1931f5fd4b69efd391a6f3a025f8631d`) with `git fsck --full --no-reflogs` exit `0`.
+  - Exact merge lineage preserved (`git merge-base --is-ancestor` exit `0` for `master -> develop`, `v1.0.0-alpha.1 -> master`, and `v1.0.0-alpha.1 -> develop`).
+  - Privacy + cross-seed audit against original pre-rewrite seeds (`80` MACs, `5` configured targets, `2` private values, `1` credential, `1` username): `0` path candidates, `0` binary true-sensitive blobs (`21` benign retained), `0` commit-message hits, `0` personal-domain authors (`291/291` placeholder/noreply), `0` cross-seed hits across all `3,021` blobs and `291` commit messages, and **`0` effective true-sensitive leaks** (`39` fast-scanner hits audited: `37` return `0` hits in full `scan_text_content()`, plus the `2` benign historical false positives `learning/tools/audit_handshake.py:296` and `Agent.md:105,106,114,119`).
+
+| Canonical Ref | Pre-Rewrite Commit / Tag | Live Rewritten Commit / Tag | Exact `^{tree}` OID (Bit-for-Bit Match) | Commits | Post-Rewrite 6/6 CI Run |
+| --- | --- | --- | --- | ---: | --- |
+| `refs/heads/master` | `b23763d89d47` | **`016a1a4f05b72fda7a4ad2dc4773568b870694d6`** | `9879e7bf86594001c201116d7f870ad2e3b96910` | `242` | [CI 53022986078](https://github.com/haotianh9/flippergotchi/actions/runs/53022986078) (**6/6 `success`**) |
+| `refs/heads/develop` | `dfa587092059` | **`58e9bcd10b7c72dc508fc50c0dc35b9e2f8cbbb1`** *(base before RC6 closure docs)* | `1599cab00f08303efd2beb4c6fd3f259e5e28425` | `291` | [CI 53022985272](https://github.com/haotianh9/flippergotchi/actions/runs/53022985272) (**6/6 `success`**) |
+| `refs/tags/v1.0.0-alpha.1` | `d7bd3c527516` → `f4cd52474f0f` | **`43624470a9370718c2ca411bfca3d3838b17f037`** → **`635c5d658b3b990e2f2d9d2424f008f58cbcd06d`** | `d0141c1d929e35b9932b3ad157a4cba50027d002` | `241` | [CI 53023001575](https://github.com/haotianh9/flippergotchi/actions/runs/53023001575) (**6/6 `success`**) |
+
+- **Remote GitHub purge & release resynchronization:**
+  - Purged **`171`** pre-rewrite GitHub Actions workflow runs (`0` pre-rewrite runs remaining; `3` rewritten runs retained).
+  - Purged **`460`** pre-rewrite Actions artifacts (`400` cascaded via run deletion + `60` explicitly deleted; `0` pre-rewrite artifacts remaining; `15` rewritten artifacts retained).
+  - Purged **`1`** pre-rewrite Actions cache (`ID 10747649602`, `303,679,102 B`; `0` caches remaining).
+  - Deleted stale pre-rewrite GitHub Release `500097090` (`f4cd524`) and published refreshed **`v1.0.0-alpha.1`** Pre-Release (ID **`505750016`**, target **`635c5d658b3b990e2f2d9d2424f008f58cbcd06d`**, `0` drafts, `8/8` assets from CI `53023001575`). Fresh `gh release download v1.0.0-alpha.1` passed **`7/7` `SHA256SUMS.txt`**, verbatim `examples/rc1_sample_session` reproduction, and `0` privacy leaks across all `26` unpacked files.
+- **Local workspace resync & zero data loss:**
+  - Re-synced local `master`, `develop`, and `v1.0.0-alpha.1` to `origin`, removed stale non-canonical local refs (`refs/codex/...` and legacy `swarm-*`/`hw-enclosure-master` branches), ran `git reflog expire --expire=now --all && git gc --prune=now --aggressive` (`git cat-file -t c53df16ab5` and `dfa587092059` exit `128`), and verified `private/` untouched (`590` files, `4,810,289 B`, `376` gitignored entries before and after).
+
 ---
 
 ## 2. Historical Baseline Audit at `98fb62a` (Preserved for Traceability)
@@ -210,7 +235,7 @@ The unrewritten history reachable across `refs/heads/master`, `refs/heads/develo
 
 ## 4. Credential-Rotation Checklist (Immediate Owner Action Required)
 
-Because `haotianh9/flippergotchi` is **`PUBLIC`** while pre-rewrite history remains reachable on GitHub, the repository owner must complete and confirm every item below immediately (status: **UNCONFIRMED / OPEN as of `2026-12-30`**):
+Because `haotianh9/flippergotchi` was **`PUBLIC`** prior to the `2026-12-31` live history rewrite, rewriting Git history does not undo prior exposure of already-public credentials. Account- and network-level credential rotation remains strictly outside Git and must be confirmed by the repository owner (status: **UNCONFIRMED / OPEN OUTSIDE GIT as of `2026-12-31`**):
 
 - [ ] **1. Rotate exposed Wi-Fi passphrase (URGENT):** Replace the Wi-Fi passphrase historically committed in `experiments/flipper_sd/devrun_2026-10-17_101533_Auto/flippergotchi/wifi_profiles.txt` (and referenced in commit `c53df16ab5`). Treat it as permanently compromised regardless of future history rewrites.
 - [ ] **2. Audit password reuse across routers and accounts:** Confirm the exposed passphrase is not reused on any router admin portal, SSH key, email, GitHub, or cloud account; rotate anywhere reused.
@@ -227,19 +252,19 @@ Because `haotianh9/flippergotchi` is **`PUBLIC`**, pre-rewrite GitHub Actions wo
 | GitHub Surface (`haotianh9/flippergotchi`) | Verified Baseline (`ede834f` → `2026-12-30`) | Details / Privacy Check | Required Owner Action During Multi-Branch Cleanup |
 | --- | --- | --- | --- |
 | Repository visibility & About metadata | **Public** *(owner-flipped 2026-12-28)* | `default_branch=master`, description/homepage/`8` topics applied; `has_wiki=false`, `has_discussions=false` | Confirm credential rotation (§4) and execute multi-branch rewrite + cleanup below |
-| Remote Git refs (`git ls-remote origin`) | `HEAD`, `refs/heads/master`, `refs/heads/develop`, `refs/tags/v1.0.0-alpha.1` | Pre-rewrite history reachable on all 3 refs | Force-push all 3 rewritten canonical refs together (§6 Phase 5) and confirm no stale refs exist |
-| Actions workflow runs | **144+** *(144 at `ede834f` + alpha.1 & Sprint 3 `develop` runs)* | Pre-rewrite runs reference pre-rewrite SHAs | **DELETE all pre-rewrite runs** (also removes job logs); re-trigger CI fresh on rewritten `master` and `develop` |
-| Actions artifacts | **327+** *(327 active / `57.51 MB` at `ede834f` + newer CI runs)* | Artifacts linked to pre-rewrite commits | **DELETE all pre-rewrite artifacts**; verify `0` pre-rewrite artifacts remain |
-| Actions caches | **1+** *(ID `10747649602`, `289.61 MiB` at `ede834f`)* | Keyed on pre-rewrite workflow refs | **DELETE** pre-rewrite caches so post-rewrite CI populates cleanly |
+| Remote Git refs (`git ls-remote origin`) | `HEAD`, `refs/heads/master`, `refs/heads/develop`, `refs/tags/v1.0.0-alpha.1` | Rewritten `2026-12-31`: `master` `016a1a4f05b7`, `develop` `58e9bcd10b7c`, `v1.0.0-alpha.1` `43624470a937` → `635c5d658b3b` | **COMPLETED (`2026-12-31`)** — `0` stale refs; exact `^{tree}` parity & lineage verified |
+| Actions workflow runs | **171** pre-rewrite runs purged (`0` pre-rewrite remaining) | Retained only rewritten 6/6 GREEN CI runs (`53022986078`, `53022985272`, `53023001575`) | **COMPLETED (`2026-12-31`)** — `171` deleted, `0` pre-rewrite remaining |
+| Actions artifacts | **460** pre-rewrite artifacts purged (`0` pre-rewrite remaining) | `400` cascaded via run delete + `60` explicitly deleted; `15` rewritten artifacts retained | **COMPLETED (`2026-12-31`)** — `0` pre-rewrite artifacts remaining |
+| Actions caches | **1** pre-rewrite cache purged (`ID 10747649602`, `303.68 MB`) | `0` pre-rewrite caches remaining | **COMPLETED (`2026-12-31`)** — `1` deleted, `0` remaining |
 | Issues & issue comments | **2** open / `0` closed (**7+** comments) | `#1`, `#2`; read-only scan vs. full private seeds returned **`0` true-sensitive findings** | Owner verifies **comment edit histories** in GitHub Web UI (API exposes current body only) |
 | Pull requests | **0** | `0` open, `0` closed | None |
-| Published Pre-Release (`v1.0.0-alpha.1`) | **1** pre-release (ID `500097090`) / `0` drafts | Targets pre-rewrite `f4cd524` (`8` assets; `0` leaks in body or unpacked assets) | **Resync release & assets:** delete stale pre-release `500097090`, run fresh CI on rewritten `v1.0.0-alpha.1` commit, regenerate `candidate_manifest.json` + `sbom_rc1.spdx.json` + `SHA256SUMS.txt` referencing the rewritten SHA, and republish `v1.0.0-alpha.1` (or supersede cleanly with `v1.0.0-alpha.2`) |
+| Published Pre-Release (`v1.0.0-alpha.1`) | **1** pre-release (ID **`505750016`**, replacing deleted `500097090`) / `0` drafts | Targets rewritten `635c5d658b3b` (CI `53023001575`, `8/8` assets, `7/7` `SHA256SUMS.txt` + example repro PASS, `0` unpacked leaks) | **COMPLETED (`2026-12-31`)** — fresh download verified |
 
 ### Owner-Executed GitHub Cleanup & Release-Asset Resync Commands
 
-> **STRICT RULE:** Execute these commands **only after** completing Phase 5 multi-branch push to `origin`, and **never** from an automated agent without explicit owner execution.
+> **Status (`2026-12-31`):** Items 1, 2, 3, and 6 below completed on `2026-12-31` (`171` runs, `460` artifacts, `1` cache, stale release `500097090` purged; rewritten `v1.0.0-alpha.1` `505750016` published and download-verified; 6/6 CI green on `master`, `develop`, and `v1.0.0-alpha.1`). Items 4 and 5 require GitHub Web UI / Support portal actions by the owner.
 
-- [ ] **1. Export/archive any CI artifacts you want to keep offline**, then delete all pre-rewrite Actions artifacts and workflow runs:
+- [x] **1. Export/archive any CI artifacts you want to keep offline**, then delete all pre-rewrite Actions artifacts and workflow runs (`171` runs and `460` artifacts purged on `2026-12-31`; `0` pre-rewrite remaining):
   ```powershell
   # Preview counts first (read-only)
   gh api --paginate repos/haotianh9/flippergotchi/actions/artifacts --jq '.artifacts[] | [.id, .name, .created_at]'
@@ -253,12 +278,12 @@ Because `haotianh9/flippergotchi` is **`PUBLIC`**, pre-rewrite GitHub Actions wo
   gh api --paginate repos/haotianh9/flippergotchi/actions/runs --jq '.workflow_runs[].id' |
     ForEach-Object { gh api -X DELETE "repos/haotianh9/flippergotchi/actions/runs/$_" }
   ```
-- [ ] **2. Delete all pre-rewrite Actions caches:**
+- [x] **2. Delete all pre-rewrite Actions caches** (`1` cache `10747649602` purged on `2026-12-31`; `0` remaining):
   ```powershell
   gh api --paginate repos/haotianh9/flippergotchi/actions/caches --jq '.actions_caches[].id' |
     ForEach-Object { gh api -X DELETE "repos/haotianh9/flippergotchi/actions/caches/$_" }
   ```
-- [ ] **3. Resync GitHub Actions CI & `v1.0.0-alpha.1` release assets against rewritten SHAs:**
+- [x] **3. Resync GitHub Actions CI & `v1.0.0-alpha.1` release assets against rewritten SHAs** (completed `2026-12-31`: deleted `500097090`, 6/6 CI green on `53022986078`/`53022985272`/`53023001575`, published `505750016` targeting `635c5d658b3b` with verified `7/7` `SHA256SUMS.txt` + example repro):
   ```powershell
   # Delete pre-rewrite pre-release object referencing pre-rewrite f4cd524
   gh api -X DELETE repos/haotianh9/flippergotchi/releases/500097090
@@ -270,7 +295,7 @@ Because `haotianh9/flippergotchi` is **`PUBLIC`**, pre-rewrite GitHub Actions wo
   Wait for clean 6-job CI runs on both rewritten branches, verify downloaded CI `SHA256SUMS.txt` and refreshed `docs/sbom_rc1.spdx.json` / `candidate_manifest.json` reference the post-rewrite commit SHA, and republish `v1.0.0-alpha.1` (from the rewritten `v1.0.0-alpha.1` tag commit) with freshly verified assets and `SHA256SUMS.txt`.
 - [ ] **4. Inspect Issue `#1` & `#2` edit histories in GitHub Web UI:** Confirm no historical edit revision contained raw SSIDs, MACs, credentials, or workstation paths; delete any sensitive edit revision if present.
 - [ ] **5. Request GitHub Support Unreachable-Object Cache Purge:** Contact GitHub Support per [GitHub sensitive-data removal docs](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository) citing first changed commit `4fa3e70b1931f5fd4b69efd391a6f3a025f8631d` and pre-rewrite sensitive commits (e.g., `c53df16ab5`) so cached views and direct-SHA URLs are purged.
-- [ ] **6. Confirm zero residual pre-rewrite remote objects:** Verify `gh api repos/haotianh9/flippergotchi/actions/runs` shows only post-rewrite SHAs and `git ls-remote origin` lists only `HEAD`, `refs/heads/master`, `refs/heads/develop`, and `refs/tags/v1.0.0-alpha.1`.
+- [x] **6. Confirm zero residual pre-rewrite remote objects** (verified `2026-12-31`: `gh api repos/haotianh9/flippergotchi/actions/runs` shows only post-rewrite SHAs and `git ls-remote origin` lists only `HEAD`, `refs/heads/master`, `refs/heads/develop`, and `refs/tags/v1.0.0-alpha.1`).
 
 ---
 
