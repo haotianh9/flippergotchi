@@ -2,7 +2,7 @@
 
 A 3D-printed clip-on enclosure that mounts a short-form `57 × 28 mm` ESP32-S3 N16R8 board behind a silicone-sleeved Flipper Zero without stressing the GPIO header. It fits boards with dual USB-C ports, no corner mounting holes, vertically stacked `RST`/`BOOT` buttons, downward pin headers, and an external antenna (modeled on the diymore ESP32-S3 N16R8, ASIN [B0FKBPJRQC](https://www.amazon.fr/dp/B0FKBPJRQC)). A complete kit requires one C-clip, one base, and one thickened lid.
 
-> **Prototype status:** All four Bambu Studio `.3mf` projects were reopened, re-sliced, and geometrically checked (`0 mm³` nominal overlap across printed parts and hardware envelopes), **but this revised batch has not yet been physically test-printed.** Electrical wiring, RF performance, silicone-sleeve elasticity, printer shrinkage, and long-term clip clamping life are not validated here.
+> **Hardware status (2027-01-01):** All four Bambu Studio `.3mf` projects were reopened, re-sliced, and geometrically checked (`0 mm³` nominal overlap across printed parts and hardware envelopes), and physical 3D printing and mechanical assembly were completed by the maintainer (`2027-01-01`). Portable battery Walk Surveys, RF comparisons in the enclosure, and long-term clip wear remain separately tracked.
 
 ![Assembly and exploded view](images/assembly.png)
 
