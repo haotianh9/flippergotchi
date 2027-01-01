@@ -434,6 +434,67 @@ class TestReceiverDiagnosticsR01ToR09AndWp2(unittest.TestCase):
         self.assertEqual(r07["metrics"]["fit_mode"], "offset_only")
         self.assertEqual(r07["metrics"]["clock_drift_ppm"], 0.0)
 
+    def test_d02_multi_source_ble_cfo_and_long_term_campaign_mock(self) -> None:
+        pkts = [
+            {"adva_hash": "aaa111222333", "t_s": 0.0, "channel_freq_mhz": 2402.0, "cfo_hz": -9600.0},
+            {"adva_hash": "aaa111222333", "t_s": 100.0, "channel_freq_mhz": 2402.0, "cfo_hz": -9580.0},
+            {"adva_hash": "aaa111222333", "t_s": 200.0, "channel_freq_mhz": 2402.0, "cfo_hz": -9560.0},
+            {"adva_hash": "bbb111222333", "t_s": 50.0, "channel_freq_mhz": 2426.0, "cfo_hz": -10800.0},
+            {"adva_hash": "ccc111222333", "t_s": 80.0, "channel_freq_mhz": 2480.0, "cfo_hz": -10000.0},
+        ]
+        model = rxdiag.estimate_multi_source_ble_cfo_model(pkts)
+        self.assertEqual(model["emitter_count"], 3)
+        self.assertEqual(model["repeated_emitter_count"], 1)
+        self.assertAlmostEqual(model["emitters"][0]["drift_hz_s"], 0.2, places=3)
+        self.assertIsNotNone(model["rx_xtal_offset_ppm_median"])
+        self.assertEqual(len(model["rx_xtal_offset_ppm_ci95"]), 2)
+
+        with tempfile.TemporaryDirectory(prefix="fg_d02_mock_") as tmp:
+            out_d = Path(tmp) / "d02"
+            rep = rxdiag.run_long_term_receiver_campaign(
+                source="mock",
+                out_dir=out_d,
+                duration_s=43200.0,
+                interval_s=60.0,
+                max_cycles=2,
+                ble_bursts_per_ch=2,
+                sweep_bursts_per_band=2,
+                samples=4096,
+            )
+            self.assertEqual(rep["cycles_completed"], 2)
+            self.assertEqual(rep["requested_duration_s"], 43200.0)
+            self.assertEqual(rep["usb_error_count"], 0)
+            self.assertTrue((out_d / "long_term_rx_checkpoint.json").is_file())
+            self.assertTrue((out_d / "long_term_rx_report.json").is_file())
+            self.assertTrue((out_d / "long_term_rx_report.md").is_file())
+
+            # Single-process lockfile prevents concurrent COM12 access in live mode.
+            lock_p = out_d / ".com_owner.lock"
+            lock_p.write_text('{"pid": 1}', encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                rxdiag.run_long_term_receiver_campaign(source="live", port="COM12", out_dir=out_d)
+            lock_p.unlink()
+
+    def test_d03_iq8_to_fsb1_and_cellular_crosscheck_skip_absent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fg_d03_xc_") as tmp:
+            rng = random.Random(42)
+            iq_raw = s3cap.pack_iq8_qneg(
+                [(int(round(rng.gauss(0.0, 8.0))), int(round(rng.gauss(0.0, 8.0)))) for _ in range(16380)]
+            )
+            iq_p = Path(tmp) / "cap.iq8"
+            fsb_p = Path(tmp) / "cap.fsb1.bin"
+            iq_p.write_bytes(iq_raw)
+            conv = rxdiag.convert_iq8_to_fsb1(iq_p, fsb_p, center_freq_mhz=2140.0)
+            self.assertEqual(conv["burst_count"], 1)
+            self.assertTrue(fsb_p.is_file())
+            self.assertTrue(fsb_p.read_bytes().startswith(b"F"))
+
+            # Absent upstream skips cleanly without failing.
+            sk = rxdiag.crosscheck_cellular_with_space_observatory(
+                iq_p, 2140.0, upstream_dir=Path(tmp) / "nonexistent_upstream"
+            )
+            self.assertEqual(sk["status"], "skipped_upstream_absent")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -105,6 +105,48 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run offline deterministic self-test across R01-R09, BLE 1M GFSK, UTC clock, and WP2.",
     )
+    ap.add_argument(
+        "--long-term-duration-s",
+        type=float,
+        default=0.0,
+        help="Run D02 single-process multi-band long-term RX characterization campaign when > 0 (e.g. 900 or 43200).",
+    )
+    ap.add_argument(
+        "--long-term-interval-s",
+        type=float,
+        default=60.0,
+        help="Cycle interval in seconds for --long-term-duration-s (default: 60).",
+    )
+    ap.add_argument(
+        "--long-term-max-cycles",
+        type=int,
+        default=None,
+        help="Optional cycle cap for --long-term-duration-s.",
+    )
+    ap.add_argument(
+        "--long-term-max-disk-mb",
+        type=float,
+        default=2048.0,
+        help="Disk budget in MiB for --long-term-duration-s.",
+    )
+    ap.add_argument(
+        "--crosscheck-cellular-iq8",
+        type=Path,
+        default=None,
+        help="Opt-in D03 black-box cellular cross-check on a saved .iq8 file.",
+    )
+    ap.add_argument(
+        "--crosscheck-freq-mhz",
+        type=float,
+        default=2140.0,
+        help="Center frequency in MHz for --crosscheck-cellular-iq8.",
+    )
+    ap.add_argument(
+        "--crosscheck-ppm",
+        type=float,
+        default=-4.5,
+        help="Crystal offset ppm for --crosscheck-cellular-iq8.",
+    )
     ap.add_argument("--json", action="store_true", help="Print full JSON report to stdout.")
     return ap
 
@@ -122,6 +164,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(rxdiag.render_diagnostics_markdown(report))
         return 0 if report["overall_status"] == "PASS" else 1
+
+    if args.crosscheck_cellular_iq8 is not None:
+        xc = rxdiag.crosscheck_cellular_with_space_observatory(
+            args.crosscheck_cellular_iq8,
+            args.crosscheck_freq_mhz,
+            ppm=args.crosscheck_ppm,
+            upstream_dir=args.upstream_dir,
+        )
+        print(json.dumps(xc, indent=2))
+        return 0 if xc["status"] != "error_input_missing" else 1
+
+    if args.long_term_duration_s and args.long_term_duration_s > 0.0:
+        out_dir_lt = args.out_dir
+        if out_dir_lt is None:
+            stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%SZ")
+            out_dir_lt = ROOT / "private" / "d02_long_term_rx" / f"{args.source}_{stamp}"
+        rep_lt = rxdiag.run_long_term_receiver_campaign(
+            source=args.source,
+            out_dir=out_dir_lt,
+            port=args.port,
+            transport=args.transport,
+            duration_s=args.long_term_duration_s,
+            interval_s=args.long_term_interval_s,
+            max_cycles=args.long_term_max_cycles,
+            max_disk_mb=args.long_term_max_disk_mb,
+            seed=args.seed,
+        )
+        if args.json:
+            print(json.dumps(rep_lt, indent=2))
+        else:
+            print((Path(out_dir_lt) / "long_term_rx_report.md").read_text(encoding="utf-8"))
+        return 0
 
     if args.source == "live" and not args.port:
         print("error: --port is required when --source live", file=sys.stderr)

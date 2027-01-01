@@ -203,6 +203,11 @@ class TransmitterRecord:
     verified_regions: tuple[str, ...] = ()
     service: str = "Unknown"
     citation: str = ""
+    tx_type: str = "Transmitter"
+    unconfirmed: bool = False
+    iaru_coordination: str = "N/A"
+    updated_utc: str = ""
+    frequency_violation: bool = False
 
     @property
     def downlink_center_hz(self) -> float | None:
@@ -245,6 +250,11 @@ class TransmitterRecord:
             "verified_regions": list(self.verified_regions),
             "service": self.service,
             "citation": self.citation,
+            "tx_type": self.tx_type,
+            "unconfirmed": self.unconfirmed,
+            "iaru_coordination": self.iaru_coordination,
+            "updated_utc": self.updated_utc,
+            "frequency_violation": self.frequency_violation,
         }
 
 
@@ -370,6 +380,11 @@ def parse_satnogs_transmitter_record(record: dict[str, Any]) -> TransmitterRecor
         verified_regions=regions,
         service=service,
         citation=citation,
+        tx_type=str(record.get("type") or "Transmitter").strip(),
+        unconfirmed=bool(record.get("unconfirmed", False)),
+        iaru_coordination=str(record.get("iaru_coordination") or "N/A").strip(),
+        updated_utc=str(record.get("updated") or "").strip(),
+        frequency_violation=bool(record.get("frequency_violation", False)),
     )
 
 
@@ -1386,6 +1401,241 @@ def filter_observable_targets(
         "observable": observable,
         "filtered_out": filtered_out,
         "by_receiver": {k: len(v) for k, v in by_receiver.items()},
+    }
+
+
+# =====================================================================
+# D04: Modulation Compatibility, Reliability Scoring & Target Screening
+# =====================================================================
+
+_S3_IQ_MODES: frozenset[str] = frozenset({
+    "CW", "BPSK", "QPSK", "OQPSK", "PSK", "GMSK", "FSK", "2FSK", "GFSK",
+    "MSK", "OFDM", "LTE", "NR", "DVB-S", "DVB-S2", "FM", "AFSK", "AX.25",
+})
+_CC1101_PACKET_MODES: frozenset[str] = frozenset({
+    "FSK", "GFSK", "2FSK", "4FSK", "MSK", "OOK", "ASK", "2GFSK", "FSK AX.25",
+})
+_CC1101_CARRIER_ONLY_MODES: frozenset[str] = frozenset({
+    "CW", "BPSK", "QPSK", "PSK", "GMSK", "AFSK", "FM", "SSB", "USB", "LSB", "AM",
+})
+
+
+def classify_receiver_modulation_compatibility(
+    tx: TransmitterRecord,
+    capability_id: str,
+) -> dict[str, Any]:
+    """Classify whether ``tx`` modulation and bandwidth match a receiver capability."""
+    mode_up = str(tx.mode or "UNKNOWN").strip().upper()
+    bw_hz = tx.downlink_bw_hz
+    cap_low = str(capability_id).strip().lower()
+
+    if cap_low.startswith("s3_sdr"):
+        if bw_hz > 12_000_000.0:
+            return {
+                "compatible": False,
+                "tier": "incompatible_bandwidth",
+                "mode": mode_up,
+                "bandwidth_hz": round(bw_hz, 1),
+                "reason": f"bandwidth {bw_hz / 1e6:.2f} MHz exceeds S3 12 MHz usable IQ span",
+            }
+        if any(tok in mode_up for tok in _S3_IQ_MODES) or mode_up == "UNKNOWN":
+            return {
+                "compatible": True,
+                "tier": "iq_compatible",
+                "mode": mode_up,
+                "bandwidth_hz": round(bw_hz, 1),
+                "reason": "raw IQ8 burst captures arbitrary <=12 MHz S-band waveform",
+            }
+        return {
+            "compatible": True,
+            "tier": "iq_spectral_only",
+            "mode": mode_up,
+            "bandwidth_hz": round(bw_hz, 1),
+            "reason": f"mode {mode_up} unsupported by built-in decoders; spectral tracking possible",
+        }
+
+    # Flipper Zero CC1101 Sub-GHz (400-406 / 435-438 MHz, passive RX-only).
+    if "LORA" in mode_up:
+        return {
+            "compatible": False,
+            "tier": "incompatible_modulation",
+            "mode": mode_up,
+            "bandwidth_hz": round(bw_hz, 1),
+            "reason": "CC1101 hardware lacks LoRa chirp demodulation",
+        }
+    if bw_hz > 812_000.0:
+        return {
+            "compatible": False,
+            "tier": "incompatible_bandwidth",
+            "mode": mode_up,
+            "bandwidth_hz": round(bw_hz, 1),
+            "reason": f"bandwidth {bw_hz / 1e3:.1f} kHz exceeds CC1101 812 kHz max RX filter",
+        }
+    if mode_up in _CC1101_PACKET_MODES or any(m in mode_up for m in ("2FSK", "GFSK", "OOK", "ASK")):
+        return {
+            "compatible": True,
+            "tier": "cc1101_packet_compatible",
+            "mode": mode_up,
+            "bandwidth_hz": round(bw_hz, 1),
+            "reason": "CC1101 native modulation family (subject to sync/baud preset)",
+        }
+    if mode_up in _CC1101_CARRIER_ONLY_MODES or any(m in mode_up for m in ("CW", "PSK", "GMSK", "FM", "SSB", "AFSK")):
+        return {
+            "compatible": True,
+            "tier": "cc1101_carrier_rssi_only",
+            "mode": mode_up,
+            "bandwidth_hz": round(bw_hz, 1),
+            "reason": "CC1101 can measure carrier RSSI only (requires Debug Mode rx_carrier); no packet decode",
+        }
+    return {
+        "compatible": False,
+        "tier": "incompatible_modulation",
+        "mode": mode_up,
+        "bandwidth_hz": round(bw_hz, 1),
+        "reason": f"mode {mode_up} not mapped to passive CC1101 RX",
+    }
+
+
+def score_and_filter_satellite_targets(
+    targets: Sequence[SatelliteTarget],
+    *,
+    observer_region: str = DEFAULT_OBSERVER_REGION,
+    now_utc: dt.datetime | None = None,
+    receivers: Sequence[str] | None = None,
+    capabilities: Sequence[ReceiverBandCapability] = HARDWARE_CAPABILITY_BANDS,
+    max_stale_days: float = 730.0,
+) -> dict[str, Any]:
+    """Screen and rank satellite targets by reliability, modulation, region & band (D04)."""
+    ref_dt = sky.ensure_utc(now_utc)
+    base_filt = filter_observable_targets(
+        targets,
+        capabilities=capabilities,
+        receivers=receivers,
+        require_alive=True,
+        require_verified=False,
+        observer_region=observer_region,
+    )
+
+    tiers: dict[str, list[dict[str, Any]]] = {
+        "tier1_verified_or_cited_recent": [],
+        "tier2_active_recent_with_mode_baud": [],
+        "tier3_active_unconfirmed_or_stale": [],
+        "excluded_inactive_or_unverified_region": [],
+    }
+
+    for item in base_filt["observable"]:
+        tx: TransmitterRecord = item["transmitter"]
+        ver: dict[str, Any] = item["verification"]
+        cap0 = item["matched_capabilities"][0]
+        mod_compat = classify_receiver_modulation_compatibility(tx, cap0["capability_id"])
+
+        age_days: float | None = None
+        if tx.updated_utc:
+            try:
+                upd_dt = sky._parse_utc_timestamp(tx.updated_utc)
+                age_days = round(max(0.0, (ref_dt - upd_dt).total_seconds() / 86400.0), 1)
+            except ValueError:
+                age_days = None
+
+        has_real_citation = bool(tx.citation) and "xkcd.com/285" not in tx.citation.lower()
+        is_recent = (age_days is None) or (age_days <= float(max_stale_days))
+        score = 0
+        reasons: list[str] = []
+
+        if ver["verification_status"] == "unverified_in_region":
+            tier = "excluded_inactive_or_unverified_region"
+            reasons.append("regional_verification_required")
+        elif not mod_compat["compatible"]:
+            tier = "excluded_inactive_or_unverified_region"
+            reasons.append(mod_compat["tier"])
+        else:
+            if ver["verified_live_for_observer"]:
+                score += 40
+                reasons.append("verified_live")
+            if not tx.unconfirmed:
+                score += 20
+                reasons.append("confirmed_record")
+            else:
+                reasons.append("unconfirmed_flag")
+            if has_real_citation:
+                score += 15
+                reasons.append("has_citation")
+            if tx.iaru_coordination and tx.iaru_coordination.upper() not in ("N/A", "NONE", ""):
+                score += 10
+                reasons.append("iaru_coordinated")
+            if tx.baud is not None and tx.baud > 0.0:
+                score += 10
+                reasons.append("baud_specified")
+            if is_recent and age_days is not None:
+                score += 10
+                reasons.append("recent_update")
+            elif age_days is not None:
+                reasons.append("stale_record")
+            if tx.frequency_violation:
+                score -= 15
+                reasons.append("frequency_violation_flag")
+            if mod_compat["tier"] in ("iq_compatible", "cc1101_packet_compatible"):
+                score += 10
+
+            if (ver["verified_live_for_observer"] or (has_real_citation and not tx.unconfirmed and is_recent)) and not tx.unconfirmed:
+                tier = "tier1_verified_or_cited_recent"
+            elif (not tx.unconfirmed) and is_recent and (tx.mode.upper() != "UNKNOWN"):
+                tier = "tier2_active_recent_with_mode_baud"
+            else:
+                tier = "tier3_active_unconfirmed_or_stale"
+
+        ranked_entry = {
+            "norad_id": item["norad_id"],
+            "satellite": item["satellite"],
+            "receiver_id": item["receiver_id"],
+            "capability_id": cap0["capability_id"],
+            "port_default": item["port_default"],
+            "downlink_mhz": item["downlink_mhz"],
+            "mode": tx.mode,
+            "baud": tx.baud,
+            "tx_type": tx.tx_type,
+            "service": tx.service,
+            "unconfirmed": tx.unconfirmed,
+            "updated_utc": tx.updated_utc,
+            "record_age_days": age_days,
+            "has_real_citation": has_real_citation,
+            "iaru_coordination": tx.iaru_coordination,
+            "verification_status": ver["verification_status"],
+            "verified_live_for_observer": bool(ver["verified_live_for_observer"]),
+            "modulation_compatibility": mod_compat,
+            "reliability_score": score,
+            "tier": tier,
+            "reasons": reasons,
+            "element": item["element"],
+            "transmitter": tx,
+            "verification": ver,
+        }
+        tiers[tier].append(ranked_entry)
+
+    for k in tiers:
+        tiers[k].sort(key=lambda r: (-r["reliability_score"], r["receiver_id"], r["norad_id"], r["downlink_mhz"]))
+
+    # Include inactive/out-of-band summary counts transparently.
+    d2c_regional_note = (
+        f"US PCS-G Direct-to-Cell (1990-1995 MHz, e.g., 1992.5 MHz) requires explicit regional "
+        f"verification in {observer_region} before being treated as a live expected downlink."
+    )
+    return {
+        "schema": "fg-sat-target-screening-v1",
+        "observer_region": observer_region,
+        "evaluated_at_utc": ref_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "max_stale_days": float(max_stale_days),
+        "counts": {
+            "observable_total": base_filt["observable_count"],
+            "filtered_out_total": base_filt["filtered_out_count"],
+            "tier1_verified_or_cited_recent": len(tiers["tier1_verified_or_cited_recent"]),
+            "tier2_active_recent_with_mode_baud": len(tiers["tier2_active_recent_with_mode_baud"]),
+            "tier3_active_unconfirmed_or_stale": len(tiers["tier3_active_unconfirmed_or_stale"]),
+            "excluded_inactive_or_unverified_region": len(tiers["excluded_inactive_or_unverified_region"]),
+            "by_receiver": base_filt["by_receiver"],
+        },
+        "d2c_regional_note": d2c_regional_note,
+        "tiers": tiers,
     }
 
 

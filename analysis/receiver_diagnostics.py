@@ -2926,6 +2926,839 @@ def run_selftest(*, seed: int = 2026) -> dict[str, Any]:
     return report
 
 
+# =====================================================================
+# D02: Multi-Source BLE CFO/Drift Model & 12h Long-Term RX Engine
+# =====================================================================
+
+
+def _replace_file_with_retry(src: Path, dst: Path, *, max_attempts: int = 20) -> None:
+    """Retry-safe atomic replace for Windows concurrent readers."""
+    for attempt in range(max_attempts):
+        try:
+            os.replace(str(src), str(dst))
+            return
+        except PermissionError:
+            if attempt + 1 >= max_attempts:
+                raise
+            time.sleep(min(0.25, 0.02 * (attempt + 1)))
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    _replace_file_with_retry(tmp, path)
+
+
+def _iqr(values: Sequence[float]) -> float:
+    if len(values) < 2:
+        return 0.0
+    s = sorted(float(v) for v in values)
+    n = len(s)
+    q1 = s[n // 4]
+    q3 = s[(3 * n) // 4]
+    return float(q3 - q1)
+
+
+def _mad(values: Sequence[float]) -> float:
+    if not values:
+        return 0.0
+    med = _median(values)
+    return _median([abs(float(v) - med) for v in values])
+
+
+def estimate_multi_source_ble_cfo_model(
+    ble_packets: Sequence[dict[str, Any]],
+    *,
+    min_drift_span_s: float = 10.0,
+    bootstrap_iters: int = 500,
+    seed: int = 2027,
+) -> dict[str, Any]:
+    """Decompose multi-emitter BLE CFO observations into receiver XTAL offset vs TX spread.
+
+    Groups packets strictly by redacted ``adva_hash`` (never raw MAC addresses).
+    Each packet dict should provide ``adva_hash``, ``cfo_hz`` (and optional
+    ``channel_freq_mhz`` / ``freq_mhz`` and ``t_s`` / ``burst_start_utc_epoch_s``).
+    """
+    by_emitter: dict[str, list[dict[str, float]]] = {}
+    for pkt in ble_packets:
+        h = str(pkt.get("adva_hash") or "").strip()
+        if not h or "cfo_hz" not in pkt:
+            continue
+        cfo_hz = float(pkt["cfo_hz"])
+        f0_mhz = float(pkt.get("channel_freq_mhz") or pkt.get("freq_mhz") or 2402.0)
+        if f0_mhz <= 0.0:
+            continue
+        cfo_ppm = (cfo_hz / (f0_mhz * 1e6)) * 1e6
+        t_s = float(pkt.get("t_s") if pkt.get("t_s") is not None else pkt.get("burst_start_utc_epoch_s", 0.0))
+        by_emitter.setdefault(h, []).append({"t_s": t_s, "cfo_hz": cfo_hz, "cfo_ppm": cfo_ppm, "f0_mhz": f0_mhz})
+
+    if not by_emitter:
+        return {
+            "schema": "fg-ble-multi-source-cfo-v1",
+            "packet_count": 0,
+            "emitter_count": 0,
+            "rx_xtal_offset_ppm_median": None,
+            "rx_xtal_offset_ppm_iqr": None,
+            "rx_xtal_offset_ppm_mad": None,
+            "rx_xtal_offset_ppm_ci95": None,
+            "between_emitter_spread_ppm": None,
+            "within_emitter_residual_hz": None,
+            "within_emitter_residual_ppm": None,
+            "emitters": [],
+        }
+
+    emitter_summaries: list[dict[str, Any]] = []
+    emitter_medians_ppm: list[float] = []
+    within_res_sq_hz: list[float] = []
+    within_res_sq_ppm: list[float] = []
+    total_pkts = 0
+
+    for h in sorted(by_emitter):
+        pts = sorted(by_emitter[h], key=lambda x: x["t_s"])
+        total_pkts += len(pts)
+        cfos_hz = [p["cfo_hz"] for p in pts]
+        cfos_ppm = [p["cfo_ppm"] for p in pts]
+        ts = [p["t_s"] for p in pts]
+        span_s = max(ts) - min(ts) if len(ts) >= 2 else 0.0
+        med_ppm = _median(cfos_ppm)
+        emitter_medians_ppm.append(med_ppm)
+
+        drift_hz_s: float | None = None
+        drift_ppm_min: float | None = None
+        rmse_hz: float | None = None
+        rmse_ppm: float | None = None
+        if len(pts) >= 2 and span_s >= float(min_drift_span_s):
+            t0 = ts[0]
+            rel_t = [t - t0 for t in ts]
+            slope_hz, _, rmse_hz_v = _linear_fit(rel_t, cfos_hz)
+            slope_ppm, _, rmse_ppm_v = _linear_fit(rel_t, cfos_ppm)
+            drift_hz_s = round(slope_hz, 4)
+            drift_ppm_min = round(slope_ppm * 60.0, 6)
+            rmse_hz = round(rmse_hz_v, 3)
+            rmse_ppm = round(rmse_ppm_v, 6)
+            for _ in pts:
+                within_res_sq_hz.append(rmse_hz_v * rmse_hz_v)
+                within_res_sq_ppm.append(rmse_ppm_v * rmse_ppm_v)
+        elif len(pts) >= 2:
+            m_hz = _mean(cfos_hz)
+            m_ppm = _mean(cfos_ppm)
+            rmse_hz_v = _std(cfos_hz)
+            rmse_ppm_v = _std(cfos_ppm)
+            rmse_hz = round(rmse_hz_v, 3)
+            rmse_ppm = round(rmse_ppm_v, 6)
+            for c_h, c_p in zip(cfos_hz, cfos_ppm):
+                within_res_sq_hz.append((c_h - m_hz) ** 2)
+                within_res_sq_ppm.append((c_p - m_ppm) ** 2)
+
+        emitter_summaries.append({
+            "adva_hash": h,
+            "packet_count": len(pts),
+            "span_s": round(span_s, 3),
+            "cfo_hz_median": round(_median(cfos_hz), 3),
+            "cfo_hz_mean": round(_mean(cfos_hz), 3),
+            "cfo_hz_std": round(_std(cfos_hz), 3),
+            "cfo_ppm_median": round(med_ppm, 5),
+            "drift_hz_s": drift_hz_s,
+            "drift_ppm_min": drift_ppm_min,
+            "residual_rmse_hz": rmse_hz,
+            "residual_rmse_ppm": rmse_ppm,
+        })
+
+    emitter_summaries.sort(key=lambda e: (-e["packet_count"], -e["span_s"], e["adva_hash"]))
+    rx_med_ppm = _median(emitter_medians_ppm)
+    between_std_ppm = _std(emitter_medians_ppm)
+    within_rmse_hz = math.sqrt(_mean(within_res_sq_hz)) if within_res_sq_hz else None
+    within_rmse_ppm = math.sqrt(_mean(within_res_sq_ppm)) if within_res_sq_ppm else None
+
+    # Deterministic emitter-level bootstrap 95% CI on median RX XTAL offset.
+    rng = random.Random(seed)
+    n_em = len(emitter_medians_ppm)
+    if n_em >= 2 and bootstrap_iters > 0:
+        boots = sorted(
+            _median([emitter_medians_ppm[rng.randrange(n_em)] for _ in range(n_em)])
+            for _ in range(bootstrap_iters)
+        )
+        ci_lo = round(boots[int(0.025 * (len(boots) - 1))], 5)
+        ci_hi = round(boots[int(0.975 * (len(boots) - 1))], 5)
+        ci95 = [ci_lo, ci_hi]
+    else:
+        ci95 = [round(rx_med_ppm, 5), round(rx_med_ppm, 5)]
+
+    return {
+        "schema": "fg-ble-multi-source-cfo-v1",
+        "packet_count": total_pkts,
+        "emitter_count": n_em,
+        "repeated_emitter_count": sum(1 for e in emitter_summaries if e["packet_count"] >= 2),
+        "rx_xtal_offset_ppm_median": round(rx_med_ppm, 5),
+        "rx_xtal_offset_ppm_iqr": round(_iqr(emitter_medians_ppm), 5),
+        "rx_xtal_offset_ppm_mad": round(_mad(emitter_medians_ppm), 5),
+        "rx_xtal_offset_ppm_ci95": ci95,
+        "between_emitter_spread_ppm": round(between_std_ppm, 5),
+        "within_emitter_residual_hz": round(within_rmse_hz, 3) if within_rmse_hz is not None else None,
+        "within_emitter_residual_ppm": round(within_rmse_ppm, 6) if within_rmse_ppm is not None else None,
+        "emitters": emitter_summaries,
+    }
+
+
+def _estimate_dir_bytes(root: Path) -> int:
+    total = 0
+    if not root.exists():
+        return 0
+    for p in root.rglob("*"):
+        if p.is_file():
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def run_long_term_receiver_campaign(
+    *,
+    source: str = "mock",
+    out_dir: str | Path,
+    port: str | None = None,
+    transport: str = "usb_jtag",
+    duration_s: float = 900.0,
+    interval_s: float = 60.0,
+    max_cycles: int | None = None,
+    max_disk_mb: float = 2048.0,
+    ble_freqs_mhz: Sequence[int] = (2402, 2426, 2480),
+    sweep_freqs_mhz: Sequence[int] = (2140, 2278, 2402, 2655),
+    ble_bursts_per_ch: int = 10,
+    sweep_bursts_per_band: int = 4,
+    samples: int = 16380,
+    rate_msps: int = 16,
+    save_raw_iq: bool = False,
+    seed: int = 2027,
+    capture_fn: Any = None,
+    use_numpy: bool | None = None,
+) -> dict[str, Any]:
+    """Single-process long-term receiver characterization campaign (D02, up to 12 h / 43,200 s).
+
+    Periodically measures multi-source/same-source BLE CFO, DC offset, noise
+    floor across EU/S-band/ISM frequencies, 40 MHz harmonic spur stability, UTC
+    clock residuals, CRC/gaps/USB abort counts, and S3 heap/lease health.
+    """
+    norm_src = str(source).strip().lower()
+    if norm_src not in ("mock", "live"):
+        raise ValueError(f"unsupported long-term campaign source: {source!r}")
+
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    lock_path = out_path / ".com_owner.lock"
+    if norm_src == "live":
+        if not port:
+            raise ValueError("--port is required when source='live'")
+        if lock_path.exists():
+            raise RuntimeError(f"single-process lock already present: {lock_path}")
+        lock_path.write_text(
+            json.dumps({"pid": os.getpid(), "port": port, "started_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}),
+            encoding="utf-8",
+        )
+
+    cap_fn = capture_fn if capture_fn is not None else s3cap.run_capture_session
+    if norm_src == "live" and capture_fn is None:
+        ok_ser, msg_ser = s3cap.check_pyserial_available()
+        if not ok_ser:
+            lock_path.unlink(missing_ok=True)
+            raise RuntimeError(msg_ser)
+
+    eff_samples = int(samples) if norm_src == "live" else min(int(samples), 8192)
+    t_start_mono = time.monotonic()
+    t_start_utc = dt.datetime.now(dt.timezone.utc)
+    cycles: list[dict[str, Any]] = []
+    all_ble_pkts: list[dict[str, Any]] = []
+    all_probes: list[dict[str, Any]] = []
+    band_stats: dict[str, list[dict[str, Any]]] = {}
+    spur_tracks: dict[str, list[dict[str, Any]]] = {}
+    usb_errors: list[dict[str, Any]] = []
+    total_bursts = 0
+    total_crc_ok = 0
+    total_cap_us = 0
+    total_gap_us = 0
+    stop_reason = "duration_budget_reached"
+    max_bytes = int(max(1.0, float(max_disk_mb)) * 1024 * 1024)
+    checkpoint_path = out_path / "long_term_rx_checkpoint.json"
+    last_dev_state: dict[str, Any] = {}
+    heap_min_seen: int | None = None
+    rx_desc_drops_start: int | None = None
+    rx_desc_drops_end: int | None = None
+
+    def _run_mock_cap(freq_mhz: int, n_bursts: int, cyc_idx: int) -> dict[str, Any]:
+        t_base = t_start_utc.timestamp() + cyc_idx * float(interval_s)
+        bursts_meta: list[dict[str, Any]] = []
+        raw_chunks: list[bytes] = []
+        fs = float(rate_msps) * 1e6
+        # Fixed mock emitter hashes for repeatable same-source drift test.
+        emitters = [
+            (bytes([0x10, 0x20, 0x30, 0x40, 0x50, 0x01]), -4.2, 22.0),
+            (bytes([0x10, 0x20, 0x30, 0x40, 0x50, 0x02]), -3.8 + 0.002 * cyc_idx, 19.0),
+        ]
+        for b_i in range(n_bursts):
+            if freq_mhz in (2402, 2426, 2480) and b_i == 0:
+                adva, ppm_off, snr_db = emitters[cyc_idx % len(emitters)]
+                ch_num = 37 if freq_mhz == 2402 else (38 if freq_mhz == 2426 else 39)
+                syn = synthesize_ble_adv_iq16msps(
+                    ch_num,
+                    adva,
+                    b"D02-MOCK",
+                    cfo_hz=float(freq_mhz) * ppm_off,
+                    snr_db=snr_db,
+                    gain=48.0,
+                    seed=seed + cyc_idx * 97 + freq_mhz + b_i,
+                    use_numpy=use_numpy,
+                )
+                iq_arr = [v + complex(12.5, -12.0) for v in syn["iq"][:eff_samples]]
+                while len(iq_arr) < eff_samples:
+                    iq_arr.append(complex(12.5, -12.0))
+            else:
+                rng_b = random.Random(seed + cyc_idx * 1009 + freq_mhz + b_i)
+                spur_bb = (round(freq_mhz / 40.0) * 40.0 - freq_mhz) * 1e6
+                iq_arr = []
+                for k in range(eff_samples):
+                    v = complex(12.5 + rng_b.gauss(0.0, 4.0), -12.0 + rng_b.gauss(0.0, 4.0))
+                    if abs(spur_bb) < fs * 0.45:
+                        v += 2.5 * cmath.exp(1j * 2.0 * math.pi * (spur_bb / fs) * k)
+                    iq_arr.append(v)
+            raw_b = sdr.iq8_pack(iq_arr, negate_q=True, scale=1.0)
+            off_b = sum(len(c) for c in raw_chunks)
+            raw_chunks.append(raw_b)
+            t_b = t_base + b_i * 0.091
+            cap_us_b = int(round(1e6 * eff_samples / fs))
+            bursts_meta.append({
+                "seq": b_i,
+                "byte_offset": off_b,
+                "bytes": len(raw_b),
+                "samples": eff_samples,
+                "rate_msps": rate_msps,
+                "freq_mhz": float(freq_mhz),
+                "ts_us": int(round((t_b - t_start_utc.timestamp()) * 1e6)),
+                "capture_us": cap_us_b,
+                "gap_us": 0 if b_i == 0 else max(0, 91000 - cap_us_b),
+                "gain_code": 40,
+                "pll_in_window": True,
+                "crc32": sdr.iq8_crc32_hex(raw_b),
+                "crc_ok": True,
+                "burst_start_utc_epoch_s": t_b,
+                "burst_start_utc_iso": dt.datetime.fromtimestamp(t_b, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            })
+        t_dev = cyc_idx * float(interval_s)
+        probe = {
+            "source": "UINFO",
+            "device_time_s": t_dev,
+            "host_t0_utc_s": t_base - 0.002,
+            "host_t1_utc_s": t_base + 0.002,
+            "boot_id": "mockboot",
+        }
+        return {
+            "freq_mhz": float(freq_mhz),
+            "rate_msps": rate_msps,
+            "payload": b"".join(raw_chunks),
+            "bursts": bursts_meta,
+            "utc_clock_model": {"probes": [probe]},
+            "final_device_state": {
+                "boot_id": "mockboot",
+                "rf_owner": "IDLE",
+                "tx_armed": 0,
+                "rf_uncertain": 0,
+                "heap_int_min": 75540,
+                "total_leases": (cyc_idx + 1) * 7,
+                "cleanup_count": (cyc_idx + 1) * 7,
+                "rx_desc_drops": 0,
+            },
+        }
+
+    try:
+        cyc_idx = 0
+        while True:
+            elapsed_s = time.monotonic() - t_start_mono
+            if max_cycles is not None and cyc_idx >= int(max_cycles):
+                stop_reason = "max_cycles_reached"
+                break
+            if cyc_idx > 0 and elapsed_s >= float(duration_s):
+                stop_reason = "duration_budget_reached"
+                break
+            if _estimate_dir_bytes(out_path) >= max_bytes:
+                stop_reason = "disk_budget_reached"
+                break
+
+            cyc_t0 = time.monotonic()
+            cyc_ble_pkts = 0
+            cyc_bursts = 0
+            cyc_crc_ok = 0
+            cyc_errors = 0
+            cyc_bands: dict[str, dict[str, Any]] = {}
+
+            unique_freqs: list[tuple[int, int, bool]] = []
+            for f_m in sweep_freqs_mhz:
+                is_ble = int(f_m) in (2402, 2426, 2480)
+                unique_freqs.append((int(f_m), int(ble_bursts_per_ch if is_ble else sweep_bursts_per_band), is_ble))
+            for f_m in ble_freqs_mhz:
+                if int(f_m) not in {x[0] for x in unique_freqs}:
+                    unique_freqs.append((int(f_m), int(ble_bursts_per_ch), True))
+
+            for freq_mhz, n_b, is_ble in unique_freqs:
+                try:
+                    if norm_src == "mock":
+                        cap = _run_mock_cap(freq_mhz, n_b, cyc_idx)
+                    else:
+                        cap = cap_fn(
+                            port=port,
+                            freq_mhz=freq_mhz,
+                            samples=eff_samples,
+                            rate_msps=rate_msps,
+                            bursts=n_b,
+                            gain="auto",
+                            transport=transport,
+                            calibrate_utc_clock=True,
+                        )
+                except Exception as exc:
+                    cyc_errors += 1
+                    recov = False
+                    if norm_src == "live":
+                        try:
+                            if hasattr(s3cap, "revert_baud_and_recover_idle"):
+                                st = s3cap.revert_baud_and_recover_idle(port, transport=transport)
+                                if isinstance(st, dict):
+                                    last_dev_state = st
+                                    recov = st.get("rf_owner") == "IDLE" and not st.get("tx_armed")
+                        except Exception:
+                            recov = False
+                    usb_errors.append({
+                        "cycle": cyc_idx + 1,
+                        "freq_mhz": freq_mhz,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc)[:200],
+                        "idle_recovered": recov,
+                    })
+                    continue
+
+                fds = dict(cap.get("final_device_state") or {})
+                if fds:
+                    last_dev_state = fds
+                    if fds.get("heap_int_min") is not None:
+                        hv = int(fds["heap_int_min"])
+                        heap_min_seen = hv if heap_min_seen is None else min(heap_min_seen, hv)
+                    if fds.get("rx_desc_drops") is not None:
+                        dv = int(fds["rx_desc_drops"])
+                        if rx_desc_drops_start is None:
+                            rx_desc_drops_start = dv
+                        rx_desc_drops_end = dv
+
+                clk = cap.get("utc_clock_model")
+                if isinstance(clk, dict) and isinstance(clk.get("probes"), list):
+                    for pr in clk["probes"]:
+                        if "device_time_s" in pr and "host_t0_utc_s" in pr and "host_t1_utc_s" in pr:
+                            all_probes.append({
+                                "source": pr.get("source", "UINFO"),
+                                "device_time_s": pr["device_time_s"],
+                                "host_t0_utc_s": pr["host_t0_utc_s"],
+                                "host_t1_utc_s": pr["host_t1_utc_s"],
+                                "boot_id": pr.get("boot_id"),
+                            })
+
+                raw_p = cap["payload"]
+                if save_raw_iq and norm_src == "live" and _estimate_dir_bytes(out_path) + len(raw_p) < max_bytes:
+                    rdir = out_path / "raw_iq" / f"cyc_{cyc_idx + 1:04d}"
+                    meta_save = {k: v for k, v in cap.items() if k != "payload"}
+                    sdr.save_iq8_capture(rdir / f"f{freq_mhz}mhz", raw_p, metadata=meta_save, bursts=cap["bursts"])
+
+                nf_vals: list[float] = []
+                dc_vals: list[float] = []
+                harm_amp_vals: list[float] = []
+                fs_hz = float(cap.get("rate_msps", rate_msps)) * 1e6
+                harm_mhz = round(freq_mhz / 40.0) * 40.0
+                harm_bb_hz = (harm_mhz - freq_mhz) * 1e6
+
+                for b in cap["bursts"]:
+                    cyc_bursts += 1
+                    total_bursts += 1
+                    c_ok = bool(b.get("crc_ok", True))
+                    if c_ok:
+                        cyc_crc_ok += 1
+                        total_crc_ok += 1
+                    total_cap_us += int(b.get("capture_us", 0))
+                    total_gap_us += int(b.get("gap_us", 0))
+
+                    off = int(b["byte_offset"])
+                    nb = int(b["bytes"])
+                    iq = sdr.iq8_unpack(raw_p[off : off + nb], negate_q=True)
+                    if iq:
+                        mi = sum(v.real for v in iq) / len(iq)
+                        mq = sum(v.imag for v in iq) / len(iq)
+                        dc_vals.append(math.hypot(mi, mq))
+                        eff_fft = min(1024, sdr._prev_pow2(len(iq)))
+                        sp = sdr.compute_spectrum(
+                            iq,
+                            fs_hz,
+                            fft_size=eff_fft,
+                            remove_dc=True,
+                            normalize="power",
+                            use_numpy=use_numpy,
+                        )
+                        psd_db = sp["psd_db"]
+                        nf_b = _median(psd_db)
+                        nf_vals.append(nf_b)
+                        if abs(harm_bb_hz) < fs_hz * 0.45:
+                            bin_i = int(round((harm_bb_hz / fs_hz) * eff_fft)) + eff_fft // 2
+                            if 0 <= bin_i < len(psd_db):
+                                harm_amp_vals.append(float(psd_db[bin_i]) - nf_b)
+
+                        if is_ble:
+                            ch_num = 37 if freq_mhz == 2402 else (38 if freq_mhz == 2426 else 39)
+                            dec = decode_ble_1m_iq(
+                                iq,
+                                float(freq_mhz),
+                                sample_rate_hz=fs_hz,
+                                channels=(ch_num,),
+                                use_numpy=use_numpy,
+                            )
+                            t_b_s = float(b.get("burst_start_utc_epoch_s", time.time()))
+                            for p_d in dec["packets"]:
+                                cyc_ble_pkts += 1
+                                all_ble_pkts.append({
+                                    "cycle": cyc_idx + 1,
+                                    "t_s": t_b_s,
+                                    "channel": ch_num,
+                                    "channel_freq_mhz": float(freq_mhz),
+                                    "adva_hash": p_d.get("adva_hash"),
+                                    "cfo_hz": float(p_d["cfo_hz"]),
+                                    "snr_db": float(p_d.get("snr_db", 0.0)),
+                                })
+
+                b_key = str(freq_mhz)
+                b_rec = {
+                    "cycle": cyc_idx + 1,
+                    "elapsed_s": round(time.monotonic() - t_start_mono, 2),
+                    "noise_floor_db": round(_median(nf_vals), 3) if nf_vals else None,
+                    "dc_offset_lsb": round(_median(dc_vals), 3) if dc_vals else None,
+                    "harmonic_mhz": harm_mhz,
+                    "harmonic_snr_db": round(_median(harm_amp_vals), 3) if harm_amp_vals else None,
+                    "bursts": len(cap["bursts"]),
+                }
+                cyc_bands[b_key] = b_rec
+                band_stats.setdefault(b_key, []).append(b_rec)
+                if harm_amp_vals:
+                    spur_tracks.setdefault(f"{int(harm_mhz)}MHz_at_{freq_mhz}MHz", []).append({
+                        "cycle": cyc_idx + 1,
+                        "elapsed_s": b_rec["elapsed_s"],
+                        "snr_db": b_rec["harmonic_snr_db"],
+                    })
+
+            cyc_idx += 1
+            cyc_rec = {
+                "cycle": cyc_idx,
+                "elapsed_s": round(time.monotonic() - t_start_mono, 2),
+                "bursts": cyc_bursts,
+                "crc_ok": cyc_crc_ok,
+                "ble_packets_decoded": cyc_ble_pkts,
+                "errors": cyc_errors,
+                "heap_int_min": last_dev_state.get("heap_int_min"),
+                "rx_desc_drops": last_dev_state.get("rx_desc_drops"),
+                "bands": cyc_bands,
+            }
+            cycles.append(cyc_rec)
+            _write_json_atomic(
+                checkpoint_path,
+                {
+                    "schema": "fg-d02-long-term-checkpoint-v1",
+                    "source": norm_src,
+                    "cycles_completed": cyc_idx,
+                    "elapsed_s": cyc_rec["elapsed_s"],
+                    "total_bursts": total_bursts,
+                    "total_crc_ok": total_crc_ok,
+                    "ble_packets_total": len(all_ble_pkts),
+                    "usb_error_count": len(usb_errors),
+                    "last_device_state": last_dev_state,
+                },
+            )
+
+            if max_cycles is not None and cyc_idx >= int(max_cycles):
+                stop_reason = "max_cycles_reached"
+                break
+            rem_s = float(duration_s) - (time.monotonic() - t_start_mono)
+            if rem_s <= 0.5:
+                stop_reason = "duration_budget_reached"
+                break
+            if norm_src == "live":
+                wait_s = min(rem_s, max(0.0, float(interval_s) - (time.monotonic() - cyc_t0)))
+                if wait_s > 0.0:
+                    time.sleep(wait_s)
+            elif max_cycles is None:
+                # Mock mode completes immediately when testing duration budgets.
+                break
+
+        clk_fit = s3cap.fit_device_utc_clock(all_probes, min_span_s=5.0) if all_probes else None
+        cfo_model = estimate_multi_source_ble_cfo_model(all_ble_pkts)
+        band_summary: dict[str, Any] = {}
+        for fk, rows in sorted(band_stats.items()):
+            nfs = [r["noise_floor_db"] for r in rows if r["noise_floor_db"] is not None]
+            dcs = [r["dc_offset_lsb"] for r in rows if r["dc_offset_lsb"] is not None]
+            ts_b = [float(r["elapsed_s"]) for r in rows if r["dc_offset_lsb"] is not None]
+            dc_slope = _linear_fit(ts_b, dcs)[0] if len(dcs) >= 2 and (max(ts_b) - min(ts_b)) > 0 else 0.0
+            band_summary[fk] = {
+                "samples": len(rows),
+                "noise_floor_db_median": round(_median(nfs), 3) if nfs else None,
+                "noise_floor_db_std": round(_std(nfs), 3) if nfs else None,
+                "dc_offset_lsb_median": round(_median(dcs), 3) if dcs else None,
+                "dc_drift_lsb_per_s": round(dc_slope, 6),
+            }
+        eta_cap = (total_cap_us / max(total_cap_us + total_gap_us, 1)) if total_bursts else 0.0
+        drops_delta = (
+            (rx_desc_drops_end - rx_desc_drops_start)
+            if (rx_desc_drops_start is not None and rx_desc_drops_end is not None)
+            else 0
+        )
+        report: dict[str, Any] = {
+            "schema": "fg-d02-long-term-rx-report-v1",
+            "source": norm_src,
+            "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "requested_duration_s": float(duration_s),
+            "elapsed_s": round(time.monotonic() - t_start_mono, 2),
+            "stop_reason": stop_reason,
+            "cycles_completed": len(cycles),
+            "total_bursts": total_bursts,
+            "total_crc_ok": total_crc_ok,
+            "eta_capture": round(eta_cap, 6),
+            "usb_error_count": len(usb_errors),
+            "usb_errors": usb_errors,
+            "ble_multi_source_cfo_model": cfo_model,
+            "utc_clock_model": clk_fit,
+            "band_summary": band_summary,
+            "spur_stability": {
+                k: {
+                    "samples": len(v),
+                    "snr_db_median": round(_median([x["snr_db"] for x in v]), 3),
+                    "snr_db_std": round(_std([x["snr_db"] for x in v]), 3),
+                }
+                for k, v in sorted(spur_tracks.items())
+            },
+            "device_health": {
+                "heap_int_min_seen": heap_min_seen,
+                "rx_desc_drops_delta": drops_delta,
+                "last_device_state": last_dev_state,
+            },
+            "cycles": cycles,
+        }
+        _write_json_atomic(out_path / "long_term_rx_report.json", report)
+        md_lines = [
+            f"# D02 Long-Term Receiver Characterization (`{norm_src}`)",
+            "",
+            f"- Elapsed: `{report['elapsed_s']:.1f} s` / requested `{report['requested_duration_s']:.0f} s` (`stop_reason={stop_reason}`)",
+            f"- Cycles: `{report['cycles_completed']}` | Bursts CRC32 OK: `{total_crc_ok}/{total_bursts}` | USB errors: `{len(usb_errors)}` | `eta_capture={eta_cap:.5f}`",
+            f"- BLE multi-source model: `{cfo_model['packet_count']}` packets across `{cfo_model['emitter_count']}` redacted `adva_hash` emitters (`rx_xtal_offset_ppm_median={cfo_model['rx_xtal_offset_ppm_median']}`, CI95 `{cfo_model['rx_xtal_offset_ppm_ci95']}`, `within_res_hz={cfo_model['within_emitter_residual_hz']}`)",
+            f"- Device health: `heap_int_min_seen={heap_min_seen}`, `rx_desc_drops_delta={drops_delta}`, `rf_owner={last_dev_state.get('rf_owner')}`, `tx_armed={last_dev_state.get('tx_armed')}`",
+            "",
+            "| Freq (MHz) | Cycles | Noise Floor Median (dB) | Noise Std (dB) | DC Median (LSB) | DC Drift (LSB/s) |",
+            "| ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for fk, bs in sorted(band_summary.items()):
+            md_lines.append(
+                f"| {fk} | {bs['samples']} | {bs['noise_floor_db_median']} | {bs['noise_floor_db_std']} | {bs['dc_offset_lsb_median']} | {bs['dc_drift_lsb_per_s']} |"
+            )
+        md_lines.append("")
+        (out_path / "long_term_rx_report.md").write_text("\n".join(md_lines), encoding="utf-8")
+        return report
+    finally:
+        if norm_src == "live":
+            lock_path.unlink(missing_ok=True)
+
+
+# =====================================================================
+# D03: IQ8 -> FSB1 Conversion & External Cellular Black-Box Cross-Check
+# =====================================================================
+
+
+def convert_iq8_to_fsb1(
+    iq8_path: str | Path,
+    fsb1_out_path: str | Path,
+    *,
+    center_freq_mhz: float,
+    samples_per_burst: int = 16380,
+    gain_code: int = 60,
+    rate_code: int = 4,
+    burst_interval_s: float = 0.091,
+    t0_epoch_s: float = 1798755000.0,
+) -> dict[str, Any]:
+    """Convert FlipperGotchi raw ``.iq8`` capture bytes to 4+4-bit ``FSB1`` container."""
+    src = Path(iq8_path)
+    dst = Path(fsb1_out_path)
+    raw = src.read_bytes()
+    n_samp = max(1, int(samples_per_burst))
+    burst_bytes = n_samp * 2
+    n_bursts = len(raw) // burst_bytes
+    if n_bursts <= 0:
+        raise ValueError(f"{src} ({len(raw)} B) smaller than one {n_samp}-sample IQ8 burst ({burst_bytes} B)")
+
+    chunks: list[bytes] = []
+    cycles_per_burst = int(round(burst_interval_s * 160_000_000.0))
+    for b_idx in range(n_bursts):
+        buf = raw[b_idx * burst_bytes : (b_idx + 1) * burst_bytes]
+        vals = struct.unpack(f"<{burst_bytes}b", buf)
+        i_v = vals[0::2]
+        qn_v = vals[1::2]
+        mi = sum(i_v) / float(n_samp)
+        mqn = sum(qn_v) / float(n_samp)
+        peak = max(max(abs(v - mi) for v in i_v), max(abs(v - mqn) for v in qn_v), 1.0)
+        sc = 6.5 / peak
+        p44 = bytearray(n_samp)
+        for k in range(n_samp):
+            iv = max(-8, min(7, int(round((i_v[k] - mi) * sc))))
+            qnv = max(-8, min(7, int(round((qn_v[k] - mqn) * sc))))
+            p44[k] = (iv & 0x0F) | ((qnv & 0x0F) << 4)
+        hdr = struct.pack(
+            "<4sIQQQHHBBBBQI",
+            b"FSB1",
+            b_idx,
+            b_idx * cycles_per_burst,
+            10_000,
+            int(round(n_samp * 10.0)),
+            n_samp,
+            int(round(center_freq_mhz)),
+            6,
+            int(rate_code),
+            0,
+            int(gain_code),
+            0,
+            n_samp,
+        )
+        body = hdr + bytes(p44)
+        crc = zlib.crc32(body) & 0xFFFFFFFF
+        rec_payload = struct.pack("<d", t0_epoch_s + b_idx * burst_interval_s) + body + struct.pack("<I", crc)
+        chunks.append(b"F" + struct.pack("<I", len(rec_payload)) + rec_payload)
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(b"".join(chunks))
+    return {
+        "iq8_path": str(src),
+        "fsb1_path": str(dst),
+        "burst_count": n_bursts,
+        "samples_per_burst": n_samp,
+        "center_freq_mhz": float(center_freq_mhz),
+        "fsb1_bytes": dst.stat().st_size,
+    }
+
+
+def crosscheck_cellular_with_space_observatory(
+    iq8_path: str | Path,
+    center_mhz: float,
+    *,
+    ppm: float = -4.5,
+    samples_per_burst: int = 16380,
+    nr_scs_khz: int = 15,
+    upstream_dir: str | Path = DEFAULT_SPACE_OBS_DIR,
+    timeout_s: float = 45.0,
+) -> dict[str, Any]:
+    """Black-box cellular cross-check against external ``esp32-space-observatory`` decoders (D03).
+
+    Strictly clean-room: invokes compiled external binaries via ``subprocess.run``
+    on temporary ``FSB1`` containers and returns ``status="skipped_upstream_absent"``
+    when the external directory is absent. Never copies or imports GPL code.
+    """
+    up_path = Path(upstream_dir)
+    iq_file = Path(iq8_path)
+    base_res: dict[str, Any] = {
+        "schema": "fg-d03-cellular-crosscheck-v1",
+        "upstream_dir": str(up_path),
+        "iq8_path": str(iq_file),
+        "center_mhz": float(center_mhz),
+        "ppm": float(ppm),
+        "decoders": {},
+    }
+    if not up_path.is_dir():
+        return {**base_res, "status": "skipped_upstream_absent"}
+    if not iq_file.is_file():
+        return {**base_res, "status": "error_input_missing"}
+
+    dec_dir = up_path / "decoders"
+    bins = {
+        "c6_band_det_lte": dec_dir / "c6_band_det",
+        "tower_sib1": dec_dir / "tower_sib1",
+        "nr_sync": dec_dir / "nr_sync",
+    }
+    available = {k: p for k, p in bins.items() if p.is_file()}
+    if not available:
+        return {**base_res, "status": "skipped_cellular_cli_absent"}
+    if os.name == "nt" and shutil.which("wsl") is None:
+        return {**base_res, "status": "skipped_wsl_unavailable"}
+
+    def _to_wsl(p: Path) -> str:
+        s = str(p.resolve())
+        if len(s) >= 2 and s[1] == ":":
+            return f"/mnt/{s[0].lower()}{s[2:].replace(chr(92), '/')}"
+        return s.replace("\\", "/")
+
+    with tempfile.TemporaryDirectory(prefix="fg_cell_xcheck_") as td:
+        raw_bytes = iq_file.read_bytes()
+        if raw_bytes.startswith(b"F"):
+            target_path = iq_file
+            conv_info = {"reused_fsb1": True, "burst_count": None}
+        else:
+            fsb_path = Path(td) / "input.fsb1.bin"
+            conv_info = convert_iq8_to_fsb1(
+                iq_file,
+                fsb_path,
+                center_freq_mhz=center_mhz,
+                samples_per_burst=samples_per_burst,
+            )
+            target_path = fsb_path
+
+        bin_arg = _to_wsl(target_path) if os.name == "nt" else str(target_path)
+        fc_str = str(int(round(center_mhz)))
+        ppm_str = f"{float(ppm):.3f}"
+        cmd_map = {
+            "c6_band_det_lte": [
+                *(["wsl"] if os.name == "nt" else []),
+                _to_wsl(bins["c6_band_det_lte"]) if os.name == "nt" else str(bins["c6_band_det_lte"]),
+                "lte", bin_arg, fc_str, ppm_str,
+            ],
+            "tower_sib1": [
+                *(["wsl"] if os.name == "nt" else []),
+                _to_wsl(bins["tower_sib1"]) if os.name == "nt" else str(bins["tower_sib1"]),
+                bin_arg, fc_str, ppm_str,
+            ],
+            "nr_sync": [
+                *(["wsl"] if os.name == "nt" else []),
+                _to_wsl(bins["nr_sync"]) if os.name == "nt" else str(bins["nr_sync"]),
+                bin_arg, fc_str, ppm_str, str(int(nr_scs_khz)),
+            ],
+        }
+        out_decs: dict[str, Any] = {}
+        for name in available:
+            try:
+                proc = subprocess.run(
+                    cmd_map[name],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+                parsed = None
+                txt = (proc.stdout or "").strip()
+                if txt:
+                    try:
+                        parsed = json.loads(txt)
+                    except json.JSONDecodeError:
+                        parsed = None
+                out_decs[name] = {
+                    "returncode": proc.returncode,
+                    "parsed_json": parsed,
+                    "stdout_excerpt": txt[:400] if parsed is None else None,
+                    "stderr_excerpt": (proc.stderr or "").strip()[:240] or None,
+                }
+            except subprocess.TimeoutExpired:
+                out_decs[name] = {"returncode": None, "status": "timeout"}
+
+        return {
+            **base_res,
+            "status": "ok",
+            "conversion": conv_info,
+            "decoders": out_decs,
+        }
+
+
 if __name__ == "__main__":
     res = run_selftest()
     print(json.dumps({

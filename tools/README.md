@@ -107,6 +107,21 @@ python tools/export_walk_survey.py --port COM5 --session 524
 python -B tools/test_unified_r7.py --port COM6 --cell
 ```
 
+## Space Observatory & Automated Campaigns
+
+| Script | Role |
+| --- | --- |
+| `space_observatory_cli.py` | Unified Space Observatory & field CLI (`desk`, `field`, `satellite`, `portable`, `report`) |
+| `run_desktop_campaign.ps1` | Turnkey automated Part 1 desktop campaign (`D01`–`D07`, `-Full12h`, `-SkipLive`, fail-closed teardown) |
+| `run_weak_signal_injection_bench.py` | `D05` offline weak-signal Doppler injection benchmark on real S3 `.iq8` background noise |
+| `run_receiver_diagnostics.py` | `R01–R09` / `SO-02` BLE / `SO-03` UTC / `WP2` diagnostics plus `--long-term-duration-s` (`D02`) and `--crosscheck-cellular-iq8` (`D03`) |
+| `auto_satellite_observatory.py` | `D01`-hardened satellite pass planner & multi-receiver RX-only observatory runner |
+
+```powershell
+# Run full automated Part 1 desktop campaign (add -Full12h for overnight 12-hour D02)
+pwsh tools/run_desktop_campaign.ps1 -Port COM12 -FlipperPort COM5 -OutDir C:\fg\so_desktop_campaign
+```
+
 ## Private local preservation
 
 `preserve_private_evidence.py` backs up local evidence and all reachable Git refs to protected local storage, verifies an independent recovery mirror, and restores only absent ignored raw files, bulk historical private evidence into `private/recovered-history/`, or explicitly selected historical files into `private/recovered/`. It does not push, rewrite history, delete or overwrite files. Follow [the preservation procedure](../docs/publication_privacy.md#local-preservation-before-sync-or-history-rewrite) before syncing cleanup commits. Do not add the backup to Git.

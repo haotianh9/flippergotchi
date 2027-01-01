@@ -1065,24 +1065,152 @@ class TestSO08AutomatedSatelliteObservatory(unittest.TestCase):
             self.assertEqual(res_s3["receiver_id"], "s3_sdr")
             self.assertEqual(res_s3["signal_verdict"], "no_satellite_signal_detected")
             self.assertTrue(res_s3["no_signal_evidence_complete"])
+            self.assertTrue(res_s3["observation_status"]["observation_valid"])
+            self.assertEqual(res_s3["observation_status"]["observation_tier"], "valid_iq8_in_pass")
             self.assertTrue(res_s3["receiver_state"]["teardown_state"]["idle_restored"])
-            self.assertEqual(res_s3["utc_burst_span"]["pre_pass"]["burst_count"], 1)
-            self.assertEqual(res_s3["utc_burst_span"]["in_pass"]["burst_count"], 1)
-            self.assertEqual(res_s3["utc_burst_span"]["post_pass"]["burst_count"], 1)
+            # D01: All 3 bursts had timestamp == in_start, so all 3 MUST be classified as in_pass.
+            self.assertEqual(res_s3["utc_burst_span"]["pre_pass"]["burst_count"], 0)
+            self.assertEqual(res_s3["utc_burst_span"]["in_pass"]["burst_count"], 3)
+            self.assertEqual(res_s3["utc_burst_span"]["post_pass"]["burst_count"], 0)
 
+            cc_in_start = sky._parse_utc_timestamp(cc_p["windows"]["in_pass"]["start_utc"]) + dt.timedelta(seconds=10)
             res_cc = satobs._execute_live_cc1101_pass(
                 cc_p,
                 cfg_live,
                 cc1101_rx_fn=lambda f_hz, dw_s: {
                     "freq_hz": f_hz, "rssi_count": 5, "rssi_median_dbm": -97.5, "rssi_max_dbm": -96.0, "rssi_min_dbm": -99.0, "idle_recovered": True, "elapsed_s": dw_s
                 },
-                now_fn=lambda: in_start,
+                now_fn=lambda: cc_in_start,
                 sleep_fn=lambda _s: None,
             )
             self.assertEqual(res_cc["receiver_id"], "flipper_cc1101")
             self.assertFalse(res_cc["cc1101_sweeps"]["simulated"])
             self.assertEqual(res_cc["cc1101_sweeps"]["in_pass_floor_dbm"], -97.5)
+            self.assertTrue(res_cc["observation_status"]["observation_valid"])
+            self.assertEqual(res_cc["observation_status"]["observation_tier"], "valid_rssi_telemetry")
             self.assertTrue(res_cc["receiver_state"]["teardown_state"]["idle_restored"])
+
+    def test_d01_off_window_cc1101_validity_recovery_and_scheduler(self) -> None:
+        """Regression tests for ISS off-window, TEVEL2-7/8 CC1101 telemetry, S3 recovery, and scheduling."""
+        plan_full = satobs.build_satellite_observation_plan(
+            satobs.SatelliteObservatoryConfig(source="mock", max_passes=6)
+        )
+        s3_p = next(p for p in plan_full["selected_passes"] if p["receiver_id"] == "s3_sdr")
+        cc_p = next(p for p in plan_full["selected_passes"] if p["receiver_id"] == "flipper_cc1101")
+        pre_s = sky._parse_utc_timestamp(s3_p["windows"]["pre_pass"]["start_utc"])
+        aos_s = sky._parse_utc_timestamp(s3_p["windows"]["in_pass"]["start_utc"])
+        los_s = sky._parse_utc_timestamp(s3_p["windows"]["in_pass"]["end_utc"])
+        post_s = sky._parse_utc_timestamp(s3_p["windows"]["post_pass"]["end_utc"])
+
+        self.assertEqual(satobs.classify_timestamp_phase(pre_s - dt.timedelta(seconds=60), pre_s, aos_s, los_s, post_s), "out_of_window_before")
+        self.assertEqual(satobs.classify_timestamp_phase(pre_s + dt.timedelta(seconds=10), pre_s, aos_s, los_s, post_s), "pre_pass")
+        self.assertEqual(satobs.classify_timestamp_phase(aos_s + dt.timedelta(seconds=10), pre_s, aos_s, los_s, post_s), "in_pass")
+        self.assertEqual(satobs.classify_timestamp_phase(los_s + dt.timedelta(seconds=10), pre_s, aos_s, los_s, post_s), "post_pass")
+        self.assertEqual(satobs.classify_timestamp_phase(post_s + dt.timedelta(seconds=60), pre_s, aos_s, los_s, post_s), "out_of_window_after")
+
+        # ISS regression: immediate capture BEFORE pre_pass MUST be invalid_observation_off_window!
+        rng = random.Random(101)
+        raw_1k = sdr.iq8_pack([complex(rng.gauss(0.0, 5.0), rng.gauss(0.0, 5.0)) for _ in range(1024)], negate_q=True)
+        early_t = pre_s - dt.timedelta(seconds=600)
+        call_n = {"n": 0}
+
+        def _cap_with_transient(**kwargs: Any) -> dict[str, Any]:
+            call_n["n"] += 1
+            if call_n["n"] == 2:
+                raise RuntimeError("transient usb stall")
+            return {
+                "freq_mhz": int(kwargs["freq_mhz"]),
+                "rate_msps": int(kwargs["rate_msps"]),
+                "payload": raw_1k,
+                "bursts": [{
+                    "seq": 0, "ts_us": 1_000, "capture_us": 64, "gap_us": 0, "samples": 1024,
+                    "bytes": len(raw_1k), "byte_offset": 0, "freq_mhz": int(kwargs["freq_mhz"]),
+                    "rate_msps": 16, "gain_code": -1, "pll_in_window": True,
+                    "crc32": sdr.iq8_crc32_hex(raw_1k), "crc_ok": True,
+                    "burst_start_utc_iso": early_t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                }],
+                "utc_clock_model": {"probes": []},
+                "final_device_state": {"rf_owner": "IDLE", "tx_armed": False, "heap_int_min": 119_000, "rx_desc_drops": 0},
+            }
+
+        with tempfile.TemporaryDirectory(prefix="fg_d01_reg_") as tmp:
+            cfg = satobs.SatelliteObservatoryConfig(source="live", live_immediate=True, live_s3_samples=1024, live_s3_bursts_per_step=1, out_dir=tmp)
+            res_early = satobs._execute_live_s3_pass(
+                s3_p, plan_full["all_candidate_passes"], cfg, out_dir=Path(tmp),
+                s3_capture_fn=_cap_with_transient, now_fn=lambda: early_t, sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res_early["signal_verdict"], "invalid_observation_off_window")
+            self.assertFalse(res_early["observation_status"]["observation_valid"])
+            self.assertFalse(res_early["no_signal_evidence_complete"])
+            self.assertEqual(res_early["utc_burst_span"]["in_pass"]["burst_count"], 0)
+            self.assertEqual(res_early["utc_burst_span"]["out_of_window_before"]["burst_count"], 2)
+            self.assertEqual(len(res_early["capture_errors"]), 1)
+
+            in_cc_t = sky._parse_utc_timestamp(cc_p["windows"]["in_pass"]["start_utc"]) + dt.timedelta(seconds=10)
+            # TEVEL2-7 regression: zero RSSI and zero listening => invalid_observation_no_telemetry.
+            res_t7 = satobs._execute_live_cc1101_pass(
+                cc_p, cfg,
+                cc1101_rx_fn=lambda f_hz, dw_s: {"freq_hz": f_hz, "listening_detected": False, "packets_received": 0, "rssi_count": 0, "rssi_median_dbm": None, "rssi_max_dbm": None, "idle_recovered": True, "elapsed_s": dw_s},
+                now_fn=lambda: in_cc_t, sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res_t7["signal_verdict"], "invalid_observation_no_telemetry")
+            self.assertFalse(res_t7["observation_status"]["observation_valid"])
+            self.assertFalse(res_t7["no_signal_evidence_complete"])
+
+            # TEVEL2-8 regression: listening=True, rssi_count=0, packets=0 => packet_rx_only_no_packets_rssi_unavailable.
+            res_t8 = satobs._execute_live_cc1101_pass(
+                cc_p, cfg,
+                cc1101_rx_fn=lambda f_hz, dw_s: {"freq_hz": f_hz, "listening_detected": True, "packets_received": 0, "rssi_count": 0, "rssi_median_dbm": None, "rssi_max_dbm": None, "idle_recovered": True, "elapsed_s": dw_s},
+                now_fn=lambda: in_cc_t, sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(res_t8["signal_verdict"], "packet_rx_only_no_packets_rssi_unavailable")
+            self.assertTrue(res_t8["observation_status"]["receiver_operational"])
+            self.assertFalse(res_t8["observation_status"]["observation_valid"])
+            self.assertFalse(res_t8["no_signal_evidence_complete"])
+
+            # Non-overlapping scheduler picks at most one overlapping pass per receiver.
+            p_dup = {**s3_p, "plan_id": "dup-low-el", "max_elevation_deg": 12.0}
+            sched = satobs.schedule_non_overlapping_passes([s3_p, p_dup, cc_p], min_guard_s=15.0)
+            s3_sched = [x for x in sched if x["receiver_id"] == "s3_sdr"]
+            self.assertEqual(len(s3_sched), 1)
+            self.assertEqual(s3_sched[0]["plan_id"], s3_p["plan_id"])
+
+    def test_d04_target_screening_and_d05_real_bg_injection(self) -> None:
+        orb = satcat.load_orbital_catalog(allow_network=False)
+        txs = satcat.load_transmitter_catalog(allow_network=False)
+        joined = satcat.join_orbital_and_transmitter_catalogs(orb["elements"], txs["transmitters"])
+        scr = satcat.score_and_filter_satellite_targets(joined["targets"], observer_region="EU_Marseille")
+        self.assertEqual(scr["schema"], "fg-sat-target-screening-v1")
+        self.assertGreaterEqual(scr["counts"]["tier1_verified_or_cited_recent"], 1)
+        # US 1992.5 MHz D2C must land in excluded_inactive_or_unverified_region!
+        excl_ids = {r["norad_id"] for r in scr["tiers"]["excluded_inactive_or_unverified_region"]}
+        self.assertIn(99540, excl_ids)
+
+        lora_tx = satcat.TransmitterRecord(
+            uuid="t-lora", norad_cat_id=1, description="LoRa", downlink_low=436e6, downlink_high=436.125e6,
+            mode="LoRa", baud=None, alive=True, status="active", verification_status="catalog_active_unverified",
+        )
+        compat = satcat.classify_receiver_modulation_compatibility(lora_tx, "flipper_cc1101_435_438")
+        self.assertFalse(compat["compatible"])
+
+        # D05 weak-signal injection benchmark on synthetic background (fast CI dimensions).
+        t0 = dt.datetime(2027, 1, 1, 10, 0, 0, tzinfo=dt.timezone.utc)
+        bg = sattrk.synthesize_doppler_burst_sequence(
+            burst_times_utc=[t0 + dt.timedelta(seconds=i) for i in range(25)],
+            sample_rate_hz=256_000.0,
+            center_freq_hz=2_278_000_000.0,
+            samples_per_burst=1024,
+            noise_sigma=12.0,
+            quantize_iq8=True,
+            seed=303,
+        )
+        bench = sattrk.run_real_background_injection_benchmark(
+            bg, 256_000.0, 2_278_000_000.0,
+            snr_db_grid=(-9.0, 0.0), burst_counts=(5, 20), trials_per_cell=2, fft_size=1024,
+        )
+        self.assertEqual(bench["schema"], "fg-d05-real-bg-injection-v1")
+        self.assertEqual(bench["negative_controls"]["false_attribution_count"], 0)
+        self.assertTrue(bench["multi_satellite_discrimination"]["confirmed"])
 
 
 if __name__ == "__main__":
