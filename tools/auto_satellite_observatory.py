@@ -35,6 +35,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import json
 import math
@@ -116,6 +117,7 @@ class SatelliteObservatoryConfig:
     live_s3_bursts_per_step: int = 10
     live_cc1101_dwell_s: float = 1.0
     live_immediate: bool = False
+    concurrent_receivers: bool = True
 
 
 # =====================================================================
@@ -135,7 +137,11 @@ def build_satellite_observation_plan(
         raise ValueError("max_passes must be >= 1")
 
     if cfg.start_utc is not None:
-        start_dt = sky.ensure_utc(cfg.start_utc)
+        start_dt = (
+            sky._parse_utc_timestamp(cfg.start_utc)
+            if isinstance(cfg.start_utc, str)
+            else sky.ensure_utc(cfg.start_utc)
+        )
     elif cfg.source == "live":
         start_dt = dt.datetime.now(dt.timezone.utc)
     else:
@@ -1073,6 +1079,7 @@ def _execute_live_s3_pass(
     *,
     out_dir: Path | None = None,
     s3_capture_fn: Callable[..., dict[str, Any]] | None = None,
+    s3_recover_fn: Callable[..., dict[str, Any]] | None = None,
     now_fn: Callable[[], dt.datetime] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
@@ -1118,35 +1125,61 @@ def _execute_live_s3_pass(
         nonlocal seg_idx, final_dev_state
         seg_idx += 1
         step_now = get_now()
-        try:
-            cap = cap_fn(
-                port=cfg.s3_port,
-                freq_mhz=tuned_mhz,
-                samples=n_samples,
-                rate_msps=cfg.s3_rate_msps,
-                bursts=bursts_per_step,
-                gain="auto",
-                transport="usb_jtag",
-                calibrate_utc_clock=True,
-            )
-        except Exception as exc:
-            recovered = False
+        cap: dict[str, Any] | None = None
+        first_err: dict[str, Any] | None = None
+        for attempt in range(2):
             try:
-                if hasattr(s3cap, "revert_baud_and_recover_idle"):
-                    rec_state = s3cap.revert_baud_and_recover_idle(cfg.s3_port, transport="usb_jtag")
-                    if isinstance(rec_state, dict):
-                        final_dev_state = rec_state
-                        recovered = rec_state.get("rf_owner") == "IDLE" and not rec_state.get("tx_armed")
-            except Exception:
+                cap = cap_fn(
+                    port=cfg.s3_port,
+                    freq_mhz=tuned_mhz,
+                    samples=n_samples,
+                    rate_msps=cfg.s3_rate_msps,
+                    bursts=bursts_per_step,
+                    gain="auto",
+                    transport="usb_jtag",
+                    calibrate_utc_clock=True,
+                )
+                if attempt > 0 and first_err is not None:
+                    first_err["recovered_via_retry"] = True
+                break
+            except Exception as exc:
                 recovered = False
-            capture_errors.append({
-                "seg_idx": seg_idx,
-                "requested_phase": requested_phase,
-                "utc": step_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "error_type": type(exc).__name__,
-                "error": str(exc)[:200],
-                "idle_recovered": recovered,
-            })
+                rec_fn = s3_recover_fn if s3_recover_fn is not None else (
+                    s3cap.revert_baud_and_recover_idle
+                    if s3_capture_fn is None and hasattr(s3cap, "revert_baud_and_recover_idle")
+                    else None
+                )
+                if rec_fn is not None:
+                    try:
+                        rec_state = rec_fn(cfg.s3_port, transport="usb_jtag")
+                        if isinstance(rec_state, dict):
+                            final_dev_state = rec_state
+                            recovered = bool(
+                                rec_state.get("idle_recovered")
+                                if "idle_recovered" in rec_state
+                                else (rec_state.get("rf_owner") == "IDLE" and not rec_state.get("tx_armed"))
+                            )
+                    except Exception:
+                        recovered = False
+                err_entry = {
+                    "seg_idx": seg_idx,
+                    "attempt": attempt + 1,
+                    "requested_phase": requested_phase,
+                    "utc": step_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:200],
+                    "idle_recovered": recovered,
+                    "recovered_via_retry": False,
+                }
+                capture_errors.append(err_entry)
+                if first_err is None:
+                    first_err = err_entry
+                if attempt == 0 and recovered:
+                    do_sleep(0.35)
+                    continue
+                cap = None
+                break
+        if cap is None:
             return
 
         final_dev_state = dict(cap.get("final_device_state") or {})
@@ -1227,8 +1260,19 @@ def _execute_live_s3_pass(
             }
             for p in all_probes
         ]
-        clk_model = s3cap.fit_device_utc_clock(norm_probes, min_span_s=5.0)
-    utc_unc = float(clk_model["sigma_t_s"]) if clk_model else 0.02
+        if hasattr(s3cap, "fit_windowed_device_utc_clock"):
+            clk_model = s3cap.fit_windowed_device_utc_clock(
+                norm_probes,
+                window_s=900.0,
+                step_s=450.0,
+                min_span_s=5.0,
+            )
+        else:
+            clk_model = s3cap.fit_device_utc_clock(norm_probes, min_span_s=5.0)
+    if clk_model is not None and isinstance(clk_model.get("windowed_fit"), dict):
+        utc_unc = float(clk_model["windowed_fit"]["local_sigma_t_median_s"])
+    else:
+        utc_unc = float(clk_model["sigma_t_s"]) if clk_model else 0.02
 
     bg_src = (
         phase_bursts["pre_pass"]
@@ -1804,7 +1848,12 @@ def run_satellite_observatory(
     selected = plan["selected_passes"]
     all_cands = plan["all_candidate_passes"]
 
-    ts_tag = sky.ensure_utc(cfg.start_utc).strftime("%Y%m%d_%H%M%SZ")
+    start_norm = (
+        sky._parse_utc_timestamp(cfg.start_utc)
+        if isinstance(cfg.start_utc, str)
+        else (sky.ensure_utc(cfg.start_utc) if cfg.start_utc is not None else dt.datetime(2026, 12, 26, 16, 0, 0, tzinfo=dt.timezone.utc))
+    )
+    ts_tag = start_norm.strftime("%Y%m%d_%H%M%SZ")
     run_id = f"satobs_{ts_tag}_{cfg.source}"
     out_dir = Path(cfg.out_dir) if cfg.out_dir else (DEFAULT_OUT_ROOT / run_id)
 
@@ -1853,11 +1902,32 @@ def run_satellite_observatory(
                 raise RuntimeError(
                     "pyserial is required for --source live (install pyserial or use --source mock|replay)"
                 )
-            for p_entry in selected:
-                if p_entry["receiver_id"] == "s3_sdr":
-                    executions.append(_execute_live_s3_pass(p_entry, all_cands, cfg, out_dir=out_dir))
-                else:
-                    executions.append(_execute_live_cc1101_pass(p_entry, cfg))
+            s3_items = [(i, p) for i, p in enumerate(selected) if p["receiver_id"] == "s3_sdr"]
+            cc_items = [(i, p) for i, p in enumerate(selected) if p["receiver_id"] != "s3_sdr"]
+
+            def _run_receiver_queue(rx_id: str, items: list[tuple[int, dict[str, Any]]]) -> list[tuple[int, dict[str, Any]]]:
+                out_pairs: list[tuple[int, dict[str, Any]]] = []
+                for idx_i, entry in items:
+                    if rx_id == "s3_sdr":
+                        res_e = _execute_live_s3_pass(entry, all_cands, cfg, out_dir=out_dir)
+                    else:
+                        res_e = _execute_live_cc1101_pass(entry, cfg)
+                    out_pairs.append((idx_i, res_e))
+                return out_pairs
+
+            if cfg.concurrent_receivers and s3_items and cc_items:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut_s3 = pool.submit(_run_receiver_queue, "s3_sdr", s3_items)
+                    fut_cc = pool.submit(_run_receiver_queue, "flipper_cc1101", cc_items)
+                    merged = fut_s3.result() + fut_cc.result()
+                merged.sort(key=lambda pair: pair[0])
+                executions.extend(res_e for _, res_e in merged)
+            else:
+                for p_entry in selected:
+                    if p_entry["receiver_id"] == "s3_sdr":
+                        executions.append(_execute_live_s3_pass(p_entry, all_cands, cfg, out_dir=out_dir))
+                    else:
+                        executions.append(_execute_live_cc1101_pass(p_entry, cfg))
 
     confirmed_cnt = sum(1 for e in executions if e["confirmed_attribution"])
     weak_cnt = sum(1 for e in executions if e["signal_verdict"] == "weak_signal_doppler_integrated_candidate")
@@ -1887,6 +1957,7 @@ def run_satellite_observatory(
             "s3_port": cfg.s3_port,
             "flipper_port": cfg.flipper_port,
             "rx_only": True,
+            "concurrent_receivers": bool(cfg.concurrent_receivers),
         },
         "summary": {
             "passes_planned": len(selected),
@@ -1965,6 +2036,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--live-s3-bursts", type=int, default=10)
     ap.add_argument("--live-cc1101-dwell-s", type=float, default=1.0)
     ap.add_argument("--live-immediate", action="store_true")
+    ap.add_argument("--sequential-receivers", action="store_true", help="Run S3 and Flipper passes sequentially instead of concurrently.")
     ap.add_argument("--plan-only", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--json", action="store_true")
@@ -2010,6 +2082,7 @@ def config_from_args(args: argparse.Namespace) -> SatelliteObservatoryConfig:
         live_s3_bursts_per_step=int(getattr(args, "live_s3_bursts", 10)),
         live_cc1101_dwell_s=float(getattr(args, "live_cc1101_dwell_s", 1.0)),
         live_immediate=bool(getattr(args, "live_immediate", False)),
+        concurrent_receivers=not bool(getattr(args, "sequential_receivers", False)),
     )
 
 

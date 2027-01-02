@@ -3798,6 +3798,7 @@ class LiveMultiprotocolRunner:
                 "rx_only_verified": exec_res.rx_only_verified,
                 "obs_state": exec_res.outcome.obs_state.value,
                 "fault_reason": exec_res.outcome.fault_reason,
+                "realized_discovery": round(exec_res.outcome.realized_discovery, 6),
                 "realized_delta_i": round(realized_di, 6),
                 "deadline_met": deadline_met,
                 "signal_events": exec_res.outcome.signal_events,
@@ -3912,9 +3913,165 @@ class LiveMultiprotocolRunner:
                 "fault_reasons": fault_reason_counts,
             },
             "per_modality": per_modality,
+            "tasks_snapshot": [asdict(t) for t in admitted_tasks],
             "device_health": self.executor.device_health(),
             "ledger": ledger,
         }
+
+
+class LedgerReplayExecutor(ObservationExecutor):
+    """Deterministic offline executor replaying a recorded step ledger."""
+
+    is_live: bool = False
+
+    def __init__(
+        self,
+        ledger: Sequence[dict[str, Any]],
+        *,
+        available_modalities: Sequence[str] | None = None,
+        source_label: str = "ledger_replay",
+    ) -> None:
+        self._ledger = list(ledger)
+        self._idx = 0
+        self._modalities = tuple(
+            available_modalities
+            if available_modalities is not None
+            else sorted({str(r["chosen"]["modality"]) for r in self._ledger})
+        )
+        self.source_label = source_label
+
+    def available_modalities(self) -> tuple[str, ...]:
+        return self._modalities
+
+    def reset_for_trial(self, trial_seed: int) -> None:
+        del trial_seed
+        self._idx = 0
+
+    def execute(
+        self,
+        task: ObsTask,
+        *,
+        now_s: float,
+        seen_entities: int,
+        prev_task: ObsTask | None = None,
+    ) -> ExecutionResult:
+        del task, now_s, seen_entities, prev_task
+        if self._idx >= len(self._ledger):
+            raise IndexError(f"LedgerReplayExecutor exhausted at step {self._idx}")
+        rec = self._ledger[self._idx]
+        self._idx += 1
+        timing = rec.get("actual_timing") or {}
+        cost = rec.get("cost") or {}
+        obs_state = ObsState(str(rec["obs_state"]))
+        raw_disc = rec.get("realized_discovery")
+        if raw_disc is None:
+            # Backward-compatible fallback for older ledgers without explicit realized_discovery.
+            raw_disc = 0.0
+        outcome = ObservationOutcome(
+            obs_state=obs_state,
+            signal_events=int(rec.get("signal_events", 0)),
+            novel_entities=int(rec.get("novel_entities", 0)),
+            realized_discovery=float(raw_disc),
+            fault_reason=rec.get("fault_reason"),
+        )
+        return ExecutionResult(
+            outcome=outcome,
+            actual_total_s=float(timing.get("t_total_s", cost.get("total_time_s", 0.01))),
+            actual_obs_s=float(timing.get("obs_s", cost.get("t_obs_s", 0.0))),
+            actual_setup_s=timing.get("setup_s"),
+            actual_restore_s=timing.get("restore_s"),
+            bytes_out=int(cost.get("bytes_out", 0)),
+            energy_j=float(cost["energy_j"]) if cost.get("energy_j") is not None else None,
+            cli_command=str(rec.get("cli_command", "")),
+            rx_only_verified=bool(rec.get("rx_only_verified", True)),
+        )
+
+    def device_health(self) -> dict[str, Any]:
+        return {"is_live": False, "simulated": True, "source": self.source_label, "steps_replayed": self._idx}
+
+
+def verify_live_ledger_replay_parity(
+    run_result: dict[str, Any],
+    *,
+    tasks: Iterable[ObsTask] | None = None,
+    resource_model: HardwareResourceModel | None = None,
+    explore_c: float = 0.55,
+    half_life_s: float = 45.0,
+    fairness_floor: float = 0.65,
+    j_tol: float = 1e-4,
+) -> dict[str, Any]:
+    """Verify deterministic offline replay parity against a recorded scheduler run ledger."""
+    ledger = list(run_result.get("ledger") or [])
+    pol = normalize_policy_name(str(run_result["policy"]))
+    if tasks is not None:
+        task_list = list(tasks)
+    elif isinstance(run_result.get("tasks_snapshot"), list) and run_result["tasks_snapshot"]:
+        task_list = [ObsTask(**td) for td in run_result["tasks_snapshot"]]
+    else:
+        raise ValueError("tasks or run_result['tasks_snapshot'] is required for replay parity verification")
+
+    b_raw = run_result.get("budget") or {}
+    budget = ResourceBudget(
+        max_time_s=float(b_raw.get("max_time_s", run_result.get("elapsed_s", 30.0))),
+        max_energy_j=float(b_raw["max_energy_j"]) if b_raw.get("max_energy_j") is not None else None,
+        max_bytes_out=int(b_raw["max_bytes_out"]) if b_raw.get("max_bytes_out") is not None else None,
+        uart_baud_override=int(b_raw["uart_baud_override"]) if b_raw.get("uart_baud_override") is not None else None,
+    )
+    avail_mods = sorted({t.modality for t in task_list})
+    replay_exec = LedgerReplayExecutor(ledger, available_modalities=avail_mods)
+    runner = LiveMultiprotocolRunner(
+        replay_exec,
+        resource_model=resource_model,
+        explore_c=explore_c,
+        half_life_s=half_life_s,
+        fairness_floor=fairness_floor,
+    )
+    replay_res = runner.run_policy(pol, task_list, budget=budget, duration_s=budget.max_time_s)
+    r_ledger = replay_res["ledger"]
+
+    n_cmp = min(len(ledger), len(r_ledger))
+    action_matches = 0
+    rationale_matches = 0
+    max_j_err = 0.0
+    divergences: list[dict[str, Any]] = []
+    for i in range(n_cmp):
+        orig = ledger[i]
+        rep = r_ledger[i]
+        a_ok = orig["chosen"]["task_id"] == rep["chosen"]["task_id"]
+        r_ok = orig.get("rationale") == rep.get("rationale")
+        j_err = abs(float(orig.get("predicted_j", 0.0)) - float(rep.get("predicted_j", 0.0)))
+        if j_err > max_j_err:
+            max_j_err = j_err
+        if a_ok:
+            action_matches += 1
+        if r_ok:
+            rationale_matches += 1
+        if not a_ok or not r_ok or j_err > float(j_tol):
+            divergences.append({
+                "step": i,
+                "orig_task": orig["chosen"]["task_id"],
+                "replay_task": rep["chosen"]["task_id"],
+                "orig_rationale": orig.get("rationale"),
+                "replay_rationale": rep.get("rationale"),
+                "predicted_j_abs_err": round(j_err, 8),
+            })
+
+    len_ok = len(ledger) == len(r_ledger)
+    rate = (float(action_matches) / float(len(ledger))) if ledger else 1.0
+    parity_ok = bool(len_ok and action_matches == len(ledger) and rationale_matches == len(ledger) and max_j_err <= float(j_tol))
+    return {
+        "policy": pol,
+        "trial_index": run_result.get("trial_index"),
+        "steps_recorded": len(ledger),
+        "steps_replayed": len(r_ledger),
+        "steps_compared": n_cmp,
+        "action_matches": action_matches,
+        "action_agreement_rate": round(rate, 6),
+        "rationale_matches": rationale_matches,
+        "max_predicted_j_abs_err": round(max_j_err, 8),
+        "parity_ok": parity_ok,
+        "divergences": divergences[:10],
+    }
 
 
 def build_calibration_from_live_runs(

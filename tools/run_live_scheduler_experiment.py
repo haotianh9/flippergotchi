@@ -159,6 +159,17 @@ def render_experiment_markdown(
         cells = [f"`{100.0 * cov_m.get(m, 0.0):.1f}%`" for m in result["available_modalities"]]
         lines.append(f"| `{pol}` | " + " | ".join(cells) + " |")
 
+    if result.get("replay_parity"):
+        rp = result["replay_parity"]
+        lines += [
+            "",
+            "## 4b. Deterministic Offline Replay Parity",
+            "",
+            f"- Runs checked: `{rp['runs_checked']}` | All parity OK: **`{rp['all_parity_ok']}`** | "
+            f"Action agreement: **`{rp['total_action_matches']}/{rp['total_steps_compared']}`** "
+            f"(`{100.0 * rp['total_action_matches'] / max(1, rp['total_steps_compared']):.2f}%`)",
+        ]
+
     if command_line:
         lines += [
             "",
@@ -183,11 +194,13 @@ def _run_selftest() -> dict[str, Any]:
     )
     cal = res["exported_calibration"]
     loaded = mp.HardwareResourceModel.from_calibration_dict(cal)
+    parity_checks = [mp.verify_live_ledger_replay_parity(r) for r in res["runs_with_ledgers"]]
     return {
-        "selftest_ok": True,
+        "selftest_ok": all(p["parity_ok"] for p in parity_checks),
         "policies": res["policies"],
         "trials": res["trials"],
         "rx_only_verified": res["rx_only_verified"],
+        "replay_parity_ok": all(p["parity_ok"] for p in parity_checks),
         "exported_modalities": sorted(cal["modalities"].keys()),
         "loaded_subghz_total_prov": loaded.modality_total_provenance("subghz"),
         "loaded_subghz_split_prov": loaded.modality_split_provenance("subghz"),
@@ -245,6 +258,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument("--json-out", type=Path, default=None, help="Optional output path for full paired JSON report")
     ap.add_argument("--md-out", type=Path, default=None, help="Optional output path for paired Markdown report")
+    ap.add_argument(
+        "--verify-replay-parity",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Verify 100%% deterministic offline ledger replay parity across all runs (default: True)",
+    )
     ap.add_argument("--selftest", action="store_true", help="Run built-in deterministic offline self-test")
     return ap.parse_args(argv)
 
@@ -287,6 +306,19 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         resource_model=prior_model,
     )
+
+    if args.verify_replay_parity:
+        per_run_parity = [
+            mp.verify_live_ledger_replay_parity(run_rec, resource_model=prior_model)
+            for run_rec in result["runs_with_ledgers"]
+        ]
+        result["replay_parity"] = {
+            "runs_checked": len(per_run_parity),
+            "all_parity_ok": all(p["parity_ok"] for p in per_run_parity),
+            "total_steps_compared": sum(p["steps_compared"] for p in per_run_parity),
+            "total_action_matches": sum(p["action_matches"] for p in per_run_parity),
+            "per_run": per_run_parity,
+        }
 
     cal_out = args.calibration_out
     json_out = args.json_out

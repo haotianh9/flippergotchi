@@ -1334,6 +1334,57 @@ class TestSo03UtcClockMappingAndRxDescDrops(unittest.TestCase):
             self.assertIsNone(rep_leg["utc_clock_model"])
             self.assertNotIn("burst_start_utc_iso", rep_leg["bursts"][0])
 
+    def test_revert_baud_and_recover_idle_uart0_and_usb_jtag(self) -> None:
+        mock_uart = cap.MockS3IqSerial(console="uart0")
+        st_uart = cap.revert_baud_and_recover_idle(ser=mock_uart, transport="uart0")
+        self.assertTrue(st_uart["idle_recovered"])
+        self.assertEqual(st_uart["rf_owner"], "IDLE")
+        self.assertFalse(st_uart["tx_armed"])
+        self.assertTrue(st_uart["baud_reverted_to_115200"])
+
+        mock_usb = cap.MockS3IqSerial(console="usb_jtag")
+        st_usb = cap.revert_baud_and_recover_idle(ser=mock_usb, transport="usb_jtag")
+        self.assertTrue(st_usb["idle_recovered"])
+        self.assertEqual(st_usb["rf_owner"], "IDLE")
+        self.assertFalse(st_usb["tx_armed"])
+        self.assertEqual(st_usb["transport"], "usb_jtag")
+
+    def test_fit_windowed_device_utc_clock_isolates_ntp_slew(self) -> None:
+        # Simulate 60 min with -5 ppm XTAL drift and a +180 ms NTP slew in minutes 20..30.
+        base_utc = 1_798_800_000.0
+        true_slope = 1.0 - 5.0e-6
+        probes = []
+        for k in range(120):
+            t_dev = float(k * 30)
+            slew_s = 0.0
+            if t_dev >= 1200.0:
+                if t_dev <= 1800.0:
+                    slew_s = 0.180 * ((t_dev - 1200.0) / 600.0)
+                else:
+                    slew_s = 0.180
+            t_utc = base_utc + true_slope * t_dev + slew_s
+            probes.append({
+                "source": "UINFO",
+                "device_time_s": t_dev,
+                "host_t0_utc_s": t_utc - 0.001,
+                "host_t1_utc_s": t_utc + 0.001,
+                "boot_id": "slewboot",
+            })
+        model = cap.fit_windowed_device_utc_clock(probes, window_s=600.0, step_s=300.0)
+        wf = model["windowed_fit"]
+        self.assertTrue(wf["slew_detected"])
+        self.assertGreater(wf["slew_window_count"], 0)
+        self.assertGreater(model["residual_rmse_s"], 0.030)
+        self.assertLess(wf["local_residual_rmse_median_s"], 0.003)
+        self.assertAlmostEqual(wf["steady_drift_ppm_median"], -5.0, delta=1.5)
+        self.assertGreater(wf["max_window_offset_shift_s"], 0.14)
+
+        # Verify windowed local mapping tracks the post-slew UTC accurately (<3 ms error).
+        m_post = cap.map_device_time_to_utc(2700.0, model)
+        self.assertEqual(m_post["mapping_mode"], "windowed_local")
+        expected_post = base_utc + true_slope * 2700.0 + 0.180
+        self.assertLess(abs(m_post["utc_epoch_s"] - expected_post), 0.003)
+
 
 if __name__ == "__main__":
     unittest.main()

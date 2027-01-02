@@ -2967,6 +2967,43 @@ def _mad(values: Sequence[float]) -> float:
     return _median([abs(float(v) - med) for v in values])
 
 
+def _theil_sen_fit(
+    xs: Sequence[float],
+    ys: Sequence[float],
+    *,
+    max_points: int = 64,
+) -> tuple[float, float, float, float]:
+    """Pure-Python robust Theil-Sen line fit returning ``(slope, intercept, mad_resid, rmse_resid)``."""
+    n = len(xs)
+    if n < 2 or len(ys) != n:
+        med_y = _median(ys) if ys else 0.0
+        return 0.0, med_y, 0.0, 0.0
+
+    if n > max_points:
+        step = float(n - 1) / float(max_points - 1)
+        idxs = sorted({int(round(i * step)) for i in range(max_points)})
+    else:
+        idxs = list(range(n))
+
+    slopes: list[float] = []
+    for a_pos in range(len(idxs)):
+        i = idxs[a_pos]
+        xi = float(xs[i])
+        yi = float(ys[i])
+        for b_pos in range(a_pos + 1, len(idxs)):
+            j = idxs[b_pos]
+            dx = float(xs[j]) - xi
+            if abs(dx) > 1e-6:
+                slopes.append((float(ys[j]) - yi) / dx)
+
+    slope = _median(slopes) if slopes else 0.0
+    intercept = _median([float(y) - slope * float(x) for x, y in zip(xs, ys)])
+    resids = [float(y) - (slope * float(x) + intercept) for x, y in zip(xs, ys)]
+    mad_resid = _mad(resids)
+    rmse_resid = math.sqrt(sum(r * r for r in resids) / float(n))
+    return slope, intercept, mad_resid, rmse_resid
+
+
 def estimate_multi_source_ble_cfo_model(
     ble_packets: Sequence[dict[str, Any]],
     *,
@@ -2998,6 +3035,7 @@ def estimate_multi_source_ble_cfo_model(
             "schema": "fg-ble-multi-source-cfo-v1",
             "packet_count": 0,
             "emitter_count": 0,
+            "total_outlier_packets": 0,
             "rx_xtal_offset_ppm_median": None,
             "rx_xtal_offset_ppm_iqr": None,
             "rx_xtal_offset_ppm_mad": None,
@@ -3005,6 +3043,8 @@ def estimate_multi_source_ble_cfo_model(
             "between_emitter_spread_ppm": None,
             "within_emitter_residual_hz": None,
             "within_emitter_residual_ppm": None,
+            "within_emitter_robust_residual_hz": None,
+            "within_emitter_robust_residual_ppm": None,
             "emitters": [],
         }
 
@@ -3012,7 +3052,10 @@ def estimate_multi_source_ble_cfo_model(
     emitter_medians_ppm: list[float] = []
     within_res_sq_hz: list[float] = []
     within_res_sq_ppm: list[float] = []
+    within_robust_res_sq_hz: list[float] = []
+    within_robust_res_sq_ppm: list[float] = []
     total_pkts = 0
+    total_outliers = 0
 
     for h in sorted(by_emitter):
         pts = sorted(by_emitter[h], key=lambda x: x["t_s"])
@@ -3023,6 +3066,20 @@ def estimate_multi_source_ble_cfo_model(
         span_s = max(ts) - min(ts) if len(ts) >= 2 else 0.0
         med_ppm = _median(cfos_ppm)
         emitter_medians_ppm.append(med_ppm)
+
+        # Robust inlier screening against sporadic demod outliers.
+        if len(pts) >= 4:
+            med_hz = _median(cfos_hz)
+            mad_hz = _mad(cfos_hz)
+            cutoff_hz = max(3.5 * 1.4826 * mad_hz, 2000.0)
+            inliers = [p for p in pts if abs(p["cfo_hz"] - med_hz) <= cutoff_hz]
+            if len(inliers) < 2:
+                inliers = pts
+            outlier_cnt = len(pts) - len(inliers)
+        else:
+            inliers = pts
+            outlier_cnt = 0
+        total_outliers += outlier_cnt
 
         drift_hz_s: float | None = None
         drift_ppm_min: float | None = None
@@ -3051,9 +3108,43 @@ def estimate_multi_source_ble_cfo_model(
                 within_res_sq_hz.append((c_h - m_hz) ** 2)
                 within_res_sq_ppm.append((c_p - m_ppm) ** 2)
 
+        robust_drift_hz_s: float | None = None
+        robust_drift_ppm_min: float | None = None
+        robust_mad_hz: float | None = None
+        robust_rmse_hz: float | None = None
+        robust_rmse_ppm: float | None = None
+        in_ts = [p["t_s"] for p in inliers]
+        in_hz = [p["cfo_hz"] for p in inliers]
+        in_ppm = [p["cfo_ppm"] for p in inliers]
+        in_span_s = (max(in_ts) - min(in_ts)) if len(in_ts) >= 2 else 0.0
+        if len(inliers) >= 2 and in_span_s >= float(min_drift_span_s):
+            t0_in = in_ts[0]
+            rel_t_in = [t - t0_in for t in in_ts]
+            ts_slope_hz, _, ts_mad_hz, ts_rmse_hz = _theil_sen_fit(rel_t_in, in_hz)
+            ts_slope_ppm, _, _, ts_rmse_ppm = _theil_sen_fit(rel_t_in, in_ppm)
+            robust_drift_hz_s = round(ts_slope_hz, 4)
+            robust_drift_ppm_min = round(ts_slope_ppm * 60.0, 6)
+            robust_mad_hz = round(ts_mad_hz, 3)
+            robust_rmse_hz = round(ts_rmse_hz, 3)
+            robust_rmse_ppm = round(ts_rmse_ppm, 6)
+            for _ in inliers:
+                within_robust_res_sq_hz.append(ts_rmse_hz * ts_rmse_hz)
+                within_robust_res_sq_ppm.append(ts_rmse_ppm * ts_rmse_ppm)
+        elif len(inliers) >= 2:
+            m_in_hz = _mean(in_hz)
+            m_in_ppm = _mean(in_ppm)
+            robust_mad_hz = round(_mad(in_hz), 3)
+            robust_rmse_hz = round(_std(in_hz), 3)
+            robust_rmse_ppm = round(_std(in_ppm), 6)
+            for c_h, c_p in zip(in_hz, in_ppm):
+                within_robust_res_sq_hz.append((c_h - m_in_hz) ** 2)
+                within_robust_res_sq_ppm.append((c_p - m_in_ppm) ** 2)
+
         emitter_summaries.append({
             "adva_hash": h,
             "packet_count": len(pts),
+            "inlier_count": len(inliers),
+            "outlier_count": outlier_cnt,
             "span_s": round(span_s, 3),
             "cfo_hz_median": round(_median(cfos_hz), 3),
             "cfo_hz_mean": round(_mean(cfos_hz), 3),
@@ -3063,6 +3154,11 @@ def estimate_multi_source_ble_cfo_model(
             "drift_ppm_min": drift_ppm_min,
             "residual_rmse_hz": rmse_hz,
             "residual_rmse_ppm": rmse_ppm,
+            "robust_drift_hz_s": robust_drift_hz_s,
+            "robust_drift_ppm_min": robust_drift_ppm_min,
+            "robust_residual_mad_hz": robust_mad_hz,
+            "robust_residual_rmse_hz": robust_rmse_hz,
+            "robust_residual_rmse_ppm": robust_rmse_ppm,
         })
 
     emitter_summaries.sort(key=lambda e: (-e["packet_count"], -e["span_s"], e["adva_hash"]))
@@ -3070,6 +3166,8 @@ def estimate_multi_source_ble_cfo_model(
     between_std_ppm = _std(emitter_medians_ppm)
     within_rmse_hz = math.sqrt(_mean(within_res_sq_hz)) if within_res_sq_hz else None
     within_rmse_ppm = math.sqrt(_mean(within_res_sq_ppm)) if within_res_sq_ppm else None
+    within_rob_rmse_hz = math.sqrt(_mean(within_robust_res_sq_hz)) if within_robust_res_sq_hz else None
+    within_rob_rmse_ppm = math.sqrt(_mean(within_robust_res_sq_ppm)) if within_robust_res_sq_ppm else None
 
     # Deterministic emitter-level bootstrap 95% CI on median RX XTAL offset.
     rng = random.Random(seed)
@@ -3090,6 +3188,7 @@ def estimate_multi_source_ble_cfo_model(
         "packet_count": total_pkts,
         "emitter_count": n_em,
         "repeated_emitter_count": sum(1 for e in emitter_summaries if e["packet_count"] >= 2),
+        "total_outlier_packets": total_outliers,
         "rx_xtal_offset_ppm_median": round(rx_med_ppm, 5),
         "rx_xtal_offset_ppm_iqr": round(_iqr(emitter_medians_ppm), 5),
         "rx_xtal_offset_ppm_mad": round(_mad(emitter_medians_ppm), 5),
@@ -3097,6 +3196,8 @@ def estimate_multi_source_ble_cfo_model(
         "between_emitter_spread_ppm": round(between_std_ppm, 5),
         "within_emitter_residual_hz": round(within_rmse_hz, 3) if within_rmse_hz is not None else None,
         "within_emitter_residual_ppm": round(within_rmse_ppm, 6) if within_rmse_ppm is not None else None,
+        "within_emitter_robust_residual_hz": round(within_rob_rmse_hz, 3) if within_rob_rmse_hz is not None else None,
+        "within_emitter_robust_residual_ppm": round(within_rob_rmse_ppm, 6) if within_rob_rmse_ppm is not None else None,
         "emitters": emitter_summaries,
     }
 
@@ -3133,6 +3234,9 @@ def run_long_term_receiver_campaign(
     save_raw_iq: bool = False,
     seed: int = 2027,
     capture_fn: Any = None,
+    recover_fn: Any = None,
+    max_retries_per_capture: int = 1,
+    retry_backoff_s: float = 0.35,
     use_numpy: bool | None = None,
 ) -> dict[str, Any]:
     """Single-process long-term receiver characterization campaign (D02, up to 12 h / 43,200 s).
@@ -3174,6 +3278,8 @@ def run_long_term_receiver_campaign(
     band_stats: dict[str, list[dict[str, Any]]] = {}
     spur_tracks: dict[str, list[dict[str, Any]]] = {}
     usb_errors: list[dict[str, Any]] = []
+    usb_retries_attempted = 0
+    usb_retries_succeeded = 0
     total_bursts = 0
     total_crc_ok = 0
     total_cap_us = 0
@@ -3300,39 +3406,82 @@ def run_long_term_receiver_campaign(
                     unique_freqs.append((int(f_m), int(ble_bursts_per_ch), True))
 
             for freq_mhz, n_b, is_ble in unique_freqs:
-                try:
-                    if norm_src == "mock":
-                        cap = _run_mock_cap(freq_mhz, n_b, cyc_idx)
-                    else:
-                        cap = cap_fn(
-                            port=port,
-                            freq_mhz=freq_mhz,
-                            samples=eff_samples,
-                            rate_msps=rate_msps,
-                            bursts=n_b,
-                            gain="auto",
-                            transport=transport,
-                            calibrate_utc_clock=True,
-                        )
-                except Exception as exc:
-                    cyc_errors += 1
-                    recov = False
-                    if norm_src == "live":
-                        try:
-                            if hasattr(s3cap, "revert_baud_and_recover_idle"):
-                                st = s3cap.revert_baud_and_recover_idle(port, transport=transport)
+                cap: dict[str, Any] | None = None
+                rec_fn = recover_fn if recover_fn is not None else (
+                    s3cap.revert_baud_and_recover_idle
+                    if norm_src == "live" and hasattr(s3cap, "revert_baud_and_recover_idle")
+                    else None
+                )
+                first_err_rec: dict[str, Any] | None = None
+                for attempt in range(max(0, int(max_retries_per_capture)) + 1):
+                    try:
+                        if norm_src == "mock":
+                            if capture_fn is not None:
+                                cap = capture_fn(
+                                    port=port,
+                                    freq_mhz=freq_mhz,
+                                    samples=eff_samples,
+                                    rate_msps=rate_msps,
+                                    bursts=n_b,
+                                    gain="auto",
+                                    transport=transport,
+                                    calibrate_utc_clock=True,
+                                )
+                            else:
+                                cap = _run_mock_cap(freq_mhz, n_b, cyc_idx)
+                        else:
+                            cap = cap_fn(
+                                port=port,
+                                freq_mhz=freq_mhz,
+                                samples=eff_samples,
+                                rate_msps=rate_msps,
+                                bursts=n_b,
+                                gain="auto",
+                                transport=transport,
+                                calibrate_utc_clock=True,
+                            )
+                        if attempt > 0:
+                            usb_retries_succeeded += 1
+                            if first_err_rec is not None:
+                                first_err_rec["recovered_via_retry"] = True
+                        break
+                    except Exception as exc:
+                        cyc_errors += 1
+                        recov = False
+                        if rec_fn is not None:
+                            try:
+                                st = rec_fn(port, transport=transport)
                                 if isinstance(st, dict):
                                     last_dev_state = st
-                                    recov = st.get("rf_owner") == "IDLE" and not st.get("tx_armed")
-                        except Exception:
-                            recov = False
-                    usb_errors.append({
-                        "cycle": cyc_idx + 1,
-                        "freq_mhz": freq_mhz,
-                        "error_type": type(exc).__name__,
-                        "error": str(exc)[:200],
-                        "idle_recovered": recov,
-                    })
+                                    recov = bool(
+                                        st.get("idle_recovered")
+                                        if "idle_recovered" in st
+                                        else (st.get("rf_owner") == "IDLE" and not st.get("tx_armed"))
+                                    )
+                            except Exception:
+                                recov = False
+                        can_retry = attempt < max(0, int(max_retries_per_capture)) and (recov or norm_src == "mock")
+                        err_entry = {
+                            "cycle": cyc_idx + 1,
+                            "freq_mhz": freq_mhz,
+                            "attempt": attempt + 1,
+                            "error_type": type(exc).__name__,
+                            "error": str(exc)[:200],
+                            "idle_recovered": recov,
+                            "will_retry": can_retry,
+                            "recovered_via_retry": False,
+                        }
+                        usb_errors.append(err_entry)
+                        if first_err_rec is None:
+                            first_err_rec = err_entry
+                        if can_retry:
+                            usb_retries_attempted += 1
+                            if norm_src == "live" and float(retry_backoff_s) > 0.0:
+                                time.sleep(float(retry_backoff_s))
+                            continue
+                        cap = None
+                        break
+                if cap is None:
                     continue
 
                 fds = dict(cap.get("final_device_state") or {})
@@ -3490,7 +3639,13 @@ def run_long_term_receiver_campaign(
                 # Mock mode completes immediately when testing duration budgets.
                 break
 
-        clk_fit = s3cap.fit_device_utc_clock(all_probes, min_span_s=5.0) if all_probes else None
+        if all_probes:
+            if hasattr(s3cap, "fit_windowed_device_utc_clock"):
+                clk_fit = s3cap.fit_windowed_device_utc_clock(all_probes, window_s=900.0, step_s=450.0, min_span_s=5.0)
+            else:
+                clk_fit = s3cap.fit_device_utc_clock(all_probes, min_span_s=5.0)
+        else:
+            clk_fit = None
         cfo_model = estimate_multi_source_ble_cfo_model(all_ble_pkts)
         band_summary: dict[str, Any] = {}
         for fk, rows in sorted(band_stats.items()):
@@ -3523,6 +3678,8 @@ def run_long_term_receiver_campaign(
             "total_crc_ok": total_crc_ok,
             "eta_capture": round(eta_cap, 6),
             "usb_error_count": len(usb_errors),
+            "usb_retries_attempted": usb_retries_attempted,
+            "usb_retries_succeeded": usb_retries_succeeded,
             "usb_errors": usb_errors,
             "ble_multi_source_cfo_model": cfo_model,
             "utc_clock_model": clk_fit,
@@ -3543,12 +3700,24 @@ def run_long_term_receiver_campaign(
             "cycles": cycles,
         }
         _write_json_atomic(out_path / "long_term_rx_report.json", report)
+        utc_line = "- UTC clock model: `unavailable`"
+        if isinstance(clk_fit, dict):
+            wf = clk_fit.get("windowed_fit")
+            if isinstance(wf, dict):
+                utc_line = (
+                    f"- UTC clock model: global drift `{clk_fit.get('clock_drift_ppm')} ppm` (`rmse={clk_fit.get('residual_rmse_s')} s`), "
+                    f"windowed steady drift `{wf.get('steady_drift_ppm_median')} ppm` (`local_rmse_med={wf.get('local_residual_rmse_median_s')} s`, "
+                    f"`slew_detected={wf.get('slew_detected')}`, `windows={wf.get('window_count')}`)"
+                )
+            else:
+                utc_line = f"- UTC clock model: drift `{clk_fit.get('clock_drift_ppm')} ppm` (`rmse={clk_fit.get('residual_rmse_s')} s`)"
         md_lines = [
             f"# D02 Long-Term Receiver Characterization (`{norm_src}`)",
             "",
             f"- Elapsed: `{report['elapsed_s']:.1f} s` / requested `{report['requested_duration_s']:.0f} s` (`stop_reason={stop_reason}`)",
-            f"- Cycles: `{report['cycles_completed']}` | Bursts CRC32 OK: `{total_crc_ok}/{total_bursts}` | USB errors: `{len(usb_errors)}` | `eta_capture={eta_cap:.5f}`",
-            f"- BLE multi-source model: `{cfo_model['packet_count']}` packets across `{cfo_model['emitter_count']}` redacted `adva_hash` emitters (`rx_xtal_offset_ppm_median={cfo_model['rx_xtal_offset_ppm_median']}`, CI95 `{cfo_model['rx_xtal_offset_ppm_ci95']}`, `within_res_hz={cfo_model['within_emitter_residual_hz']}`)",
+            f"- Cycles: `{report['cycles_completed']}` | Bursts CRC32 OK: `{total_crc_ok}/{total_bursts}` | USB errors: `{len(usb_errors)}` (retries `{usb_retries_succeeded}/{usb_retries_attempted}`) | `eta_capture={eta_cap:.5f}`",
+            f"- BLE multi-source model: `{cfo_model['packet_count']}` packets across `{cfo_model['emitter_count']}` redacted `adva_hash` emitters (`rx_xtal_offset_ppm_median={cfo_model['rx_xtal_offset_ppm_median']}`, CI95 `{cfo_model['rx_xtal_offset_ppm_ci95']}`, `within_res_hz={cfo_model['within_emitter_residual_hz']}`, `within_robust_res_hz={cfo_model['within_emitter_robust_residual_hz']}`, `outliers={cfo_model['total_outlier_packets']}`)",
+            utc_line,
             f"- Device health: `heap_int_min_seen={heap_min_seen}`, `rx_desc_drops_delta={drops_delta}`, `rf_owner={last_dev_state.get('rf_owner')}`, `tx_armed={last_dev_state.get('tx_armed')}`",
             "",
             "| Freq (MHz) | Cycles | Noise Floor Median (dB) | Noise Std (dB) | DC Median (LSB) | DC Drift (LSB/s) |",

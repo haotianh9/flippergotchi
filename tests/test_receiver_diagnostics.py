@@ -495,6 +495,76 @@ class TestReceiverDiagnosticsR01ToR09AndWp2(unittest.TestCase):
             )
             self.assertEqual(sk["status"], "skipped_upstream_absent")
 
+    def test_robust_ble_theil_sen_outlier_resistance_and_d02_retry(self) -> None:
+        # 1. Inject 2 sporadic +30 kHz demod outliers into an otherwise clean 20-packet drift track.
+        pkts = []
+        for k in range(20):
+            t_s = float(k * 600)
+            cfo = -30_000.0 - 0.02 * t_s
+            if k in (4, 15):
+                cfo += 32_000.0
+            pkts.append({
+                "adva_hash": "cleanoutlier1",
+                "t_s": t_s,
+                "channel_freq_mhz": 2402.0,
+                "cfo_hz": cfo,
+            })
+        model = rxdiag.estimate_multi_source_ble_cfo_model(pkts)
+        em = model["emitters"][0]
+        self.assertGreater(em["residual_rmse_hz"], 4000.0)
+        self.assertEqual(em["outlier_count"], 2)
+        self.assertEqual(model["total_outlier_packets"], 2)
+        self.assertAlmostEqual(em["robust_drift_hz_s"], -0.02, delta=0.05)
+        self.assertLess(em["robust_residual_rmse_hz"], 50.0)
+        self.assertLess(model["within_emitter_robust_residual_hz"], 50.0)
+
+        # 2. Verify retry-after-recovery accounting in run_long_term_receiver_campaign.
+        calls = {"n": 0}
+        rec_calls = {"n": 0}
+
+        def _flaky_cap(**kwargs: Any) -> dict[str, Any]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("simulated transient usb trunc")
+            raw_b = s3cap.pack_iq8_qneg([(1, -1)] * 512)
+            return {
+                "freq_mhz": float(kwargs["freq_mhz"]),
+                "rate_msps": 16,
+                "payload": raw_b,
+                "bursts": [{
+                    "seq": 0, "byte_offset": 0, "bytes": len(raw_b), "samples": 512,
+                    "rate_msps": 16, "freq_mhz": float(kwargs["freq_mhz"]),
+                    "ts_us": 1000, "capture_us": 32, "gap_us": 0, "crc_ok": True,
+                }],
+                "utc_clock_model": {"probes": []},
+                "final_device_state": {"rf_owner": "IDLE", "tx_armed": False, "heap_int_min": 120000, "rx_desc_drops": 0},
+            }
+
+        def _fake_recover(_port: str | None, transport: str = "usb_jtag") -> dict[str, Any]:
+            rec_calls["n"] += 1
+            return {"rf_owner": "IDLE", "tx_armed": False, "rf_uncertain": False, "idle_recovered": True, "transport": transport}
+
+        with tempfile.TemporaryDirectory(prefix="fg_d02_retry_") as tmp:
+            rep = rxdiag.run_long_term_receiver_campaign(
+                source="mock",
+                out_dir=Path(tmp) / "retry",
+                max_cycles=1,
+                ble_freqs_mhz=(),
+                sweep_freqs_mhz=(2140,),
+                sweep_bursts_per_band=1,
+                samples=512,
+                capture_fn=_flaky_cap,
+                recover_fn=_fake_recover,
+                max_retries_per_capture=1,
+            )
+            self.assertEqual(rep["usb_error_count"], 1)
+            self.assertEqual(rep["usb_retries_attempted"], 1)
+            self.assertEqual(rep["usb_retries_succeeded"], 1)
+            self.assertEqual(rec_calls["n"], 1)
+            self.assertTrue(rep["usb_errors"][0]["idle_recovered"])
+            self.assertTrue(rep["usb_errors"][0]["recovered_via_retry"])
+            self.assertEqual(rep["total_bursts"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

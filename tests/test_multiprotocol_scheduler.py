@@ -805,6 +805,28 @@ class TestLiveMultiprotocolRunnerAndExperimentCli(unittest.TestCase):
             hits = self.prov_chk.scan_file_inprocess_flipper_imports(ROOT / rel)
             self.assertEqual(hits, [], f"unexpected in-process flipper imports in {rel}: {hits}")
 
+    def test_deterministic_live_ledger_replay_parity_all_policies(self) -> None:
+        ex = mp.MockObservationExecutor(regime="stationary", seed=99, duration_s=20.0)
+        res = mp.run_paired_live_experiment(
+            ex,
+            policies=("FixedScan", "RoundRobin", "EDF", "UCB", "ucb_fair"),
+            duration_s=20.0,
+            trials=1,
+            seed=99,
+        )
+        for run in res["runs_with_ledgers"]:
+            parity = mp.verify_live_ledger_replay_parity(run)
+            self.assertTrue(parity["parity_ok"], msg=f"{run['policy']} parity failed: {parity}")
+            self.assertEqual(parity["action_agreement_rate"], 1.0)
+            self.assertLessEqual(parity["max_predicted_j_abs_err"], 1e-4)
+
+        # Perturb one recorded task_id and verify parity detector catches divergence.
+        bad_run = json.loads(json.dumps(res["runs_with_ledgers"][0]))
+        bad_run["ledger"][0]["chosen"]["task_id"] = "perturbed_task_id"
+        bad_parity = mp.verify_live_ledger_replay_parity(bad_run)
+        self.assertFalse(bad_parity["parity_ok"])
+        self.assertGreater(len(bad_parity["divergences"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

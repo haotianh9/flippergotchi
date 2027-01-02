@@ -1135,16 +1135,26 @@ class TestSO08AutomatedSatelliteObservatory(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="fg_d01_reg_") as tmp:
             cfg = satobs.SatelliteObservatoryConfig(source="live", live_immediate=True, live_s3_samples=1024, live_s3_bursts_per_step=1, out_dir=tmp)
+            rec_calls = {"n": 0}
+
+            def _fake_s3_recover(_port: str, transport: str = "usb_jtag") -> dict[str, Any]:
+                rec_calls["n"] += 1
+                return {"rf_owner": "IDLE", "tx_armed": False, "rf_uncertain": False, "idle_recovered": True, "transport": transport}
+
             res_early = satobs._execute_live_s3_pass(
                 s3_p, plan_full["all_candidate_passes"], cfg, out_dir=Path(tmp),
-                s3_capture_fn=_cap_with_transient, now_fn=lambda: early_t, sleep_fn=lambda _s: None,
+                s3_capture_fn=_cap_with_transient, s3_recover_fn=_fake_s3_recover,
+                now_fn=lambda: early_t, sleep_fn=lambda _s: None,
             )
             self.assertEqual(res_early["signal_verdict"], "invalid_observation_off_window")
             self.assertFalse(res_early["observation_status"]["observation_valid"])
             self.assertFalse(res_early["no_signal_evidence_complete"])
             self.assertEqual(res_early["utc_burst_span"]["in_pass"]["burst_count"], 0)
-            self.assertEqual(res_early["utc_burst_span"]["out_of_window_before"]["burst_count"], 2)
+            self.assertEqual(res_early["utc_burst_span"]["out_of_window_before"]["burst_count"], 3)
             self.assertEqual(len(res_early["capture_errors"]), 1)
+            self.assertEqual(rec_calls["n"], 1)
+            self.assertTrue(res_early["capture_errors"][0]["idle_recovered"])
+            self.assertTrue(res_early["capture_errors"][0]["recovered_via_retry"])
 
             in_cc_t = sky._parse_utc_timestamp(cc_p["windows"]["in_pass"]["start_utc"]) + dt.timedelta(seconds=10)
             # TEVEL2-7 regression: zero RSSI and zero listening => invalid_observation_no_telemetry.
@@ -1211,6 +1221,79 @@ class TestSO08AutomatedSatelliteObservatory(unittest.TestCase):
         self.assertEqual(bench["schema"], "fg-d05-real-bg-injection-v1")
         self.assertEqual(bench["negative_controls"]["false_attribution_count"], 0)
         self.assertTrue(bench["multi_satellite_discrimination"]["confirmed"])
+
+    def test_concurrent_dual_receiver_execution_and_iso_start_utc(self) -> None:
+        """Verify string start_utc normalization and simultaneous dual-receiver live scheduling."""
+        import threading
+        from unittest import mock
+
+        plan_cfg = satobs.SatelliteObservatoryConfig(
+            source="mock",
+            start_utc="2026-12-26T16:00:00Z",  # type: ignore[arg-type]
+            max_passes=6,
+        )
+        plan = satobs.build_satellite_observation_plan(plan_cfg)
+        self.assertGreaterEqual(len(plan["selected_passes"]), 2)
+
+        barrier = threading.Barrier(2, timeout=2.0)
+        first_seen = {"s3_sdr": False, "flipper_cc1101": False}
+
+        def _fake_s3(entry: dict[str, Any], *_a: Any, **_kw: Any) -> dict[str, Any]:
+            if not first_seen["s3_sdr"]:
+                first_seen["s3_sdr"] = True
+                barrier.wait()
+            return {
+                "satellite": entry["satellite"],
+                "norad_id": entry["norad_id"],
+                "receiver_id": "s3_sdr",
+                "signal_verdict": "no_satellite_signal_detected",
+                "confirmed_attribution": False,
+                "transmitter_verification": entry["transmitter_verification"],
+                "frequency_coverage": {"passband_min_mhz": 2260.0, "passband_max_mhz": 2272.0},
+                "utc_burst_span": {"in_pass": {"burst_count": 3, "span_s": 5.0}},
+                "observation_status": {"observation_valid": True, "observation_tier": "valid_iq8_in_pass", "in_pass_coverage_fraction": 0.5},
+                "no_signal_evidence_complete": True,
+            }
+
+        def _fake_cc(entry: dict[str, Any], *_a: Any, **_kw: Any) -> dict[str, Any]:
+            if not first_seen["flipper_cc1101"]:
+                first_seen["flipper_cc1101"] = True
+                barrier.wait()
+            return {
+                "satellite": entry["satellite"],
+                "norad_id": entry["norad_id"],
+                "receiver_id": "flipper_cc1101",
+                "signal_verdict": "no_satellite_signal_detected",
+                "confirmed_attribution": False,
+                "transmitter_verification": entry["transmitter_verification"],
+                "frequency_coverage": {"passband_min_mhz": 435.0, "passband_max_mhz": 438.0},
+                "utc_burst_span": {"in_pass": {"burst_count": 3, "span_s": 5.0}},
+                "observation_status": {"observation_valid": True, "observation_tier": "valid_rssi_telemetry", "in_pass_coverage_fraction": 0.5},
+                "no_signal_evidence_complete": True,
+            }
+
+        with tempfile.TemporaryDirectory(prefix="fg_dual_rx_") as tmp:
+            cfg_live = satobs.SatelliteObservatoryConfig(
+                source="live",
+                start_utc=dt.datetime(2026, 12, 26, 16, 0, 0, tzinfo=dt.timezone.utc),
+                max_passes=6,
+                concurrent_receivers=True,
+                out_dir=tmp,
+            )
+            with (
+                mock.patch.object(satobs, "_execute_live_s3_pass", side_effect=_fake_s3),
+                mock.patch.object(satobs, "_execute_live_cc1101_pass", side_effect=_fake_cc),
+                mock.patch.object(satobs, "_verify_live_prerequisites", return_value={"pyserial_available": True}),
+            ):
+                res = satobs.run_satellite_observatory(cfg_live)
+            rep = res["report"]
+            self.assertTrue(rep["receivers"]["concurrent_receivers"])
+            rxs = {e["receiver_id"] for e in rep["pass_executions"]}
+            self.assertEqual(rxs, {"s3_sdr", "flipper_cc1101"})
+            self.assertEqual(
+                [e["receiver_id"] for e in rep["pass_executions"]],
+                [p["receiver_id"] for p in rep["plan"]["selected_passes"]],
+            )
 
 
 if __name__ == "__main__":

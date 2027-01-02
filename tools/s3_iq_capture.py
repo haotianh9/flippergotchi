@@ -1077,35 +1077,178 @@ def fit_device_utc_clock(
     }
 
 
+def fit_windowed_device_utc_clock(
+    samples: Iterable[dict[str, Any]],
+    *,
+    window_s: float = 900.0,
+    step_s: float = 450.0,
+    slew_ppm_threshold: float = 15.0,
+    slew_rmse_threshold_s: float = 0.010,
+    min_span_s: float = 5.0,
+    allow_mixed_boot: bool = False,
+) -> dict[str, Any]:
+    """Fit global and slew-aware sliding-window device-to-UTC clock models.
+
+    Preserves every key of ``fit_device_utc_clock`` for backward compatibility
+    and attaches a ``windowed_fit`` summary with compact per-window OLS fits.
+    Host NTP slews over multi-hour campaigns corrupt a single global OLS line;
+    ``map_device_time_to_utc`` automatically selects the local window when
+    ``windowed_fit`` is present.
+    """
+    base = fit_device_utc_clock(
+        samples,
+        min_span_s=min_span_s,
+        allow_mixed_boot=allow_mixed_boot,
+    )
+    probes = list(base["probes"])
+    t_min = float(base["device_t_min_s"])
+    t_max = float(base["device_t_max_s"])
+    span_s = float(base["device_span_s"])
+    win_len = max(10.0, float(window_s))
+    win_step = max(5.0, float(step_s))
+
+    def _compact_window(fit: dict[str, Any], w_start: float, w_end: float, idx: int) -> dict[str, Any]:
+        return {
+            "window_index": idx,
+            "t_dev_start_s": round(w_start, 6),
+            "t_dev_end_s": round(w_end, 6),
+            "probe_count": int(fit["probe_count"]),
+            "fit_mode": fit["fit_mode"],
+            "slope_estimated": bool(fit["slope_estimated"]),
+            "slope_a": float(fit["slope_a"]),
+            "intercept_b_s": float(fit["intercept_b_s"]),
+            "t_dev_ref_s": float(fit["t_dev_ref_s"]),
+            "t_utc_ref_s": float(fit["t_utc_ref_s"]),
+            "clock_drift_ppm": float(fit["clock_drift_ppm"]),
+            "device_t_min_s": float(fit["device_t_min_s"]),
+            "device_t_max_s": float(fit["device_t_max_s"]),
+            "device_span_s": float(fit["device_span_s"]),
+            "residual_rmse_s": float(fit["residual_rmse_s"]),
+            "residual_max_abs_s": float(fit["residual_max_abs_s"]),
+            "sigma_t_s": float(fit["sigma_t_s"]),
+            "max_sigma_t_s": float(fit["max_sigma_t_s"]),
+            "slope_uncertainty": float(fit["slope_uncertainty"]),
+            "slew_flagged": False,
+        }
+
+    raw_windows: list[dict[str, Any]] = []
+    if span_s <= win_len or len(probes) < 4:
+        raw_windows.append(_compact_window(base, t_min, t_max, 0))
+    else:
+        cursor = t_min
+        seen_ranges: set[tuple[int, int]] = set()
+        while cursor < t_max:
+            w_end = min(t_max, cursor + win_len)
+            w_start = max(t_min, w_end - win_len) if w_end == t_max and (w_end - cursor) < win_len * 0.5 else cursor
+            key = (int(round(w_start * 1000.0)), int(round(w_end * 1000.0)))
+            if key not in seen_ranges:
+                seen_ranges.add(key)
+                w_probes = [p for p in probes if w_start <= float(p["device_time_s"]) <= w_end]
+                if len(w_probes) >= 2:
+                    w_fit = fit_device_utc_clock(
+                        w_probes,
+                        min_span_s=min_span_s,
+                        allow_mixed_boot=allow_mixed_boot,
+                    )
+                    raw_windows.append(_compact_window(w_fit, w_start, w_end, len(raw_windows)))
+            if w_end >= t_max:
+                break
+            cursor += win_step
+        if not raw_windows:
+            raw_windows.append(_compact_window(base, t_min, t_max, 0))
+
+    slope_vals = sorted(w["clock_drift_ppm"] for w in raw_windows if w["slope_estimated"])
+    steady_ppm = _percentile(slope_vals, 50.0) if slope_vals else float(base["clock_drift_ppm"])
+    rmse_vals = sorted(w["residual_rmse_s"] for w in raw_windows)
+    sigma_vals = sorted(w["sigma_t_s"] for w in raw_windows)
+    local_rmse_med = _percentile(rmse_vals, 50.0)
+    local_sigma_med = _percentile(sigma_vals, 50.0)
+
+    slew_count = 0
+    for w in raw_windows:
+        is_slew = (
+            (w["slope_estimated"] and abs(w["clock_drift_ppm"] - steady_ppm) > float(slew_ppm_threshold))
+            or (w["residual_rmse_s"] > float(slew_rmse_threshold_s))
+        )
+        w["slew_flagged"] = bool(is_slew)
+        if is_slew:
+            slew_count += 1
+
+    # Detrended host-UTC offset excursion using the steady-state oscillator drift.
+    steady_slope = 1.0 + steady_ppm * 1e-6
+    t_ref0 = raw_windows[0]["t_dev_ref_s"]
+    u_ref0 = raw_windows[0]["t_utc_ref_s"]
+    detrended_offsets = [
+        (w["t_utc_ref_s"] - u_ref0) - steady_slope * (w["t_dev_ref_s"] - t_ref0)
+        for w in raw_windows
+    ]
+    max_offset_shift_s = (max(detrended_offsets) - min(detrended_offsets)) if len(detrended_offsets) >= 2 else 0.0
+
+    base["windowed_fit"] = {
+        "schema_version": "fg-utc-windowed-fit-v1",
+        "window_s": round(win_len, 3),
+        "step_s": round(win_step, 3),
+        "slew_ppm_threshold": round(float(slew_ppm_threshold), 3),
+        "slew_rmse_threshold_s": round(float(slew_rmse_threshold_s), 6),
+        "window_count": len(raw_windows),
+        "steady_drift_ppm_median": round(steady_ppm, 6),
+        "local_residual_rmse_median_s": round(local_rmse_med, 9),
+        "local_sigma_t_median_s": round(local_sigma_med, 6),
+        "slew_detected": slew_count > 0,
+        "slew_window_count": slew_count,
+        "max_window_offset_shift_s": round(max_offset_shift_s, 6),
+        "windows": raw_windows,
+    }
+    return base
+
+
 def map_device_time_to_utc(
     device_time_s: float,
     clock_model: dict[str, Any],
 ) -> dict[str, Any]:
     """Map a device monotonic timestamp (seconds) to UTC epoch/ISO and uncertainty bound."""
     t_dev = float(device_time_s)
-    slope_a = float(clock_model["slope_a"])
-    if "t_dev_ref_s" in clock_model and "t_utc_ref_s" in clock_model:
-        epoch_s = float(clock_model["t_utc_ref_s"]) + slope_a * (
-            t_dev - float(clock_model["t_dev_ref_s"])
+    active_model: dict[str, Any] = clock_model
+    mapping_mode = "global_linear"
+
+    wf = clock_model.get("windowed_fit")
+    if isinstance(wf, dict) and isinstance(wf.get("windows"), list) and wf["windows"]:
+        wins = wf["windows"]
+        containing = [
+            w for w in wins
+            if float(w.get("t_dev_start_s", w.get("device_t_min_s", t_dev))) <= t_dev
+            <= float(w.get("t_dev_end_s", w.get("device_t_max_s", t_dev)))
+        ]
+        if containing:
+            active_model = min(containing, key=lambda w: abs(t_dev - float(w["t_dev_ref_s"])))
+        else:
+            active_model = min(wins, key=lambda w: abs(t_dev - float(w["t_dev_ref_s"])))
+        mapping_mode = "windowed_local"
+
+    slope_a = float(active_model["slope_a"])
+    if "t_dev_ref_s" in active_model and "t_utc_ref_s" in active_model:
+        epoch_s = float(active_model["t_utc_ref_s"]) + slope_a * (
+            t_dev - float(active_model["t_dev_ref_s"])
         )
     else:
-        epoch_s = slope_a * t_dev + float(clock_model["intercept_b_s"])
+        epoch_s = slope_a * t_dev + float(active_model["intercept_b_s"])
 
-    t_min = float(clock_model.get("device_t_min_s", t_dev))
-    t_max = float(clock_model.get("device_t_max_s", t_dev))
+    t_min = float(active_model.get("device_t_min_s", t_dev))
+    t_max = float(active_model.get("device_t_max_s", t_dev))
     if t_min <= t_dev <= t_max:
         extrap_s = 0.0
     else:
         extrap_s = min(abs(t_dev - t_min), abs(t_dev - t_max))
 
-    base_unc_s = float(clock_model.get("max_sigma_t_s", clock_model.get("sigma_t_s", 0.0)))
-    slope_unc = float(clock_model.get("slope_uncertainty", 100e-6))
+    base_unc_s = float(active_model.get("max_sigma_t_s", active_model.get("sigma_t_s", 0.0)))
+    slope_unc = float(active_model.get("slope_uncertainty", 100e-6))
     unc_s = base_unc_s + extrap_s * slope_unc
     return {
         "utc_epoch_s": round(epoch_s, 6),
         "utc_iso": _utc_iso_from_epoch_s(epoch_s),
         "utc_uncertainty_s": round(unc_s, 6),
         "extrapolation_s": round(extrap_s, 6),
+        "mapping_mode": mapping_mode,
     }
 
 
@@ -2957,6 +3100,53 @@ def run_capture_session(
         files = write_iq8_artifacts(res, out_prefix, write_npz=write_npz)
         res["written_files"] = {k: str(v) for k, v in files.items()}
     return res
+
+
+def revert_baud_and_recover_idle(
+    port: str | None = None,
+    *,
+    ser: Any = None,
+    transport: str = TRANSPORT_AUTO,
+    baudrate: int = DEFAULT_INIT_BAUD,
+    timeout_s: float = 3.0,
+) -> dict[str, Any]:
+    """Recover an ESP32-S3 capture port back to ``IDLE`` and default 115200 baud."""
+    owns_ser = ser is None
+    active_ser = ser
+    if owns_ser:
+        if not port:
+            raise ValueError("revert_baud_and_recover_idle requires port or ser")
+        active_ser = open_s3_serial(port, baudrate=baudrate, timeout_s=min(0.2, max(0.05, float(timeout_s))))
+
+    try:
+        client = S3IqCaptureClient(
+            port=None,
+            init_baud=baudrate,
+            capture_baud=baudrate,
+            transport=transport,
+            ser=active_ser,
+        )
+        per_cmd_t = min(1.0, max(0.1, float(timeout_s)))
+        client.detect_transport(deadline_s=per_cmd_t)
+        client.recover_to_idle(reason="external_recovery")
+        client.revert_baud()
+        client.query_uinfo(deadline_s=per_cmd_t)
+        client.query_ustatus(deadline_s=per_cmd_t)
+        client._update_final_device_state()
+        st = dict(client.final_device_state)
+        st["baud_reverted_to_115200"] = bool(client.baud_reverted)
+        st["idle_recovered"] = bool(
+            st.get("rf_owner") == "IDLE"
+            and not st.get("tx_armed")
+            and not st.get("rf_uncertain")
+        )
+        return st
+    finally:
+        if owns_ser and active_ser is not None:
+            try:
+                active_ser.close()
+            except Exception:
+                pass
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
